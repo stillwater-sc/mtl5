@@ -19,9 +19,9 @@ Where each harness stands, so no CSV is read as more gated than it was:
 | `run_blocking_ab.sh` / `.ps1` | yes | yes | yes | yes | yes |
 | `run_scaling.sh` / `.ps1` | yes | yes | yes | yes | **no** |
 | `run_sweeps.sh` / `.ps1` | yes | yes | yes | yes | **no** |
-| `run_scaling_297.sh` / `.ps1` | **no** | yes | no | no | no |
+| `run_scaling_297.sh` / `.ps1` | yes | yes | yes | yes | **no** |
 
-**Why `run_scaling` and `run_sweeps` do not interleave.** Not an oversight, a
+**Why `run_scaling`, `run_sweeps` and `run_scaling_297` do not interleave.** Not an oversight, a
 dependency: `bench_all` truncates its `--csv` on every invocation, and
 `analyze_scaling.py` keeps the **last** row for a `(backend, op, size, T)` key
 rather than the best — so extra rounds would silently overwrite instead of
@@ -35,7 +35,9 @@ compiled during the previous one's cooldown — a per-arm bias in a comparison
 whose entire purpose is comparing arms. That is the largest order effect
 available to remove without the round support above.
 
-`run_scaling_297.sh` is the remaining gap.
+`run_scaling_297` met the contract last (#477). Its CSVs from before then have
+no machine state, and some no sidecar; [systems](systems.md#reading-a-csv-by-its-sidecar)
+says how to read them.
 
 | Rule | Why |
 |---|---|
@@ -116,7 +118,8 @@ The CSVs committed before `preflight` existed carry the `.sysinfo` of their day:
 CPU, OS, compiler and caches, and **no** provenance or machine state. They are
 not retrofittable — the information was never captured — so read any sidecar
 without a `preflight_version` key as pre-contract, and treat its build and
-machine state as unknown rather than as default.
+machine state as unknown rather than as default. A CSV with **no** sidecar is
+read the same way, with less to go on ([systems](systems.md#reading-a-csv-by-its-sidecar)).
 
 ## Methodology
 
