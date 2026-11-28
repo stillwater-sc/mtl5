@@ -547,9 +547,10 @@ jobs:
   #             gets NEON_BF16: the only lane on that target, so the full suite
   #             runs.
   #   native-scalable  the same with MTL5_NATIVE_SCALABLE_SVE=ON, which keeps
-  #             scalable SVE2: test_batch pins its one-lane batch (size == 1)
-  #             until #427 flips it. Only the SIMD tests run: the rest of the
-  #             suite on the scalar path is what the plain ARM64 job covers.
+  #             scalable SVE2. batch has one lane there (test_batch pins
+  #             size == 1), but the level-1 kernels and GEMV are vector-length
+  #             agnostic (simd/scalable.hpp, #427), so the full suite runs on
+  #             them, and the lane times them against the scalar fallback.
   # Every lane names the Highway target it exists to cover, and test_batch
   # fails to COMPILE on any other (MTL5_TEST_EXPECT_HWY_TARGET), so a lane
   # cannot go green while testing the wrong code.
@@ -611,7 +612,7 @@ jobs:
             cxx_flags: -DMTL5_TEST_EXPECT_HWY_TARGET=HWY_SVE2
             cmake_args: -DMTL5_NATIVE_ARCH=ON -DMTL5_NATIVE_SCALABLE_SVE=ON
             require_sve2: true
-            simd_tests_only: true
+            measure_scalable: true
 
     # Same trusted-run gate as the build job: forked PRs skip sccache so they
     # cannot poison the shared GHA cache.
@@ -728,6 +729,59 @@ jobs:
           else
             ctest --test-dir build-hwy --output-on-failure
           fi
+
+      # The VLA kernels on real SVE hardware (#427): the same source and flags,
+      # built as is, with MTL5_SIMD_NO_SCALABLE_KERNELS (the scalar fallback)
+      # and with HWY_DISABLED_TARGETS=HWY_ALL_SVE (NEON, the default native
+      # build here since #720), then run in rotating order. A shared runner's
+      # timings are rough; the ratios are reported, not gated.
+      - name: Time the scalable kernels against the scalar fallback
+        if: matrix.measure_scalable
+        env:
+          CXX_BIN: ${{ matrix.cxx }}
+        run: |
+          hwy=build-hwy/_deps/highway-src
+          test -f "$hwy/hwy/highway.h"
+          # Both binaries are built before either runs.
+          # neon is what MTL5_NATIVE_ARCH builds here by default (#720).
+          for v in vla scalar neon; do
+            def=""
+            [ "$v" = scalar ] && def=-DMTL5_SIMD_NO_SCALABLE_KERNELS
+            [ "$v" = neon ] && def=-DHWY_DISABLED_TARGETS=HWY_ALL_SVE
+            "$CXX_BIN" -std=c++20 -O3 -march=native -DMTL5_HAS_HIGHWAY $def \
+              -Iinclude -I"$hwy" benchmarks/scalable_speedup.cpp -o "build-hwy/speedup-$v"
+          done
+          # Six rounds, rotating which build runs first, so none always gets
+          # the runner's earlier or later state. Each value is already a
+          # median of 15; the report takes each kernel's median over the rounds.
+          : > build-hwy/speedup-raw.txt
+          for r in 1 2 3 4 5 6; do
+            case $((r % 3)) in
+              1) order="vla scalar neon" ;;
+              2) order="scalar neon vla" ;;
+              0) order="neon vla scalar" ;;
+            esac
+            for v in $order; do
+              "build-hwy/speedup-$v" | sed "s/^/$r $v /" >> build-hwy/speedup-raw.txt
+            done
+          done
+          echo "raw: round build kernel ms, in the order run"
+          cat build-hwy/speedup-raw.txt
+          python3 - <<'PY' | tee build-hwy/speedup.txt
+          import collections, statistics
+          t = collections.defaultdict(lambda: collections.defaultdict(list))
+          order = []
+          for line in open("build-hwy/speedup-raw.txt"):
+              _, build, kernel, ms = line.split()
+              t[kernel][build].append(float(ms))
+              if kernel not in order:
+                  order.append(kernel)
+          print("kernel scalar_ms vla_ms neon_ms vla_vs_scalar vla_vs_neon")
+          for k in order:
+              s, v, n = (statistics.median(t[k][b]) for b in ("scalar", "vla", "neon"))
+              print(f"{k} {s:.4f} {v:.4f} {n:.4f} {s / v:.2f}x {n / v:.2f}x")
+          PY
+          echo "::notice title=Scalable SVE kernels (#427), speedup vs scalar / vs NEON::$(awk 'NR > 1 { printf "%s %s / %s; ", $1, $5, $6 }' build-hwy/speedup.txt)"
 
   # -- Benchmark sources: build only, never timed -----------------------
   # MTL5_BUILD_BENCHMARKS defaults OFF and no other job enables it, so

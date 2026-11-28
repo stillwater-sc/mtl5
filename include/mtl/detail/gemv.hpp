@@ -29,6 +29,14 @@ template <typename T>
     requires mtl::Scalar<T>
 void gemv_rowmajor(std::size_t m, std::size_t n, const T* A, std::size_t lda,
                    const T* x, T* y) {
+#if MTL5_SIMD_SCALABLE
+    if constexpr (simd::scalable::is_lane_v<T>) {   // VLA kernel (#427)
+        simd::scalable::gemv_rowmajor<T>(m, n, A, lda, x, y);
+        return;
+    }
+    else
+#endif
+    {
     using B = simd::batch<T>;
     constexpr std::size_t W = B::size;
     constexpr std::size_t MR = 4;                 // rows per register block
@@ -64,6 +72,7 @@ void gemv_rowmajor(std::size_t m, std::size_t n, const T* A, std::size_t lda,
     }
     for (; i < m; ++i)                            // remaining rows (< MR)
         y[i] = simd::reduce_dot<T>(A + i * lda, x, n);
+    }
 }
 
 /// Columns the col-major gemv takes per pass over a strip of y (#804): four
