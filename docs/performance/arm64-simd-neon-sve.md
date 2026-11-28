@@ -2,7 +2,8 @@
 
 **Status:** NEON and fixed-length SVE2 are built and tested in CI (#717). On
 scalable SVE2, `batch` is still the scalar fallback, but the reductions (dot,
-sum of squares, row-major GEMV) are vector-length agnostic (#427, first PR).
+sum of squares, row-major GEMV) and the GEMM micro-kernel are vector-length
+agnostic (#427).
 **The only measured numbers are #427's**, from CI's N2 runner (see "Scalable
 SVE2"). Every other claim about speed is a hypothesis with the experiment that
 would test it.
@@ -282,8 +283,45 @@ the median of six rounds against the scalar fallback):
   fallback itself, with SVE, and the VLA versions measured no better. They were
   removed, so those kernels keep the `batch` path.
 
-The GEMM micro-kernel and its packing are the second PR. Until then the GEMM on
-a scalable target is scalar.
+**The GEMM (second PR)** runs on a scalable target through `detail::gemm_blocked`,
+which picks one of three tiled copies at run time:
+- **The copies:** `vla_tile<T, W>` for W = 128, 256 and 512 bits' worth of lanes.
+  Each one has the tile `derive_blocking` gives at that width, so the 128-bit
+  copy has NEON's 8 x 2W tile.
+- **The micro-kernel:** `simd::scalable::gemm_microkernel`. It keeps the C tile
+  in named locals, because arrays of sizeless vectors are ill-formed.
+- **Selection:** `gemm_blocked` and `gemm_plan_for` run the copy whose W equals
+  `Lanes(d)`, so a copy never runs at a length it does not assume (the R3
+  hazard).
+  - **Per thread:** Linux sets the vector length per thread
+    (`PR_SVE_SET_VL`), so each tile checks `Lanes(d)` on the thread that runs
+    it.
+  - **On a mismatch:** a pool worker of another width runs `batch`'s
+    micro-kernel on the same packed panels, which is correct at any width.
+- **Fallback:** another length, mixed precision and the integer kernels keep
+  `batch`'s scalar tile.
+- **Reporting:** `detail::gemm_blocking<T>()` and `gemm_runtime_blocking<T>()`
+  report the tile in use.
+
+**Measured on N2 before the GEMM PR** (the first PR's three-way run; ms, the
+median of six rounds; ratios are other / VLA, so above 1 means VLA is faster):
+
+| kernel | scalar | VLA | NEON | VLA vs scalar | VLA vs NEON |
+|---|---|---|---|---|---|
+| `reduce_dot` f32 | 2.13 | 0.58 | 0.57 | 3.68x | 0.98x |
+| `reduce_dot` f64 | 1.84 | 1.26 | 1.22 | 1.46x | 0.97x |
+| row-major `gemv` f32 | 0.78 | 0.29 | 0.28 | 2.71x | 0.99x |
+| row-major `gemv` f64 | 0.82 | 0.55 | 0.54 | 1.50x | 0.98x |
+| `gemm` 192^3 f32 (scalar tile) | 2.00 | 2.01 | 0.89 | 1.00x | 0.44x |
+| `gemm` 192^3 f64 (scalar tile) | 1.22 | 1.22 | 1.80 | 1.00x | 1.47x |
+
+- **For the reductions and the GEMV, SVE matches NEON at 128 bits:** the
+  vectors are the same width. The GEMM rows differ, for the reason below.
+- **The single-lane `batch` GEMM before the second PR:** for f64, GCC's own
+  vectorization of it beat NEON's 2-lane tile. For f32 it was 2.2x slower than
+  NEON.
+- **What the GEMM PR is measured against:** the same lane's run reports it
+  against both.
 
 **Why it is hard.** The vector length is a run-time value, and MTL5's dense
 kernels are built on it being a compile-time one:
@@ -314,10 +352,11 @@ and pick one at run time from `svcntb()`.
   and arrays are not, so the kernels are written against Highway's scalable API
   directly.
 - **The reductions (done):** they need no compile-time lane count at all.
-- **The GEMM micro-kernel (next PR):** copies templated on an *assumed* lane
-  count (4, 8 or 16 floats). Each copy keeps its C tile in named locals, since
-  arrays are not allowed. The copy is picked at run time from `Lanes(d)`, so the
-  R3 hazard can't arise: a copy only runs at the length it assumes.
+- **The GEMM micro-kernel (done, second PR):** copies templated on an
+  *assumed* lane count (4, 8 or 16 floats). Each copy keeps its C tile in named
+  locals, since arrays are not allowed. The copy is picked at run time from
+  `Lanes(d)`, so the R3 hazard can't arise: a copy only runs at the length it
+  assumes.
 - **RVV:** it has the same problem and gets the same kernels where Highway
   supports it. No RVV hardware or CI runner exists to test it, so that is not
   claimed.
@@ -330,10 +369,8 @@ rotating order:
 - with `HWY_DISABLED_TARGETS=HWY_ALL_SVE` (NEON, what a native build gets by
   default since #720).
 
-It reports each kernel's speedup over the scalar and the NEON build. The GEMM
-entry has no VLA kernel yet, so its NEON time is the bar the next PR has to
-reach. A shared runner's timings are rough, so the ratios are reported, not
-gated.
+It reports each kernel's speedup over the scalar and the NEON build. A shared
+runner's timings are rough, so the ratios are reported, not gated.
 
 ## Testing ARM code on an x86 host (QEMU)
 
@@ -359,7 +396,7 @@ The toolchain file `tools/cmake/toolchains/aarch64-linux-gnu.cmake` sets
 | `aarch64-neon` | (default) | neoverse-n2 (128) | `NEON_WITHOUT_AES` | 4 |
 | `aarch64-sve2-128` | `-mcpu=neoverse-n2 -msve-vector-bits=128` | neoverse-n2 (128) | `SVE2_128` | 4 |
 | `aarch64-sve-256` | `-mcpu=neoverse-v1 -msve-vector-bits=256` | neoverse-v1 (256) | `SVE_256` | 8 |
-| `aarch64-sve2-scalable` | `-mcpu=neoverse-n2` | max (512) | `SVE2`, scalable | 1 (the reductions are VLA, #427) |
+| `aarch64-sve2-scalable` | `-mcpu=neoverse-n2` | max (512) | `SVE2`, scalable | 1 (the reductions and the GEMM are VLA, #427) |
 
 All four pass the 11 SIMD tests. `SVE_256` (Graviton 3's width) had never been
 compiled or run before this; CI's runners are 128-bit. The scalable build also

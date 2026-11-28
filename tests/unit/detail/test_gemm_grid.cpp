@@ -174,7 +174,9 @@ TEST_CASE("plan_gemm_grid handles degenerate inputs", "[detail][gemm][grid][edge
 
 TEST_CASE("gemm_plan_for reports a derived mc, not the configured one",
           "[detail][gemm][grid][plan]") {
-    const auto& bp = mtl::simd::runtime_blocking<double>();
+    // The blocks of the tile the GEMM runs: runtime_blocking<double>, except on
+    // a scalable target, where it is the vla_tile's (#427).
+    const auto& bp = mtl::detail::gemm_runtime_blocking<double>();
 
     SECTION("serial: rounded down to whole register panels") {
         const auto p = mtl::detail::gemm_plan_for<double>(1024, 1024, 1);

@@ -103,7 +103,9 @@ TEST_CASE("the default is the measured winner, and only that",
 
     // And on a shape where balancing is a no-op, the default still lands on the
     // compile-time constant -- the new default is not a blanket change.
-    CHECK(gemm_plan_for<double>(4096, 8192, 1).nc == bpd.nc);
+    // gemm_plan_for reports the tile the GEMM runs, which is a vla_tile on a
+    // scalable target (#427); nc_for_plan above is asked about batch's.
+    CHECK(gemm_plan_for<double>(4096, 8192, 1).nc == mtl::detail::gemm_blocking<double>().nc);
 }
 
 TEST_CASE("the model argument reaches the block size", "[detail][gemm][nc]") {

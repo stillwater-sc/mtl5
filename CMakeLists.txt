@@ -232,9 +232,9 @@ if(MTL5_NATIVE_ARCH AND NOT MSVC)
                 message(WARNING
                     "MTL5_NATIVE_ARCH: '${MTL5_NATIVE_ARCH_FLAGS}' enables scalable SVE, and "
                     "MTL5_NATIVE_SCALABLE_SVE=ON keeps Highway's scalable target. "
-                    "The reductions (dot, sum of squares, row-major GEMV) are vector-length "
-                    "agnostic there, but mtl::simd::batch has one lane, so the GEMM and the "
-                    "other batch kernels are scalar until #427 is complete. Leave "
+                    "The reductions (dot, sum of squares, row-major GEMV) and the float/double "
+                    "GEMM are vector-length agnostic there, but mtl::simd::batch has one lane, "
+                    "so the other batch kernels are scalar (#427). Leave "
                     "MTL5_NATIVE_SCALABLE_SVE OFF for NEON, or add -msve-vector-bits=<bits> "
                     "to MTL5_NATIVE_ARCH_FLAGS for fixed-length SVE (#720).")
             else()
