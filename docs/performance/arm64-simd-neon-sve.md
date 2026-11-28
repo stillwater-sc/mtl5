@@ -1,7 +1,8 @@
 # ARM64 SIMD: NEON, fixed-length SVE2 and scalable SVE2
 
-**Status:** NEON and fixed-length SVE2 are built and tested in CI (#717). Scalable
-SVE2 is still demoted to scalar code; that is #427. **No performance number in
+**Status:** NEON and fixed-length SVE2 are built and tested in CI (#717). On
+scalable SVE2, `batch` is still the scalar fallback, but the level-1 kernels and
+the GEMV are vector-length agnostic (#427, first PR); the GEMM is next. **No performance number in
 this document has been measured.** Every claim about speed is a hypothesis with
 the experiment that would test it.
 
@@ -245,9 +246,26 @@ from predication, and an unknown result for CRS gathers. On a V1 host,
 
 ### Scalable SVE2 (#427)
 
-**Where it stands.** It's demoted to scalar code: `size == 1`, no SIMD at all.
-This is what `-march=armv9-a` and `-mcpu=neoverse-n2` produce today, and GCC's
-`-march=native` on SVE hardware with `MTL5_NATIVE_SCALABLE_SVE=ON` (R4).
+**Where it stands.** `batch<T>` is still the scalar fallback on a scalable
+target (`size == 1`). That's what `-march=armv9-a` and `-mcpu=neoverse-n2`
+produce, and GCC's `-march=native` on SVE hardware with
+`MTL5_NATIVE_SCALABLE_SVE=ON` (R4).
+
+The level-1 kernels and the GEMV no longer go through `batch` there. They are
+vector-length agnostic (`include/mtl/simd/scalable.hpp`, #427, first PR):
+- the kernels are `reduce_dot`, `reduce_sum_squares`, `axpy`, `scal`, and both
+  `gemv` orientations;
+- they hold Highway's sizeless vectors in locals, take `Lanes(d)` at run time,
+  and end each loop with a predicated partial vector (`FirstN`, `MaskedLoad`,
+  `BlendedStore`) instead of a scalar tail;
+- `simd/algorithm.hpp` and `detail/gemv.hpp` forward to them when
+  `MTL5_SIMD_SCALABLE` is 1. `MTL5_SIMD_NO_SCALABLE_KERNELS` turns them off,
+  which is how CI measures them against the scalar fallback;
+- one binary passes `test_scalable_kernels` at 128, 256 and 512 bits under
+  QEMU, and the N2 runner runs the full suite on them.
+
+The GEMM micro-kernel and its packing are the second PR. Until then the GEMM on
+a scalable target is scalar.
 
 **Why it is hard.** The vector length is a run-time value, and MTL5's dense
 kernels are built on it being a compile-time one:
@@ -260,40 +278,36 @@ kernels are built on it being a compile-time one:
 - The packed-panel layouts (`Ap[p*MR + i]`, `Bp[p*NR + j]`) bake `NR` into the
   index arithmetic.
 
-**Two designs:**
+**Design 1, as first proposed, can't be header-only.** The idea was:
+compile the hot kernels once per vector length that ships (128 for N2, V2 and
+Grace, 256 for V1, 512 for A64FX), give each copy R1's fixed-length storage,
+and pick one at run time from `svcntb()`.
+- **The obstacle:** GCC 15 and Clang 21 both accept `arm_sve_vector_bits(N)`
+  only when the whole translation unit is compiled with `-msve-vector-bits=N`.
+  Clang says so explicitly ("must match value set by '-msve-vector-bits'"). GCC
+  ignores the attribute with "unsupported SVE vector size", so the type stays
+  sizeless.
+- **The consequence:** one translation unit can hold a fixed-length `batch` for
+  at most one length. Per-length copies would need one compiled translation
+  unit per length, which a header-only library doesn't have.
 
-1. **Multi-versioned fixed-length kernels.** Compile the hot kernels (GEMM
-   micro-kernel and packing, GEMV, dot, axpy) once per vector length that ships
-   in hardware: 128 (N2, V2, Grace), 256 (V1) and 512 (A64FX). Each copy uses
-   R1's fixed-length storage. Pick one at run time from `svcntb()`. Highway's
-   dynamic dispatch (`HWY_DYNAMIC_DISPATCH`, `foreach_target.h`) already treats
-   `SVE2_128` and `SVE_256` as separate targets. Everything above the kernel
-   (blocking, packing, threading) stays `constexpr` per copy.
-   - *Cost:* about three copies of the SIMD kernels in the binary, and a
-     dispatch layer that MTL5's static-dispatch design doesn't have yet.
-   - *Gain:* SIMD on every SVE machine that exists, and it fixes R4 without
-     the R3 hazard, since the copy is chosen *by* the vector length.
-2. **True vector-length-agnostic kernels.** `size` becomes `Lanes(d)` at run
-   time. The C tile becomes `MR × NB` named locals produced by template
-   unrolling, because an array is not allowed. `nr = NB * Lanes(d)` becomes a
-   run-time blocking parameter, and packing takes `nr` as an argument.
-   - *Cost:* the blocking model, the packing, the edge-tile logic and every
-     `constexpr` consumer of `simd::width` get a run-time path, and the
-     compiler can no longer fully unroll on `NR`.
-   - *Gain:* one binary for any length, including future ones and RISC-V RVV,
-     which has the same problem.
+**What #427 does instead**, by the maintainer's choice:
+- **Header-only VLA kernels:** sizeless *locals* are allowed, and only members
+  and arrays are not, so the kernels are written against Highway's scalable API
+  directly.
+- **L1 and GEMV (done):** they need no compile-time lane count at all.
+- **The GEMM micro-kernel (next PR):** copies templated on an *assumed* lane
+  count (4, 8 or 16 floats). Each copy keeps its C tile in named locals, since
+  arrays are not allowed. The copy is picked at run time from `Lanes(d)`, so the
+  R3 hazard can't arise: a copy only runs at the length it assumes.
+- **RVV:** it has the same problem and gets the same kernels where Highway
+  supports it. No RVV hardware or CI runner exists to test it, so that is not
+  claimed.
 
-**Recommendation:** design 1 first. It reuses everything #717 built and covers
-every SVE implementation that ships. It also removes the native-build cliff
-(R4) without giving up SVE. Design 2 is the end state #427 describes, but it
-rewrites the dense core for hardware (VL > 512, RVV) MTL5 has no user on yet.
-The scalable CI lane (`native-scalable`) turns into the dispatch test: it
-should assert `size > 1` once the dispatcher picks the `SVE2_128` copy on N2.
-
-**Experiment:** none possible until one design lands. At that point, the
-`native-scalable` CI lane becomes the correctness test. For performance, compare against
-the `SVE2_128` build on the same host; dispatch overhead should be invisible
-above n = 64.
+**Experiment:** CI's `native-scalable` lane compiles `benchmarks/scalable_speedup.cpp`
+twice on the N2 runner, with and without `MTL5_SIMD_NO_SCALABLE_KERNELS`, and
+reports each kernel's speedup over the scalar fallback. A shared runner's
+timings are rough, so the ratios are reported, not gated.
 
 ## Testing ARM code on an x86 host (QEMU)
 
@@ -319,7 +333,7 @@ The toolchain file `tools/cmake/toolchains/aarch64-linux-gnu.cmake` sets
 | `aarch64-neon` | (default) | neoverse-n2 (128) | `NEON_WITHOUT_AES` | 4 |
 | `aarch64-sve2-128` | `-mcpu=neoverse-n2 -msve-vector-bits=128` | neoverse-n2 (128) | `SVE2_128` | 4 |
 | `aarch64-sve-256` | `-mcpu=neoverse-v1 -msve-vector-bits=256` | neoverse-v1 (256) | `SVE_256` | 8 |
-| `aarch64-sve2-scalable` | `-mcpu=neoverse-n2` | max (512) | `SVE2`, scalable | 1 (demoted, #427) |
+| `aarch64-sve2-scalable` | `-mcpu=neoverse-n2` | max (512) | `SVE2`, scalable | 1 (L1 and GEMV are VLA, #427) |
 
 All four pass the 11 SIMD tests. `SVE_256` (Graviton 3's width) had never been
 compiled or run before this; CI's runners are 128-bit. The scalable build also

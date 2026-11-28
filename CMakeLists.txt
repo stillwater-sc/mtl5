@@ -232,8 +232,9 @@ if(MTL5_NATIVE_ARCH AND NOT MSVC)
                 message(WARNING
                     "MTL5_NATIVE_ARCH: '${MTL5_NATIVE_ARCH_FLAGS}' enables scalable SVE, and "
                     "MTL5_NATIVE_SCALABLE_SVE=ON keeps Highway's scalable target. "
-                    "mtl::simd::batch has one lane on it until #427: the SIMD kernels run "
-                    "scalar, slower than the portable NEON build. Leave "
+                    "The level-1 kernels and GEMV are vector-length agnostic there, but "
+                    "mtl::simd::batch has one lane, so the GEMM and the other batch kernels "
+                    "run scalar until #427 is complete. Leave "
                     "MTL5_NATIVE_SCALABLE_SVE OFF for NEON, or add -msve-vector-bits=<bits> "
                     "to MTL5_NATIVE_ARCH_FLAGS for fixed-length SVE (#720).")
             else()
