@@ -320,8 +320,24 @@ median of six rounds; ratios are other / VLA, so above 1 means VLA is faster):
 - **The single-lane `batch` GEMM before the second PR:** for f64, GCC's own
   vectorization of it beat NEON's 2-lane tile. For f32 it was 2.2x slower than
   NEON.
-- **What the GEMM PR is measured against:** the same lane's run reports it
-  against both.
+
+**Measured on N2 after the GEMM PR** (the same lane at #986's head, 925d604;
+ms, the median of six rotated rounds; the VLA build runs the 128-bit
+`vla_tile`):
+
+| kernel | scalar | VLA | NEON | VLA vs scalar | VLA vs NEON |
+|---|---|---|---|---|---|
+| `gemm` 192^3 f32 | 2.01 | 0.60 | 0.89 | 3.38x | 1.50x |
+| `gemm` 192^3 f64 | 1.21 | 1.19 | 1.79 | 1.02x | 1.51x |
+
+- **f32:** the scalable tile is 3.4x the single-lane tile it replaces, and
+  1.5x NEON's.
+- **f64:** it equals the scalar tile, which GCC already vectorizes with SVE for
+  f64 (the row above), and is 1.5x NEON's. Both SVE builds beat NEON's 2-lane
+  tile on f64, so the gain over NEON is SVE code generation, not a wider
+  vector: at 128 bits the registers are the same width.
+- **One CI run:** these are one lane's medians on one machine, not a sweep of
+  shapes. The other kernels in that run repeated the first PR's ratios.
 
 **Why it is hard.** The vector length is a run-time value, and MTL5's dense
 kernels are built on it being a compile-time one:
