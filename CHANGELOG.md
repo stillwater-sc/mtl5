@@ -7,7 +7,7 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Added
 
-- **SIMD on scalable SVE: vector-length-agnostic reductions and GEMM** (issue 427; #985 and the GEMM PR). On SVE without `-msve-vector-bits` (`-march=armv9-a`, `-mcpu=neoverse-n2`, or `MTL5_NATIVE_ARCH` with `MTL5_NATIVE_SCALABLE_SVE=ON`), `simd::batch` has one lane, because a scalable vector has no compile-time length.
+- **SIMD on scalable SVE: vector-length-agnostic reductions and GEMM** (issue 427; #985 and #986). On SVE without `-msve-vector-bits` (`-march=armv9-a`, `-mcpu=neoverse-n2`, or `MTL5_NATIVE_ARCH` with `MTL5_NATIVE_SCALABLE_SVE=ON`), `simd::batch` has one lane, because a scalable vector has no compile-time length.
   - **Why not a fixed-length `batch` per vector length:** GCC 15 and Clang 21 accept `arm_sve_vector_bits(N)` only when the whole translation unit is built with `-msve-vector-bits=N`. A header-only library can therefore hold a fixed-length SVE register for one length at most.
   - **The reductions (#985):** `reduce_dot`, `reduce_sum_squares` and the row-major `gemv` have vector-length-agnostic versions in `simd/scalable.hpp`.
     - They hold Highway's sizeless vectors in locals and take `Lanes(d)` at run time.
@@ -22,6 +22,7 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
     - `reduce_dot` is 3.7x (f32) and 1.5x (f64) the scalar fallback, and the row-major `gemv` 2.7x and 1.5x;
     - both equal NEON at this width (0.97-0.99x).
     - VLA versions of `axpy`, `scal` and the col-major `gemv` measured 0.7-1.0x of the fallback, which GCC vectorizes itself with SVE, so they were dropped.
+    - The 192^3 GEMM (#986's head): f32 is 3.4x the single-lane tile and 1.5x NEON; f64 equals the single-lane tile, which GCC vectorizes with SVE, and is 1.5x NEON.
   - **Tested** under QEMU at 128, 256 and 512 bits from one binary. `test_scalable_kernels` covers every length to 300 and GEMM shapes around the tile edges.
   - **CI:** the `native-scalable` lane runs the full suite on N2, and times `benchmarks/scalable_speedup.cpp` as three builds: VLA, scalar and NEON.
   - Docs: `docs/performance/arm64-simd-neon-sve.md`.
