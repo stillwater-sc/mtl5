@@ -732,8 +732,8 @@ jobs:
 
       # The VLA kernels against the scalar fallback on real SVE hardware (#427):
       # the same source and flags, built with and without
-      # MTL5_SIMD_NO_SCALABLE_KERNELS, run back to back. A shared runner's
-      # timings are rough; the ratios are reported, not gated.
+      # MTL5_SIMD_NO_SCALABLE_KERNELS, then run in alternating order. A shared
+      # runner's timings are rough; the ratios are reported, not gated.
       - name: Time the scalable kernels against the scalar fallback
         if: matrix.measure_scalable
         env:
@@ -741,18 +741,39 @@ jobs:
         run: |
           hwy=build-hwy/_deps/highway-src
           test -f "$hwy/hwy/highway.h"
+          # Both binaries are built before either runs.
           for v in vla scalar; do
             def=""; [ "$v" = scalar ] && def=-DMTL5_SIMD_NO_SCALABLE_KERNELS
             "$CXX_BIN" -std=c++20 -O3 -march=native -DMTL5_HAS_HIGHWAY $def \
               -Iinclude -I"$hwy" benchmarks/scalable_speedup.cpp -o "build-hwy/speedup-$v"
-            "build-hwy/speedup-$v" > "build-hwy/speedup-$v.txt"
           done
-          echo "kernel scalar_ms vla_ms speedup"
-          # Same kernels in the same order in both files.
-          paste -d' ' build-hwy/speedup-scalar.txt build-hwy/speedup-vla.txt |
-            awk '$1 == $3 { printf "%s %.4f %.4f %.2fx\n", $1, $2, $4, $2 / $4 }' | tee build-hwy/speedup.txt
-          test "$(wc -l < build-hwy/speedup.txt)" = "$(wc -l < build-hwy/speedup-vla.txt)"
-          echo "::notice title=Scalable SVE kernels vs scalar (#427)::$(awk '{ printf "%s %s; ", $1, $4 }' build-hwy/speedup.txt)"
+          # Six rounds, alternating which build runs first, so neither always
+          # gets the runner's earlier or later state. Each value is already a
+          # median of 15; the report takes each kernel's median over the rounds.
+          : > build-hwy/speedup-raw.txt
+          for r in 1 2 3 4 5 6; do
+            if [ $((r % 2)) = 1 ]; then order="vla scalar"; else order="scalar vla"; fi
+            for v in $order; do
+              "build-hwy/speedup-$v" | sed "s/^/$r $v /" >> build-hwy/speedup-raw.txt
+            done
+          done
+          echo "raw: round build kernel ms, in the order run"
+          cat build-hwy/speedup-raw.txt
+          python3 - <<'PY' | tee build-hwy/speedup.txt
+          import collections, statistics
+          t = collections.defaultdict(lambda: collections.defaultdict(list))
+          order = []
+          for line in open("build-hwy/speedup-raw.txt"):
+              _, build, kernel, ms = line.split()
+              t[kernel][build].append(float(ms))
+              if kernel not in order:
+                  order.append(kernel)
+          print("kernel scalar_ms vla_ms speedup")
+          for k in order:
+              s, v = statistics.median(t[k]["scalar"]), statistics.median(t[k]["vla"])
+              print(f"{k} {s:.4f} {v:.4f} {s / v:.2f}x")
+          PY
+          echo "::notice title=Scalable SVE kernels vs scalar (#427)::$(awk 'NR > 1 { printf "%s %s; ", $1, $4 }' build-hwy/speedup.txt)"
 
   # -- Benchmark sources: build only, never timed -----------------------
   # MTL5_BUILD_BENCHMARKS defaults OFF and no other job enables it, so
