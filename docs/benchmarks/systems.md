@@ -438,8 +438,10 @@ records:
 
 The files with no sidecar predate #477 and are listed in
 `benchmarks/data/.sidecar-exempt`. Their provenance was never captured, so
-none is added after the fact. `benchmarks/check_sidecars.sh` fails when a new
-CSV arrives without one, so the list only shrinks. A number quoted from one of
+none is added after the fact. `benchmarks/check_sidecars.sh` fails on a CSV
+with no sidecar that the list does not name, and on an entry that is stale (its
+CSV has a sidecar now, or is gone). It does not stop a new entry being added
+alongside a new CSV; review has to. A number quoted from one of
 them is a measurement of an unknown build: compare it with a contract run
 before drawing a conclusion from the difference.
 
