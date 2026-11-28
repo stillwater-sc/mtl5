@@ -28,6 +28,7 @@
 
 #include <mtl/simd/algorithm.hpp>
 #include <mtl/detail/gemv.hpp>
+#include <mtl/detail/gemm_blocked.hpp>
 
 using Catch::Approx;
 
@@ -164,4 +165,71 @@ TEMPLATE_TEST_CASE("gemv row- and col-major over shapes around the lane counts",
             }
         }
     }
+}
+
+// The GEMM on a scalable target (#427): detail::gemm_blocked runs the vla_tile
+// copy whose lane count the machine has, with the scalable micro-kernel. On
+// every other build this is batch's GEMM, checked the same way.
+TEST_CASE("gemm_blocked picks the tile for this machine's lane count", "[simd][scalable][gemm]") {
+    using mtl::detail::with_gemm_tile;
+    const std::size_t f32 = with_gemm_tile<float, float, float, false>(
+        [](auto tile) { return decltype(tile)::vla_lanes; });
+    const std::size_t f64 = with_gemm_tile<double, double, double, false>(
+        [](auto tile) { return decltype(tile)::vla_lanes; });
+#if MTL5_SIMD_SCALABLE
+    const std::size_t l32 = mtl::simd::scalable::lanes<float>();
+    const bool shipped32 = l32 == 4 || l32 == 8 || l32 == 16;
+    CHECK(f32 == (shipped32 ? l32 : 0));
+    const std::size_t l64 = mtl::simd::scalable::lanes<double>();
+    const bool shipped64 = l64 == 2 || l64 == 4 || l64 == 8;
+    CHECK(f64 == (shipped64 ? l64 : 0));
+    // Mixed precision and other types keep batch's tile.
+    CHECK(with_gemm_tile<double, float, float, false>(
+              [](auto tile) { return decltype(tile)::vla_lanes; }) == 0);
+#else
+    CHECK(f32 == 0);
+    CHECK(f64 == 0);
+#endif
+}
+
+TEMPLATE_TEST_CASE("gemm_blocked over shapes around the tile edges", "[simd][scalable][gemm]",
+                   float, double) {
+    using T = TestType;
+    const std::size_t sizes[] = {1, 2, 7, 8, 9, 15, 16, 17, 31, 33, 64, 65, 97};
+    const T alphas[] = {T(1), T(-0.5)};
+    const T betas[] = {T(0), T(1), T(0.25)};
+    for (std::size_t m : sizes)
+        for (std::size_t n : sizes)
+            for (std::size_t k : {std::size_t(1), std::size_t(9), std::size_t(40), std::size_t(300)}) {
+                if (m * n * k > 400000) continue;
+                std::vector<T> A(m * k), B(k * n), C0(m * n);
+                for (std::size_t i = 0; i < m * k; ++i) A[i] = value<T>(i, 8);
+                for (std::size_t i = 0; i < k * n; ++i) B[i] = value<T>(i, 9);
+                for (std::size_t i = 0; i < m * n; ++i) C0[i] = value<T>(i, 10);
+                for (T alpha : alphas)
+                    for (T beta : betas) {
+                        INFO("m = " << m << ", n = " << n << ", k = " << k
+                             << ", alpha = " << alpha << ", beta = " << beta);
+                        std::vector<T> C = C0;
+                        mtl::detail::gemm_blocked<T>(m, n, k, alpha, A.data(), std::ptrdiff_t(k), 1,
+                                                     B.data(), std::ptrdiff_t(n), 1, beta, C.data(), n);
+                        bool ok = true;
+                        for (std::size_t i = 0; i < m && ok; ++i)
+                            for (std::size_t j = 0; j < n && ok; ++j) {
+                                long double ref = 0, scale = 0;
+                                for (std::size_t p = 0; p < k; ++p) {
+                                    const long double t = static_cast<long double>(A[i * k + p]) *
+                                                          static_cast<long double>(B[p * n + j]);
+                                    ref += t; scale += std::fabs(t);
+                                }
+                                ref = static_cast<long double>(alpha) * ref +
+                                      static_cast<long double>(beta) * static_cast<long double>(C0[i * n + j]);
+                                const long double tol = 64 * static_cast<long double>(std::numeric_limits<T>::epsilon()) *
+                                    (scale + std::fabs(static_cast<long double>(C0[i * n + j])) + 1);
+                                ok = std::fabs(static_cast<long double>(C[i * n + j]) - ref) <= tol;
+                                if (!ok) FAIL_CHECK("C(" << i << ", " << j << ") = " << C[i * n + j] << ", expected " << double(ref));
+                            }
+                        CHECK(ok);
+                    }
+            }
 }

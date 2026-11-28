@@ -58,6 +58,7 @@
 #include <mtl/detail/nc_model.hpp>
 #include <mtl/detail/thread_pool.hpp>
 #include <mtl/simd/blocking.hpp>
+#include <mtl/simd/scalable.hpp>
 #include <mtl/util/cache_info.hpp>
 
 namespace mtl::detail {
@@ -443,13 +444,99 @@ inline unsigned gemm_default_threads() {
 /// blocking.hpp:351 -- the nest builds a `rbp.kc x nc` panel while the models
 /// reasoned about `bp.kc x nc`. That is a real caveat on such a machine, so the
 /// harness REPORTS the divergence rather than papering over it here.
-template <typename TC, typename TB = TC, std::size_t KGroup = 1>
+/// The register tile and cache blocks a GEMM runs with (#427).
+///
+/// `batch_tile<TC>` is batch<TC>'s: simd::default_blocking for mr x nr (a
+/// micro-kernel template argument), simd::runtime_blocking for the detected
+/// cache blocks. Everything but a scalable target uses it.
+///
+/// `vla_tile<TC, W>` is the tile for W lanes on a SCALABLE target, where
+/// batch<TC> has one lane but the hardware has W: the same derivation
+/// (derive_blocking against target_hw_traits) at nvec = W, so a 128-bit SVE
+/// copy has NEON's tile. gemm_blocked instantiates one per vector length that
+/// ships (128, 256 and 512 bits) and runs the one whose W equals Lanes(d) on
+/// the machine, so a copy never runs at a length it does not assume.
+template <typename TC>
+struct batch_tile {
+    static constexpr std::size_t vla_lanes = 0;
+    static constexpr simd::blocking_params bp = simd::default_blocking<TC>;
+    static const simd::blocking_params& rbp() { return simd::runtime_blocking<TC>(); }
+};
+
+template <typename TC, std::size_t W>
+struct vla_tile {
+    static constexpr std::size_t vla_lanes = W;
+    static constexpr simd::blocking_params bp = [] {
+        simd::blocking_params b = simd::derive_blocking<TC>(W, simd::target_hw_traits);
+#if defined(MTL5_GEMM_MR_OVERRIDE)
+        b.mr = static_cast<std::size_t>(MTL5_GEMM_MR_OVERRIDE);
+#endif
+        return b;
+    }();
+    /// As simd::runtime_blocking: kc and mc from the detected caches; mr, nr and
+    /// nc pinned to the compile-time tile (see there for why).
+    static const simd::blocking_params& rbp() {
+        static const simd::blocking_params p = [] {
+            simd::blocking_params r = simd::derive_blocking<TC>(W, simd::detected_hw_traits());
+            r.mr = bp.mr; r.nr = bp.nr; r.nc = bp.nc;
+#if defined(MTL5_ENABLE_BLOCKING_OVERRIDE)
+            std::size_t v = 0;
+            if (simd::detail::env_block_size("MTL5_BLOCKING_KC", v)) r.kc = v;
+            if (simd::detail::env_block_size("MTL5_BLOCKING_MC", v)) r.mc = v;
+            if (simd::detail::env_block_size("MTL5_BLOCKING_NC", v)) r.nc = v;
+#endif
+            return r;
+        }();
+        return p;
+    }
+};
+
+/// Run `f(tile)` with the tile the GEMM uses for (TC, TA, TB, Kern) on this
+/// machine: on a scalable target, for a same-type float or double GEMM, the
+/// vla_tile whose lane count the hardware has; otherwise batch_tile.
+template <typename TC, typename TA, typename TB, bool Quad, typename F>
+decltype(auto) with_gemm_tile(F&& f) {
+#if MTL5_SIMD_SCALABLE
+    if constexpr (!Quad && std::is_same_v<TC, TA> && std::is_same_v<TA, TB> &&
+                  (std::is_same_v<TC, float> || std::is_same_v<TC, double>)) {
+        constexpr std::size_t L128 = 16 / sizeof(TC);
+        switch (simd::scalable::lanes<TC>()) {
+            case L128:     return f(vla_tile<TC, L128>{});
+            case 2 * L128: return f(vla_tile<TC, 2 * L128>{});
+            case 4 * L128: return f(vla_tile<TC, 4 * L128>{});
+            default:       return f(batch_tile<TC>{});   // a length none ship: scalar
+        }
+    } else {
+        return f(batch_tile<TC>{});
+    }
+#else
+    return f(batch_tile<TC>{});
+#endif
+}
+
+/// The register tile and compile-time blocks a same-type `TC` GEMM runs with on
+/// this machine: `simd::default_blocking<TC>`, except on a scalable target,
+/// where it is the vla_tile's (#427). What `gemm_plan_for` is consistent with.
+template <typename TC>
+inline simd::blocking_params gemm_blocking() {
+    return with_gemm_tile<TC, TC, TC, false>([](auto tile) { return decltype(tile)::bp; });
+}
+
+/// The detected-cache blocks of that tile: `simd::runtime_blocking<TC>()`
+/// except on a scalable target (#427).
+template <typename TC>
+inline const simd::blocking_params& gemm_runtime_blocking() {
+    return with_gemm_tile<TC, TC, TC, false>(
+        [](auto tile) -> const simd::blocking_params& { return decltype(tile)::rbp(); });
+}
+
+template <typename TC, typename TB = TC, std::size_t KGroup = 1, typename Tile = batch_tile<TC>>
 inline std::size_t nc_for_plan(std::size_t m, std::size_t n, unsigned budget,
                                nc_model model) {
-    constexpr simd::blocking_params bp = simd::default_blocking<TC>;
+    constexpr simd::blocking_params bp = Tile::bp;
     if (model == nc_model::m0_default) return bp.nc;     // the pre-#429 path, untouched
 
-    const simd::blocking_params& rbp = simd::runtime_blocking<TC>();
+    const simd::blocking_params& rbp = Tile::rbp();
     // Pass 1: the grid the baseline nc produces, to learn jc_nt.
     const gemm_grid g0 = plan_gemm_grid(m, n, rbp.mc, bp.nc, bp.mr, budget);
 
@@ -533,16 +620,16 @@ struct gemm_plan {
 /// with the nest the moment `MTL5_NC_MODEL` was set -- which is the whole point
 /// of the variable -- and the CSV would carry the baseline's blocking against
 /// the model's timings.
-template <typename TC, typename TB = TC, std::size_t KGroup = 1>
-inline gemm_plan gemm_plan_for(std::size_t m, std::size_t n, unsigned nthreads,
-                               nc_model model = nc_model_selection()) {
-    constexpr simd::blocking_params bp = simd::default_blocking<TC>;
-    const simd::blocking_params& rbp = simd::runtime_blocking<TC>();
+template <typename TC, typename TB, std::size_t KGroup, typename Tile>
+inline gemm_plan gemm_plan_for_tiled(std::size_t m, std::size_t n, unsigned nthreads,
+                                     nc_model model) {
+    constexpr simd::blocking_params bp = Tile::bp;
+    const simd::blocking_params& rbp = Tile::rbp();
     const std::size_t MC = rbp.mc, MR = bp.mr;
 
     const unsigned budget = (nthreads <= 1)
         ? 1u : std::min(nthreads, ::mtl::parallel::pool().size());
-    const std::size_t NC = nc_for_plan<TC, TB, KGroup>(m, n, budget, model);
+    const std::size_t NC = nc_for_plan<TC, TB, KGroup, Tile>(m, n, budget, model);
 
     auto finish = [&](std::size_t mc, unsigned ic_nt, unsigned jc_nt) {
         gemm_plan p{mc, NC, 0, 0, ic_nt, jc_nt, budget, model};
@@ -576,6 +663,17 @@ inline gemm_plan gemm_plan_for(std::size_t m, std::size_t n, unsigned nthreads,
     const gemm_grid g = plan_gemm_grid(m, n, MC, NC, MR, budget, c_cap);
     if (g.ic_nt * g.jc_nt <= 1) return finish(balanced_mc(m, serial_mc, 1, MR), 1, 1);
     return finish(balanced_mc(m, g.mc, g.ic_nt, MR), g.ic_nt, g.jc_nt);
+}
+
+/// The plan gemm_blocked runs for a same-type GEMM (`TC`, operand type `TB`) on
+/// this machine: on a scalable target, the vla_tile the hardware's lane count
+/// selects (#427), so what is reported is what the nest steps.
+template <typename TC, typename TB = TC, std::size_t KGroup = 1>
+inline gemm_plan gemm_plan_for(std::size_t m, std::size_t n, unsigned nthreads,
+                               nc_model model = nc_model_selection()) {
+    return with_gemm_tile<TC, TB, TB, (KGroup > 1)>([&](auto tile) {
+        return gemm_plan_for_tiled<TC, TB, KGroup, decltype(tile)>(m, n, nthreads, model);
+    });
 }
 
 /// Reusable sense-reversing barrier for a fixed party count. Used to synchronize
@@ -630,18 +728,17 @@ private:
 // kernel, and the arm that was supposed to be the control had stopped being one.
 // The default is therefore `widening`, every existing caller keeps the code it
 // had, and asking for the quad kernel is something a call site does out loud.
-template <typename TC, typename TA = TC, typename TB = TA,
-          gemm_kernel Kern = gemm_kernel::widening>
+template <typename TC, typename TA, typename TB, gemm_kernel Kern, typename Tile>
     requires (mtl::Scalar<TC> && mtl::Scalar<TA> && mtl::Scalar<TB>)
-void gemm_blocked(std::size_t m, std::size_t n, std::size_t k,
-                  TC alpha,
-                  const TA* A, std::ptrdiff_t a_rs, std::ptrdiff_t a_cs,
-                  const TB* B, std::ptrdiff_t b_rs, std::ptrdiff_t b_cs,
-                  TC beta,
-                  TC* C, std::size_t ldc,
-                  unsigned nthreads = 1,
-                  nc_model model = nc_model_selection()) {
-    constexpr simd::blocking_params bp = simd::default_blocking<TC>;
+void gemm_blocked_tiled(std::size_t m, std::size_t n, std::size_t k,
+                        TC alpha,
+                        const TA* A, std::ptrdiff_t a_rs, std::ptrdiff_t a_cs,
+                        const TB* B, std::ptrdiff_t b_rs, std::ptrdiff_t b_cs,
+                        TC beta,
+                        TC* C, std::size_t ldc,
+                        unsigned nthreads,
+                        nc_model model) {
+    constexpr simd::blocking_params bp = Tile::bp;
     constexpr std::size_t MR = bp.mr;   // register tile: must match the compiled
     constexpr std::size_t NR = bp.nr;   // micro-kernel, so compile-time only
     constexpr bool QUAD = (Kern == gemm_kernel::quad);
@@ -652,7 +749,7 @@ void gemm_blocked(std::size_t m, std::size_t n, std::size_t k,
     // L1/L2-sized blocks from the detected hierarchy (#222). rbp.mr/rbp.nr equal
     // MR/NR by construction -- detection overrides only cache fields, never the
     // register-file or FMA terms the tile is derived from.
-    const simd::blocking_params& rbp = simd::runtime_blocking<TC>();
+    const simd::blocking_params& rbp = Tile::rbp();
     const std::size_t KC = rbp.kc, MC = rbp.mc;
     // NC defaults to the compile-time constant: it sets the jc BLOCK COUNT, and
     // this nest hands jc blocks to teams round-robin, so changing it perturbs the
@@ -682,7 +779,7 @@ void gemm_blocked(std::size_t m, std::size_t n, std::size_t k,
     // on the jc axis. Cheap to hoist: for nthreads <= 1 `gemm_plan_for` does not
     // touch the pool, and for m/n/k == 0 it degenerates without dividing.
     const gemm_plan plan =
-        gemm_plan_for<TC, TB, QUAD ? 4u : 1u>(m, n, nthreads, model);
+        gemm_plan_for_tiled<TC, TB, QUAD ? 4u : 1u, Tile>(m, n, nthreads, model);
     const std::size_t NC = plan.nc;
     // The ic-block size actually used. Equal to the cache bound MC everywhere
     // except the threaded nest, which lowers it to balance the m-partition once
@@ -732,10 +829,16 @@ void gemm_blocked(std::size_t m, std::size_t n, std::size_t k,
         // 4-value groups, so it is also the panel STRIDE.
         const std::size_t kp = QUAD ? quad_depth(kci) : kci;
         auto run_kernel = [&](const TA* Apanel, const TB* Bpanel, TC* Cd, std::size_t ld) {
-            if constexpr (QUAD)
+            if constexpr (QUAD) {
                 gemm_quad_microkernel<TC, TA, TB, MR, NR>(kp, Apanel, Bpanel, Cd, ld, alpha);
-            else
+            } else if constexpr (Tile::vla_lanes > 0) {
+#if MTL5_SIMD_SCALABLE
+                static_assert(NR % Tile::vla_lanes == 0);
+                simd::scalable::gemm_microkernel<TC, MR, NR / Tile::vla_lanes>(kci, Apanel, Bpanel, Cd, ld);
+#endif
+            } else {
                 gemm_microkernel<TC, TA, MR, NR>(kci, Apanel, Bpanel, Cd, ld);
+            }
         };
 
         const std::size_t mpanels = (mci + MR - 1) / MR;
@@ -915,6 +1018,27 @@ void gemm_blocked(std::size_t m, std::size_t n, std::size_t k,
         }
     });
     if (first_exc) std::rethrow_exception(first_exc);
+}
+
+/// The blocked GEMM, on the tile this machine runs (see gemm_blocked_tiled for
+/// the contract). On a scalable SIMD target a same-type float or double GEMM
+/// takes the vla_tile matching the hardware's lane count and the scalable
+/// micro-kernel (#427); everything else, batch's tile and micro-kernel.
+template <typename TC, typename TA = TC, typename TB = TA,
+          gemm_kernel Kern = gemm_kernel::widening>
+    requires (mtl::Scalar<TC> && mtl::Scalar<TA> && mtl::Scalar<TB>)
+void gemm_blocked(std::size_t m, std::size_t n, std::size_t k,
+                  TC alpha,
+                  const TA* A, std::ptrdiff_t a_rs, std::ptrdiff_t a_cs,
+                  const TB* B, std::ptrdiff_t b_rs, std::ptrdiff_t b_cs,
+                  TC beta,
+                  TC* C, std::size_t ldc,
+                  unsigned nthreads = 1,
+                  nc_model model = nc_model_selection()) {
+    with_gemm_tile<TC, TA, TB, Kern == gemm_kernel::quad>([&](auto tile) {
+        gemm_blocked_tiled<TC, TA, TB, Kern, decltype(tile)>(
+            m, n, k, alpha, A, a_rs, a_cs, B, b_rs, b_cs, beta, C, ldc, nthreads, model);
+    });
 }
 
 } // namespace mtl::detail

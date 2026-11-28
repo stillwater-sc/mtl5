@@ -5,6 +5,27 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **SIMD on scalable SVE: vector-length-agnostic reductions and GEMM** (issue 427; #985 and the GEMM PR). On SVE without `-msve-vector-bits` (`-march=armv9-a`, `-mcpu=neoverse-n2`, or `MTL5_NATIVE_ARCH` with `MTL5_NATIVE_SCALABLE_SVE=ON`), `simd::batch` has one lane, because a scalable vector has no compile-time length.
+  - **Why not a fixed-length `batch` per vector length:** GCC 15 and Clang 21 accept `arm_sve_vector_bits(N)` only when the whole translation unit is built with `-msve-vector-bits=N`. A header-only library can therefore hold a fixed-length SVE register for one length at most.
+  - **The reductions (#985):** `reduce_dot`, `reduce_sum_squares` and the row-major `gemv` have vector-length-agnostic versions in `simd/scalable.hpp`.
+    - They hold Highway's sizeless vectors in locals and take `Lanes(d)` at run time.
+    - Each loop ends with a predicated partial vector.
+    - `MTL5_SIMD_NO_SCALABLE_KERNELS` turns them off.
+  - **The GEMM:** `detail::gemm_blocked` takes a `Tile` and picks it at run time, on a scalable target, for a same-type float or double GEMM.
+    - **The copies:** `vla_tile<T, W>` for the 128-, 256- and 512-bit lane counts, each with the tile `derive_blocking` gives at that width. The one whose W equals the machine's lane count runs, so a copy never runs at a length it does not assume.
+    - **The micro-kernel:** `simd::scalable::gemm_microkernel` keeps the C tile in named locals, since arrays of sizeless vectors are ill-formed.
+    - **Reporting:** `gemm_plan_for` reports that copy's plan, and `detail::gemm_blocking<T>()` and `gemm_runtime_blocking<T>()` its blocks.
+    - **What stays scalar:** mixed precision, the integer kernels and other lengths keep `batch`'s scalar tile.
+  - **Measured on Neoverse N2** (CI's `native-scalable` lane, 128-bit SVE, the median of six rotated rounds):
+    - `reduce_dot` is 3.7x (f32) and 1.5x (f64) the scalar fallback, and the row-major `gemv` 2.7x and 1.5x;
+    - both equal NEON at this width (0.97-0.99x).
+    - VLA versions of `axpy`, `scal` and the col-major `gemv` measured 0.7-1.0x of the fallback, which GCC vectorizes itself with SVE, so they were dropped.
+  - **Tested** under QEMU at 128, 256 and 512 bits from one binary. `test_scalable_kernels` covers every length to 300 and GEMM shapes around the tile edges.
+  - **CI:** the `native-scalable` lane runs the full suite on N2, and times `benchmarks/scalable_speedup.cpp` as three builds: VLA, scalar and NEON.
+  - Docs: `docs/performance/arm64-simd-neon-sve.md`.
+
 ### Fixed
 
 - **`MTL5_NATIVE_ARCH=ON` on scalable-SVE AArch64 uses NEON, not a one-lane batch** (issue 720; #983). With GCC, `-march=native` on Neoverse N2, V1 and V2, Graviton 3 and 4, and Grace enables SVE without a fixed vector length. Highway then picked its scalable `SVE2`/`SVE` target, and `mtl::simd::batch`, which has no compile-time lane count for it (#427), fell to one lane. The most tuned build had no SIMD, and was slower than the portable default.

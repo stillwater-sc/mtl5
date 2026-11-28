@@ -6,8 +6,9 @@
 //   scalar  -DMTL5_SIMD_NO_SCALABLE_KERNELS: the one-lane batch fallback;
 //   neon    -DHWY_DISABLED_TARGETS=HWY_ALL_SVE: what MTL5_NATIVE_ARCH builds by
 //           default on this machine (#720), with a 4-lane NEON batch.
-// The GEMM entry has no VLA kernel yet (#427's next step), so its vla and
-// scalar times agree, and its neon time is what that step has to reach.
+// The GEMM entry runs detail::gemm_blocked, which on a scalable target picks
+// the vla_tile copy for the machine's lane count and the scalable micro-kernel
+// (#427, second PR).
 // A shared runner's timings are rough, so each kernel is the median of 15 runs
 // of a loop that takes a few milliseconds.
 //

@@ -154,6 +154,70 @@ void gemv_rowmajor(std::size_t m, std::size_t n, const T* A, std::size_t lda,
         y[i] = reduce_dot<T>(A + i * lda, x, n);
 }
 
+/// The GEMM micro-kernel on a scalable target (#427): detail::gemm_microkernel's
+/// contract, for a tile of MR rows and NB vectors of the RUNNING machine's
+/// width. C(i, j) += sum_{p < kc} Ap[p*MR + i] * Bp[p*NR + j] for i < MR and
+/// j < NR = NB * Lanes(d); C is row-major with leading dimension ldc.
+///
+/// The C tile is MR x NB sizeless vectors, which cannot be an array, so it is
+/// named locals c<i>_<j>, each row guarded by `if constexpr (i < MR)`: a row
+/// past MR is never touched, and the compiler drops it. detail::gemm_blocked
+/// instantiates this per lane count (vla_tile<T, W>) and runs the copy whose W
+/// equals Lanes(d), so NR here is the NR its packing used.
+template <typename T, std::size_t MR, std::size_t NB>
+void gemm_microkernel(std::size_t kc, const T* Ap, const T* Bp, T* C, std::size_t ldc) {
+    static_assert(MR >= 1 && MR <= 12, "the scalable micro-kernel names up to 12 tile rows");
+    static_assert(NB >= 1 && NB <= 3, "the scalable micro-kernel names up to 3 tile vectors per row");
+    const hn::ScalableTag<T> d;
+    const std::size_t W = hn::Lanes(d);
+    const std::size_t NR = NB * W;
+
+#define MTL5_SVE_ROW_DECL(i)                                                    \
+    [[maybe_unused]] auto c##i##_0 = hn::Zero(d);                               \
+    [[maybe_unused]] auto c##i##_1 = hn::Zero(d);                               \
+    [[maybe_unused]] auto c##i##_2 = hn::Zero(d);
+    MTL5_SVE_ROW_DECL(0) MTL5_SVE_ROW_DECL(1) MTL5_SVE_ROW_DECL(2) MTL5_SVE_ROW_DECL(3)
+    MTL5_SVE_ROW_DECL(4) MTL5_SVE_ROW_DECL(5) MTL5_SVE_ROW_DECL(6) MTL5_SVE_ROW_DECL(7)
+    MTL5_SVE_ROW_DECL(8) MTL5_SVE_ROW_DECL(9) MTL5_SVE_ROW_DECL(10) MTL5_SVE_ROW_DECL(11)
+#undef MTL5_SVE_ROW_DECL
+
+    for (std::size_t p = 0; p < kc; ++p) {
+        const T* bp = Bp + p * NR;
+        const auto b0 = hn::LoadU(d, bp);
+        [[maybe_unused]] auto b1 = b0;
+        [[maybe_unused]] auto b2 = b0;
+        if constexpr (NB > 1) b1 = hn::LoadU(d, bp + W);
+        if constexpr (NB > 2) b2 = hn::LoadU(d, bp + 2 * W);
+        const T* ap = Ap + p * MR;
+#define MTL5_SVE_ROW_FMA(i)                                                     \
+        if constexpr ((i) < MR) {                                               \
+            const auto a = hn::Set(d, ap[i]);                                   \
+            c##i##_0 = hn::MulAdd(a, b0, c##i##_0);                             \
+            if constexpr (NB > 1) c##i##_1 = hn::MulAdd(a, b1, c##i##_1);       \
+            if constexpr (NB > 2) c##i##_2 = hn::MulAdd(a, b2, c##i##_2);       \
+        }
+        MTL5_SVE_ROW_FMA(0) MTL5_SVE_ROW_FMA(1) MTL5_SVE_ROW_FMA(2) MTL5_SVE_ROW_FMA(3)
+        MTL5_SVE_ROW_FMA(4) MTL5_SVE_ROW_FMA(5) MTL5_SVE_ROW_FMA(6) MTL5_SVE_ROW_FMA(7)
+        MTL5_SVE_ROW_FMA(8) MTL5_SVE_ROW_FMA(9) MTL5_SVE_ROW_FMA(10) MTL5_SVE_ROW_FMA(11)
+#undef MTL5_SVE_ROW_FMA
+    }
+
+    // C += tile.
+#define MTL5_SVE_ROW_FLUSH(i)                                                   \
+    if constexpr ((i) < MR) {                                                   \
+        T* cr = C + (i) * ldc;                                                  \
+        hn::StoreU(hn::Add(hn::LoadU(d, cr), c##i##_0), d, cr);                 \
+        if constexpr (NB > 1)                                                   \
+            hn::StoreU(hn::Add(hn::LoadU(d, cr + W), c##i##_1), d, cr + W);     \
+        if constexpr (NB > 2)                                                   \
+            hn::StoreU(hn::Add(hn::LoadU(d, cr + 2 * W), c##i##_2), d, cr + 2 * W); \
+    }
+    MTL5_SVE_ROW_FLUSH(0) MTL5_SVE_ROW_FLUSH(1) MTL5_SVE_ROW_FLUSH(2) MTL5_SVE_ROW_FLUSH(3)
+    MTL5_SVE_ROW_FLUSH(4) MTL5_SVE_ROW_FLUSH(5) MTL5_SVE_ROW_FLUSH(6) MTL5_SVE_ROW_FLUSH(7)
+    MTL5_SVE_ROW_FLUSH(8) MTL5_SVE_ROW_FLUSH(9) MTL5_SVE_ROW_FLUSH(10) MTL5_SVE_ROW_FLUSH(11)
+#undef MTL5_SVE_ROW_FLUSH
+}
+
 } // namespace mtl::simd::scalable
 
 #endif // MTL5_SIMD_SCALABLE
