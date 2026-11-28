@@ -162,8 +162,10 @@ void gemv_rowmajor(std::size_t m, std::size_t n, const T* A, std::size_t lda,
 /// The C tile is MR x NB sizeless vectors, which cannot be an array, so it is
 /// named locals c<i>_<j>, each row guarded by `if constexpr (i < MR)`: a row
 /// past MR is never touched, and the compiler drops it. detail::gemm_blocked
-/// instantiates this per lane count (vla_tile<T, W>) and runs the copy whose W
-/// equals Lanes(d), so NR here is the NR its packing used.
+/// instantiates this per lane count (vla_tile<T, W>) and calls it only on a
+/// thread whose Lanes(d) equals W, so NR here is the NR its packing used. The
+/// vector length is per thread on Linux, so that is checked on the thread that
+/// runs the tile, not the one that picked it.
 template <typename T, std::size_t MR, std::size_t NB>
 void gemm_microkernel(std::size_t kc, const T* Ap, const T* Bp, T* C, std::size_t ldc) {
     static_assert(MR >= 1 && MR <= 12, "the scalable micro-kernel names up to 12 tile rows");

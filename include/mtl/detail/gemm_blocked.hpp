@@ -833,8 +833,17 @@ void gemm_blocked_tiled(std::size_t m, std::size_t n, std::size_t k,
                 gemm_quad_microkernel<TC, TA, TB, MR, NR>(kp, Apanel, Bpanel, Cd, ld, alpha);
             } else if constexpr (Tile::vla_lanes > 0) {
 #if MTL5_SIMD_SCALABLE
+                // Linux sets the SVE vector length PER THREAD (prctl
+                // PR_SVE_SET_VL), so a pool worker need not have the width the
+                // caller picked the tile for. The packed panels are NR wide
+                // whatever runs them; batch's micro-kernel takes NR at compile
+                // time and reads them correctly at any width, so a worker of
+                // another width runs that one. Lanes() is one instruction.
                 static_assert(NR % Tile::vla_lanes == 0);
-                simd::scalable::gemm_microkernel<TC, MR, NR / Tile::vla_lanes>(kci, Apanel, Bpanel, Cd, ld);
+                if (simd::scalable::lanes<TC>() == Tile::vla_lanes)
+                    simd::scalable::gemm_microkernel<TC, MR, NR / Tile::vla_lanes>(kci, Apanel, Bpanel, Cd, ld);
+                else
+                    gemm_microkernel<TC, TA, MR, NR>(kci, Apanel, Bpanel, Cd, ld);
 #endif
             } else {
                 gemm_microkernel<TC, TA, MR, NR>(kci, Apanel, Bpanel, Cd, ld);

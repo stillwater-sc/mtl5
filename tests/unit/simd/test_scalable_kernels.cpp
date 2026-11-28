@@ -26,9 +26,17 @@
 #include <type_traits>
 #include <vector>
 
+#if defined(__linux__) && defined(__aarch64__) && defined(__has_include)
+#  if __has_include(<sys/prctl.h>)
+#    include <sys/prctl.h>   // PR_SVE_SET_VL: the per-thread vector length test
+#    include <cstdlib>        // setenv
+#  endif
+#endif
+
 #include <mtl/simd/algorithm.hpp>
 #include <mtl/detail/gemv.hpp>
 #include <mtl/detail/gemm_blocked.hpp>
+#include <mtl/parallel/thread_pool.hpp>
 
 using Catch::Approx;
 
@@ -233,3 +241,59 @@ TEMPLATE_TEST_CASE("gemm_blocked over shapes around the tile edges", "[simd][sca
                     }
             }
 }
+
+#if MTL5_SIMD_SCALABLE && defined(PR_SVE_SET_VL) && defined(PR_SVE_GET_VL)
+// Linux sets the SVE vector length per thread. The pool's workers keep the one
+// they started with, so after the caller changes its own, the tile the caller
+// picks no longer matches the workers' width. Each worker must then run batch's
+// micro-kernel, which reads the packed panels at their compile-time NR, rather
+// than the scalable one at its own width (CodeRabbit on #986). Runs where the
+// hardware offers more than one length: QEMU's `-cpu max`, not a 128-bit-only N2.
+// The pool is created on first use and sized from MTL5_NUM_THREADS; ask for
+// workers before any test can create it (a value already set wins).
+static const int kAskForPoolWorkers = (setenv("MTL5_NUM_THREADS", "4", 0), 0);
+
+TEST_CASE("a pool worker at another SVE vector length still computes the GEMM",
+          "[simd][scalable][gemm][threads]") {
+    (void)kAskForPoolWorkers;
+    if (mtl::parallel::pool().size() < 2) SKIP("the thread pool has one thread");
+    using T = double;
+    const std::size_t m = 192, n = 192, k = 192;
+    std::vector<T> A(m * k), B(k * n);
+    for (std::size_t i = 0; i < m * k; ++i) A[i] = value<T>(i, 11);
+    for (std::size_t i = 0; i < k * n; ++i) B[i] = value<T>(i, 12);
+    auto run = [&] {
+        std::vector<T> C(m * n, T(0));
+        mtl::detail::gemm_blocked<T>(m, n, k, T(1), A.data(), std::ptrdiff_t(k), 1,
+                                     B.data(), std::ptrdiff_t(n), 1, T(0), C.data(), n, 4);
+        return C;
+    };
+    const std::vector<T> before = run();   // also starts the pool at this width
+
+    const int old_vl = prctl(PR_SVE_GET_VL) & PR_SVE_VL_LEN_MASK;
+    const int new_vl = old_vl == 16 ? 32 : 16;
+    if (prctl(PR_SVE_SET_VL, new_vl) < 0 ||
+        (prctl(PR_SVE_GET_VL) & PR_SVE_VL_LEN_MASK) != new_vl) {
+        SKIP("this machine offers one SVE vector length");
+    }
+    INFO("caller at " << new_vl << " bytes, pool workers at " << old_vl);
+    const auto plan = mtl::detail::gemm_plan_for<T>(m, n, 4);
+    REQUIRE(plan.ic_nt * plan.jc_nt > 1);   // the workers do run tiles
+    const std::vector<T> after = run();
+    prctl(PR_SVE_SET_VL, old_vl);
+
+    bool ok = true;
+    for (std::size_t i = 0; i < m && ok; ++i)
+        for (std::size_t j = 0; j < n && ok; ++j) {
+            long double ref = 0, scale = 0;
+            for (std::size_t p = 0; p < k; ++p) {
+                const long double t = static_cast<long double>(A[i * k + p]) * B[p * n + j];
+                ref += t; scale += std::fabs(t);
+            }
+            const long double tol = 64 * std::numeric_limits<T>::epsilon() * (scale + 1);
+            ok = std::fabs(after[i * n + j] - ref) <= tol && std::fabs(before[i * n + j] - ref) <= tol;
+            if (!ok) FAIL_CHECK("C(" << i << ", " << j << ") = " << after[i * n + j] << ", expected " << double(ref));
+        }
+    CHECK(ok);
+}
+#endif

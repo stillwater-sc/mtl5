@@ -293,6 +293,11 @@ which picks one of three tiled copies at run time:
 - **Selection:** `gemm_blocked` and `gemm_plan_for` run the copy whose W equals
   `Lanes(d)`, so a copy never runs at a length it does not assume (the R3
   hazard).
+  - **Per thread:** Linux sets the vector length per thread
+    (`PR_SVE_SET_VL`), so each tile checks `Lanes(d)` on the thread that runs
+    it.
+  - **On a mismatch:** a pool worker of another width runs `batch`'s
+    micro-kernel on the same packed panels, which is correct at any width.
 - **Fallback:** another length, mixed precision and the integer kernels keep
   `batch`'s scalar tile.
 - **Reporting:** `detail::gemm_blocking<T>()` and `gemm_runtime_blocking<T>()`
@@ -310,7 +315,8 @@ median of six rounds; ratios are other / VLA, so above 1 means VLA is faster):
 | `gemm` 192^3 f32 (scalar tile) | 2.00 | 2.01 | 0.89 | 1.00x | 0.44x |
 | `gemm` 192^3 f64 (scalar tile) | 1.22 | 1.22 | 1.80 | 1.00x | 1.47x |
 
-- **At 128 bits SVE matches NEON:** the vectors are the same width.
+- **For the reductions and the GEMV, SVE matches NEON at 128 bits:** the
+  vectors are the same width. The GEMM rows differ, for the reason below.
 - **The single-lane `batch` GEMM before the second PR:** for f64, GCC's own
   vectorization of it beat NEON's 2-lane tile. For f32 it was 2.2x slower than
   NEON.
