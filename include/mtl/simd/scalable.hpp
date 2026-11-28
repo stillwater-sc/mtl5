@@ -154,13 +154,19 @@ void gemv_rowmajor(std::size_t m, std::size_t n, const T* A, std::size_t lda,
         y[i] = reduce_dot<T>(A + i * lda, x, n);
 }
 
+/// The largest tile the scalable micro-kernel names: 16 rows (the tile16 sweep
+/// arm of bench_blocking_ab, MTL5_GEMM_MR_OVERRIDE=16) by 3 vectors.
+/// detail::gemm_blocked keeps batch's tile for anything larger.
+inline constexpr std::size_t max_tile_rows = 16;
+inline constexpr std::size_t max_tile_vectors = 3;
+
 /// The GEMM micro-kernel on a scalable target (#427): detail::gemm_microkernel's
 /// contract, for a tile of MR rows and NB vectors of the RUNNING machine's
 /// width. C(i, j) += sum_{p < kc} Ap[p*MR + i] * Bp[p*NR + j] for i < MR and
 /// j < NR = NB * Lanes(d); C is row-major with leading dimension ldc.
 ///
 /// The C tile is MR x NB sizeless vectors, which cannot be an array, so it is
-/// named locals c<i>_<j>, each row guarded by `if constexpr (i < MR)`: a row
+/// named locals c<i>_<j> (up to 16 x 3), each row guarded by `if constexpr (i < MR)`: a row
 /// past MR is never touched, and the compiler drops it. detail::gemm_blocked
 /// instantiates this per lane count (vla_tile<T, W>) and calls it only on a
 /// thread whose Lanes(d) equals W, so NR here is the NR its packing used. The
@@ -168,8 +174,8 @@ void gemv_rowmajor(std::size_t m, std::size_t n, const T* A, std::size_t lda,
 /// runs the tile, not the one that picked it.
 template <typename T, std::size_t MR, std::size_t NB>
 void gemm_microkernel(std::size_t kc, const T* Ap, const T* Bp, T* C, std::size_t ldc) {
-    static_assert(MR >= 1 && MR <= 12, "the scalable micro-kernel names up to 12 tile rows");
-    static_assert(NB >= 1 && NB <= 3, "the scalable micro-kernel names up to 3 tile vectors per row");
+    static_assert(MR >= 1 && MR <= max_tile_rows, "the scalable micro-kernel names up to 16 tile rows");
+    static_assert(NB >= 1 && NB <= max_tile_vectors, "the scalable micro-kernel names up to 3 tile vectors per row");
     const hn::ScalableTag<T> d;
     const std::size_t W = hn::Lanes(d);
     const std::size_t NR = NB * W;
@@ -181,6 +187,7 @@ void gemm_microkernel(std::size_t kc, const T* Ap, const T* Bp, T* C, std::size_
     MTL5_SVE_ROW_DECL(0) MTL5_SVE_ROW_DECL(1) MTL5_SVE_ROW_DECL(2) MTL5_SVE_ROW_DECL(3)
     MTL5_SVE_ROW_DECL(4) MTL5_SVE_ROW_DECL(5) MTL5_SVE_ROW_DECL(6) MTL5_SVE_ROW_DECL(7)
     MTL5_SVE_ROW_DECL(8) MTL5_SVE_ROW_DECL(9) MTL5_SVE_ROW_DECL(10) MTL5_SVE_ROW_DECL(11)
+    MTL5_SVE_ROW_DECL(12) MTL5_SVE_ROW_DECL(13) MTL5_SVE_ROW_DECL(14) MTL5_SVE_ROW_DECL(15)
 #undef MTL5_SVE_ROW_DECL
 
     for (std::size_t p = 0; p < kc; ++p) {
@@ -201,6 +208,7 @@ void gemm_microkernel(std::size_t kc, const T* Ap, const T* Bp, T* C, std::size_
         MTL5_SVE_ROW_FMA(0) MTL5_SVE_ROW_FMA(1) MTL5_SVE_ROW_FMA(2) MTL5_SVE_ROW_FMA(3)
         MTL5_SVE_ROW_FMA(4) MTL5_SVE_ROW_FMA(5) MTL5_SVE_ROW_FMA(6) MTL5_SVE_ROW_FMA(7)
         MTL5_SVE_ROW_FMA(8) MTL5_SVE_ROW_FMA(9) MTL5_SVE_ROW_FMA(10) MTL5_SVE_ROW_FMA(11)
+        MTL5_SVE_ROW_FMA(12) MTL5_SVE_ROW_FMA(13) MTL5_SVE_ROW_FMA(14) MTL5_SVE_ROW_FMA(15)
 #undef MTL5_SVE_ROW_FMA
     }
 
@@ -217,6 +225,7 @@ void gemm_microkernel(std::size_t kc, const T* Ap, const T* Bp, T* C, std::size_
     MTL5_SVE_ROW_FLUSH(0) MTL5_SVE_ROW_FLUSH(1) MTL5_SVE_ROW_FLUSH(2) MTL5_SVE_ROW_FLUSH(3)
     MTL5_SVE_ROW_FLUSH(4) MTL5_SVE_ROW_FLUSH(5) MTL5_SVE_ROW_FLUSH(6) MTL5_SVE_ROW_FLUSH(7)
     MTL5_SVE_ROW_FLUSH(8) MTL5_SVE_ROW_FLUSH(9) MTL5_SVE_ROW_FLUSH(10) MTL5_SVE_ROW_FLUSH(11)
+    MTL5_SVE_ROW_FLUSH(12) MTL5_SVE_ROW_FLUSH(13) MTL5_SVE_ROW_FLUSH(14) MTL5_SVE_ROW_FLUSH(15)
 #undef MTL5_SVE_ROW_FLUSH
 }
 

@@ -500,10 +500,20 @@ decltype(auto) with_gemm_tile(F&& f) {
     if constexpr (!Quad && std::is_same_v<TC, TA> && std::is_same_v<TA, TB> &&
                   (std::is_same_v<TC, float> || std::is_same_v<TC, double>)) {
         constexpr std::size_t L128 = 16 / sizeof(TC);
+        // A copy whose tile the scalable micro-kernel cannot name (a larger
+        // MTL5_GEMM_MR_OVERRIDE) is never instantiated: batch's tile runs instead.
+        auto pick = [&](auto tile) -> decltype(auto) {
+            using Tl = decltype(tile);
+            if constexpr (Tl::bp.mr <= simd::scalable::max_tile_rows &&
+                          Tl::bp.nr / Tl::vla_lanes <= simd::scalable::max_tile_vectors)
+                return f(tile);
+            else
+                return f(batch_tile<TC>{});
+        };
         switch (simd::scalable::lanes<TC>()) {
-            case L128:     return f(vla_tile<TC, L128>{});
-            case 2 * L128: return f(vla_tile<TC, 2 * L128>{});
-            case 4 * L128: return f(vla_tile<TC, 4 * L128>{});
+            case L128:     return pick(vla_tile<TC, L128>{});
+            case 2 * L128: return pick(vla_tile<TC, 2 * L128>{});
+            case 4 * L128: return pick(vla_tile<TC, 4 * L128>{});
             default:       return f(batch_tile<TC>{});   // a length none ship: scalar
         }
     } else {

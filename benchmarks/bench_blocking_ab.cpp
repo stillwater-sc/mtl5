@@ -87,7 +87,8 @@ std::vector<shape> parse_shapes(const std::string& spec) {
 /// one that parallelizes.
 template <typename T>
 std::vector<shape> suggest_shapes(unsigned threads) {
-    const auto& bp = mtl::simd::runtime_blocking<T>();
+    // The tile the GEMM runs: a vla_tile on a scalable target (#427).
+    const auto& bp = mtl::detail::gemm_runtime_blocking<T>();
     std::vector<shape> s;
 
     for (std::size_t n : {std::size_t{1024}, std::size_t{2048}, std::size_t{4096}})
@@ -217,8 +218,9 @@ int main(int argc, char** argv) {
     if (shapes.empty()) { std::fprintf(stderr, "no shapes\n"); return 2; }
 
     // Header: what this arm actually compiled to, so a CSV can be audited later.
-    const auto& bpd = mtl::simd::runtime_blocking<double>();
-    const auto& bpf = mtl::simd::runtime_blocking<float>();
+    // The tile each GEMM runs: a vla_tile on a scalable target (#427).
+    const auto& bpd = mtl::detail::gemm_runtime_blocking<double>();
+    const auto& bpf = mtl::detail::gemm_runtime_blocking<float>();
     const auto  ci  = mtl::util::detect_caches();
     std::fprintf(stderr, "arm=%s dtype=%s\n", label.c_str(), dtype.c_str());
     std::fprintf(stderr, "  detected l1d=%zu l2=%zu l3=%zu line=%zu\n",
