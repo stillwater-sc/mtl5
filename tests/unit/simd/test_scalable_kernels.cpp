@@ -1,16 +1,17 @@
 // The vector-length-agnostic kernels of a scalable SIMD target (#427).
 //
-// On SVE without -msve-vector-bits, simd/algorithm.hpp's L1 kernels and
-// detail/gemv.hpp's two GEMVs forward to simd/scalable.hpp, which takes the
-// lane count from the hardware at run time and ends each loop with a
-// predicated partial vector. These tests run on every build -- they are the
+// On SVE without -msve-vector-bits, reduce_dot, reduce_sum_squares and the
+// row-major gemv forward to simd/scalable.hpp, which takes the lane count from
+// the hardware at run time and ends each loop with a predicated partial
+// vector; axpy, scal and the col-major gemv keep the batch path, which GCC
+// vectorizes itself there. These tests run on every build -- they are the
 // public kernels -- and check, on any backend:
 //   - every length from 0 to 300, which covers four accumulators of 64 float
 //     lanes (a 2048-bit vector) plus a partial one;
 //   - integer lanes exactly, floating lanes against a long double reference.
-// On a scalable build they also check what the VLA kernels promise exactly:
-// axpy's element i is std::fma(alpha, x[i], y[i]), and the col-major gemv's
-// y[i] is the ascending fma chain over j, the predicated last rows included.
+// On a scalable build they also check two exact properties: axpy's element i
+// is std::fma(alpha, x[i], y[i]), and the col-major gemv's y[i] is the
+// ascending fma chain over j (batch's fma is std::fma there).
 //
 // Run them at several vector lengths under QEMU (`-cpu max,sve128=on`,
 // `sve256=on`, `sve512=on`); CI's N2 runner covers 128 bits.
@@ -108,7 +109,7 @@ TEMPLATE_TEST_CASE("axpy and scal over every length to 300, and leave the rest a
         for (std::size_t i = 0; i < n; ++i) {
             if constexpr (std::is_floating_point_v<T>) {
 #if MTL5_SIMD_SCALABLE
-                ok = ok && y[i] == std::fma(alpha, x[i], y0[i]);   // fused, body and tail
+                ok = ok && y[i] == std::fma(alpha, x[i], y0[i]);   // fused
 #else
                 ok = ok && std::fabs(y[i] - (alpha * x[i] + y0[i])) <= 4 * std::numeric_limits<T>::epsilon();
 #endif
@@ -152,7 +153,7 @@ TEMPLATE_TEST_CASE("gemv row- and col-major over shapes around the lane counts",
                 check_close(yc[i], ref, scale);
 #if MTL5_SIMD_SCALABLE
                 if constexpr (std::is_floating_point_v<T>)
-                    CHECK(yc[i] == chain);   // the documented chain, the predicated rows included
+                    CHECK(yc[i] == chain);   // the documented chain
 #else
                 (void)chain;
 #endif

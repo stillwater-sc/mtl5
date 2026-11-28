@@ -431,11 +431,6 @@ T reduce_sum_squares(const T* a, std::size_t n) {
 template <typename T>
 void axpy(T alpha, const T* x, T* y, std::size_t n) {
     static_assert(is_lane_v<T>);
-#if MTL5_SIMD_SCALABLE
-    if constexpr (scalable::is_lane_v<T>) { scalable::axpy<T>(alpha, x, y, n); return; }
-    else
-#endif
-    {
     using B = batch<T>;
     constexpr std::size_t W = B::size;
     const B va(alpha);
@@ -445,18 +440,12 @@ void axpy(T alpha, const T* x, T* y, std::size_t n) {
         r.store_unaligned(y + i);
     }
     for (; i < n; ++i) y[i] = scalar_fma(alpha, x[i], y[i]);   // fused as the body is
-    }
 }
 
 /// scal: x[i] *= alpha.
 template <typename T>
 void scal(T alpha, T* x, std::size_t n) {
     static_assert(is_lane_v<T>);
-#if MTL5_SIMD_SCALABLE
-    if constexpr (scalable::is_lane_v<T>) { scalable::scal<T>(alpha, x, n); return; }
-    else
-#endif
-    {
     using B = batch<T>;
     constexpr std::size_t W = B::size;
     const B va(alpha);
@@ -464,7 +453,6 @@ void scal(T alpha, T* x, std::size_t n) {
     for (; i + W <= n; i += W)
         (va * B::load_unaligned(x + i)).store_unaligned(x + i);
     for (; i < n; ++i) x[i] = mtl::detail::wrap_mul(x[i], alpha);
-    }
 }
 
 } // namespace mtl::simd

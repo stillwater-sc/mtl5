@@ -16,12 +16,20 @@
 // fixed-length SVE register for at most one length (docs/performance/
 // arm64-simd-neon-sve.md, #427).
 //
-// The kernels mirror simd/algorithm.hpp and detail/gemv.hpp, which forward to
-// them when MTL5_SIMD_SCALABLE is 1:
+// Only the kernels that REDUCE are here: reduce_dot, reduce_sum_squares and the
+// row-major gemv. Measured on Neoverse N2 (CI's native-scalable lane, #427),
+// they ran 1.4-4.2x faster than the scalar fallback, which GCC cannot vectorize
+// without reassociating floating-point additions. The element-wise kernels
+// (axpy, scal, the col-major gemv's strip update) have no reduction, GCC
+// vectorizes the scalar fallback itself with SVE, and a VLA version measured
+// 0.7-1.0x of that, so they keep the batch path.
+//
+// simd/algorithm.hpp and detail/gemv.hpp forward to these when
+// MTL5_SIMD_SCALABLE is 1. They follow those files' conventions:
 //   - floating reductions keep four independent accumulators, integer ones one
 //     (the reason is in simd/algorithm.hpp's header note);
-//   - every element goes through the same fused multiply-add, the predicated
-//     tail included, so an element's rounding does not depend on its index;
+//   - every term goes through the same fused multiply-add, the predicated
+//     tail included;
 //   - integer lanes wrap mod 2^32, so their results are exact and equal to
 //     every other backend's.
 // The floating results differ from the scalar build's only in the order of the
@@ -107,37 +115,6 @@ T reduce_sum_squares(const T* a, std::size_t n) {
     return hn::ReduceSum(d, hn::Add(hn::Add(a0, a1), hn::Add(a2, a3)));
 }
 
-/// y[i] += alpha*x[i].
-template <typename T>
-void axpy(T alpha, const T* x, T* y, std::size_t n) {
-    const hn::ScalableTag<T> d;
-    const std::size_t W = hn::Lanes(d);
-    const auto va = hn::Set(d, alpha);
-    std::size_t i = 0;
-    for (; i + W <= n; i += W)
-        hn::StoreU(hn::MulAdd(va, hn::LoadU(d, x + i), hn::LoadU(d, y + i)), d, y + i);
-    if (i < n) {
-        const auto m = hn::FirstN(d, n - i);
-        hn::BlendedStore(hn::MulAdd(va, hn::MaskedLoad(m, d, x + i), hn::MaskedLoad(m, d, y + i)),
-                         m, d, y + i);
-    }
-}
-
-/// x[i] *= alpha.
-template <typename T>
-void scal(T alpha, T* x, std::size_t n) {
-    const hn::ScalableTag<T> d;
-    const std::size_t W = hn::Lanes(d);
-    const auto va = hn::Set(d, alpha);
-    std::size_t i = 0;
-    for (; i + W <= n; i += W)
-        hn::StoreU(hn::Mul(va, hn::LoadU(d, x + i)), d, x + i);
-    if (i < n) {
-        const auto m = hn::FirstN(d, n - i);
-        hn::BlendedStore(hn::Mul(va, hn::MaskedLoad(m, d, x + i)), m, d, x + i);
-    }
-}
-
 /// y[m] := A[m x n] * x[n], A row-major (lda >= n). Four rows per pass share
 /// each load of x; each row ends with one horizontal sum.
 template <typename T>
@@ -175,53 +152,6 @@ void gemv_rowmajor(std::size_t m, std::size_t n, const T* A, std::size_t lda,
     }
     for (; i < m; ++i)                            // remaining rows (< 4)
         y[i] = reduce_dot<T>(A + i * lda, x, n);
-}
-
-/// y[m] := A[m x n] * x[n], A col-major (lda >= m). As detail::gemv_colmajor:
-/// strips of 64 KB of y, each swept down the columns CP at a time (#804), and
-/// every y[i] gets the FMA chain acc = fma(x[j], A(i, j), acc) in ascending j.
-/// The rows past the last whole vector are the strip's predicated tail, so
-/// they take the same chain as the others.
-template <typename T, std::size_t CP>
-void gemv_colmajor(std::size_t m, std::size_t n, const T* A, std::size_t lda,
-                   const T* x, T* y) {
-    const hn::ScalableTag<T> d;
-    const std::size_t W = hn::Lanes(d);
-    const std::size_t S = (65536 / sizeof(T)) / W * W > 0 ? (65536 / sizeof(T)) / W * W : W;
-    for (std::size_t i0 = 0; i0 < m; i0 += S) {
-        const std::size_t i1 = i0 + S < m ? i0 + S : m;
-        const std::size_t iv = i0 + (i1 - i0) / W * W;   // end of the whole vectors
-        const auto mt = hn::FirstN(d, i1 - iv);
-        for (std::size_t i = i0; i < iv; i += W) hn::StoreU(hn::Zero(d), d, y + i);
-        if (iv < i1) hn::BlendedStore(hn::Zero(d), mt, d, y + iv);
-        std::size_t j = 0;
-        for (; j + CP <= n; j += CP) {
-            const T* c[CP];
-            for (std::size_t q = 0; q < CP; ++q) c[q] = A + (j + q) * lda;
-            for (std::size_t i = i0; i < iv; i += W) {
-                auto acc = hn::LoadU(d, y + i);
-                for (std::size_t q = 0; q < CP; ++q)
-                    acc = hn::MulAdd(hn::Set(d, x[j + q]), hn::LoadU(d, c[q] + i), acc);
-                hn::StoreU(acc, d, y + i);
-            }
-            if (iv < i1) {
-                auto acc = hn::MaskedLoad(mt, d, y + iv);
-                for (std::size_t q = 0; q < CP; ++q)
-                    acc = hn::MulAdd(hn::Set(d, x[j + q]), hn::MaskedLoad(mt, d, c[q] + iv), acc);
-                hn::BlendedStore(acc, mt, d, y + iv);
-            }
-        }
-        for (; j < n; ++j) {                      // remaining columns (< CP)
-            const auto xj = hn::Set(d, x[j]);
-            const T* c = A + j * lda;
-            for (std::size_t i = i0; i < iv; i += W)
-                hn::StoreU(hn::MulAdd(xj, hn::LoadU(d, c + i), hn::LoadU(d, y + i)), d, y + i);
-            if (iv < i1)
-                hn::BlendedStore(hn::MulAdd(xj, hn::MaskedLoad(mt, d, c + iv),
-                                            hn::MaskedLoad(mt, d, y + iv)),
-                                 mt, d, y + iv);
-        }
-    }
 }
 
 } // namespace mtl::simd::scalable

@@ -123,14 +123,6 @@ template <typename T>
     requires mtl::Scalar<T>
 void gemv_colmajor(std::size_t m, std::size_t n, const T* A, std::size_t lda,
                    const T* x, T* y) {
-#if MTL5_SIMD_SCALABLE
-    if constexpr (simd::scalable::is_lane_v<T>) {   // VLA kernel (#427)
-        simd::scalable::gemv_colmajor<T, gemv_colmajor_columns>(m, n, A, lda, x, y);
-        return;
-    }
-    else
-#endif
-    {
     using B = simd::batch<T>;
     constexpr std::size_t W = B::size;
     constexpr std::size_t CP = gemv_colmajor_columns;
@@ -170,7 +162,6 @@ void gemv_colmajor(std::size_t m, std::size_t n, const T* A, std::size_t lda,
         for (std::size_t j = 0; j < n; ++j)
             s = simd::scalar_fma(x[j], A[j * lda + i], s);
         y[i] = s;
-    }
     }
 }
 

@@ -1,8 +1,13 @@
 // The vector-length-agnostic kernels against the scalar fallback (#427).
 //
-// Built twice from the same flags by CI's native-scalable lane, once as is and
-// once with -DMTL5_SIMD_NO_SCALABLE_KERNELS, and run on the same runner: the
-// ratio of the two is the speedup the VLA kernels give a scalable-SVE build.
+// Built three ways from the same flags by CI's native-scalable lane and run on
+// the same runner:
+//   vla     as is: the VLA kernels of simd/scalable.hpp where they apply;
+//   scalar  -DMTL5_SIMD_NO_SCALABLE_KERNELS: the one-lane batch fallback;
+//   neon    -DHWY_DISABLED_TARGETS=HWY_ALL_SVE: what MTL5_NATIVE_ARCH builds by
+//           default on this machine (#720), with a 4-lane NEON batch.
+// The GEMM entry has no VLA kernel yet (#427's next step), so its vla and
+// scalar times agree, and its neon time is what that step has to reach.
 // A shared runner's timings are rough, so each kernel is the median of 15 runs
 // of a loop that takes a few milliseconds.
 //
@@ -18,6 +23,7 @@
 
 #include <mtl/simd/algorithm.hpp>
 #include <mtl/detail/gemv.hpp>
+#include <mtl/detail/gemm_blocked.hpp>
 
 namespace {
 
@@ -61,6 +67,17 @@ void gemv(const char* name, int reps) {
         g_sink = g_sink + double(y[0]); }, reps));
 }
 
+template <typename T>
+void gemm(const char* name, int reps) {
+    const std::size_t n = 192;   // single-threaded, one blocked pass
+    std::vector<T> A(n * n), B(n * n), C(n * n);
+    for (std::size_t i = 0; i < n * n; ++i) { A[i] = T(i % 13) / T(16); B[i] = T(i % 7) / T(8); }
+    std::printf("gemm/%s %.4f\n", name, median_ms([&] {
+        mtl::detail::gemm_blocked<T>(n, n, n, T(1), A.data(), std::ptrdiff_t(n), 1,
+                                     B.data(), std::ptrdiff_t(n), 1, T(0), C.data(), n);
+        g_sink = g_sink + double(C[0]); }, reps));
+}
+
 } // namespace
 
 int main() {
@@ -68,5 +85,7 @@ int main() {
     level1<double>("f64", 2000);
     gemv<float>("f32", 50);
     gemv<double>("f64", 50);
+    gemm<float>("f32", 2);
+    gemm<double>("f64", 2);
     return g_sink == 12345.678 ? 1 : 0;   // keep g_sink observable
 }

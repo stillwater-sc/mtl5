@@ -730,10 +730,11 @@ jobs:
             ctest --test-dir build-hwy --output-on-failure
           fi
 
-      # The VLA kernels against the scalar fallback on real SVE hardware (#427):
-      # the same source and flags, built with and without
-      # MTL5_SIMD_NO_SCALABLE_KERNELS, then run in alternating order. A shared
-      # runner's timings are rough; the ratios are reported, not gated.
+      # The VLA kernels on real SVE hardware (#427): the same source and flags,
+      # built as is, with MTL5_SIMD_NO_SCALABLE_KERNELS (the scalar fallback)
+      # and with HWY_DISABLED_TARGETS=HWY_ALL_SVE (NEON, the default native
+      # build here since #720), then run in rotating order. A shared runner's
+      # timings are rough; the ratios are reported, not gated.
       - name: Time the scalable kernels against the scalar fallback
         if: matrix.measure_scalable
         env:
@@ -742,17 +743,24 @@ jobs:
           hwy=build-hwy/_deps/highway-src
           test -f "$hwy/hwy/highway.h"
           # Both binaries are built before either runs.
-          for v in vla scalar; do
-            def=""; [ "$v" = scalar ] && def=-DMTL5_SIMD_NO_SCALABLE_KERNELS
+          # neon is what MTL5_NATIVE_ARCH builds here by default (#720).
+          for v in vla scalar neon; do
+            def=""
+            [ "$v" = scalar ] && def=-DMTL5_SIMD_NO_SCALABLE_KERNELS
+            [ "$v" = neon ] && def=-DHWY_DISABLED_TARGETS=HWY_ALL_SVE
             "$CXX_BIN" -std=c++20 -O3 -march=native -DMTL5_HAS_HIGHWAY $def \
               -Iinclude -I"$hwy" benchmarks/scalable_speedup.cpp -o "build-hwy/speedup-$v"
           done
-          # Six rounds, alternating which build runs first, so neither always
-          # gets the runner's earlier or later state. Each value is already a
+          # Six rounds, rotating which build runs first, so none always gets
+          # the runner's earlier or later state. Each value is already a
           # median of 15; the report takes each kernel's median over the rounds.
           : > build-hwy/speedup-raw.txt
           for r in 1 2 3 4 5 6; do
-            if [ $((r % 2)) = 1 ]; then order="vla scalar"; else order="scalar vla"; fi
+            case $((r % 3)) in
+              1) order="vla scalar neon" ;;
+              2) order="scalar neon vla" ;;
+              0) order="neon vla scalar" ;;
+            esac
             for v in $order; do
               "build-hwy/speedup-$v" | sed "s/^/$r $v /" >> build-hwy/speedup-raw.txt
             done
@@ -768,12 +776,12 @@ jobs:
               t[kernel][build].append(float(ms))
               if kernel not in order:
                   order.append(kernel)
-          print("kernel scalar_ms vla_ms speedup")
+          print("kernel scalar_ms vla_ms neon_ms vla_vs_scalar vla_vs_neon")
           for k in order:
-              s, v = statistics.median(t[k]["scalar"]), statistics.median(t[k]["vla"])
-              print(f"{k} {s:.4f} {v:.4f} {s / v:.2f}x")
+              s, v, n = (statistics.median(t[k][b]) for b in ("scalar", "vla", "neon"))
+              print(f"{k} {s:.4f} {v:.4f} {n:.4f} {s / v:.2f}x {n / v:.2f}x")
           PY
-          echo "::notice title=Scalable SVE kernels vs scalar (#427)::$(awk 'NR > 1 { printf "%s %s; ", $1, $4 }' build-hwy/speedup.txt)"
+          echo "::notice title=Scalable SVE kernels (#427), speedup vs scalar / vs NEON::$(awk 'NR > 1 { printf "%s %s / %s; ", $1, $5, $6 }' build-hwy/speedup.txt)"
 
   # -- Benchmark sources: build only, never timed -----------------------
   # MTL5_BUILD_BENCHMARKS defaults OFF and no other job enables it, so
