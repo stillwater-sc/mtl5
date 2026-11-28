@@ -44,7 +44,8 @@ TEMPLATE_TEST_CASE("gemm_blocked at a 16-row tile", "[simd][scalable][gemm][over
                     const long double t = static_cast<long double>(A[i * k + p]) * B[p * n + j];
                     ref += t; scale += std::fabs(t);
                 }
-                if (std::fabs(C[i * n + j] - ref) > 64 * std::numeric_limits<T>::epsilon() * (scale + 1))
+                // !(err <= tol), so a NaN result fails rather than passing.
+                if (!(std::fabs(C[i * n + j] - ref) <= 64 * std::numeric_limits<T>::epsilon() * (scale + 1)))
                     ok = false;
             }
         INFO("m = " << m);
