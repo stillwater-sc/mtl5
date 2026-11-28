@@ -148,11 +148,18 @@ physical cores:
 
 ```bash
 sudo cpupower frequency-set -g performance          # optional, for stable clocks
+OUTDIR=benchmarks/data/<machine> \
 BENCH_PCPUS=<one-logical-id-per-physical-core> \
 THREADS="1 2 4 8" \
 benchmarks/run_scaling_297.sh
-./benchmarks/analyze_scaling.py benchmarks/data/scaling_*.csv --plot benchmarks/data/scaling_297.png
+./benchmarks/analyze_scaling.py benchmarks/data/<machine>/scaling_*.csv \
+    --plot benchmarks/data/<machine>/scaling_297.png
 ```
+
+`OUTDIR` is required, and the script stops if preflight fails (a dirty tree, a
+competing build; `ALLOW_DIRTY=1` accepts a dirty tree and records it) (#477).
+The results above were measured before then, into `benchmarks/data/` with no
+sidecar.
 
 Find your P-core ids with `lscpu -e=CPU,CORE,MAXMHZ` (one CPU per distinct CORE,
 highest-MAXMHZ cores first).
