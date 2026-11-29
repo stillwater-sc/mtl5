@@ -55,6 +55,7 @@ struct sweep_result {
     double max_ulp = 0;
     T worst{};
     std::size_t count = 0;
+    std::size_t nonfinite = 0;   // results that are NaN or infinite for a finite reference
 };
 
 /// Evaluate exp over xs with the range form and measure against the reference.
@@ -68,9 +69,12 @@ sweep_result<T> measure(const std::vector<T>& xs) {
         // Only finite, nonzero references: the out-of-range lanes are checked
         // as special values.
         if (!(ref > 0) || ref > static_cast<decltype(ref)>(std::numeric_limits<T>::max())) continue;
-        const double e = ulp_error(ys[i], ref);
         ++r.count;
-        if (e > r.max_ulp) { r.max_ulp = e; r.worst = xs[i]; }
+        // A NaN error would fail every comparison and never raise max_ulp, so
+        // a non-finite result is counted on its own (local review).
+        if (!std::isfinite(ys[i])) { ++r.nonfinite; r.worst = xs[i]; continue; }
+        const double e = ulp_error(ys[i], ref);
+        if (!(e <= r.max_ulp)) { r.max_ulp = e; r.worst = xs[i]; }
     }
     return r;
 }
@@ -101,6 +105,7 @@ TEST_CASE("simd::exp float: below 1.5 ULP over the finite range", "[simd][exp]")
     const auto r = measure(xs);
     INFO("worst x = " << r.worst << " over " << r.count << " values");
     CHECK(r.count > 500000);
+    CHECK(r.nonfinite == 0);
     // Measured: 1.003 ULP (x = 26.7169) over every 61st pattern.
     CHECK(r.max_ulp < 1.5);
 }
@@ -125,6 +130,7 @@ TEST_CASE("simd::exp double: below 2 ULP over the finite range", "[simd][exp]") 
     INFO("worst x = " << r.worst << " over " << r.count << " values"
          << (wide_double_reference ? "" : " (reference is std::exp in double)"));
     CHECK(r.count > 500000);
+    CHECK(r.nonfinite == 0);
     // Measured: 1.66 ULP (x = -291.45). Against a double std::exp the
     // reference's own error adds up to 1 ULP.
     CHECK(r.max_ulp < (wide_double_reference ? 2.0 : 3.0));
@@ -205,12 +211,10 @@ TEMPLATE_TEST_CASE("batch min and max follow std::min and std::max", "[simd]", f
     if constexpr (std::is_floating_point_v<T>) {
         // A NaN in b gives a; a NaN in a gives the NaN, on every backend.
         const T nan = std::numeric_limits<T>::quiet_NaN();
-        T out[1];
         auto lane0 = [&](B v) { std::vector<T> t(W); v.store_unaligned(t.data()); return t[0]; };
         CHECK(lane0(min(B(T(2)), B(nan))) == T(2));
         CHECK(lane0(max(B(T(2)), B(nan))) == T(2));
         CHECK(std::isnan(lane0(min(B(nan), B(T(2))))));
         CHECK(std::isnan(lane0(max(B(nan), B(T(2))))));
-        (void)out;
     }
 }
