@@ -416,4 +416,12 @@ TEST_CASE("logm: a superdiagonal numerator beyond the overflow threshold", "[ope
         CHECK(std::abs(L(0, 1) / (1e208 * std::log(1e100)) - 1.0) <= 1e-14);
         CHECK(std::abs(L(1, 1) - std::log(1e100)) <= 1e-13);
     }
+    // Eigenvalues 2 and 1024, t = 1e308: (t / 2) log 512 overflows, the entry
+    // t log 512 / 1022 = 6.104e305 does not.
+    {
+        mat::dense2D<double> A(2, 2);
+        A(0, 0) = 2.0; A(0, 1) = 1e308; A(1, 0) = 0.0; A(1, 1) = 1024.0;
+        const auto L = logm(A);
+        CHECK(std::abs(L(0, 1) / (1e308 / 1022.0 * std::log(512.0)) - 1.0) <= 1e-14);
+    }
 }

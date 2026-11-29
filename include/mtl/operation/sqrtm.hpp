@@ -28,6 +28,7 @@
 // computed from real and imaginary parts (detail/complex_qr.hpp).
 #include <complex>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -53,30 +54,39 @@ namespace detail::sqrtm_impl {
 /// sqrt((|z| + a) / 2) for a >= 0, and mu / (2 sqrt((|z| - a) / 2)) for a < 0,
 /// which avoids the cancellation in |z| + a.
 ///
-/// The block is first scaled by a power of 4 that brings its largest entry
-/// into [1, 4), and the root by the square root of that power, a power of 2:
-/// both exact. So nothing overflows near the overflow threshold, and alpha
-/// does not underflow to zero for a subnormal block.
+/// alpha depends only on a and mu, so only those two are scaled: by a power
+/// of 4 that brings the larger into [1, 4), with alpha scaled back by the
+/// matching power of 2. Both steps are exact. So |z| cannot overflow, and
+/// alpha cannot underflow to zero for a subnormal block. b and c are never
+/// scaled. A block of mixed scale, such as [0 1e308; -1e-308 0], keeps its
+/// small entry, and the off-diagonal entries of the root are b / (2 alpha)
+/// and c / (2 alpha) from the given b and c. mu = sqrt|b| sqrt|c| does not
+/// overflow where b c would. Where it rounds past the largest finite value,
+/// the quarter (sqrt|b| / 2)(sqrt|c| / 2) is used, with a / 4.
 template <typename R>
-void sqrt_block2(const R& a0, const R& b0, const R& c0, R (&r)[2][2]) {
+void sqrt_block2(const R& a0, const R& b, const R& c, R (&r)[2][2]) {
     using std::abs;
     using std::sqrt;
     const R half(0.5), two(2), four(4), quarter(0.25), one(1);
-    R a = a0, b = b0, c = c0, root_scale(1);
+    const R sb = sqrt(abs(b)), sc = sqrt(abs(c));
+    R a = a0, mu = sb * sc, root_scale(1);
+    if (!(mu <= std::numeric_limits<R>::max())) {
+        a = a * quarter;
+        mu = (sb * half) * (sc * half);
+        root_scale = two;
+    }
     R m = abs(a);
-    if (m < abs(b)) m = abs(b);
-    if (m < abs(c)) m = abs(c);
+    if (m < mu) m = mu;
     // m > 0, since b c < 0. The caps only bound the loops for a type with an
     // exponent range far beyond binary256's.
     for (int i = 0; i < 1 << 20 && !(m < four); ++i) {
-        a = a * quarter; b = b * quarter; c = c * quarter; m = m * quarter;
+        a = a * quarter; mu = mu * quarter; m = m * quarter;
         root_scale = root_scale * two;
     }
     for (int i = 0; i < 1 << 20 && m < one; ++i) {
-        a = a * four; b = b * four; c = c * four; m = m * four;
+        a = a * four; mu = mu * four; m = m * four;
         root_scale = root_scale * half;
     }
-    const R mu = sqrt(abs(b)) * sqrt(abs(c));
     const R z = lapy2(a, mu);
     R alpha;
     if (!(a < R(0))) {
@@ -85,10 +95,11 @@ void sqrt_block2(const R& a0, const R& b0, const R& c0, R (&r)[2][2]) {
         const R beta = sqrt(z * half - a * half);
         alpha = mu / (two * beta);
     }
-    r[0][0] = alpha * root_scale;
-    r[1][1] = alpha * root_scale;
-    r[0][1] = (b / (two * alpha)) * root_scale;
-    r[1][0] = (c / (two * alpha)) * root_scale;
+    alpha = alpha * root_scale;
+    r[0][0] = alpha;
+    r[1][1] = alpha;
+    r[0][1] = b / (two * alpha);
+    r[1][0] = c / (two * alpha);
 }
 
 /// Throws std::overflow_error unless every entry of the result X is finite.
