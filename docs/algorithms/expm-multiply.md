@@ -68,8 +68,11 @@ the real type by ADL (with `cos` and `sin` for a complex element type, for
 `e^{tμ}`). The `p`-th roots in step 2 are computed by Newton's method in the
 real type. `t` has the element type, so `t = −i` works for a complex `A`.
 
-**Errors:** a non-square `A`, a `B` with the wrong number of rows, or a NaN or
-infinite entry in `A` throws `std::invalid_argument`.
+**Errors:**
+- A non-square `A`, a `B` with the wrong number of rows, or a NaN or infinite
+  entry in `A` throws `std::invalid_argument`.
+- A `‖tA‖₁` that would need more than 2^50 steps throws `std::overflow_error`.
+  The step count is bounded so that `m·s` cannot overflow a `long`.
 
 ## Tests
 

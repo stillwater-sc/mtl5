@@ -24,6 +24,7 @@
 #include <complex>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <random>
 #include <stdexcept>
 #include <type_traits>
@@ -89,6 +90,9 @@ bool parallel(const mat::dense2D<T>& S, std::size_t a, const mat::dense2D<T>& S2
 /// An estimate (a lower bound) of ||A||_1 for the n x n operator A, from
 /// apply(X) = A X and apply_adjoint(Y) = A^H Y on n x t blocks (dense2D<T>).
 /// `t` is the block width (default 2, as MATLAB), `itmax` the iteration limit.
+/// When a product A X has an entry that is not finite, the norm is beyond the
+/// representable range, and the result is infinity (the largest finite value
+/// for a type without one).
 template <typename T, typename Apply, typename ApplyAdjoint>
 typename detail::normest1_impl::real_of<T>::type
 normest1(std::size_t n, Apply&& apply, ApplyAdjoint&& apply_adjoint, std::size_t t = 2, int itmax = 5) {
@@ -130,6 +134,13 @@ normest1(std::size_t n, Apply&& apply, ApplyAdjoint&& apply_adjoint, std::size_t
         std::size_t best_col = 0;
         for (std::size_t j = 0; j < t; ++j) {
             const R c = ne::column_one_norm(Y, j);
+            // A product that overflowed: infinity, or NaN where infinity met
+            // zero. Either would be skipped by the comparison below, so
+            // report the norm as beyond the representable range.
+            if (!(c <= std::numeric_limits<R>::max())) {
+                if constexpr (std::numeric_limits<R>::has_infinity) return std::numeric_limits<R>::infinity();
+                else return std::numeric_limits<R>::max();
+            }
             if (c > est) { est = c; best_col = j; }
         }
         if (k >= 2 && !(est > est_old)) { est = est_old; break; }

@@ -99,6 +99,8 @@ of MATLAB's `normest1` and SciPy's `onenormest`:
   `apply(X) → A X` and `apply_adjoint(Y) → Aᴴ Y`. The matrix overload applies
   `A` with `mult`.
 - **Reproducible:** the random starting columns use a fixed seed.
+- **Overflow:** when a product `A X` has an entry that is not finite, the norm
+  is beyond the representable range, and `normest1` returns infinity.
 
 ## References
 

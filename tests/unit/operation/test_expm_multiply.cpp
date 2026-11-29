@@ -4,6 +4,8 @@
 // a large shift, the vector overload, and the theta table.
 #include <catch2/catch_test_macros.hpp>
 #include <cmath>
+#include <cstdint>
+#include <limits>
 #include <complex>
 #include <random>
 #include <stdexcept>
@@ -163,4 +165,32 @@ TEST_CASE("expm_multiply: float, empty and errors", "[operation][expm_multiply]"
     N(0, 0) = 1.0; N(0, 1) = std::nan(""); N(1, 0) = 0.0; N(1, 1) = 1.0;
     b(0, 0) = 1.0; b(1, 0) = 1.0;
     REQUIRE_THROWS_AS(expm_multiply(N, b), std::invalid_argument);
+}
+
+TEST_CASE("expm_multiply: a norm that would need too many steps", "[operation][expm_multiply]") {
+    // A skew 2x2 of norm 1e300: e^{tA} is a rotation, but the Taylor steps
+    // would number about 1e299. An error, not an overflowed step count.
+    mat::dense2D<double> A(2, 2);
+    A(0, 0) = 0.0; A(0, 1) = 1e300; A(1, 0) = -1e300; A(1, 1) = 0.0;
+    vec::dense_vector<double> b(2);
+    b(0) = 1.0; b(1) = 0.0;
+    CHECK_THROWS_AS(expm_multiply(A, b), std::overflow_error);
+    // The same rotation at norm 1e3 runs, and gives cos and sin.
+    A(0, 1) = 1e3; A(1, 0) = -1e3;
+    const auto y = expm_multiply(A, b);
+    CHECK(std::abs(y(0) - std::cos(1e3)) <= 1e-9);
+    CHECK(std::abs(y(1) + std::sin(1e3)) <= 1e-9);
+}
+
+TEST_CASE("expm_multiply: the step count is exact beyond 32 bits", "[operation][expm_multiply]") {
+    // ceil_at_least_one used long, which is 32 bits on Windows: its doubling
+    // bound 1L << 60 was undefined there, and every q > 1 gave 1 step.
+    namespace em = detail::expm_multiply_impl;
+    CHECK(em::ceil_at_least_one(0.5) == 1);
+    CHECK(em::ceil_at_least_one(2.5) == 3);
+    CHECK(em::ceil_at_least_one(1e6) == 1000000);
+    CHECK(em::ceil_at_least_one(5e9) == std::int64_t(5000000000));
+    CHECK(em::ceil_at_least_one(std::ldexp(1.0, 50)) == em::max_steps);
+    CHECK(em::ceil_at_least_one(std::ldexp(1.0, 51)) == -1);
+    CHECK(em::ceil_at_least_one(std::numeric_limits<double>::infinity()) == -1);
 }

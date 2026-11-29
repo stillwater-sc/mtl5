@@ -270,3 +270,26 @@ TEST_CASE("frechet: errors", "[operation][frechet]") {
     REQUIRE_THROWS_AS(sqrtm_frechet(A, E2), std::domain_error);
     REQUIRE_THROWS_AS(logm_cond(A), std::domain_error);
 }
+
+TEST_CASE("normest1: a product that overflows", "[operation][normest1]") {
+    // (A^3 for a skew A of norm 1e300) overflows, and the next product meets
+    // infinity times zero. The estimate is infinity, not the 0 that skipping
+    // the NaN column sums gave.
+    mat::dense2D<double> A(2, 2);
+    A(0, 0) = 0.0; A(0, 1) = 1e300; A(1, 0) = -1e300; A(1, 1) = 0.0;
+    auto cube = [&](bool adj) {
+        return [&, adj](const mat::dense2D<double>& X) {
+            mat::dense2D<double> Y = X;
+            for (int i = 0; i < 3; ++i) {
+                mat::dense2D<double> Z(2, X.num_cols());
+                for (std::size_t r = 0; r < 2; ++r)
+                    for (std::size_t c = 0; c < X.num_cols(); ++c)
+                        Z(r, c) = (adj ? A(0, r) : A(r, 0)) * Y(0, c) + (adj ? A(1, r) : A(r, 1)) * Y(1, c);
+                Y = Z;
+            }
+            return Y;
+        };
+    };
+    const double e = normest1<double>(2, cube(false), cube(true));
+    CHECK(e == std::numeric_limits<double>::infinity());
+}

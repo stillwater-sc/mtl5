@@ -37,6 +37,7 @@
 #include <cmath>
 #include <complex>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -99,10 +100,13 @@ std::size_t table_index() {
 template <typename T> struct real_of { using type = T; };
 template <typename R> struct real_of<std::complex<R>> { using type = R; };
 
-/// x^(1/p) for x >= 0, by Newton's method from a power-of-two start.
+/// x^(1/p) for x >= 0, by Newton's method from a power-of-two start. A NaN or
+/// infinite x, from a power whose norm overflowed, is returned as it is, so
+/// that it fails every theta test (as 0 it would pass them all).
 template <typename R>
 R nth_root(const R& x, int p) {
     using std::abs;
+    if (!(x <= std::numeric_limits<R>::max())) return x;
     if (!(x > R(0))) return R(0);
     if (p == 1) return x;
     const int e = math::pow2_scaling<R>::exponent(x);
@@ -118,16 +122,22 @@ R nth_root(const R& x, int p) {
     return y;
 }
 
-/// The smallest integer k >= 1 with k >= q, q >= 0 finite: by doubling and
-/// bisection in R, so a type without a conversion to double works too.
+/// The most steps expm_multiply takes: m s stays far inside an int64_t, and a
+/// problem that needs more would not finish anyway.
+inline constexpr std::int64_t max_steps = std::int64_t(1) << 50;
+
+/// The smallest integer k >= 1 with k >= q, q >= 0: by doubling and bisection
+/// in R, so a type without a conversion to double works too. -1 when k would
+/// exceed max_steps (or q is not finite).
 template <typename R>
-long ceil_at_least_one(const R& q) {
+std::int64_t ceil_at_least_one(const R& q) {
     if (!(q > R(1))) return 1;
-    long hi = 1;
-    while (R(double(hi)) < q && hi < (1L << 60)) hi *= 2;
-    long lo = hi / 2;   // R(lo) < q <= R(hi)
+    if (!(q <= R(double(max_steps)))) return -1;
+    std::int64_t hi = 1;
+    while (R(double(hi)) < q) hi *= 2;
+    std::int64_t lo = hi / 2;   // R(lo) < q <= R(hi)
     while (hi - lo > 1) {
-        const long mid = lo + (hi - lo) / 2;
+        const std::int64_t mid = lo + (hi - lo) / 2;
         if (R(double(mid)) < q) lo = mid; else hi = mid;
     }
     return hi;
@@ -200,7 +210,8 @@ T scalar_exp(const T& z) {
 /// e^{tA} B for a square A (dense or compressed2D) and a dense n x n0 block B,
 /// without forming e^{tA}. Al-Mohy & Higham (2011), Algorithm 3.2; see the
 /// top of this file. Throws std::invalid_argument on mismatched sizes or a
-/// NaN or infinite entry in A.
+/// NaN or infinite entry in A, and std::overflow_error when ||t A||_1 would
+/// need more than 2^50 steps.
 template <Matrix MA, typename V>
 mat::dense2D<V> expm_multiply(const MA& A, const mat::dense2D<V>& B, const V& t = V(1)) {
     namespace em = detail::expm_multiply_impl;
@@ -241,15 +252,15 @@ mat::dense2D<V> expm_multiply(const MA& A, const mat::dense2D<V>& B, const V& t 
 
     // Code Fragment 3.1: the degree m* and the number of steps s.
     int mstar = 0;
-    long s = 1;
+    std::int64_t s = 1;
     if (tn > R(0)) {
         const R bound = R(4.0 * double(em::p_max) * double(em::p_max + 3) /
                           (double(em::m_max) * double(n0))) * theta(em::m_max);
-        long best = std::numeric_limits<long>::max();
+        std::int64_t best = std::numeric_limits<std::int64_t>::max();
         if (!(tn > bound)) {
             for (int m = 1; m <= em::m_max; ++m) {
-                const long sm = em::ceil_at_least_one(R(tn / theta(m)));
-                if (long(m) * sm < best) { best = long(m) * sm; mstar = m; s = sm; }
+                const std::int64_t sm = em::ceil_at_least_one(R(tn / theta(m)));
+                if (sm > 0 && std::int64_t(m) * sm < best) { best = std::int64_t(m) * sm; mstar = m; s = sm; }
             }
         } else {
             // d_p = ||(tA)^p||_1^(1/p), p = 2 .. p_max + 1, by normest1.
@@ -268,11 +279,13 @@ mat::dense2D<V> expm_multiply(const MA& A, const mat::dense2D<V>& B, const V& t 
                 const R alpha = d[std::size_t(p)] < d[std::size_t(p + 1)] ? d[std::size_t(p + 1)] : d[std::size_t(p)];
                 for (int m = p * (p - 1) - 1; m <= em::m_max; ++m) {
                     if (m < 1) continue;
-                    const long sm = em::ceil_at_least_one(R(alpha / theta(m)));
-                    if (long(m) * sm < best) { best = long(m) * sm; mstar = m; s = sm; }
+                    const std::int64_t sm = em::ceil_at_least_one(R(alpha / theta(m)));
+                    if (sm > 0 && std::int64_t(m) * sm < best) { best = std::int64_t(m) * sm; mstar = m; s = sm; }
                 }
             }
         }
+        if (mstar == 0)
+            throw std::overflow_error("mtl::expm_multiply: ||t A||_1 is too large: it needs more than 2^50 steps");
     }
 
     // Algorithm 3.2.
@@ -280,7 +293,7 @@ mat::dense2D<V> expm_multiply(const MA& A, const mat::dense2D<V>& B, const V& t 
     const T step = t / T(R(double(s)));
     const T eta = em::scalar_exp(T(step * mu));
     mat::dense2D<T> Bk = F;
-    for (long i = 0; i < s; ++i) {
+    for (std::int64_t i = 0; i < s; ++i) {
         R c1 = em::inf_norm(Bk);
         for (int j = 1; j <= mstar; ++j) {
             Bk = em::apply_shifted(A, mu, T(step / T(R(double(j)))), Bk, false);
