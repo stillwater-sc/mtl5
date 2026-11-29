@@ -123,9 +123,13 @@ second as a solution too large to represent.
   at the end. Since `2 √(m n) ≤ m + n`, that keeps every entry and partial sum
   in range with a factor of 2 to spare. In a binary type the scaling rounds
   nothing, unless it pushes an entry into the subnormals.
-- **`Y` is solved unscaled first,** so that `X` keeps its small entries. Only
-  when that `Y` would overflow is it solved by `sylvester_triangular_scaled`,
-  and `X` divided by the scale at the end.
+- **`Y` is solved unscaled first,** so that `X` keeps its small entries. When
+  that solve overflows, in `Y` or in its own products `T_A(k, j) Y(j, l)`, it
+  is solved again for `2^-k F`. `k` comes from `m + n` and the largest entry `t`
+  of the Schur forms: with `2^-k ≤ 1 / (2 (m + n)² t)` every sum stays below
+  `max / 4` whenever `X` is representable. So an overflow in that second solve
+  means `X` is out of range. `sylvester_triangular_scaled` is not used for this:
+  it scales only at a division by a pivot below 1, not at those products.
 - **Input below these bounds takes none of these steps** and gives the same
   `X`, bit for bit, as the plain Bartels–Stewart steps.
 

@@ -96,8 +96,8 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 ### Fixed
 
 - **`sylvester` no longer rejects a large finite `C` whose solution is representable** (issue 991).
-  - **The cause:** the basis change `Q_Aᴴ C Q_B` can grow an entry by up to `√(m n)`, and so can `Y` and the back-transform `Q_A Y Q_Bᴴ`. A finite `C` was then reported as "C has a NaN or infinite entry", and a representable `X` as too large to represent.
-  - **The fix:** `C` and `Y` are scaled by powers of two when the bound requires it, and `X` is scaled back. A `Y` that overflows is solved by `sylvester_triangular_scaled` instead. Ordinary input gives the same `X` bit for bit.
+  - **The cause:** the basis change `Q_Aᴴ C Q_B` can grow an entry by up to `√(m n)`, and so can `Y`, the triangular solve's products, and the back-transform `Q_A Y Q_Bᴴ`. A finite `C` was then reported as "C has a NaN or infinite entry", and a representable `X` as too large to represent.
+  - **The fix:** `C` and `Y` are scaled by powers of two when the bound requires it, and `X` is scaled back. A triangular solve that overflows, in `Y` or in its products of the Schur forms with `Y`, is repeated for a right-hand side scaled by a bound from `m + n` and the largest Schur entry. Ordinary input gives the same `X` bit for bit.
   - **Each error now names its cause:** a non-finite `A`, `B` or `C` (checked in the caller's basis), a Schur form beyond the range although the input is finite, or an `X` that is out of range.
 - **`run_scaling_297.sh` and `.ps1` follow the run contract** (issue 477). They were the last harnesses without it.
   - **`OUTDIR` is required** (`-OutDir` in the `.ps1`). The default was `benchmarks/data`, shared by every machine, and the script deletes its CSVs before writing, so a run on a second machine overwrote the first's committed results (the failure #439 fixed in `run_scaling.sh`).

@@ -589,7 +589,7 @@ Value sylvester_scale_pow2(const Value& x, int k) {
 /// p and bound are positive and finite.
 template <typename R>
 int sylvester_downscale_exponent(const R& p, const R& bound) {
-    if (!(p > bound)) return 0;
+    if (!(p > bound) || !(p - p == R(0))) return 0;
     // p < 2^(e_p + 1) and bound >= 2^e_b, so p 2^-(e_p + 1 - e_b) < bound.
     return math::pow2_scaling<R>::exponent(p) - math::pow2_scaling<R>::exponent(bound) + 1;
 }
@@ -621,10 +621,10 @@ int sylvester_downscale_exponent(const R& p, const R& bound) {
 /// complex type), it is scaled down by a power of two first, and X is scaled
 /// back at the end. In a binary type that scaling rounds nothing, unless it
 /// makes an entry much smaller than the largest subnormal or zero. Y is first
-/// solved unscaled; only when that solution would overflow is it solved by
-/// sylvester_triangular_scaled() and divided by its scale at the end. Input
-/// below these bounds takes none of these steps and gives the same X as
-/// before.
+/// solved unscaled; only when that solve overflows, in Y or in its own
+/// products of T_A or T_B with Y, is it solved again for 2^-k F, with k from
+/// m + n and the largest entry of the Schur forms. Input below these bounds
+/// takes none of these steps and gives the same X as before.
 ///
 /// `Accumulator` (leading, default void) is forwarded to schur(),
 /// sylvester_triangular() and the four matrix products. Real and complex
@@ -720,21 +720,43 @@ auto sylvester(const MA& A, const MB& B, const MC& C, sylvester_sign sign = sylv
     mult<Accumulator>(W, QB, F);
 
     // Y unscaled, so that X keeps its small entries. Y can overflow although
-    // X does not, by up to the same factor sqrt(m n): then the scaled solve
-    // returns scale * Y instead.
-    mat::dense2D<value_type> Y(m, n);
-    real_type scale(1);
-    bool perturbed = false;
+    // X does not, by up to the same factor sqrt(m n), and so can the solve's
+    // own products T_A(k, j) Y(j, l) and Y(k, j) T_B(j, l). Then Y is solved
+    // again for 2^-kf F, with kf large enough to keep all of them in range
+    // when X is representable:
+    //   |Y| <= sqrt(m n) max|X| <= max (m + n) / 2, and each sum has at most
+    //   m + n products of an entry of T, at most t = max(1, max|T|), with one
+    //   of Y; so 2^-kf <= 1 / (2 (m + n)^2 t) keeps each sum below max / 4.
+    // An overflow in that solve means X is out of range.
+    constexpr const char* overflow_message =
+        "mtl::sylvester: the solution is too large to represent in the element type";
+    auto solve = [&](const mat::dense2D<value_type>& rhs) {
+        return sylvester_triangular<Accumulator>(TA, TB, rhs, sign);
+    };
+    int kf = 0;
+    sylvester_result<value_type> y;
     try {
-        auto r = sylvester_triangular<Accumulator>(TA, TB, F, sign);
-        Y = std::move(r.X);
-        perturbed = r.perturbed;
+        y = solve(F);
     } catch (const std::overflow_error&) {
-        auto s = sylvester_triangular_scaled<Accumulator>(TA, TB, F, sign);
-        Y = std::move(s.X);
-        scale = s.scale;
-        perturbed = s.perturbed;
+        using pow2 = math::pow2_scaling<real_type>;
+        const real_type one(1);
+        real_type t = one;
+        for (const real_type& a : {detail::sylvester_max_part(TA), detail::sylvester_max_part(TB)})
+            if (t < a) t = a;
+        const int eg = pow2::exponent(real_type(double(m + n))) + 1;   // m + n < 2^eg
+        // A complex product's part is at most sqrt(2) times the product of the
+        // largest parts, hence one more factor of 2.
+        kf = 2 * eg + 1 + (is_complex_v<value_type> ? 1 : 0) + (one < t ? pow2::exponent(t) + 1 : 0);
+        for (size_type i = 0; i < m; ++i)
+            for (size_type j = 0; j < n; ++j) F(i, j) = detail::sylvester_scale_pow2(F(i, j), -kf);
+        try {
+            y = solve(F);
+        } catch (const std::overflow_error&) {
+            throw std::overflow_error(overflow_message);
+        }
     }
+    mat::dense2D<value_type>& Y = y.X;
+    const bool perturbed = y.perturbed;
 
     // X = Q_A (2^-ky Y) Q_B^H
     const int ky = detail::sylvester_downscale_exponent(detail::sylvester_max_part(Y), bound);
@@ -746,18 +768,13 @@ auto sylvester(const MA& A, const MB& B, const MC& C, sylvester_sign sign = sylv
     mult<Accumulator>(W, transpose(QB), X);
 
     // Undo the scalings, then check X with the test sylvester_triangular
-    // applies to Y. Both steps only enlarge X, so an entry that overflows here
-    // is out of range in the true X too.
-    const int k = kc + ky;
-    const bool unit_scale = scale == real_type(1);
-    const value_type sc(scale);
+    // applies to Y. Undoing them only enlarges X, so an entry that overflows
+    // here is out of range in the true X too.
+    const int k = kc + kf + ky;
     for (size_type i = 0; i < m; ++i)
         for (size_type j = 0; j < n; ++j) {
             if (k != 0) X(i, j) = detail::sylvester_scale_pow2(X(i, j), k);
-            if (!unit_scale) X(i, j) = X(i, j) / sc;
-            if (!detail::sylvester_representable(X(i, j)))
-                throw std::overflow_error("mtl::sylvester: the solution is too large to represent "
-                                          "in the element type");
+            if (!detail::sylvester_representable(X(i, j))) throw std::overflow_error(overflow_message);
         }
     return sylvester_result<value_type>{std::move(X), perturbed};
 }

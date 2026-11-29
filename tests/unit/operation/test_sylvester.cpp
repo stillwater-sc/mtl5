@@ -503,6 +503,36 @@ TEST_CASE("sylvester: a large finite C or Y whose X is representable (issue 991)
     SECTION("Y overflows, X does not: double") { big_y(1.0); }
     SECTION("Y overflows, X does not: complex") { big_y(Cx(1.0, 1.0)); }
 
+    // Y overflows, and the solve's own products T_A(k, j) Y(j) overflow too:
+    // the Schur form of A has diagonal 2, 4 and superdiagonal 32, and
+    // X = (-17 c / 4, -15 c / 4) fits (review of the fix for issue 991).
+    SECTION("the triangular solve's products overflow") {
+        const double c = std::ldexp(7.0, 1019);
+        auto run = [&](auto one) {
+            using T = decltype(one);
+            mat::dense2D<T> A(2, 2), B(1, 1), C(2, 1);
+            A(0, 0) = T(-13.0); A(0, 1) = T(15.0); A(1, 0) = T(-17.0); A(1, 1) = T(19.0);
+            B(0, 0) = T(0.0);
+            C(0, 0) = T(-c) * one; C(1, 0) = T(c) * one;
+            for (bool inhouse : {false, true}) {
+                INFO((inhouse ? "in-house" : "default"));
+                auto [X, perturbed] = inhouse ? sylvester<T>(A, B, C) : sylvester(A, B, C);
+                CHECK_FALSE(perturbed);
+                const T x0[2] = {T(-17.0 * (c / 4)) * one, T(-15.0 * (c / 4)) * one};
+                for (std::size_t i = 0; i < 2; ++i) {
+                    if constexpr (std::is_same_v<T, Cx>) {
+                        CHECK(close(X(i, 0).real(), x0[i].real()));
+                        CHECK(close(X(i, 0).imag(), x0[i].imag()));
+                    } else {
+                        CHECK(close(X(i, 0), x0[i]));
+                    }
+                }
+            }
+        };
+        run(1.0);
+        run(Cx(1.0, 1.0));
+    }
+
     // A coefficient at the largest finite value is valid input: its Schur form
     // is itself, and X = C / A = 0.5 (review of the fix for issue 991).
     SECTION("a Schur form at the largest finite value") {
