@@ -339,11 +339,16 @@ Issue #650 has four phases. `expm` is phase 1.
   1987 for real matrices), is done; see [The matrix square root](sqrtm.md). So
   is `logm`, by inverse scaling and squaring (Al-Mohy & Higham 2012); see
   [The matrix logarithm](logm.md).
-- **Phase 4:** Fréchet derivatives and condition estimates. Also
-  `expm_multiply(A, b)`, which computes the action of the exponential without
-  forming it and matters for sparse `A` (Al-Mohy & Higham 2011).
-- **A `normest1`** (Higham & Tisseur 2000) would let `expm` match Algorithm
-  6.1's norm estimates. Phase 4 needs it as well.
+- **Phase 4:** the Fréchet derivatives `expm_frechet`, `logm_frechet` and
+  `sqrtm_frechet`, and the condition number estimates `expm_cond`, `logm_cond`
+  and `sqrtm_cond`, are done; see [Fréchet derivatives and condition
+  numbers](frechet.md). So are `normest1` (Higham & Tisseur 2000) and
+  `expm_multiply(A, B, t)`, the action of the exponential without forming it
+  (Al-Mohy & Higham 2011); see [The action of the matrix
+  exponential](expm-multiply.md).
+- **Not changed:** `expm` keeps its exact norms of A², A⁴ and A⁶. `normest1`
+  would let it estimate them, as Algorithm 6.1 does, which is cheaper for large
+  n and never more accurate.
 
 ## References
 

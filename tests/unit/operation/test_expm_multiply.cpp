@@ -1,0 +1,166 @@
+// MTL5 -- Tests for expm_multiply, the action e^{tA} B (#650, phase 4)
+//
+// Against expm(tA) B for dense, sparse and complex A, small and large norms,
+// a large shift, the vector overload, and the theta table.
+#include <catch2/catch_test_macros.hpp>
+#include <cmath>
+#include <complex>
+#include <random>
+#include <stdexcept>
+#include <mtl/mtl.hpp>
+#include <mtl/mat/inserter.hpp>
+
+using namespace mtl;
+
+namespace {
+
+using C = std::complex<double>;
+
+template <typename T>
+mat::dense2D<T> random(std::size_t m, std::size_t n, std::mt19937_64& g, double scale = 1.0) {
+    auto u = [&] { return double(g() >> 11) * 0x1.0p-53 - 0.5; };
+    mat::dense2D<T> A(m, n);
+    for (std::size_t i = 0; i < m; ++i)
+        for (std::size_t j = 0; j < n; ++j) {
+            if constexpr (std::is_same_v<T, C>) A(i, j) = C(scale * u(), scale * u());
+            else A(i, j) = T(scale * u());
+        }
+    return A;
+}
+
+template <typename T>
+mat::dense2D<T> scaled(const mat::dense2D<T>& A, T t) {
+    mat::dense2D<T> R(A.num_rows(), A.num_cols());
+    for (std::size_t i = 0; i < A.num_rows(); ++i)
+        for (std::size_t j = 0; j < A.num_cols(); ++j) R(i, j) = t * A(i, j);
+    return R;
+}
+
+template <typename T>
+mat::dense2D<T> reference(const mat::dense2D<T>& A, const mat::dense2D<T>& B, T t) {
+    mat::dense2D<T> F(B.num_rows(), B.num_cols());
+    mult(expm(scaled(A, t)), B, F);
+    return F;
+}
+
+template <typename T>
+double rel(const mat::dense2D<T>& X, const mat::dense2D<T>& Y) {
+    double nd = 0, ny = 0;
+    for (std::size_t i = 0; i < X.num_rows(); ++i)
+        for (std::size_t j = 0; j < X.num_cols(); ++j) {
+            nd += std::norm(X(i, j) - Y(i, j));
+            ny += std::norm(Y(i, j));
+        }
+    return ny > 0 ? std::sqrt(nd / ny) : std::sqrt(nd);
+}
+
+} // namespace
+
+TEST_CASE("expm_multiply: the theta table", "[operation][expm_multiply]") {
+    namespace em = detail::expm_multiply_impl;
+    CHECK(em::theta_table[em::table_index<double>()].t == 53);
+    CHECK(em::theta_table[em::table_index<float>()].t == 24);
+    const auto& th = em::theta_table[em::table_index<double>()].theta;
+    CHECK(std::abs(th[0] / (2 * 0x1p-53) - 1.0) <= 1e-12);           // theta_1 = 2u
+    CHECK(std::abs(th[1] / std::sqrt(6 * 0x1p-53) - 1.0) <= 1e-6);   // theta_2 = (6u)^(1/2)
+    for (std::size_t m = 1; m < 55; ++m) CHECK(th[m] > th[m - 1]);
+}
+
+TEST_CASE("expm_multiply: dense matrices against expm", "[operation][expm_multiply]") {
+    std::mt19937_64 g(83);
+    for (double scale : {0.0, 0.01, 1.0, 5.0})
+        for (std::size_t n : {1u, 2u, 5u, 12u})
+            for (std::size_t n0 : {1u, 3u}) {
+                INFO("n = " << n << ", n0 = " << n0 << ", scale " << scale);
+                const auto A = random<double>(n, n, g, scale);
+                const auto B = random<double>(n, n0, g);
+                for (double t : {1.0, -0.5, 2.0}) {
+                    const auto F = expm_multiply(A, B, t);
+                    CHECK(rel(F, reference(A, B, t)) <= 1e-13);
+                }
+            }
+}
+
+TEST_CASE("expm_multiply: large norms take the normest1 path", "[operation][expm_multiply]") {
+    // A skew-symmetric A of norm ~200: e^A is orthogonal, so nothing
+    // overflows, and ||A||_1 is past the (3.13) bound, so d_p comes from
+    // normest1 on powers of A.
+    std::mt19937_64 g(89);
+    const std::size_t n = 10;
+    const auto S = random<double>(n, n, g, 40.0);
+    mat::dense2D<double> A(n, n);
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j) A(i, j) = S(i, j) - S(j, i);
+    const auto B = random<double>(n, 1, g);
+    CHECK(rel(expm_multiply(A, B), reference(A, B, 1.0)) <= 1e-11);
+
+    // A large shift: A = A0 + 50 I. The shift by mu takes it out exactly.
+    auto A0 = random<double>(n, n, g, 1.0);
+    for (std::size_t i = 0; i < n; ++i) A0(i, i) += 50.0;
+    CHECK(rel(expm_multiply(A0, B), reference(A0, B, 1.0)) <= 1e-13);
+}
+
+TEST_CASE("expm_multiply: a sparse matrix", "[operation][expm_multiply]") {
+    // The 1-D Laplacian, tridiagonal: e^{tA} b, a heat-equation step.
+    const std::size_t n = 40;
+    mat::compressed2D<double> A(n, n);
+    {
+        mat::inserter<mat::compressed2D<double>> ins(A);
+        for (std::size_t i = 0; i < n; ++i) {
+            ins[i][i] << -2.0;
+            if (i > 0) ins[i][i - 1] << 1.0;
+            if (i + 1 < n) ins[i][i + 1] << 1.0;
+        }
+    }
+    mat::dense2D<double> Ad(n, n);
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j) Ad(i, j) = A(i, j);
+    std::mt19937_64 g(97);
+    const auto B = random<double>(n, 2, g);
+    for (double t : {0.1, 1.0, 10.0}) {
+        INFO("t = " << t);
+        CHECK(rel(expm_multiply(A, B, t), reference(Ad, B, t)) <= 1e-12);
+    }
+    // The vector overload.
+    vec::dense_vector<double> b(n);
+    for (std::size_t i = 0; i < n; ++i) b(i) = B(i, 0);
+    const auto y = expm_multiply(A, b, 1.0);
+    const auto R = reference(Ad, B, 1.0);
+    double nd = 0, nr = 0;
+    for (std::size_t i = 0; i < n; ++i) { nd += (y(i) - R(i, 0)) * (y(i) - R(i, 0)); nr += R(i, 0) * R(i, 0); }
+    CHECK(std::sqrt(nd / nr) <= 1e-13);
+}
+
+TEST_CASE("expm_multiply: complex A and t", "[operation][expm_multiply]") {
+    // A Hermitian H and t = -i: e^{-iH} b, a unitary step.
+    std::mt19937_64 g(101);
+    const std::size_t n = 8;
+    const auto S = random<C>(n, n, g, 2.0);
+    mat::dense2D<C> H(n, n);
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j) H(i, j) = S(i, j) + std::conj(S(j, i));
+    const auto B = random<C>(n, 2, g);
+    const C t(0.0, -1.0);
+    CHECK(rel(expm_multiply(H, B, t), reference(H, B, t)) <= 1e-13);
+    CHECK(rel(expm_multiply(H, B), reference(H, B, C(1.0))) <= 1e-13);
+}
+
+TEST_CASE("expm_multiply: float, empty and errors", "[operation][expm_multiply]") {
+    std::mt19937_64 g(103);
+    const auto A = random<float>(6, 6, g, 2.0f);
+    const auto B = random<float>(6, 1, g);
+    const auto F = expm_multiply(A, B);
+    const auto R = reference(A, B, 1.0f);
+    CHECK(rel(F, R) <= 1e-5);
+
+    const auto E = expm_multiply(mat::dense2D<double>(0, 0), mat::dense2D<double>(0, 1));
+    CHECK(E.num_rows() == 0);
+    REQUIRE_THROWS_AS(expm_multiply(mat::dense2D<double>(2, 3), mat::dense2D<double>(2, 1)),
+                      std::invalid_argument);
+    REQUIRE_THROWS_AS(expm_multiply(mat::dense2D<double>(2, 2), mat::dense2D<double>(3, 1)),
+                      std::invalid_argument);
+    mat::dense2D<double> N(2, 2), b(2, 1);
+    N(0, 0) = 1.0; N(0, 1) = std::nan(""); N(1, 0) = 0.0; N(1, 1) = 1.0;
+    b(0, 0) = 1.0; b(1, 0) = 1.0;
+    REQUIRE_THROWS_AS(expm_multiply(N, b), std::invalid_argument);
+}
