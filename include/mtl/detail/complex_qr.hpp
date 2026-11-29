@@ -64,11 +64,18 @@ R lapy3(R x, R y, R z) {
 }
 
 /// x / y by Smith's algorithm, which divides by the larger of y's parts and so
-/// does not overflow in |y|^2 (zladiv).
+/// does not overflow in |y|^2 (zladiv). Its denominator c + d (d/c) reaches
+/// twice the larger part, which overflows for parts above max/2, so both x and
+/// y are first scaled by 1/4 there; the quotient is unchanged (review of #990).
 template <typename R>
 std::complex<R> ladiv(const std::complex<R>& x, const std::complex<R>& y) {
     using std::abs;
-    const R a = x.real(), b = x.imag(), c = y.real(), d = y.imag();
+    R a = x.real(), b = x.imag(), c = y.real(), d = y.imag();
+    const R big = std::numeric_limits<R>::max() / R(4);
+    if (abs(c) > big || abs(d) > big) {
+        const R q(0.25);
+        a = a * q; b = b * q; c = c * q; d = d * q;
+    }
     if (!(abs(c) < abs(d))) {
         const R e = d / c, f = c + d * e;
         return {(a + b * e) / f, (b - a * e) / f};
