@@ -504,6 +504,12 @@ if(MTL5_WITH_HIGHWAY)
             set(CMAKE_REQUIRED_FLAGS "${MTL5_NATIVE_ARCH_FLAGS}")
         endif()
         set(_mtl5_fma_mismatch "")
+        set(_mtl5_fma_not_aes_only FALSE)
+        # Highway 1.4's AVX2 baseline (hwy/detect_targets.h), with its overrides:
+        # AVX2, BMI2 and FMA (or HWY_DISABLE_BMI2_FMA), F16C (or HWY_DISABLE_F16C),
+        # and AES and CLMUL (or HWY_DISABLE_PCLMUL_AES).
+        set(_mtl5_hwy_avx2_but_aes "defined(__AVX2__) && (defined(HWY_DISABLE_BMI2_FMA) || (defined(__BMI2__) && defined(__FMA__))) && (defined(HWY_DISABLE_F16C) || defined(__F16C__))")
+        set(_mtl5_hwy_aes "(defined(HWY_DISABLE_PCLMUL_AES) || (defined(__AES__) && defined(__PCLMUL__)))")
         foreach(_mtl5_config IN LISTS _mtl5_configs)
             if(_mtl5_config STREQUAL "_MTL5_NO_BUILD_TYPE")
                 set(CMAKE_TRY_COMPILE_CONFIGURATION "")
@@ -516,30 +522,49 @@ if(MTL5_WITH_HIGHWAY)
             # Re-checked on every configure: the result depends on the flags.
             set(_mtl5_var "MTL5_HIGHWAY_FMA_WITHOUT_AVX2_TARGET_${_mtl5_config_uc}")
             unset(${_mtl5_var} CACHE)
-            # HWY_DISABLE_PCLMUL_AES relaxes only the AES and CLMUL requirement;
-            # AVX2, BMI2 and F16C are still needed for the AVX2 target.
             check_cxx_source_compiles("
-                #if !defined(__FMA__) || (defined(__AVX2__) && defined(__BMI2__) && defined(__F16C__) && (defined(HWY_DISABLE_PCLMUL_AES) || (defined(__AES__) && defined(__PCLMUL__))))
+                #if !defined(__FMA__) || (${_mtl5_hwy_avx2_but_aes} && ${_mtl5_hwy_aes})
                 #error the flags select Highway's AVX2 target, or do not enable FMA
                 #endif
                 int main() { return 0; }" ${_mtl5_var})
             if(${_mtl5_var})
                 list(APPEND _mtl5_fma_mismatch "${_mtl5_label}")
+                # Is AES/CLMUL all that is missing (the x86-64-v3 case)?
+                unset(${_mtl5_var}_AES_ONLY CACHE)
+                check_cxx_source_compiles("
+                    #if !(${_mtl5_hwy_avx2_but_aes})
+                    #error more than AES and CLMUL is missing
+                    #endif
+                    int main() { return 0; }" ${_mtl5_var}_AES_ONLY)
+                if(NOT ${_mtl5_var}_AES_ONLY)
+                    set(_mtl5_fma_not_aes_only TRUE)
+                endif()
             endif()
         endforeach()
         set(CMAKE_REQUIRED_FLAGS "${_mtl5_saved_flags}")
         set(CMAKE_TRY_COMPILE_CONFIGURATION "${_mtl5_saved_config}")
         if(_mtl5_fma_mismatch)
             list(JOIN _mtl5_fma_mismatch ", " _mtl5_fma_mismatch)
-            message(WARNING
+            set(_mtl5_fma_msg
                 "MTL5_WITH_HIGHWAY: the compiler flags for ${_mtl5_fma_mismatch} enable FMA "
-                "but not Highway's AVX2 target, which also needs AVX2, BMI2, F16C, AES and "
-                "CLMUL. -march=x86-64-v3 has no AES or CLMUL, so Highway compiles its SSSE3 "
-                "target: mtl::simd gets 4 float lanes instead of 8, and the compiler's FMA "
+                "but not Highway's AVX2 target, so Highway compiles an SSE target: "
+                "mtl::simd gets 4 float lanes instead of 8, and the compiler's FMA "
                 "contraction makes a kernel's vector body and scalar tail round differently "
-                "(test_tail_body_agreement fails). Add -maes -mpclmul to the flags if the "
-                "target CPU has them, or -DHWY_DISABLE_PCLMUL_AES if it does not (MTL5 uses "
-                "neither). -march=native helps only on a host that has AES and CLMUL.")
+                "(test_tail_body_agreement fails). ")
+            if(_mtl5_fma_not_aes_only)
+                string(APPEND _mtl5_fma_msg
+                    "Highway's AVX2 target needs AVX2, BMI2, F16C, AES and CLMUL, and the "
+                    "flags lack more than AES and CLMUL. Enable the missing ones if the target "
+                    "CPU has them (-mavx2 -mbmi2 -mf16c -maes -mpclmul), or build without FMA "
+                    "(-mno-fma), so that no multiply-add is fused.")
+            else()
+                string(APPEND _mtl5_fma_msg
+                    "Only AES and CLMUL are missing, as with -march=x86-64-v3. Add -maes "
+                    "-mpclmul to the flags if the target CPU has them, or "
+                    "-DHWY_DISABLE_PCLMUL_AES if it does not (MTL5 uses neither). "
+                    "-march=native helps only on a host that has AES and CLMUL.")
+            endif()
+            message(WARNING "${_mtl5_fma_msg}")
         endif()
     endif()
 endif()
