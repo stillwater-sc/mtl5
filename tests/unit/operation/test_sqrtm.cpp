@@ -327,3 +327,20 @@ TEST_CASE("sqrtm: a 2x2 block near the overflow and underflow thresholds", "[ope
         CHECK(std::abs(X(0, 1) / (q * r.imag()) - 1.0) <= 1e-14);
     }
 }
+
+TEST_CASE("sqrtm: an eigenvalue beyond the overflow threshold", "[operation][sqrtm]") {
+    // [s s/2; s/2 s] for s = 1.5e308 has the eigenvalue 1.5 s = 2.25e308: finite
+    // entries, an infinite Schur diagonal. An error, not a hang or an infinity.
+    const double s = 1.5e308;
+    mat::dense2D<std::complex<double>> Z(2, 2);
+    Z(0, 0) = s; Z(0, 1) = s / 2; Z(1, 0) = s / 2; Z(1, 1) = s;
+    CHECK_THROWS_AS(sqrtm(Z), std::overflow_error);
+    CHECK_THROWS_AS(logm(Z), std::overflow_error);
+    mat::dense2D<double> A(2, 2);
+    A(0, 0) = s; A(0, 1) = s / 2; A(1, 0) = s / 2; A(1, 1) = s;
+    CHECK_THROWS_AS(sqrtm(A), std::overflow_error);
+    CHECK_THROWS_AS(logm(A), std::overflow_error);
+    // csqrt of an infinite part returns, with a non-finite root.
+    const auto w = detail::csqrt(std::complex<double>(std::numeric_limits<double>::infinity(), 0.0));
+    CHECK(!(w.real() - w.real() == 0.0));
+}

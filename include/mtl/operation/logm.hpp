@@ -576,6 +576,7 @@ auto logm(const M& A) {
     if (n == 0) return mat::dense2D<T>(0, 0);
 
     auto [Q, Tm] = schur<Accumulator>(A);
+    detail::sqrtm_impl::require_finite_result(Tm, "mtl::logm", "the Schur form");
     const auto L = detail::logm_impl::log_quasi_triangular<Accumulator>(Tm, "mtl::logm");
     mat::dense2D<T> W(n, n), X(n, n);
     mult<Accumulator>(Q, L, W);

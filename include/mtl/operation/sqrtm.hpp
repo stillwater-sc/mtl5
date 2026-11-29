@@ -102,13 +102,15 @@ void sqrt_block2(const R& a0, const R& b, const R& c, R (&r)[2][2]) {
     r[1][0] = c / (two * alpha);
 }
 
-/// Throws std::overflow_error unless every entry of the result X is finite.
+/// Throws std::overflow_error unless every entry of X is finite. `what` names
+/// X in the message: the result, or the Schur factor, whose eigenvalues can
+/// exceed the largest finite value although A's entries do not.
 template <typename T>
-void require_finite_result(const mat::dense2D<T>& X, const char* who) {
+void require_finite_result(const mat::dense2D<T>& X, const char* who, const char* what = "the result") {
     for (std::size_t i = 0; i < X.num_rows(); ++i)
         for (std::size_t j = 0; j < X.num_cols(); ++j)
             if (!(X(i, j) - X(i, j) == T(0)))
-                throw std::overflow_error(std::string(who) + ": the result is too large to represent");
+                throw std::overflow_error(std::string(who) + ": " + what + " is too large to represent");
 }
 
 [[noreturn]] inline void no_principal_root(const char* who) {
@@ -240,6 +242,7 @@ auto sqrtm(const M& A) {
     if (n == 0) return mat::dense2D<T>(0, 0);
 
     auto [Q, Tm] = schur<Accumulator>(A);
+    detail::sqrtm_impl::require_finite_result(Tm, "mtl::sqrtm", "the Schur form");
     const auto Rm = detail::sqrtm_impl::sqrt_quasi_triangular(Tm, "mtl::sqrtm");
     mat::dense2D<T> W(n, n), X(n, n);
     mult<Accumulator>(Q, Rm, W);
