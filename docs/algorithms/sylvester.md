@@ -239,8 +239,15 @@ they cannot represent becomes the identity, as it did before #658.
 - **`op(A)` and `op(B)` are `A` and `B`.** The transposed forms of `trsyl`
   (`Aᵀ X + X B = C` and so on) are not offered yet.
 - **Saturation in an intermediate sum.** For a posit, a sum of products can
-  saturate at maxpos while every entry of `X` stays below it. The overflow check
-  sees only `X`. It takes products `|a_ij| · |x_jl|` near maxpos.
+  saturate at maxpos while every entry of `X` stays below it, and a later
+  division hides it. A type without an infinity therefore takes the guarded
+  (scaled) solve in `sylvester_triangular` too, which bounds those sums
+  (issue 997). The Gaussian elimination inside a block, on entries of `A` and
+  `B` themselves near maxpos, is still unguarded.
+- **The scale factor itself has a range.** In a narrow type such as binary16,
+  the product of the scalings can pass the smallest subnormal. The scaled
+  solve then throws `std::overflow_error` instead of returning `scale = 0`,
+  with which `(X, scale)` would no longer represent the solution.
 - **Complex `A` and `B`** reduce to the complex Schur form, and the transforms
   use `Qᴴ` (issue #650).
 - **Fixed-point types are not supported**, for the same reason as in `schur`:

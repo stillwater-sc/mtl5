@@ -260,10 +260,10 @@ bool solve_sylvester_block(const T (&a)[2][2], int p, const T (&b)[2][2], int q,
         }
     };
     using pow2 = math::pow2_scaling<R>;
-    const int e_limit = lim.have_bignum ? pow2::exponent(std::numeric_limits<R>::max()) - 1 : 0;
+    const int e_limit = pow2::exponent(std::numeric_limits<R>::max()) - 1;
     constexpr int complex_bit = is_complex_v<T> ? 1 : 0;
     for (int k = n; k-- > 0; ) {
-        if (scaled && lim.have_bignum) {
+        if (scaled) {
             int top = std::numeric_limits<int>::min();
             const R av = part(v[k]);
             if (av > R(0)) top = pow2::exponent(av) + 1;
@@ -365,8 +365,16 @@ sylvester_triangular_inhouse(const MA& A, const MB& B, const MC& C, sylvester_si
     // the sum of three terms is below 4 times the largest, and Gaussian
     // elimination in a 4 x 4 block (2 x 2 against 2 x 2) grows an entry by at
     // most 8 with complete pivoting.
+    // The product of the scalings must stay a positive value of the type, or
+    // (X, scale) no longer represents the solution: in a narrow type such as
+    // binary16, 2^-25 rounds to 0. That is reported rather than returned.
+    auto require_positive_scale = [&] {
+        if (!(r.scale > real_type(0)))
+            throw std::overflow_error("mtl::sylvester_triangular_scaled: the scale factor that keeps the "
+                                      "solve's intermediates in range underflows the element type");
+    };
     using pow2 = math::pow2_scaling<real_type>;
-    const int e_target = lim.have_bignum ? pow2::exponent(std::numeric_limits<real_type>::max()) - 5 : 0;
+    const int e_target = pow2::exponent(std::numeric_limits<real_type>::max()) - 5;
     constexpr int complex_bit = is_complex_v<value_type> ? 1 : 0;
     auto exponent_or_none = [](const real_type& x, int& e) {
         if (!(x > real_type(0))) return false;
@@ -416,13 +424,14 @@ sylvester_triangular_inhouse(const MA& A, const MB& B, const MC& C, sylvester_si
                 for (int j = 0; j < q; ++j) b[i][j] = B(l + i, l + j);
             // rhs = scale C_kl - sum_{j past block k} A(k, j) X(j, l)
             //                  - sgn sum_{j before block l} X(k, j) B(j, l)
-            if (scaled && lim.have_bignum) {
+            if (scaled) {
                 const int d = rhs_excess(k, p, l, q);
                 if (d > 0) {
                     // Everything solved so far, and C through r.scale, by 2^-d.
                     for (size_type i = 0; i < m; ++i)
                         for (size_type j = 0; j < n; ++j) X(i, j) = sylvester_scale_pow2(X(i, j), -d);
                     r.scale = math::pow2_scaling<real_type>::scale(r.scale, -d);
+                    require_positive_scale();
                 }
             }
             const bool c_scaled = !(r.scale == real_type(1));
@@ -448,6 +457,7 @@ sylvester_triangular_inhouse(const MA& A, const MB& B, const MC& C, sylvester_si
                 for (size_type i = 0; i < m; ++i)
                     for (size_type j = 0; j < n; ++j) X(i, j) = X(i, j) * f;
                 r.scale = r.scale * scaloc;
+                require_positive_scale();
             }
             for (int i = 0; i < p; ++i)
                 for (int c = 0; c < q; ++c)
@@ -648,7 +658,13 @@ auto sylvester_triangular(const MA& A, const MB& B, const MC& C,
     constexpr const char* overflow_message =
         "mtl::sylvester_triangular: the solution is too large to represent in the element "
         "type (sylvester_triangular_scaled returns it scaled)";
-    auto s = detail::sylvester_triangular_solve<Accumulator>(A, B, C, sign, false);
+    // A type without an infinity (a posit) saturates at its largest value, so
+    // an intermediate that overflows can leave a wrong but finite X: 32 (P / 16)
+    // saturates to P = maxpos, and a later division hides it. Such a type
+    // takes the guarded, scaled solve from the start; it returns scale = 1 and
+    // the unscaled X for input that never comes near the bound.
+    constexpr bool saturating = !std::numeric_limits<real_type>::has_infinity;
+    auto s = detail::sylvester_triangular_solve<Accumulator>(A, B, C, sign, saturating);
     const std::size_t m = s.X.num_rows(), n = s.X.num_cols();
     auto representable = [&](const mat::dense2D<value_type>& X) {
         for (std::size_t i = 0; i < m; ++i)
@@ -662,7 +678,7 @@ auto sylvester_triangular(const MA& A, const MB& B, const MC& C,
     // overflow there may be only in an intermediate, a block's sum of products,
     // while X fits (issue 997): the scaled solve then returns X scaled, and X
     // is returned when dividing back fits.
-    if (s.scale == real_type(1) && !representable(s.X)) {
+    if (!saturating && s.scale == real_type(1) && !representable(s.X)) {
         s = detail::sylvester_triangular_solve<Accumulator>(A, B, C, sign, true);
         if (s.scale == real_type(1)) throw std::overflow_error(overflow_message);
     }

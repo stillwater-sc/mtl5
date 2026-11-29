@@ -48,6 +48,64 @@ struct class_double {
 template <> class std::numeric_limits<class_double> : public mtl5_test::limits_of<class_double, double> {};
 
 namespace {
+
+/// A double with a narrow range, to model binary16 or a posit without their
+/// libraries: results beyond 2^MaxExp become infinite (Saturate = false) or
+/// saturate at 2^MaxExp (Saturate = true, as a posit does at maxpos), and
+/// results below 2^MinExp flush to zero. Precision stays double's.
+template <int MaxExp, int MinExp, bool Saturate>
+struct ranged {
+    static constexpr double pow2(int e) {
+        double x = 1.0;
+        for (; e > 0; --e) x *= 2.0;
+        for (; e < 0; ++e) x *= 0.5;
+        return x;
+    }
+    static constexpr double hi = pow2(MaxExp), lo = pow2(MinExp);
+    static constexpr double clamp(double d) {
+        const double a = d < 0 ? -d : d;
+        if (a > hi) return Saturate ? (d < 0 ? -hi : hi) : (d < 0 ? -std::numeric_limits<double>::infinity()
+                                                                   : std::numeric_limits<double>::infinity());
+        if (a < lo) return 0.0;
+        return d;
+    }
+    double v = 0.0;
+    ranged() = default;
+    constexpr ranged(double d) : v(clamp(d)) {}
+    friend ranged operator+(ranged a, ranged b) { return a.v + b.v; }
+    friend ranged operator-(ranged a, ranged b) { return a.v - b.v; }
+    friend ranged operator*(ranged a, ranged b) { return a.v * b.v; }
+    friend ranged operator/(ranged a, ranged b) { return a.v / b.v; }
+    friend ranged operator-(ranged a) { return -a.v; }
+    ranged& operator+=(ranged o) { return *this = *this + o; }
+    ranged& operator-=(ranged o) { return *this = *this - o; }
+    ranged& operator*=(ranged o) { return *this = *this * o; }
+    ranged& operator/=(ranged o) { return *this = *this / o; }
+    friend bool operator==(ranged a, ranged b) { return a.v == b.v; }
+    friend auto operator<=>(ranged a, ranged b) { return a.v <=> b.v; }
+    friend ranged sqrt(ranged a) { return std::sqrt(a.v); }
+    friend ranged abs(ranged a) { return std::abs(a.v); }
+};
+using half_like  = ranged<16, -24, false>;   // binary16's range: max ~ 2^16, smallest subnormal 2^-24
+using posit_like = ranged<40, -40, true>;    // saturates at maxpos = 2^40
+} // namespace
+
+template <int MaxExp, int MinExp, bool Saturate>
+class std::numeric_limits<ranged<MaxExp, MinExp, Saturate>>
+    : public mtl5_test::limits_of<ranged<MaxExp, MinExp, Saturate>, double> {
+    using T = ranged<MaxExp, MinExp, Saturate>;
+
+public:
+    static constexpr bool has_infinity = !Saturate;
+    static constexpr T max() noexcept { return T(T::hi); }
+    static constexpr T lowest() noexcept { return T(-T::hi); }
+    static constexpr T min() noexcept { return T(T::lo); }
+    static constexpr T denorm_min() noexcept { return T(T::lo); }
+    // binary16's epsilon for both: it sets only the thresholds here.
+    static constexpr T epsilon() noexcept { return T(0x1p-10); }
+};
+
+namespace {
 static_assert(Scalar<class_double>);   // a class type, with its own numeric_limits (#838)
 
 long double ld(float x) { return x; }
@@ -853,4 +911,47 @@ TEST_CASE("sylvester_triangular_scaled: a block right-hand side that overflows (
                 CHECK(diff == 0);
             }
         }
+}
+
+TEST_CASE("sylvester_triangular: saturation and a scale that underflows (issue 997)", "[operation][sylvester]") {
+    SECTION("a saturating type takes the guarded solve") {
+        // P = maxpos, A = [4 32; 0 4], B = [0], C = (0, P / 4): X = (-P / 2, P / 16).
+        // Unscaled, 32 (P / 16) saturates to P, and X(0) came back as -P / 4.
+        using T = posit_like;
+        const double P = T::hi;
+        const mat::dense2D<T> A{{T(4.0), T(32.0)}, {T(0.0), T(4.0)}};
+        const mat::dense2D<T> B{{T(0.0)}};
+        const mat::dense2D<T> C{{T(0.0)}, {T(P / 4)}};
+        auto [X, perturbed] = sylvester_triangular(A, B, C);
+        CHECK_FALSE(perturbed);
+        CHECK(X(0, 0).v == -P / 2);
+        CHECK(X(1, 0).v == P / 16);
+        // Ordinary input in a saturating type: scale stays 1, X unscaled.
+        const mat::dense2D<T> Co{{T(0.0)}, {T(4.0)}};
+        CHECK(sylvester_triangular_scaled(A, B, Co).scale == T(1.0));
+        auto Xo = sylvester_triangular(A, B, Co).X;
+        CHECK(Xo(0, 0).v == -8.0);
+        CHECK(Xo(1, 0).v == 1.0);
+    }
+    SECTION("a scale factor that would underflow is reported") {
+        // In a binary16 range: a chain A(i, i + 1) = 32768 over pivots of 512
+        // grows each unknown by 64, and each block's right-hand side asks for
+        // more scaling. The product passes 2^-24, the smallest subnormal, so
+        // it became 0 while X stayed nonzero, and (X, scale) no longer
+        // represented the solution (local review). X(1) = -3.9e6 is beyond
+        // the range, so the unscaled solve throws as well.
+        using T = half_like;
+        const std::size_t n = 6;
+        mat::dense2D<T> A(n, n), B(1, 1), C(n, 1);
+        for (std::size_t i = 0; i < n; ++i) {
+            for (std::size_t j = 0; j < n; ++j) A(i, j) = T(0.0);
+            A(i, i) = T(i == 0 ? 32768.0 : (i + 2 < n ? 512.0 : 64.0));
+            if (i + 2 < n) A(i, i + 1) = T(32768.0);
+            C(i, 0) = T(0.0);
+        }
+        B(0, 0) = T(0.0);
+        C(n - 2, 0) = T(960.0);
+        REQUIRE_THROWS_AS(sylvester_triangular_scaled(A, B, C), std::overflow_error);
+        REQUIRE_THROWS_AS(sylvester_triangular(A, B, C), std::overflow_error);
+    }
 }
