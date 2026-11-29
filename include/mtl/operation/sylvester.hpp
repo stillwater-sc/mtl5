@@ -176,6 +176,15 @@ R scale_down_to_one(R x) {
 /// are scaled by a power of two that brings the dividend to at most 1, as
 /// LAPACK's 1x1 case does with 1 / |dividend|; scaloc is the product of those
 /// factors.
+/// x / y, by Smith's algorithm for a complex T: a standard library may divide
+/// a std::complex naively, through |y|^2, which overflows for y near
+/// (0.8 max, 0.8 max) and gave 0 on MSVC's (review of #990).
+template <typename T>
+T block_quotient(const T& x, const T& y) {
+    if constexpr (is_complex_v<T>) return ladiv(x, y);
+    else return x / y;
+}
+
 template <typename T, typename R>
 bool solve_sylvester_block(const T (&a)[2][2], int p, const T (&b)[2][2], int q, const T& sgn,
                            T (&rhs)[2][2], const R& smin, const sylvester_limits<R>& lim,
@@ -215,7 +224,7 @@ bool solve_sylvester_block(const T (&a)[2][2], int p, const T (&b)[2][2], int q,
         }
         if (abs(M[k][k]) <= smin) { M[k][k] = T(smin); perturbed = true; }   // as dlasy2
         for (int i = k + 1; i < n; ++i) {
-            const T f = M[i][k] / M[k][k];
+            const T f = block_quotient(M[i][k], M[k][k]);
             for (int j = k + 1; j < n; ++j) M[i][j] -= f * M[k][j];
             v[i] -= f * v[k];
         }
@@ -238,7 +247,7 @@ bool solve_sylvester_block(const T (&a)[2][2], int p, const T (&b)[2][2], int q,
                 scaloc = scaloc * f;
             }
         }
-        y[k] = s / M[k][k];
+        y[k] = block_quotient(s, M[k][k]);
     }
     for (int k = 0; k < n; ++k) rhs[col[k] % p][col[k] / p] = y[k];
     return perturbed;
