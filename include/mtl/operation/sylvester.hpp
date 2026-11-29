@@ -30,6 +30,7 @@
 #include <mtl/concepts/magnitude.hpp>
 #include <mtl/mat/dense2D.hpp>
 #include <mtl/math/accumulator_traits.hpp>
+#include <mtl/math/pow2_scaling.hpp>
 #include <mtl/operation/mult.hpp>
 #include <mtl/operation/schur.hpp>
 #include <mtl/detail/unit_roundoff.hpp>
@@ -551,6 +552,50 @@ auto sylvester_triangular(const MA& A, const MB& B, const MC& C,
     return sylvester_result<value_type>{std::move(s.X), s.perturbed};
 }
 
+namespace detail {
+
+/// The largest |x| over X's entries; for a complex type the largest |part|,
+/// as in sylvester_representable.
+template <typename Value>
+magnitude_t<Value> sylvester_max_part(const mat::dense2D<Value>& X) {
+    using std::abs;
+    magnitude_t<Value> amax(0);
+    for (std::size_t i = 0; i < X.num_rows(); ++i)
+        for (std::size_t j = 0; j < X.num_cols(); ++j) {
+            if constexpr (is_complex_v<Value>) {
+                if (amax < abs(X(i, j).real())) amax = abs(X(i, j).real());
+                if (amax < abs(X(i, j).imag())) amax = abs(X(i, j).imag());
+            } else if (amax < abs(X(i, j))) {
+                amax = abs(X(i, j));
+            }
+        }
+    return amax;
+}
+
+/// x * 2^k, part by part for a complex type: exact in a binary type unless
+/// the result overflows or becomes subnormal.
+template <typename Value>
+Value sylvester_scale_pow2(const Value& x, int k) {
+    using real_type = magnitude_t<Value>;
+    if constexpr (is_complex_v<Value>)
+        return Value(math::pow2_scaling<real_type>::scale(x.real(), k),
+                     math::pow2_scaling<real_type>::scale(x.imag(), k));
+    else
+        return math::pow2_scaling<real_type>::scale(x, k);
+}
+
+/// The k >= 0 for which p * 2^-k <= bound: 0 when p <= bound already, and
+/// otherwise the smallest k the binary exponents of p and bound guarantee.
+/// p and bound are positive and finite.
+template <typename R>
+int sylvester_downscale_exponent(const R& p, const R& bound) {
+    if (!(p > bound) || !(p - p == R(0))) return 0;
+    // p < 2^(e_p + 1) and bound >= 2^e_b, so p 2^-(e_p + 1 - e_b) < bound.
+    return math::pow2_scaling<R>::exponent(p) - math::pow2_scaling<R>::exponent(bound) + 1;
+}
+
+} // namespace detail
+
 /// Solve A X + X B = C (sylvester_sign::plus, the default) or A X - X B = C
 /// (sylvester_sign::minus) for general square A (m x m) and B (n x n), and C
 /// (m x n), by the Bartels-Stewart method: A = Q_A T_A Q_A^H and
@@ -558,15 +603,37 @@ auto sylvester_triangular(const MA& A, const MB& B, const MC& C,
 /// sylvester_triangular(), and X = Q_A Y Q_B^H. Use as
 /// `auto [X, perturbed] = mtl::sylvester(A, B, C);`.
 ///
-/// Throws as schur() and sylvester_triangular() do, and std::overflow_error
-/// when the back-transformed X is too large to represent, although Y was not
-/// (review of #990). `Accumulator` (leading,
-/// default void) is forwarded to both and to the four matrix products.
-/// Real and complex element types: for complex A and B the Schur forms are
-/// complex and triangular, and the transforms use Q^H (#650).
+/// Errors, each naming its cause:
+///   - std::invalid_argument when A or B is not square, when C is not m x n,
+///     or when an entry of A, B or C is NaN or infinite ("mtl::sylvester: C has
+///     a NaN or infinite entry"), checked here in the caller's basis;
+///   - std::overflow_error when the Schur form of A or B is not representable,
+///     although A and B are finite (an eigenvalue beyond the range);
+///   - std::overflow_error when X itself is too large to represent: an entry
+///     that is infinite, NaN, or at the type's largest value;
+///   - std::runtime_error from schur() when its QR iteration does not converge.
+///
+/// A large finite C, or a large Y, does not cause an error when X is
+/// representable (issue 991). The basis changes can grow an entry by up to
+/// sqrt(m n), and a real or imaginary part of a complex entry by sqrt(2 m n);
+/// so does each partial sum of the products. Where C, or Y before the
+/// back-transform, has a part above max / (m + n) (max / (2 (m + n)) for a
+/// complex type), it is scaled down by a power of two first, and X is scaled
+/// back at the end. In a binary type that scaling rounds nothing, unless it
+/// makes an entry much smaller than the largest subnormal or zero. Y is first
+/// solved unscaled; only when that solve overflows, in Y or in its own
+/// products of T_A or T_B with Y, is it solved again for 2^-k F, with k from
+/// m + n and the largest entry of the Schur forms. Input below these bounds
+/// takes none of these steps and gives the same X as before.
+///
+/// `Accumulator` (leading, default void) is forwarded to schur(),
+/// sylvester_triangular() and the four matrix products. Real and complex
+/// element types: for complex A and B the Schur forms are complex and
+/// triangular, and the transforms use Q^H (#650).
 template <typename Accumulator = void, FieldMatrix MA, FieldMatrix MB, FieldMatrix MC>
 auto sylvester(const MA& A, const MB& B, const MC& C, sylvester_sign sign = sylvester_sign::plus) {
     using value_type = typename MC::value_type;
+    using real_type  = magnitude_t<value_type>;
     using size_type  = std::size_t;
     static_assert(std::is_same_v<typename MA::value_type, value_type> &&
                   std::is_same_v<typename MB::value_type, value_type>,
@@ -576,11 +643,51 @@ auto sylvester(const MA& A, const MB& B, const MC& C, sylvester_sign sign = sylv
         throw std::invalid_argument("mtl::sylvester: A and B must be square");
     if (C.num_rows() != m || C.num_cols() != n)
         throw std::invalid_argument("mtl::sylvester: C must be A.num_rows() x B.num_rows()");
+
+    // Checked here, in the caller's basis: after the basis change a NaN would
+    // be reported for F, and a finite C that the change made overflow would
+    // be reported as a non-finite C (issue 991).
+    auto require_finite = [](const auto& M, size_type rows, size_type cols, const char* name) {
+        for (size_type i = 0; i < rows; ++i)
+            for (size_type j = 0; j < cols; ++j) {
+                const value_type x = M(i, j);
+                if (!(x - x == value_type(0)))
+                    throw std::invalid_argument(std::string("mtl::sylvester: ") + name +
+                                                " has a NaN or infinite entry");
+            }
+    };
+    require_finite(A, m, m, "A");
+    require_finite(B, n, n, "B");
+    require_finite(C, m, n, "C");
     if (m == 0 || n == 0)
         return sylvester_result<value_type>{mat::dense2D<value_type>(m, n), false};
 
     auto [QA, TA] = schur<Accumulator>(A);
     auto [QB, TB] = schur<Accumulator>(B);
+
+    // The Schur form of a finite matrix can still overflow: T's diagonal holds
+    // the eigenvalues, which can exceed the largest entry by up to a factor n.
+    // sylvester_triangular would report that as a NaN or infinite input.
+    // A type with an infinity overflows to it, so an entry equal to max is a
+    // valid coefficient (A = [max]); a type without one (a posit) saturates
+    // there instead, so max itself is taken as overflow.
+    auto schur_entry_ok = [](const value_type& x) {
+        if constexpr (std::numeric_limits<real_type>::has_infinity)
+            return x - x == value_type(0);
+        else
+            return detail::sylvester_representable(x);
+    };
+    auto require_schur = [&](const mat::dense2D<value_type>& Q, const mat::dense2D<value_type>& T,
+                             const char* name) {
+        for (size_type i = 0; i < T.num_rows(); ++i)
+            for (size_type j = 0; j < T.num_cols(); ++j)
+                if (!schur_entry_ok(T(i, j)) || !schur_entry_ok(Q(i, j)))
+                    throw std::overflow_error(std::string("mtl::sylvester: the Schur form of ") + name +
+                                              " is too large to represent in the element type, although " +
+                                              name + " is finite");
+    };
+    require_schur(QA, TA, "A");
+    require_schur(QB, TB, "B");
 
     // Q^H: the transpose, conjugated for a complex type.
     auto transpose = [](const mat::dense2D<value_type>& Q) {
@@ -592,29 +699,84 @@ auto sylvester(const MA& A, const MB& B, const MC& C, sylvester_sign sign = sylv
             }
         return Qt;
     };
+
+    // Inputs to a basis change with no part above `bound` keep every entry and
+    // partial sum in range, with a factor of 2 to spare: 2 sqrt(m n) <= m + n,
+    // and a part of a complex entry is at most its modulus, which is at most
+    // sqrt(2) times its largest part.
+    const real_type growth = real_type(double(m + n)) * real_type(is_complex_v<value_type> ? 2.0 : 1.0);
+    const real_type bound = std::numeric_limits<real_type>::max() / growth;
+
+    // F = Q_A^H (2^-kc C) Q_B
     mat::dense2D<value_type> Cm(m, n);
     for (size_type i = 0; i < m; ++i)
         for (size_type j = 0; j < n; ++j) Cm(i, j) = C(i, j);
-
-    // F = Q_A^H C Q_B
+    const int kc = detail::sylvester_downscale_exponent(detail::sylvester_max_part(Cm), bound);
+    if (kc != 0)
+        for (size_type i = 0; i < m; ++i)
+            for (size_type j = 0; j < n; ++j) Cm(i, j) = detail::sylvester_scale_pow2(Cm(i, j), -kc);
     mat::dense2D<value_type> W(m, n), F(m, n);
     mult<Accumulator>(transpose(QA), Cm, W);
     mult<Accumulator>(W, QB, F);
 
-    auto r = sylvester_triangular<Accumulator>(TA, TB, F, sign);
+    // Y unscaled, so that X keeps its small entries. Y can overflow although
+    // X does not, by up to the same factor sqrt(m n), and so can the solve's
+    // own products T_A(k, j) Y(j, l) and Y(k, j) T_B(j, l). Then Y is solved
+    // again for 2^-kf F, with kf large enough to keep all of them in range
+    // when X is representable:
+    //   |Y| <= sqrt(m n) max|X| <= max (m + n) / 2, and each sum has at most
+    //   m + n products of an entry of T, at most t = max(1, max|T|), with one
+    //   of Y; so 2^-kf <= 1 / (2 (m + n)^2 t) keeps each sum below max / 4.
+    // An overflow in that solve means X is out of range.
+    constexpr const char* overflow_message =
+        "mtl::sylvester: the solution is too large to represent in the element type";
+    auto solve = [&](const mat::dense2D<value_type>& rhs) {
+        return sylvester_triangular<Accumulator>(TA, TB, rhs, sign);
+    };
+    int kf = 0;
+    sylvester_result<value_type> y;
+    try {
+        y = solve(F);
+    } catch (const std::overflow_error&) {
+        using pow2 = math::pow2_scaling<real_type>;
+        const real_type one(1);
+        real_type t = one;
+        for (const real_type& a : {detail::sylvester_max_part(TA), detail::sylvester_max_part(TB)})
+            if (t < a) t = a;
+        const int eg = pow2::exponent(real_type(double(m + n))) + 1;   // m + n < 2^eg
+        // A complex product's part is at most sqrt(2) times the product of the
+        // largest parts, hence one more factor of 2.
+        kf = 2 * eg + 1 + (is_complex_v<value_type> ? 1 : 0) + (one < t ? pow2::exponent(t) + 1 : 0);
+        for (size_type i = 0; i < m; ++i)
+            for (size_type j = 0; j < n; ++j) F(i, j) = detail::sylvester_scale_pow2(F(i, j), -kf);
+        try {
+            y = solve(F);
+        } catch (const std::overflow_error&) {
+            throw std::overflow_error(overflow_message);
+        }
+    }
+    mat::dense2D<value_type>& Y = y.X;
+    const bool perturbed = y.perturbed;
 
-    // X = Q_A Y Q_B^H
-    mult<Accumulator>(QA, r.X, W);
-    mult<Accumulator>(W, transpose(QB), r.X);
+    // X = Q_A (2^-ky Y) Q_B^H
+    const int ky = detail::sylvester_downscale_exponent(detail::sylvester_max_part(Y), bound);
+    if (ky != 0)
+        for (size_type i = 0; i < m; ++i)
+            for (size_type j = 0; j < n; ++j) Y(i, j) = detail::sylvester_scale_pow2(Y(i, j), -ky);
+    mat::dense2D<value_type> X(m, n);
+    mult<Accumulator>(QA, Y, W);
+    mult<Accumulator>(W, transpose(QB), X);
 
-    // sylvester_triangular checked Y; the back-transform can still overflow,
-    // by up to a factor sqrt(m n), so check X with the same test.
+    // Undo the scalings, then check X with the test sylvester_triangular
+    // applies to Y. Undoing them only enlarges X, so an entry that overflows
+    // here is out of range in the true X too.
+    const int k = kc + kf + ky;
     for (size_type i = 0; i < m; ++i)
-        for (size_type j = 0; j < n; ++j)
-            if (!detail::sylvester_representable(r.X(i, j)))
-                throw std::overflow_error("mtl::sylvester: the solution is too large to represent "
-                                          "in the element type");
-    return r;
+        for (size_type j = 0; j < n; ++j) {
+            if (k != 0) X(i, j) = detail::sylvester_scale_pow2(X(i, j), k);
+            if (!detail::sylvester_representable(X(i, j))) throw std::overflow_error(overflow_message);
+        }
+    return sylvester_result<value_type>{std::move(X), perturbed};
 }
 
 } // namespace mtl
