@@ -90,12 +90,16 @@ void sqrt_block2(const R& a0, const R& b, const R& c, R (&r)[2][2]) {
     const R z = lapy2(a, mu);
     R alpha;
     if (!(a < R(0))) {
-        alpha = sqrt(z * half + a * half);
+        // mu matters here only next to a, so a mu that the scaling flushed is
+        // negligible.
+        alpha = sqrt(z * half + a * half) * root_scale;
     } else {
-        const R beta = sqrt(z * half - a * half);
-        alpha = mu / (two * beta);
+        // alpha = mu / (2 beta), where mu may be far below |a|: a scaled mu
+        // can underflow to zero, so the quotient takes the unscaled factors
+        // of mu and the unscaled beta, which is at least sqrt|a| > 0.
+        const R beta = sqrt(z * half - a * half) * root_scale;
+        alpha = (sb / (two * beta)) * sc;
     }
-    alpha = alpha * root_scale;
     r[0][0] = alpha;
     r[1][1] = alpha;
     r[0][1] = b / (two * alpha);

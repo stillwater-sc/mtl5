@@ -308,6 +308,17 @@ TEST_CASE("sqrtm: a 2x2 block near the overflow and underflow thresholds", "[ope
         CHECK(std::abs(x[0][1] / (1e308 * h) - 1.0) <= 1e-15);
         CHECK(std::abs(x[1][0] / (-1e-308 * h) - 1.0) <= 1e-14);
     }
+    // Mixed scale with a < 0, [-1e308 1; -1e-308 -1e308]: mu = 1e-154 is far
+    // below |a|, alpha = mu / (2 sqrt|a|) = 5e-309, and the root is about
+    // [5e-309 1e308; -1 5e-309].
+    {
+        double x[2][2];
+        si::sqrt_block2(-1e308, 1.0, -1e-308, x);
+        const double al = 1e-154 / (2.0 * 1e154);
+        CHECK(std::abs(x[0][0] / al - 1.0) <= 1e-13);
+        CHECK(std::abs(x[0][1] / (1.0 / (2.0 * al)) - 1.0) <= 1e-13);
+        CHECK(std::abs(x[1][0] / (-1e-308 / (2.0 * al)) - 1.0) <= 1e-13);
+    }
     // A complex 1x1 s (1 + i), whose modulus overflows.
     {
         mat::dense2D<std::complex<double>> Z(1, 1);
