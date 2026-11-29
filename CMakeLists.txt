@@ -485,39 +485,50 @@ if(MTL5_WITH_HIGHWAY)
     # differently, which test_tail_body_agreement reports (#512).
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86)$" AND NOT MSVC)
         include(CheckCXXSourceCompiles)
-        # Each configuration is checked with its own flags (CMAKE_CXX_FLAGS_<CONFIG>),
-        # which check_cxx_source_compiles does not add by itself: a multi-config
-        # generator lists them all, a single-config build has CMAKE_BUILD_TYPE.
+        # Each configuration is checked with its own flags: the probe is compiled
+        # in that configuration (CMAKE_TRY_COMPILE_CONFIGURATION), so it sees
+        # CMAKE_CXX_FLAGS_<CONFIG> and no other configuration's. A multi-config
+        # generator lists them all; a single-config build has CMAKE_BUILD_TYPE,
+        # and with none it is checked once with CMAKE_CXX_FLAGS alone.
         if(CMAKE_CONFIGURATION_TYPES)
             set(_mtl5_configs ${CMAKE_CONFIGURATION_TYPES})
-        else()
+        elseif(CMAKE_BUILD_TYPE)
             set(_mtl5_configs "${CMAKE_BUILD_TYPE}")
+        else()
+            set(_mtl5_configs "_MTL5_NO_BUILD_TYPE")
         endif()
         set(_mtl5_saved_flags "${CMAKE_REQUIRED_FLAGS}")
+        set(_mtl5_saved_config "${CMAKE_TRY_COMPILE_CONFIGURATION}")
+        set(CMAKE_REQUIRED_FLAGS "")
+        if(MTL5_NATIVE_ARCH)
+            set(CMAKE_REQUIRED_FLAGS "${MTL5_NATIVE_ARCH_FLAGS}")
+        endif()
         set(_mtl5_fma_mismatch "")
         foreach(_mtl5_config IN LISTS _mtl5_configs)
-            string(TOUPPER "${_mtl5_config}" _mtl5_config_uc)
-            set(CMAKE_REQUIRED_FLAGS "${CMAKE_CXX_FLAGS_${_mtl5_config_uc}}")
-            if(MTL5_NATIVE_ARCH)
-                string(APPEND CMAKE_REQUIRED_FLAGS " ${MTL5_NATIVE_ARCH_FLAGS}")
+            if(_mtl5_config STREQUAL "_MTL5_NO_BUILD_TYPE")
+                set(CMAKE_TRY_COMPILE_CONFIGURATION "")
+                set(_mtl5_label "(no build type)")
+            else()
+                set(CMAKE_TRY_COMPILE_CONFIGURATION "${_mtl5_config}")
+                set(_mtl5_label "${_mtl5_config}")
             endif()
+            string(TOUPPER "${_mtl5_config}" _mtl5_config_uc)
             # Re-checked on every configure: the result depends on the flags.
             set(_mtl5_var "MTL5_HIGHWAY_FMA_WITHOUT_AVX2_TARGET_${_mtl5_config_uc}")
             unset(${_mtl5_var} CACHE)
+            # HWY_DISABLE_PCLMUL_AES relaxes only the AES and CLMUL requirement;
+            # AVX2, BMI2 and F16C are still needed for the AVX2 target.
             check_cxx_source_compiles("
-                #if !defined(__FMA__) || defined(HWY_DISABLE_PCLMUL_AES) || (defined(__AVX2__) && defined(__BMI2__) && defined(__F16C__) && defined(__AES__) && defined(__PCLMUL__))
+                #if !defined(__FMA__) || (defined(__AVX2__) && defined(__BMI2__) && defined(__F16C__) && (defined(HWY_DISABLE_PCLMUL_AES) || (defined(__AES__) && defined(__PCLMUL__))))
                 #error the flags select Highway's AVX2 target, or do not enable FMA
                 #endif
                 int main() { return 0; }" ${_mtl5_var})
             if(${_mtl5_var})
-                if(_mtl5_config STREQUAL "")
-                    list(APPEND _mtl5_fma_mismatch "(no build type)")
-                else()
-                    list(APPEND _mtl5_fma_mismatch "${_mtl5_config}")
-                endif()
+                list(APPEND _mtl5_fma_mismatch "${_mtl5_label}")
             endif()
         endforeach()
         set(CMAKE_REQUIRED_FLAGS "${_mtl5_saved_flags}")
+        set(CMAKE_TRY_COMPILE_CONFIGURATION "${_mtl5_saved_config}")
         if(_mtl5_fma_mismatch)
             list(JOIN _mtl5_fma_mismatch ", " _mtl5_fma_mismatch)
             message(WARNING
