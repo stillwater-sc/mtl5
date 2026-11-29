@@ -365,6 +365,11 @@ TEST_CASE("complex schur: the helpers", "[operation][schur][complex]") {
     const C x(1e300, 1e300), y(2e300, 1e300);
     const C q = detail::ladiv(x, y);
     CHECK(std::abs(q - C(0.6, 0.2)) <= 1e-15);
+    // Parts near max: Smith's denominator c + d (d/c) would overflow without
+    // the scaling by 1/4 (review of #990).
+    const double M = std::numeric_limits<double>::max();
+    CHECK(std::abs(detail::ladiv(C(0.1 * M, 0.0), C(0.8 * M, 0.8 * M)) - C(0.0625, -0.0625)) <= 1e-17);
+    CHECK(std::abs(detail::ladiv(C(0.8 * M, -0.8 * M), C(0.9 * M, 0.9 * M)) - C(0.0, -8.0 / 9.0)) <= 1e-15);
     // The principal square root, including the negative real axis.
     CHECK(std::abs(detail::csqrt(C(-4.0, 0.0)) - C(0.0, 2.0)) <= 1e-15);
     CHECK(std::abs(detail::csqrt(C(-4.0, -0.0)) - C(0.0, 2.0)) <= 1e-15);
