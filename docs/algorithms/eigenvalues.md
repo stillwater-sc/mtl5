@@ -33,6 +33,7 @@ Answer four questions:
 | `eigenvalue(A)` | general (non-symmetric) | eigenvalues only, `dense_vector<complex>` | LAPACK `geev` if available, else C++ Francis QR |
 | `eigen(A)` | general (non-symmetric) | eigenvalues **and** right eigenvectors (`complex`) | LAPACK `geev` if available, else C++ QR + inverse iteration |
 | `schur(A)` | general, real | `{Q, T}`: A = Q T Qᵀ, T quasi-triangular | LAPACK `gees` if available, else C++ Francis QR |
+| `schur(A)` | general, complex | `{Q, T}`: A = Q T Qᴴ, T upper triangular | LAPACK `cgees`/`zgees` if available, else C++ single-shift complex QR |
 | `rsf2csf(Q, T)` | a real Schur form | `{U, R}`: A = U R Uᴴ, R upper triangular (`complex`) | pure C++ |
 | `eigenvalue_symmetric(A)` | symmetric | eigenvalues, ascending | LAPACK `syev` if available, else C++ |
 | `eigenvalue_symmetric_generic(A)` | symmetric | eigenvalues, ascending | pure C++ |
@@ -111,6 +112,8 @@ instead (see the table above).
 
 auto [Q, T] = mtl::schur(A);        // A = Q T Q^T, Q orthogonal
 auto [U, R] = mtl::rsf2csf(Q, T);   // A = U R U^H, R upper triangular, complex
+
+auto [Qc, Tc] = mtl::schur(Ac);     // Ac complex: A = Q T Q^H, T upper triangular
 ```
 
 Every square matrix is unitarily similar to an upper triangular one, whose
@@ -191,10 +194,50 @@ whose entries are far from 1 sees a larger relative error (62 n ε for
 supported**: their precision is absolute, not relative, so the deflation test
 and the normalized reflectors lose their meaning for small entries.
 
-`schur` takes a real element type. The complex Schur form of a complex matrix,
-and `rsf2csf` for types other than `float`, `double` and `long double` (which
-needs a complex type for them, such as Universal's `complex<T>`), are later work
-in issue #650.
+### The complex Schur form of a complex matrix
+
+For a complex `A` (`std::complex<R>`), `schur(A)` returns `Q` unitary and `T`
+upper triangular, with the eigenvalues on `T`'s diagonal. A complex matrix needs
+no 2×2 blocks.
+
+- **Algorithm:** the Hessenberg reduction, then LAPACK `zlahqr`'s single-shift
+  complex QR iteration on the whole matrix, accumulating into `Q`
+  (`detail/complex_qr.hpp`). The port keeps:
+  - its Ahues & Kahan deflation test;
+  - Wilkinson's shift, with exceptional shifts after 10 and 20 iterations
+    without a deflation;
+  - the search for two consecutive small subdiagonals;
+  - the unitary diagonal scalings that keep every subdiagonal entry real.
+- **Generic in `R`,** as the real path is: `+ − × ÷`, comparisons, and `abs` and
+  `sqrt` of `R` by ADL. Complex division (Smith's algorithm), modulus and square
+  root are computed from the real and imaginary parts, so `std::complex`'s own
+  versions, unspecified for a user-defined `R`, are not used. The Hessenberg
+  reduction before the iteration takes `std::abs` of a `std::complex<R>`, which
+  libc++ computes with `std::hypot`. That has no overload for a user-defined `R`,
+  so for such an `R` the complex `schur` compiles with libstdc++ only.
+- **Scaling:** `A` is scaled by a power of two so that its largest real or
+  imaginary part is in [½, 1], and `T` is scaled back.
+- **LAPACK:** `dense2D<std::complex<float/double>>` dispatch to `cgees`/`zgees`.
+  A non-void `Accumulator` selects the in-house path. For a complex matrix that
+  path keeps the default accumulation: `householder_reflector` accumulates the
+  norm over the real type and the update over the complex one, so no single
+  `Accumulator` type serves both.
+
+Worst case over random, nonnormal, graded, Jordan, cyclic, triangular, diagonal,
+Hermitian, skew-Hermitian and real-valued complex matrices with n ≤ 16, in units
+of n·ε of the real type:
+
+| Type | ‖A − Q T Qᴴ‖_F / ‖A‖_F | ‖QᴴQ − I‖_F |
+|---|---|---|
+| `complex<float>` | 2.6 | 2.8 |
+| `complex<double>` | 3.5 | 4.4 |
+| `complex<long double>` | 2.6 | 3.4 |
+| `complex<double>`, entries scaled by 1e200 / 1e-200 / 1e300 | ≤ 3.6 | ≤ 3.9 |
+| `complex<R>`, R a class-typed test real (`+ − × ÷`, comparisons, `abs`, `sqrt`), libstdc++ | 2.7 | 3.2 |
+
+`rsf2csf` for types other than `float`, `double` and `long double` needs a
+complex type for them, such as Universal's `complex<T>`, and is later work in
+issue #650.
 
 ## Symmetric problems
 

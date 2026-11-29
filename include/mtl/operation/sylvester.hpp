@@ -8,14 +8,16 @@
 // X is computed one diagonal block at a time, and each block solves a system
 // of at most four unknowns.
 //
-// sylvester() solves it for general real A and B, by reducing both to real
-// Schur form first (Bartels-Stewart), as MATLAB's sylvester does.
+// sylvester() solves it for general A and B, by reducing both to Schur form
+// first (Bartels-Stewart), as MATLAB's sylvester does: the real Schur form for
+// real A and B, the complex one for complex A and B (#650).
 //
 // Both are generic in the element type: they need + - * /, comparisons, and
 // abs found by ADL, so they run for posits, cfloats, LNS, double-double and
 // the other user-defined types, real or complex. dense2D<float/double> and
 // dense2D<std::complex<float/double>> dispatch to LAPACK trsyl when
 // MTL5_HAS_LAPACK is defined.
+#include <complex>
 #include <cstddef>
 #include <limits>
 #include <stdexcept>
@@ -65,6 +67,22 @@ struct sylvester_scaled_result {
 };
 
 namespace detail {
+
+/// Whether a solution entry is representable: finite, and below the largest
+/// value of the real type (a posit saturates there rather than overflowing).
+/// A complex entry is checked part by part: (0.8 max, 0.8 max) is representable
+/// although its modulus is not (review of #990).
+template <typename T>
+bool sylvester_representable(const T& x) {
+    using std::abs;
+    using real_type = magnitude_t<T>;
+    if (!(x - x == T(0))) return false;
+    const real_type big = std::numeric_limits<real_type>::max();
+    if constexpr (is_complex_v<T>)
+        return abs(x.real()) < big && abs(x.imag()) < big;
+    else
+        return abs(x) < big;
+}
 
 /// The diagonal blocks of an upper quasi-triangular square matrix, as their
 /// starting indices followed by n. A 2x2 block starts at k when T(k+1, k) != 0.
@@ -158,6 +176,15 @@ R scale_down_to_one(R x) {
 /// are scaled by a power of two that brings the dividend to at most 1, as
 /// LAPACK's 1x1 case does with 1 / |dividend|; scaloc is the product of those
 /// factors.
+/// x / y, by Smith's algorithm for a complex T: a standard library may divide
+/// a std::complex naively, through |y|^2, which overflows for y near
+/// (0.8 max, 0.8 max) and gave 0 on MSVC's (review of #990).
+template <typename T>
+T block_quotient(const T& x, const T& y) {
+    if constexpr (is_complex_v<T>) return ladiv(x, y);
+    else return x / y;
+}
+
 template <typename T, typename R>
 bool solve_sylvester_block(const T (&a)[2][2], int p, const T (&b)[2][2], int q, const T& sgn,
                            T (&rhs)[2][2], const R& smin, const sylvester_limits<R>& lim,
@@ -197,7 +224,7 @@ bool solve_sylvester_block(const T (&a)[2][2], int p, const T (&b)[2][2], int q,
         }
         if (abs(M[k][k]) <= smin) { M[k][k] = T(smin); perturbed = true; }   // as dlasy2
         for (int i = k + 1; i < n; ++i) {
-            const T f = M[i][k] / M[k][k];
+            const T f = block_quotient(M[i][k], M[k][k]);
             for (int j = k + 1; j < n; ++j) M[i][j] -= f * M[k][j];
             v[i] -= f * v[k];
         }
@@ -220,7 +247,7 @@ bool solve_sylvester_block(const T (&a)[2][2], int p, const T (&b)[2][2], int q,
                 scaloc = scaloc * f;
             }
         }
-        y[k] = s / M[k][k];
+        y[k] = block_quotient(s, M[k][k]);
     }
     for (int k = 0; k < n; ++k) rhs[col[k] % p][col[k] / p] = y[k];
     return perturbed;
@@ -241,14 +268,26 @@ sylvester_triangular_inhouse(const MA& A, const MB& B, const MC& C, sylvester_si
     const size_type m = A.num_rows(), n = B.num_rows();
 
     // LAPACK trsyl's threshold: smin = max(eps * max(|a_ij|, |b_ij|), smlnum).
+    // A complex entry is measured by its larger part, within sqrt(2) of the
+    // modulus: the modulus of (0.8 max, 0.8 max) overflows, and an infinite
+    // smin replaced every pivot (review of #990).
     const real_type eps = machine_epsilon<real_type>();
+    auto size_of = [](const value_type& x) -> real_type {
+        using std::abs;
+        if constexpr (is_complex_v<value_type>) {
+            const real_type r = abs(x.real()), i = abs(x.imag());
+            return r < i ? i : r;
+        } else {
+            return abs(x);
+        }
+    };
     real_type norm(0);
     for (size_type i = 0; i < m; ++i)
         for (size_type j = 0; j < m; ++j)
-            if (norm < abs(A(i, j))) norm = abs(A(i, j));
+            if (norm < size_of(A(i, j))) norm = size_of(A(i, j));
     for (size_type i = 0; i < n; ++i)
         for (size_type j = 0; j < n; ++j)
-            if (norm < abs(B(i, j))) norm = abs(B(i, j));
+            if (norm < size_of(B(i, j))) norm = size_of(B(i, j));
     const auto lim = make_sylvester_limits<real_type>(m, n, eps);
     real_type smin = eps * norm;
     if (lim.have_floor && smin < lim.smlnum) smin = lim.smlnum;
@@ -382,8 +421,22 @@ sylvester_triangular_solve(const MA& A, const MB& B, const MC& C, sylvester_sign
         } else if constexpr (interface::BlasHermitianMatrix<MA> && interface::BlasHermitianMatrix<MB> &&
                              interface::BlasHermitianMatrix<MC>) {
             // ctrsyl/ztrsyl read A and B as upper triangular: a 2x2 block would
-            // be ignored, so such input takes the in-house path.
-            if (ablocks.size() == m + 1 && bblocks.size() == n + 1)
+            // be ignored, so such input takes the in-house path. So does a
+            // coefficient whose modulus would overflow: ztrsyl's threshold is
+            // eps times the largest modulus, which is then infinite, and it
+            // replaces every pivot by it (review of #990).
+            using part_type = typename value_type::value_type;
+            const part_type big = std::numeric_limits<part_type>::max() / part_type(2);
+            bool huge = false;
+            auto scan = [&](const auto& M, std::size_t k) {
+                using std::abs;
+                for (std::size_t i = 0; i < k; ++i)
+                    for (std::size_t j = 0; j < k; ++j)
+                        if (abs(M(i, j).real()) > big || abs(M(i, j).imag()) > big) huge = true;
+            };
+            scan(A, m);
+            scan(B, n);
+            if (!huge && ablocks.size() == m + 1 && bblocks.size() == n + 1)
                 return lapack_trsyl(A, B, C, sign);
         }
     }
@@ -469,10 +522,19 @@ auto sylvester_triangular(const MA& A, const MB& B, const MC& C,
     if (!(s.scale == real_type(1))) {
         // Only LAPACK trsyl scales here. X = X_scaled / scale is returned when
         // it is representable.
+        // The largest part, not the modulus, as in sylvester_representable:
+        // a complex X/scale with parts near max is representable although its
+        // modulus is not (review of #990).
         real_type amax(0);
         for (std::size_t i = 0; i < m; ++i)
-            for (std::size_t j = 0; j < n; ++j)
-                if (amax < abs(s.X(i, j))) amax = abs(s.X(i, j));
+            for (std::size_t j = 0; j < n; ++j) {
+                if constexpr (is_complex_v<value_type>) {
+                    if (amax < abs(s.X(i, j).real())) amax = abs(s.X(i, j).real());
+                    if (amax < abs(s.X(i, j).imag())) amax = abs(s.X(i, j).imag());
+                } else if (amax < abs(s.X(i, j))) {
+                    amax = abs(s.X(i, j));
+                }
+            }
         const bool fits = amax <= std::numeric_limits<real_type>::max() * s.scale;
         if (!fits) throw std::overflow_error(overflow_message);
         const value_type sc(s.scale);
@@ -484,33 +546,28 @@ auto sylvester_triangular(const MA& A, const MB& B, const MC& C,
     // type that saturates (a posit's maxpos). The inputs are finite.
     for (std::size_t i = 0; i < m; ++i)
         for (std::size_t j = 0; j < n; ++j) {
-            const value_type& x = s.X(i, j);
-            const bool bad = !(x - x == value_type(0))
-                          || !(abs(x) < std::numeric_limits<real_type>::max());
-            if (bad) throw std::overflow_error(overflow_message);
+            if (!detail::sylvester_representable(s.X(i, j))) throw std::overflow_error(overflow_message);
         }
     return sylvester_result<value_type>{std::move(s.X), s.perturbed};
 }
 
 /// Solve A X + X B = C (sylvester_sign::plus, the default) or A X - X B = C
-/// (sylvester_sign::minus) for general real square A (m x m) and B (n x n),
-/// and C (m x n), by the Bartels-Stewart method: A = Q_A T_A Q_A^T and
-/// B = Q_B T_B Q_B^T by schur(), then T_A Y + Y T_B = Q_A^T C Q_B by
-/// sylvester_triangular(), and X = Q_A Y Q_B^T. Use as
+/// (sylvester_sign::minus) for general square A (m x m) and B (n x n), and C
+/// (m x n), by the Bartels-Stewart method: A = Q_A T_A Q_A^H and
+/// B = Q_B T_B Q_B^H by schur(), then T_A Y + Y T_B = Q_A^H C Q_B by
+/// sylvester_triangular(), and X = Q_A Y Q_B^H. Use as
 /// `auto [X, perturbed] = mtl::sylvester(A, B, C);`.
 ///
-/// Throws as schur() and sylvester_triangular() do. `Accumulator` (leading,
+/// Throws as schur() and sylvester_triangular() do, and std::overflow_error
+/// when the back-transformed X is too large to represent, although Y was not
+/// (review of #990). `Accumulator` (leading,
 /// default void) is forwarded to both and to the four matrix products.
-/// Real element types only, until the complex Schur form of a complex matrix
-/// is available (#650); for complex triangular A and B, call
-/// sylvester_triangular() directly.
+/// Real and complex element types: for complex A and B the Schur forms are
+/// complex and triangular, and the transforms use Q^H (#650).
 template <typename Accumulator = void, FieldMatrix MA, FieldMatrix MB, FieldMatrix MC>
 auto sylvester(const MA& A, const MB& B, const MC& C, sylvester_sign sign = sylvester_sign::plus) {
     using value_type = typename MC::value_type;
     using size_type  = std::size_t;
-    static_assert(!is_complex_v<value_type>,
-                  "mtl::sylvester: complex A and B need the complex Schur form, which is "
-                  "not available yet (#650); use sylvester_triangular for triangular input");
     static_assert(std::is_same_v<typename MA::value_type, value_type> &&
                   std::is_same_v<typename MB::value_type, value_type>,
                   "mtl::sylvester: A, B and C must have the same element type");
@@ -525,26 +582,38 @@ auto sylvester(const MA& A, const MB& B, const MC& C, sylvester_sign sign = sylv
     auto [QA, TA] = schur<Accumulator>(A);
     auto [QB, TB] = schur<Accumulator>(B);
 
+    // Q^H: the transpose, conjugated for a complex type.
     auto transpose = [](const mat::dense2D<value_type>& Q) {
         mat::dense2D<value_type> Qt(Q.num_cols(), Q.num_rows());
         for (size_type i = 0; i < Q.num_rows(); ++i)
-            for (size_type j = 0; j < Q.num_cols(); ++j) Qt(j, i) = Q(i, j);
+            for (size_type j = 0; j < Q.num_cols(); ++j) {
+                if constexpr (is_complex_v<value_type>) Qt(j, i) = std::conj(Q(i, j));
+                else Qt(j, i) = Q(i, j);
+            }
         return Qt;
     };
     mat::dense2D<value_type> Cm(m, n);
     for (size_type i = 0; i < m; ++i)
         for (size_type j = 0; j < n; ++j) Cm(i, j) = C(i, j);
 
-    // F = Q_A^T C Q_B
+    // F = Q_A^H C Q_B
     mat::dense2D<value_type> W(m, n), F(m, n);
     mult<Accumulator>(transpose(QA), Cm, W);
     mult<Accumulator>(W, QB, F);
 
     auto r = sylvester_triangular<Accumulator>(TA, TB, F, sign);
 
-    // X = Q_A Y Q_B^T
+    // X = Q_A Y Q_B^H
     mult<Accumulator>(QA, r.X, W);
     mult<Accumulator>(W, transpose(QB), r.X);
+
+    // sylvester_triangular checked Y; the back-transform can still overflow,
+    // by up to a factor sqrt(m n), so check X with the same test.
+    for (size_type i = 0; i < m; ++i)
+        for (size_type j = 0; j < n; ++j)
+            if (!detail::sylvester_representable(r.X(i, j)))
+                throw std::overflow_error("mtl::sylvester: the solution is too large to represent "
+                                          "in the element type");
     return r;
 }
 

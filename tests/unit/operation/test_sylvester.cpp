@@ -348,6 +348,102 @@ TEST_CASE("sylvester: general real A and B (Bartels-Stewart)", "[operation][sylv
     CHECK(e.X.num_rows() == 0);
 }
 
+TEST_CASE("sylvester: general complex A and B (Bartels-Stewart)", "[operation][sylvester]") {
+    // Complex A and B reduce to the complex Schur form, and the transforms
+    // use Q^H (#650).
+    using C = std::complex<double>;
+    std::mt19937_64 g(19);
+    for (auto sign : {sylvester_sign::plus, sylvester_sign::minus})
+        for (std::size_t m : {1u, 4u, 9u})
+            for (std::size_t n : {2u, 7u}) {
+                auto A = random_matrix<C>(m, m, g);
+                auto B = random_matrix<C>(n, n, g);
+                for (std::size_t i = 0; i < m; ++i) A(i, i) += C(3.0, 1.0);
+                for (std::size_t i = 0; i < n; ++i) B(i, i) += sign == sylvester_sign::plus ? C(3.0, -1.0) : C(-3.0, 1.0);
+                auto X0 = random_matrix<C>(m, n, g);
+                auto Cm = apply(A, B, X0, sign);
+                for (bool inhouse : {false, true}) {
+                    auto [X, perturbed] = inhouse ? sylvester<C>(A, B, Cm, sign) : sylvester(A, B, Cm, sign);
+                    INFO("m " << m << ", n " << n << ", sign " << int(sign) << (inhouse ? " in-house" : ""));
+                    CHECK_FALSE(perturbed);
+                    CHECK(residual(A, B, Cm, X, sign) <= 10.0L * (m + n));
+                    CHECK(forward(X, X0) <= 1e-12L);
+                }
+            }
+}
+
+TEST_CASE("sylvester: a back-transformed X that overflows (review of #990)", "[operation][sylvester]") {
+    // A = [0 1/2; 1/2 0], B = [0], C = (0.6 max, 0): X = A^-1 C = (0, 1.2 max).
+    // In the Schur basis both entries of Y are about 0.85 max, so
+    // sylvester_triangular accepts Y; X itself is out of range.
+    const double M = std::numeric_limits<double>::max();
+    auto run = [&](auto one) {
+        using T = decltype(one);
+        mat::dense2D<T> A(2, 2), B(1, 1), C(2, 1);
+        A(0, 0) = T(0.0); A(0, 1) = T(0.5); A(1, 0) = T(0.5); A(1, 1) = T(0.0);
+        B(0, 0) = T(0.0);
+        C(0, 0) = T(0.6 * M); C(1, 0) = T(0.0);
+        REQUIRE_THROWS_AS(sylvester(A, B, C), std::overflow_error);
+        REQUIRE_THROWS_AS(sylvester<T>(A, B, C), std::overflow_error);
+    };
+    run(double(1));
+    run(std::complex<double>(1));
+
+    // The converse: X = ((0.8 max, 0.8 max), 0) is representable, although the
+    // modulus of its first entry is not, so it is returned, not rejected.
+    using Cx = std::complex<double>;
+    mat::dense2D<Cx> A(2, 2), B(1, 1), C(2, 1);
+    A(0, 0) = 0.0; A(0, 1) = 0.25; A(1, 0) = 0.25; A(1, 1) = 0.0;
+    B(0, 0) = 0.5;
+    C(0, 0) = Cx(0.4 * M, 0.4 * M); C(1, 0) = Cx(0.2 * M, 0.2 * M);
+    for (bool inhouse : {false, true}) {
+        INFO((inhouse ? "in-house" : "default"));
+        auto [X, perturbed] = inhouse ? sylvester<Cx>(A, B, C) : sylvester(A, B, C);
+        CHECK_FALSE(perturbed);
+        CHECK(std::abs(X(0, 0).real() / (0.8 * M) - 1.0) <= 1e-14);
+        CHECK(std::abs(X(0, 0).imag() / (0.8 * M) - 1.0) <= 1e-14);
+        CHECK(std::abs(X(1, 0).real()) / M <= 1e-14);
+        CHECK(std::abs(X(1, 0).imag()) / M <= 1e-14);
+    }
+
+    // A coefficient whose modulus overflows: the singularity threshold is taken
+    // part-wise, so it stays finite (review of #990). X = C / A = 0.0625 (1 - i).
+    mat::dense2D<Cx> Ao(1, 1), Bo(1, 1), Co(1, 1);
+    Ao(0, 0) = Cx(0.8 * M, 0.8 * M); Bo(0, 0) = 0.0; Co(0, 0) = 0.1 * M;
+    for (bool inhouse : {false, true}) {
+        INFO((inhouse ? "in-house" : "default"));
+        auto [Xo, po] = inhouse ? sylvester<Cx>(Ao, Bo, Co) : sylvester(Ao, Bo, Co);
+        CHECK_FALSE(po);
+        CHECK(std::abs(Xo(0, 0) - Cx(0.0625, -0.0625)) <= 1e-16);
+    }
+
+    // A large right-hand side over a small coefficient: X = (0.8M, 0.8M) / (2, 2)
+    // = (0.4M, 0), representable, through the block solver's division.
+    mat::dense2D<Cx> As(1, 1), Bs(1, 1), Cs(1, 1);
+    As(0, 0) = Cx(2.0, 2.0); Bs(0, 0) = 0.0; Cs(0, 0) = Cx(0.8 * M, 0.8 * M);
+    for (bool inhouse : {false, true}) {
+        INFO((inhouse ? "in-house" : "default"));
+        auto [Xs, ps] = inhouse ? sylvester<Cx>(As, Bs, Cs) : sylvester(As, Bs, Cs);
+        CHECK_FALSE(ps);
+        CHECK(std::abs(Xs(0, 0).real() / (0.4 * M) - 1.0) <= 1e-15);
+        CHECK(std::abs(Xs(0, 0).imag()) / M <= 1e-15);
+    }
+
+    // The same through sylvester_triangular, where LAPACK trsyl scales the
+    // solve: X = C / A = (0.8 max, 0.8 max), whose scaled modulus exceeds
+    // max * scale although each part fits.
+    mat::dense2D<Cx> At(1, 1), Bt(1, 1), Ct(1, 1);
+    At(0, 0) = 1e-20; Bt(0, 0) = 0.0;
+    Ct(0, 0) = Cx(0.8 * M * 1e-20, 0.8 * M * 1e-20);
+    for (bool inhouse : {false, true}) {
+        INFO((inhouse ? "in-house" : "default"));
+        auto [Xt, pt] = inhouse ? sylvester_triangular<Cx>(At, Bt, Ct) : sylvester_triangular(At, Bt, Ct);
+        CHECK_FALSE(pt);
+        CHECK(std::abs(Xt(0, 0).real() / (0.8 * M) - 1.0) <= 1e-14);
+        CHECK(std::abs(Xt(0, 0).imag() / (0.8 * M) - 1.0) <= 1e-14);
+    }
+}
+
 TEST_CASE("sylvester_triangular_scaled: solutions beyond the range", "[operation][sylvester]") {
     // X = C / (a + b) with a + b = 1e-20 and C = 1e300 is 1e320, beyond
     // double's range: the scaled solve returns scale < 1 with

@@ -37,12 +37,14 @@ equation, whose solution is a system's controllability or observability Gramian.
 
 `sylvester` is the **Bartels–Stewart** method (1972):
 
-1. Reduce both matrices to real Schur form, `A = Q_A T_A Q_Aᵀ` and
-   `B = Q_B T_B Q_Bᵀ`, with [`schur`](eigenvalues.md#schur-decomposition).
-2. Transform the right-hand side: `F = Q_Aᵀ C Q_B`.
-3. Solve the quasi-triangular equation `T_A Y + Y T_B = F` with
+1. Reduce both matrices to Schur form, `A = Q_A T_A Q_Aᴴ` and
+   `B = Q_B T_B Q_Bᴴ`, with [`schur`](eigenvalues.md#schur-decomposition): the
+   real Schur form for real matrices (where `Qᴴ = Qᵀ`), the complex one for
+   complex matrices.
+2. Transform the right-hand side: `F = Q_Aᴴ C Q_B`.
+3. Solve the (quasi-)triangular equation `T_A Y + Y T_B = F` with
    `sylvester_triangular`.
-4. Transform back: `X = Q_A Y Q_Bᵀ`.
+4. Transform back: `X = Q_A Y Q_Bᴴ`, and check that it is representable.
 
 `sylvester_triangular` is step 3 on its own, LAPACK's `trsyl` for
 `op(A) = A`, `op(B) = B`. Because `T_A` and `T_B` are block upper triangular, `Y`
@@ -188,9 +190,8 @@ they cannot represent becomes the identity, as it did before #658.
 - **Saturation in an intermediate sum.** For a posit, a sum of products can
   saturate at maxpos while every entry of `X` stays below it. The overflow check
   sees only `X`. It takes products `|a_ij| · |x_jl|` near maxpos.
-- **`sylvester` takes real matrices.** For complex `A` and `B` it needs the
-  complex Schur form of a complex matrix (issue #650); until then, reduce them
-  yourself and call `sylvester_triangular` on the triangular factors.
+- **Complex `A` and `B`** reduce to the complex Schur form, and the transforms
+  use `Qᴴ` (issue #650).
 - **Fixed-point types are not supported**, for the same reason as in `schur`:
   their precision is absolute, not relative.
 
