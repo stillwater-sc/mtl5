@@ -29,12 +29,12 @@ element.
   `sqrtm` throws for it. Casting a real matrix to complex does not help: the
   eigenvalue stays on the axis, and `sqrtm` of `diag(−4, −9)` as a complex
   matrix throws as well.
-- **An eigenvalue pair within rounding of the negative axis** throws
-  `std::domain_error` too. Then a Sylvester equation of the recurrence is
-  singular to working precision, and the root is not determined.
 - **A non-square matrix, or a NaN or infinite entry,** throws
   `std::invalid_argument`.
 - **A root too large to represent** throws `std::overflow_error`.
+- **A pivot of the triangular recurrence below the underflow threshold** throws
+  `std::runtime_error`. The recurrence's equations are never singular for a
+  principal root, so a small pivot is otherwise used as it is.
 
 ## How it is computed
 

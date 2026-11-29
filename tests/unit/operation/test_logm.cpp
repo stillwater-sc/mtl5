@@ -371,3 +371,14 @@ TEST_CASE("logm: one square root near 1, without a log to recompute", "[operatio
     CHECK(std::abs(ld(L(0, 0)) / std::log1p(0x1.0p-52L) - 1.0L) <= 1e-10L);
     CHECK(std::abs(ld(L(1, 1)) - std::log(1.25L)) <= 1e-14L);
 }
+
+TEST_CASE("logm: a superdiagonal entry near the overflow threshold", "[operation][logm]") {
+    // log([l1 t; 0 l2]) has (0,1) entry t (log l2 - log l1) / (l2 - l1) =
+    // 2^1023 log 5 = 1.4466e308: finite, though t log 5 / ((l2 - l1) / 2) is not.
+    mat::dense2D<double> A(2, 2);
+    A(0, 0) = 0.25; A(0, 1) = std::ldexp(1.0, 1023); A(1, 0) = 0.0; A(1, 1) = 1.25;
+    const auto L = logm(A);
+    CHECK(std::abs(L(0, 1) / (std::ldexp(1.0, 1023) * std::log(5.0)) - 1.0) <= 1e-14);
+    CHECK(std::abs(L(0, 0) - std::log(0.25)) <= 1e-15);
+    CHECK(std::abs(L(1, 1) - std::log(1.25)) <= 1e-15);
+}

@@ -378,11 +378,13 @@ T superdiagonal_log(const T& l1, const T& l2, const T& t) {
     // With an eigenvalue above 1, both are halved before their sum and
     // difference are formed, so that neither overflows. Halving is exact
     // there; below it, it would lose a subnormal's last bit, and is not needed.
-    // d is h (l2 - l1), so each quotient by d below is multiplied by h.
+    // d is h (l2 - l1), so each numerator below is t h: multiplied before the
+    // quotient, which is then the entry itself and overflows only if it does.
     const R h = (mag(l1) > R(1) || mag(l2) > R(1)) ? R(0.5) : R(1);
+    const T th = T(t * h);
     const T d = T(l2 * h) - T(l1 * h);
     const T sum = T(l1 * h) + T(l2 * h);
-    if (mag(d) > mag(sum) / R(2)) return T(quot(T(t * T(lg(l2) - lg(l1))), d) * h);
+    if (mag(d) > mag(sum) / R(2)) return quot(T(th * T(lg(l2) - lg(l1))), d);
     const T z = quot(d, sum);
     if constexpr (is_complex_v<T>) {
         if constexpr (std::is_floating_point_v<R>) {
@@ -390,13 +392,13 @@ T superdiagonal_log(const T& l1, const T& l2, const T& t) {
             const R pi = adl::call_atan2(R(0), R(-1));
             const int u = dl.imag() > pi ? 1 : (dl.imag() <= -pi ? -1 : 0);
             const T at = std::atanh(z) + T(R(0), pi * R(double(u)));
-            return T(quot(T(t * R(2) * at), d) * h);
+            return quot(T(th * R(2) * at), d);
         } else {
-            return T(quot(T(t * T(lg(l2) - lg(l1))), d) * h);
+            return quot(T(th * T(lg(l2) - lg(l1))), d);
         }
     } else {
-        if constexpr (adl::has_atanh<R>) return t * R(2) * adl::call_atanh(z) / d * h;
-        else return t * (lg(l2) - lg(l1)) / d * h;
+        if constexpr (adl::has_atanh<R>) return th * R(2) * adl::call_atanh(z) / d;
+        else return th * (lg(l2) - lg(l1)) / d;
     }
 }
 
