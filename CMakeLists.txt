@@ -474,6 +474,41 @@ if(MTL5_WITH_HIGHWAY)
     # its own Highway, like the BLAS/LAPACK backends.
     target_compile_definitions(mtl5 INTERFACE $<BUILD_INTERFACE:MTL5_HAS_HIGHWAY>)
     target_link_libraries(mtl5 INTERFACE $<BUILD_INTERFACE:hwy>)
+
+    # x86: flags that enable FMA but not Highway's AVX2 target. Highway's x86
+    # baselines need AES and CLMUL from SSE4 up (SSE4 is "SSE4.2 plus AES +
+    # CLMUL", AVX2 adds BMI2, FMA and F16C), so -march=x86-64-v3, which has no
+    # AES or CLMUL, compiles Highway's SSSE3 target: 4 float lanes, not 8. The
+    # compiler can still use FMA, and with its default -ffp-contract=fast it
+    # fuses some of the multiply-adds Highway issues separately on that target
+    # and not others. A kernel's vector body and its scalar tail then round
+    # differently, which test_tail_body_agreement reports (#512).
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86)$" AND NOT MSVC)
+        include(CheckCXXSourceCompiles)
+        set(_mtl5_saved_flags "${CMAKE_REQUIRED_FLAGS}")
+        if(MTL5_NATIVE_ARCH)
+            set(CMAKE_REQUIRED_FLAGS "${MTL5_NATIVE_ARCH_FLAGS}")
+        endif()
+        # Re-checked on every configure: the result depends on the flags.
+        unset(MTL5_HIGHWAY_FMA_WITHOUT_AVX2_TARGET CACHE)
+        check_cxx_source_compiles("
+            #if !defined(__FMA__) || defined(HWY_DISABLE_PCLMUL_AES) || (defined(__AVX2__) && defined(__BMI2__) && defined(__F16C__) && defined(__AES__) && defined(__PCLMUL__))
+            #error the flags select Highway's AVX2 target, or do not enable FMA
+            #endif
+            int main() { return 0; }" MTL5_HIGHWAY_FMA_WITHOUT_AVX2_TARGET)
+        set(CMAKE_REQUIRED_FLAGS "${_mtl5_saved_flags}")
+        if(MTL5_HIGHWAY_FMA_WITHOUT_AVX2_TARGET)
+            message(WARNING
+                "MTL5_WITH_HIGHWAY: the compiler flags enable FMA but not Highway's AVX2 "
+                "target, which also needs AVX2, BMI2, F16C, AES and CLMUL. -march=x86-64-v3 "
+                "has no AES or CLMUL, so Highway compiles its SSSE3 target: mtl::simd gets "
+                "4 float lanes instead of 8, and the compiler's FMA contraction makes a "
+                "kernel's vector body and scalar tail round differently "
+                "(test_tail_body_agreement fails). Add -maes -mpclmul to the flags, or "
+                "-DHWY_DISABLE_PCLMUL_AES if the target CPU lacks them (MTL5 uses neither), "
+                "or use -march=native.")
+        endif()
+    endif()
 endif()
 
 if(MTL5_WITH_UMFPACK)
