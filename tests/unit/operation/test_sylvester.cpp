@@ -417,6 +417,18 @@ TEST_CASE("sylvester: a back-transformed X that overflows (review of #990)", "[o
         CHECK(std::abs(Xo(0, 0) - Cx(0.0625, -0.0625)) <= 1e-16);
     }
 
+    // A large right-hand side over a small coefficient: X = (0.8M, 0.8M) / (2, 2)
+    // = (0.4M, 0), representable, through the block solver's division.
+    mat::dense2D<Cx> As(1, 1), Bs(1, 1), Cs(1, 1);
+    As(0, 0) = Cx(2.0, 2.0); Bs(0, 0) = 0.0; Cs(0, 0) = Cx(0.8 * M, 0.8 * M);
+    for (bool inhouse : {false, true}) {
+        INFO((inhouse ? "in-house" : "default"));
+        auto [Xs, ps] = inhouse ? sylvester<Cx>(As, Bs, Cs) : sylvester(As, Bs, Cs);
+        CHECK_FALSE(ps);
+        CHECK(std::abs(Xs(0, 0).real() / (0.4 * M) - 1.0) <= 1e-15);
+        CHECK(std::abs(Xs(0, 0).imag()) / M <= 1e-15);
+    }
+
     // The same through sylvester_triangular, where LAPACK trsyl scales the
     // solve: X = C / A = (0.8 max, 0.8 max), whose scaled modulus exceeds
     // max * scale although each part fits.
