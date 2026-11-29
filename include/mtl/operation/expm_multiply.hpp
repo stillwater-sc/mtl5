@@ -251,6 +251,29 @@ mat::dense2D<V> expm_multiply(const MA& A, const mat::dense2D<V>& B, const V& t 
         else colsum[std::size_t(c)] = colsum[std::size_t(c)] + em::mag(a);
     });
     if (!finite) throw std::invalid_argument("mtl::expm_multiply: A has a NaN or infinite entry");
+    if (!(mu - mu == T(0))) {
+        // Every a_ii / n rounded up, near the overflow threshold (eleven
+        // entries of the largest double). The mean lies within the entries'
+        // range, so it is formed relative to the largest magnitude m, and each
+        // part is clamped to [-m, m] against the last rounding.
+        R m(0);
+        for (const T& a : diag) {
+            if constexpr (is_complex_v<T>) {
+                using std::abs;
+                if (m < abs(a.real())) m = abs(a.real());
+                if (m < abs(a.imag())) m = abs(a.imag());
+            } else {
+                using std::abs;
+                if (m < abs(a)) m = abs(a);
+            }
+        }
+        T q(0);
+        for (const T& a : diag) q = q + T(a / m);
+        q = q * inv_n;
+        auto clamp = [&m](const R& x) { return x > R(1) ? R(1) : (x < R(-1) ? R(-1) : x); };
+        if constexpr (is_complex_v<T>) mu = T(clamp(q.real()) * m, clamp(q.imag()) * m);
+        else mu = clamp(q) * m;
+    }
     R norm_a(0);
     for (std::size_t j = 0; j < n; ++j) {
         const R s = colsum[j] + em::mag(T(diag[j] - mu));

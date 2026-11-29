@@ -232,3 +232,18 @@ TEST_CASE("expm_multiply: the shift and the scaling act entry by entry", "[opera
         CHECK(std::abs(y(1) / std::exp(1.0) - 1.0) <= 1e-14);
     }
 }
+
+TEST_CASE("expm_multiply: a mean diagonal at the overflow threshold", "[operation][expm_multiply]") {
+    // Eleven diagonal entries of the largest double: each max / 11 rounds up,
+    // and their sum overflows, though the mean is max. With t = 1 / max the
+    // result is e b.
+    const double big = std::numeric_limits<double>::max();
+    const std::size_t n = 11;
+    mat::dense2D<double> A(n, n);
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j) A(i, j) = i == j ? big : 0.0;
+    vec::dense_vector<double> b(n);
+    for (std::size_t i = 0; i < n; ++i) b(i) = 1.0;
+    const auto y = expm_multiply(A, b, 1.0 / big);
+    for (std::size_t i = 0; i < n; ++i) CHECK(std::abs(y(i) / std::exp(1.0) - 1.0) <= 1e-14);
+}
