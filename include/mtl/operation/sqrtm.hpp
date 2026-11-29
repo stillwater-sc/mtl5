@@ -51,14 +51,31 @@ namespace detail::sqrtm_impl {
 /// (Higham 1987): alpha I + (T - a I) / (2 alpha), alpha the real part
 /// of sqrt(a + i mu), mu = sqrt(-b c). Formed in real arithmetic: alpha =
 /// sqrt((|z| + a) / 2) for a >= 0, and mu / (2 sqrt((|z| - a) / 2)) for a < 0,
-/// which avoids the cancellation in |z| + a. mu is sqrt|b| sqrt|c|, which does
-/// not overflow where b c would, and |z| and a are halved before they are
-/// added, so that a block near the overflow threshold has a finite root.
+/// which avoids the cancellation in |z| + a.
+///
+/// The block is first scaled by a power of 4 that brings its largest entry
+/// into [1, 4), and the root by the square root of that power, a power of 2:
+/// both exact. So nothing overflows near the overflow threshold, and alpha
+/// does not underflow to zero for a subnormal block.
 template <typename R>
-void sqrt_block2(const R& a, const R& b, const R& c, R (&r)[2][2]) {
+void sqrt_block2(const R& a0, const R& b0, const R& c0, R (&r)[2][2]) {
     using std::abs;
     using std::sqrt;
-    const R half(0.5), two(2);
+    const R half(0.5), two(2), four(4), quarter(0.25), one(1);
+    R a = a0, b = b0, c = c0, root_scale(1);
+    R m = abs(a);
+    if (m < abs(b)) m = abs(b);
+    if (m < abs(c)) m = abs(c);
+    // m > 0, since b c < 0. The caps only bound the loops for a type with an
+    // exponent range far beyond binary256's.
+    for (int i = 0; i < 1 << 20 && !(m < four); ++i) {
+        a = a * quarter; b = b * quarter; c = c * quarter; m = m * quarter;
+        root_scale = root_scale * two;
+    }
+    for (int i = 0; i < 1 << 20 && m < one; ++i) {
+        a = a * four; b = b * four; c = c * four; m = m * four;
+        root_scale = root_scale * half;
+    }
     const R mu = sqrt(abs(b)) * sqrt(abs(c));
     const R z = lapy2(a, mu);
     R alpha;
@@ -68,10 +85,10 @@ void sqrt_block2(const R& a, const R& b, const R& c, R (&r)[2][2]) {
         const R beta = sqrt(z * half - a * half);
         alpha = mu / (two * beta);
     }
-    r[0][0] = alpha;
-    r[1][1] = alpha;
-    r[0][1] = b / (two * alpha);
-    r[1][0] = c / (two * alpha);
+    r[0][0] = alpha * root_scale;
+    r[1][1] = alpha * root_scale;
+    r[0][1] = (b / (two * alpha)) * root_scale;
+    r[1][0] = (c / (two * alpha)) * root_scale;
 }
 
 /// Throws std::overflow_error unless every entry of the result X is finite.
@@ -136,12 +153,17 @@ mat::dense2D<T> sqrt_quasi_triangular(const mat::dense2D<T>& Tm, const char* who
                     for (size_type b = 0; b < 2; ++b) Rm(k + a, k + b) = r[a][b];
             }
         }
-        // The singularity threshold of each block solve is eps times the
-        // largest entry of the two diagonal blocks it involves, as dlasy2's is
-        // for its own blocks. A threshold from all of R would let an unrelated
-        // block perturb a solve whose pivots are small but exact.
+        // The block solves need no singularity threshold relative to R. Each
+        // operator R_ii (.) + (.) R_jj has eigenvalues that are sums of
+        // principal roots, with positive real parts, so it is nonsingular, and
+        // a small pivot can be exact: a nonnormal block gives one even with
+        // well separated eigenvalues. (An eps-relative threshold, as dlasy2
+        // uses, perturbed such pivots.) Only a pivot below the underflow
+        // threshold, where the quotient would not be representable, is
+        // reported.
         const R eps = machine_epsilon<R>();
         const auto lim = make_sylvester_limits<R>(2, 2, eps);
+        const R smin = lim.have_floor ? lim.smlnum : R(0);
 
         for (size_type jb = 1; jb < nb; ++jb) {
             const size_type j = blocks[jb], q = blocks[jb + 1] - j;
@@ -159,29 +181,10 @@ mat::dense2D<T> sqrt_quasi_triangular(const mat::dense2D<T>& Tm, const char* who
                         for (size_type k = i + p; k < j; ++k) s = s - Rm(i + x, k) * Rm(k, j + y);
                         rhs[x][y] = s;
                     }
-                R bmax(0);
-                for (size_type x = 0; x < p; ++x)
-                    for (size_type y = 0; y < p; ++y) {
-                        using std::abs;
-                        if (bmax < abs(a[x][y])) bmax = abs(a[x][y]);
-                    }
-                for (size_type x = 0; x < q; ++x)
-                    for (size_type y = 0; y < q; ++y) {
-                        using std::abs;
-                        if (bmax < abs(b[x][y])) bmax = abs(b[x][y]);
-                    }
-                R smin = eps * bmax;
-                if (lim.have_floor && smin < lim.smlnum) smin = lim.smlnum;
                 R scaloc(1);
-                // The operator's eigenvalues are sums of principal roots, of
-                // positive real part. A pivot below the threshold means that
-                // two of them are within rounding of cancelling: A has an
-                // eigenvalue pair on the negative real axis to working precision.
                 if (solve_sylvester_block(a, int(p), b, int(q), R(1), rhs, smin, lim, false, scaloc))
-                    throw std::domain_error(std::string(who) +
-                                            ": the matrix has an eigenvalue pair within rounding of the "
-                                            "negative real axis, so its principal square root is not "
-                                            "determined to working precision");
+                    throw std::runtime_error(std::string(who) +
+                                             ": a pivot of the triangular recurrence underflowed");
                 for (size_type x = 0; x < p; ++x)
                     for (size_type y = 0; y < q; ++y) Rm(i + x, j + y) = rhs[x][y];
             }
@@ -212,7 +215,8 @@ mat::dense2D<T> adjoint(const mat::dense2D<T>& Q) {
 /// entry, std::domain_error if A has an eigenvalue on the closed negative real
 /// axis (then no principal square root exists, for a real and a complex A
 /// alike), std::overflow_error if the root is too large to represent, and
-/// std::runtime_error if the Schur decomposition does not converge.
+/// std::runtime_error if the Schur decomposition does not converge or a pivot
+/// of the triangular recurrence underflows.
 ///
 /// `Accumulator` (leading, default void) is forwarded to schur() and to the
 /// two products that form Q R Q^H; void keeps their LAPACK/BLAS dispatch. The

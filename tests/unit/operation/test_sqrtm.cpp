@@ -255,4 +255,54 @@ TEST_CASE("sqrtm: a block near the overflow threshold, and a small exact pivot",
         CHECK(std::abs(X(1, 2) / 5e19 - 1.0) <= 1e-14);
         CHECK(std::abs((X(1, 1) * X(1, 2) + X(1, 2) * X(2, 2)) - 1.0) <= 1e-14);
     }
+    // A small pivot from a nonnormal block, with well separated eigenvalues
+    // 1 +- i and 1: the pivot is about 1e-11 against block entries of about
+    // 5e11. The coupling is zero, and so is the root's.
+    {
+        M A(3, 3);
+        for (std::size_t i = 0; i < 3; ++i)
+            for (std::size_t j = 0; j < 3; ++j) A(i, j) = 0.0;
+        A(0, 0) = 1.0; A(0, 1) = 1e12; A(1, 0) = -1e-12; A(1, 1) = 1.0; A(2, 2) = 1.0;
+        const auto X = sqrtm(A);
+        const auto r = std::sqrt(std::complex<double>(1.0, 1.0));
+        CHECK(std::abs(X(0, 0) / r.real() - 1.0) <= 1e-12);
+        CHECK(std::abs(X(2, 2) - 1.0) <= 1e-15);
+        CHECK(X(0, 2) == 0.0);
+        CHECK(X(1, 2) == 0.0);
+    }
+}
+
+TEST_CASE("sqrtm: a 2x2 block near the overflow and underflow thresholds", "[operation][sqrtm]") {
+    namespace si = detail::sqrtm_impl;
+    // [s s; -s s] = s (1 +- i): the root is sqrt(s) times the root of [1 1; -1 1].
+    const auto r = std::sqrt(std::complex<double>(1.0, 1.0));
+    for (const double s : {1.5e308, std::numeric_limits<double>::max(), 1.0, 1e-300}) {
+        double x[2][2];
+        si::sqrt_block2(s, s, -s, x);
+        const double q = std::sqrt(s);
+        CHECK(std::abs(x[0][0] / (q * r.real()) - 1.0) <= 1e-15);
+        CHECK(std::abs(x[1][1] / (q * r.real()) - 1.0) <= 1e-15);
+        CHECK(std::abs(x[0][1] / (q * r.imag()) - 1.0) <= 1e-15);
+        CHECK(std::abs(x[1][0] / (-q * r.imag()) - 1.0) <= 1e-15);
+    }
+    // [0 d; -d 0] for the smallest subnormal d = 2^-1074: eigenvalues +- i d,
+    // root sqrt(d) (1 + i) / sqrt(2) = 2^-537.5 (1 + i).
+    {
+        const double d = std::numeric_limits<double>::denorm_min();
+        double x[2][2];
+        si::sqrt_block2(0.0, d, -d, x);
+        const double e = std::ldexp(1.0, -537) / std::numbers::sqrt2;
+        CHECK(std::abs(x[0][0] / e - 1.0) <= 1e-15);
+        CHECK(std::abs(x[0][1] / e - 1.0) <= 1e-15);
+        CHECK(std::abs(x[1][0] / -e - 1.0) <= 1e-15);
+    }
+    // Through sqrtm, near the overflow threshold.
+    {
+        mat::dense2D<double> A(2, 2);
+        A(0, 0) = 1.5e308; A(0, 1) = 1.5e308; A(1, 0) = -1.5e308; A(1, 1) = 1.5e308;
+        const auto X = sqrtm(A);
+        const double q = std::sqrt(1.5e308);
+        CHECK(std::abs(X(0, 0) / (q * r.real()) - 1.0) <= 1e-14);
+        CHECK(std::abs(X(0, 1) / (q * r.imag()) - 1.0) <= 1e-14);
+    }
 }
