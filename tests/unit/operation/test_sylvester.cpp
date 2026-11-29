@@ -406,6 +406,17 @@ TEST_CASE("sylvester: a back-transformed X that overflows (review of #990)", "[o
         CHECK(std::abs(X(1, 0).imag()) / M <= 1e-14);
     }
 
+    // A coefficient whose modulus overflows: the singularity threshold is taken
+    // part-wise, so it stays finite (review of #990). X = C / A = 0.0625 (1 - i).
+    mat::dense2D<Cx> Ao(1, 1), Bo(1, 1), Co(1, 1);
+    Ao(0, 0) = Cx(0.8 * M, 0.8 * M); Bo(0, 0) = 0.0; Co(0, 0) = 0.1 * M;
+    for (bool inhouse : {false, true}) {
+        INFO((inhouse ? "in-house" : "default"));
+        auto [Xo, po] = inhouse ? sylvester<Cx>(Ao, Bo, Co) : sylvester(Ao, Bo, Co);
+        CHECK_FALSE(po);
+        CHECK(std::abs(Xo(0, 0) - Cx(0.0625, -0.0625)) <= 1e-16);
+    }
+
     // The same through sylvester_triangular, where LAPACK trsyl scales the
     // solve: X = C / A = (0.8 max, 0.8 max), whose scaled modulus exceeds
     // max * scale although each part fits.

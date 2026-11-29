@@ -259,14 +259,26 @@ sylvester_triangular_inhouse(const MA& A, const MB& B, const MC& C, sylvester_si
     const size_type m = A.num_rows(), n = B.num_rows();
 
     // LAPACK trsyl's threshold: smin = max(eps * max(|a_ij|, |b_ij|), smlnum).
+    // A complex entry is measured by its larger part, within sqrt(2) of the
+    // modulus: the modulus of (0.8 max, 0.8 max) overflows, and an infinite
+    // smin replaced every pivot (review of #990).
     const real_type eps = machine_epsilon<real_type>();
+    auto size_of = [](const value_type& x) -> real_type {
+        using std::abs;
+        if constexpr (is_complex_v<value_type>) {
+            const real_type r = abs(x.real()), i = abs(x.imag());
+            return r < i ? i : r;
+        } else {
+            return abs(x);
+        }
+    };
     real_type norm(0);
     for (size_type i = 0; i < m; ++i)
         for (size_type j = 0; j < m; ++j)
-            if (norm < abs(A(i, j))) norm = abs(A(i, j));
+            if (norm < size_of(A(i, j))) norm = size_of(A(i, j));
     for (size_type i = 0; i < n; ++i)
         for (size_type j = 0; j < n; ++j)
-            if (norm < abs(B(i, j))) norm = abs(B(i, j));
+            if (norm < size_of(B(i, j))) norm = size_of(B(i, j));
     const auto lim = make_sylvester_limits<real_type>(m, n, eps);
     real_type smin = eps * norm;
     if (lim.have_floor && smin < lim.smlnum) smin = lim.smlnum;
@@ -400,8 +412,22 @@ sylvester_triangular_solve(const MA& A, const MB& B, const MC& C, sylvester_sign
         } else if constexpr (interface::BlasHermitianMatrix<MA> && interface::BlasHermitianMatrix<MB> &&
                              interface::BlasHermitianMatrix<MC>) {
             // ctrsyl/ztrsyl read A and B as upper triangular: a 2x2 block would
-            // be ignored, so such input takes the in-house path.
-            if (ablocks.size() == m + 1 && bblocks.size() == n + 1)
+            // be ignored, so such input takes the in-house path. So does a
+            // coefficient whose modulus would overflow: ztrsyl's threshold is
+            // eps times the largest modulus, which is then infinite, and it
+            // replaces every pivot by it (review of #990).
+            using part_type = typename value_type::value_type;
+            const part_type big = std::numeric_limits<part_type>::max() / part_type(2);
+            bool huge = false;
+            auto scan = [&](const auto& M, std::size_t k) {
+                using std::abs;
+                for (std::size_t i = 0; i < k; ++i)
+                    for (std::size_t j = 0; j < k; ++j)
+                        if (abs(M(i, j).real()) > big || abs(M(i, j).imag()) > big) huge = true;
+            };
+            scan(A, m);
+            scan(B, n);
+            if (!huge && ablocks.size() == m + 1 && bblocks.size() == n + 1)
                 return lapack_trsyl(A, B, C, sign);
         }
     }
