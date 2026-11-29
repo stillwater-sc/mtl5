@@ -7,6 +7,29 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Added
 
+- **Fréchet derivatives, condition numbers, `normest1` and `expm_multiply`** (issue 650, phase 4).
+  - **`expm_frechet(A, E)`, `logm_frechet(A, E)`, `sqrtm_frechet(A, E)`** return `{f(A), L_f(A, E)}`.
+    - **`expm` and `logm`:** `f([A E; 0 A])` (Mathias 1996), with MTL5's own precision-aware `expm` and `logm` on the 2n × 2n matrix.
+      - `E` is balanced against `A` by a power of two, so `L(A, 2^k E) = 2^k L(A, E)` exactly.
+      - Al-Mohy & Higham's (2009) dedicated algorithm for `expm` would take fewer operations.
+    - **`sqrtm`:** the Sylvester equation `X L + L X = E`.
+  - **`expm_cond`, `logm_cond`, `sqrtm_cond`:** the 1-norm relative condition number (Higham 2008, §3.4).
+    - `normest1` on the Kronecker form, one derivative per column.
+    - The adjoint products are derivatives at `Aᴴ`, since `f(z̄) = conj f(z)` for these three.
+  - **`normest1`:** Higham & Tisseur's (2000) block 1-norm estimator.
+    - For a matrix, or for an operator given as two callables.
+    - A fixed seed makes it reproducible.
+  - **`expm_multiply(A, B, t)`:** `e^{tA} B` without forming `e^{tA}`. Al-Mohy & Higham (2011), Algorithm 3.2, for a dense or `compressed2D` `A`.
+    - **Products** go through A's stored entries, O(nnz) each, and `A − μI` is never formed.
+    - **θ_m** come from `tools/expm_multiply_theta.py`, for nine unit roundoffs.
+      - **Self-checks:** `θ_1 = 2u` and `θ_2 = (6u)^{1/2}`.
+      - **The double row matches the published table**, apart from θ₁: 2.22·10⁻¹⁶, where the table prints 2.29·10⁻¹⁶.
+  - **Tested:**
+    - **Derivatives:** against divided differences at a diagonal matrix, and central differences at nonnormal real and complex matrices.
+    - **Condition estimates:** against the exact Kronecker 1-norm, within a factor 3, as a lower bound.
+    - **`expm_multiply`:** against `expm(tA) B` for dense, sparse, complex, shifted and large-norm `A`.
+  - Docs: `docs/algorithms/frechet.md`, `docs/algorithms/expm-multiply.md`.
+
 - **`sqrtm(A)` and `logm(A)`: the principal matrix square root and logarithm** (issue 650, phase 3). Both work on the Schur form, so a real `A` stays in real arithmetic and a real matrix with complex eigenvalues gets a real result. An eigenvalue on the closed negative real axis throws `std::domain_error`.
   - **`sqrtm`:**
     - **Real `A`:** Higham's (1987) real Schur method. Square roots of 1×1 blocks, a closed form for 2×2 blocks, and block Sylvester equations (`sylvester`'s block solver) for the rest.
