@@ -141,14 +141,26 @@ inline constexpr bool exact_entries = [] {
 
 /// log sqrt(x^2 + y^2). A part above a quarter of the largest finite value
 /// would overflow the modulus, although its log is finite, so both are then
-/// scaled by 1/4, exactly, and log 4 is added back.
+/// scaled by 1/4, exactly, and log 4 is added back. A subnormal modulus would
+/// round (|d (1 + i)| to d), so parts below the smallest normal value are
+/// scaled up by powers of 4, exactly, to [1, 4), and log 4 is subtracted that
+/// many times.
 template <typename R>
 R log_lapy2(const R& x, const R& y) {
     using std::abs;
-    const R quarter(0.25);
+    const R quarter(0.25), four(4);
     const R big = std::numeric_limits<R>::max() * quarter;
-    if (abs(x) > big || abs(y) > big)
-        return adl::call_log(lapy2(R(x * quarter), R(y * quarter))) + adl::call_log(R(4));
+    const R tiny = std::numeric_limits<R>::min();
+    const R ax = abs(x), ay = abs(y);
+    if (ax > big || ay > big)
+        return adl::call_log(lapy2(R(x * quarter), R(y * quarter))) + adl::call_log(four);
+    const R m = ax < ay ? ay : ax;
+    if (m < tiny && m > R(0)) {
+        R xs = x, ys = y, ms = m;
+        int k = 0;
+        for (; k < 1 << 20 && ms < R(1); ++k) { xs = xs * four; ys = ys * four; ms = ms * four; }
+        return adl::call_log(lapy2(xs, ys)) - adl::call_log(four) * R(double(k));
+    }
     return adl::call_log(lapy2(x, y));
 }
 
@@ -261,14 +273,14 @@ T briggs(T a, int k) {
         using R = typename T::value_type;
         if (a.real() < R(0)) { a = root(a); kh = k - 1; }
     }
-    const T z0 = a - T(1);
-    a = root(a);
-    T r = T(1) + a;
-    for (int j = 1; j < kh; ++j) {
+    // Divided by each factor in turn: their product overflows for a large a
+    // (a = 1e308 takes 12 roots, and the product exceeds the largest double).
+    T r = a - T(1);
+    for (int j = 0; j < kh; ++j) {
         a = root(a);
-        r = r * (T(1) + a);
+        r = quot(r, T(T(1) + a));
     }
-    return quot(z0, r);
+    return r;
 }
 
 /// Solve M Y = B for M upper quasi-triangular with the diagonal blocks
