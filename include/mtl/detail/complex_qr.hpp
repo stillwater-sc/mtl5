@@ -78,13 +78,20 @@ std::complex<R> ladiv(const std::complex<R>& x, const std::complex<R>& y) {
 }
 
 /// The principal square root of z: the root with a non-negative real part.
+///
+/// t = sqrt((|x| + |z|) / 2) is formed as sqrt(|x| + |z|) sqrt(1/2), so that
+/// halving a subnormal |x| + |z| cannot round it to zero and leave t = 0 to
+/// divide by (review of #990). Where |x| + |z| overflows, the halves are added
+/// instead, which is safe there.
 template <typename R>
 std::complex<R> csqrt(const std::complex<R>& z) {
     using std::abs;
     using std::sqrt;
     const R x = z.real(), y = z.imag();
     if (x == R(0) && y == R(0)) return {R(0), y};
-    const R t = sqrt((abs(x) + lapy2(x, y)) / R(2));
+    const R half(0.5);
+    const R r = lapy2(x, y), sum = abs(x) + r;
+    const R t = (sum - sum == R(0)) ? R(sqrt(sum) * sqrt(half)) : R(sqrt(half * abs(x) + half * r));
     if (!(x < R(0))) return {t, y / (R(2) * t)};
     return {abs(y) / (R(2) * t), y < R(0) ? -t : t};
 }
@@ -258,6 +265,7 @@ void complex_qr(mat::dense2D<std::complex<R>>& H, mat::dense2D<std::complex<R>>&
                     v0 = h(kk, kk - 1);
                     v1 = h(kk + 1, kk - 1);
                 }
+                const C alpha0 = v0;   // the leading entry, before larfg2 replaces it by beta
                 const C t1 = larfg2(v0, v1, opt.larfg_safmin);
                 if (kk > m) {
                     h(kk, kk - 1) = v0;
@@ -282,8 +290,17 @@ void complex_qr(mat::dense2D<std::complex<R>>& H, mat::dense2D<std::complex<R>>&
                 }
                 if (kk == m && m > l) {
                     // Started below l: rescale so that h(m, m-1) stays real.
-                    C temp = C(R(1)) - t1;
-                    temp = temp / cmod(temp);
+                    // zlahqr's phase is 1 - t1, which equals alpha / beta
+                    // exactly; formed from t1 it can round to zero when alpha
+                    // is tiny next to beta, and 0 / |0| is NaN (review of
+                    // #990). alpha / beta keeps the phase, and a zero alpha
+                    // has none to remove.
+                    C temp(R(1));
+                    if (!(v0.real() == R(0))) {
+                        temp = alpha0 / v0.real();
+                        const R mt = cmod(temp);
+                        temp = (mt > R(0)) ? C(temp / mt) : C(R(1));
+                    }
                     h(m + 1, m) = h(m + 1, m) * conj(temp);
                     if (m + 2 <= i) h(m + 2, m + 1) = h(m + 2, m + 1) * temp;
                     for (long j = m; j <= i; ++j) {

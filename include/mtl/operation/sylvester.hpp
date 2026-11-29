@@ -495,13 +495,15 @@ auto sylvester_triangular(const MA& A, const MB& B, const MC& C,
 }
 
 /// Solve A X + X B = C (sylvester_sign::plus, the default) or A X - X B = C
-/// (sylvester_sign::minus) for general real square A (m x m) and B (n x n),
-/// and C (m x n), by the Bartels-Stewart method: A = Q_A T_A Q_A^T and
-/// B = Q_B T_B Q_B^T by schur(), then T_A Y + Y T_B = Q_A^T C Q_B by
-/// sylvester_triangular(), and X = Q_A Y Q_B^T. Use as
+/// (sylvester_sign::minus) for general square A (m x m) and B (n x n), and C
+/// (m x n), by the Bartels-Stewart method: A = Q_A T_A Q_A^H and
+/// B = Q_B T_B Q_B^H by schur(), then T_A Y + Y T_B = Q_A^H C Q_B by
+/// sylvester_triangular(), and X = Q_A Y Q_B^H. Use as
 /// `auto [X, perturbed] = mtl::sylvester(A, B, C);`.
 ///
-/// Throws as schur() and sylvester_triangular() do. `Accumulator` (leading,
+/// Throws as schur() and sylvester_triangular() do, and std::overflow_error
+/// when the back-transformed X is too large to represent, although Y was not
+/// (review of #990). `Accumulator` (leading,
 /// default void) is forwarded to both and to the four matrix products.
 /// Real and complex element types: for complex A and B the Schur forms are
 /// complex and triangular, and the transforms use Q^H (#650).
@@ -547,6 +549,18 @@ auto sylvester(const MA& A, const MB& B, const MC& C, sylvester_sign sign = sylv
     // X = Q_A Y Q_B^H
     mult<Accumulator>(QA, r.X, W);
     mult<Accumulator>(W, transpose(QB), r.X);
+
+    // sylvester_triangular checked Y; the back-transform can still overflow,
+    // by up to a factor sqrt(m n), so check X with the same test.
+    using std::abs;
+    using real_type = magnitude_t<value_type>;
+    for (size_type i = 0; i < m; ++i)
+        for (size_type j = 0; j < n; ++j) {
+            const value_type& x = r.X(i, j);
+            if (!(x - x == value_type(0)) || !(abs(x) < std::numeric_limits<real_type>::max()))
+                throw std::overflow_error("mtl::sylvester: the solution is too large to represent "
+                                          "in the element type");
+        }
     return r;
 }
 

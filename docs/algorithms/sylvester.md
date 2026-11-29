@@ -37,12 +37,14 @@ equation, whose solution is a system's controllability or observability Gramian.
 
 `sylvester` is the **Bartels–Stewart** method (1972):
 
-1. Reduce both matrices to real Schur form, `A = Q_A T_A Q_Aᵀ` and
-   `B = Q_B T_B Q_Bᵀ`, with [`schur`](eigenvalues.md#schur-decomposition).
-2. Transform the right-hand side: `F = Q_Aᵀ C Q_B`.
-3. Solve the quasi-triangular equation `T_A Y + Y T_B = F` with
+1. Reduce both matrices to Schur form, `A = Q_A T_A Q_Aᴴ` and
+   `B = Q_B T_B Q_Bᴴ`, with [`schur`](eigenvalues.md#schur-decomposition): the
+   real Schur form for real matrices (where `Qᴴ = Qᵀ`), the complex one for
+   complex matrices.
+2. Transform the right-hand side: `F = Q_Aᴴ C Q_B`.
+3. Solve the (quasi-)triangular equation `T_A Y + Y T_B = F` with
    `sylvester_triangular`.
-4. Transform back: `X = Q_A Y Q_Bᵀ`.
+4. Transform back: `X = Q_A Y Q_Bᴴ`, and check that it is representable.
 
 `sylvester_triangular` is step 3 on its own, LAPACK's `trsyl` for
 `op(A) = A`, `op(B) = B`. Because `T_A` and `T_B` are block upper triangular, `Y`

@@ -93,6 +93,11 @@ schur_result<typename M::value_type> lapack_gees(const M& A) {
 
 /// LAPACK gees on a complex<float/double> dense matrix, with Schur vectors and
 /// no reordering. T is upper triangular.
+///
+/// The copy is scaled by a power of two to its largest real or imaginary part
+/// in [1/2, 1] first, and T scaled back: gees scales by the largest complex
+/// modulus, which overflows for finite entries such as (0.8 max, 0.8 max), and
+/// then loses them (review of #990). The scaling is exact, so Q is unchanged.
 template <typename M>
 schur_result<typename M::value_type> lapack_gees_complex(const M& A) {
     using value_type = typename M::value_type;
@@ -102,10 +107,14 @@ schur_result<typename M::value_type> lapack_gees_complex(const M& A) {
     const int ni = static_cast<int>(n);
     const std::size_t nn = static_cast<std::size_t>(n);
 
+    mat::dense2D<value_type> W(n, n);
+    for (size_type i = 0; i < n; ++i)
+        for (size_type j = 0; j < n; ++j) W(i, j) = A(i, j);
+    const int unscale = scale_to_unit_binade(W);
     std::vector<value_type> a(nn * nn), vs(nn * nn), w(nn);
     for (size_type i = 0; i < n; ++i)
         for (size_type j = 0; j < n; ++j)
-            a[static_cast<std::size_t>(j) * nn + i] = A(i, j);
+            a[static_cast<std::size_t>(j) * nn + i] = W(i, j);
     std::vector<real_type> rwork(nn);
     std::vector<int> bwork(nn);   // not referenced when unsorted
 
@@ -127,6 +136,9 @@ schur_result<typename M::value_type> lapack_gees_complex(const M& A) {
             const std::size_t at = static_cast<std::size_t>(j) * nn + i;
             r.Q(i, j) = vs[at];
             r.T(i, j) = (i > j) ? value_type(0) : a[at];
+            if (unscale != 0 && i <= j)
+                r.T(i, j) = value_type(math::pow2_scaling<real_type>::scale(r.T(i, j).real(), unscale),
+                                       math::pow2_scaling<real_type>::scale(r.T(i, j).imag(), unscale));
         }
     return r;
 }

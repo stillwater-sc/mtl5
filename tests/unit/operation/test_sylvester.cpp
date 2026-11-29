@@ -372,6 +372,24 @@ TEST_CASE("sylvester: general complex A and B (Bartels-Stewart)", "[operation][s
             }
 }
 
+TEST_CASE("sylvester: a back-transformed X that overflows (review of #990)", "[operation][sylvester]") {
+    // A = [0 1/2; 1/2 0], B = [0], C = (0.6 max, 0): X = A^-1 C = (0, 1.2 max).
+    // In the Schur basis both entries of Y are about 0.85 max, so
+    // sylvester_triangular accepts Y; X itself is out of range.
+    const double M = std::numeric_limits<double>::max();
+    auto run = [&](auto one) {
+        using T = decltype(one);
+        mat::dense2D<T> A(2, 2), B(1, 1), C(2, 1);
+        A(0, 0) = T(0.0); A(0, 1) = T(0.5); A(1, 0) = T(0.5); A(1, 1) = T(0.0);
+        B(0, 0) = T(0.0);
+        C(0, 0) = T(0.6 * M); C(1, 0) = T(0.0);
+        REQUIRE_THROWS_AS(sylvester(A, B, C), std::overflow_error);
+        REQUIRE_THROWS_AS(sylvester<T>(A, B, C), std::overflow_error);
+    };
+    run(double(1));
+    run(std::complex<double>(1));
+}
+
 TEST_CASE("sylvester_triangular_scaled: solutions beyond the range", "[operation][sylvester]") {
     // X = C / (a + b) with a + b = 1e-20 and C = 1e300 is 1e320, beyond
     // double's range: the scaled solve returns scale < 1 with

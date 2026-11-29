@@ -155,18 +155,31 @@ void check_families(F&& schur_fn, std::size_t nmax, long double bound, double sc
         }
 }
 
-void sort_eigs(std::vector<LC>& e) {
-    std::sort(e.begin(), e.end(), [](LC x, LC y) {
-        return std::abs(x.real() - y.real()) > 1e-9L ? x.real() < y.real() : x.imag() < y.imag();
-    });
-}
-
 template <typename R>
 std::vector<LC> diagonal_of(const mat::dense2D<std::complex<R>>& T) {
     std::vector<LC> e;
     for (std::size_t k = 0; k < T.num_rows(); ++k) e.push_back(ldc(T(k, k)));
-    sort_eigs(e);
     return e;
+}
+
+/// The largest distance from an expected eigenvalue to the computed one it is
+/// matched with. Each computed eigenvalue is used once, and each expected one
+/// takes the nearest unused. No sort: a comparator with a tolerance is not a
+/// strict weak ordering (review of #990). Infinity if the counts differ.
+long double match_error(const std::vector<LC>& expect, const std::vector<LC>& got) {
+    if (expect.size() != got.size()) return std::numeric_limits<long double>::infinity();
+    std::vector<bool> used(got.size(), false);
+    long double worst = 0;
+    for (const LC& e : expect) {
+        std::size_t best = got.size();
+        long double dist = std::numeric_limits<long double>::infinity();
+        for (std::size_t k = 0; k < got.size(); ++k)
+            if (!used[k] && std::abs(got[k] - e) < dist) { dist = std::abs(got[k] - e); best = k; }
+        if (best == got.size()) return std::numeric_limits<long double>::infinity();   // NaN in got
+        used[best] = true;
+        worst = std::max(worst, dist);
+    }
+    return worst;
 }
 
 } // namespace
@@ -232,7 +245,6 @@ TEST_CASE("complex schur: the diagonal holds the eigenvalues", "[operation][schu
                     M(i, j) = j > i ? C(u(), u()) : C(0.0);
                 }
             }
-        sort_eigs(expect);
         mat::dense2D<C> A(n, n);
         for (std::size_t i = 0; i < n; ++i)
             for (std::size_t j = 0; j < n; ++j) {
@@ -243,10 +255,8 @@ TEST_CASE("complex schur: the diagonal holds the eigenvalues", "[operation][schu
             }
         for (bool inhouse : {false, true}) {
             auto [Q, T] = inhouse ? schur<C>(A) : schur(A);
-            const auto got = diagonal_of(T);
             INFO("n = " << n << (inhouse ? ", in-house" : ""));
-            REQUIRE(got.size() == expect.size());
-            for (std::size_t k = 0; k < n; ++k) CHECK(std::abs(got[k] - expect[k]) <= 1e-12L);
+            CHECK(match_error(expect, diagonal_of(T)) <= 1e-12L);
         }
     }
 
@@ -258,9 +268,7 @@ TEST_CASE("complex schur: the diagonal holds the eigenvalues", "[operation][schu
         std::vector<LC> expect;
         for (std::size_t k = 0; k < n; ++k)
             expect.push_back(std::polar(1.0L, 2.0L * std::numbers::pi_v<long double> * k / n));
-        sort_eigs(expect);
-        auto got = diagonal_of(schur<C>(A).T);
-        for (std::size_t k = 0; k < n; ++k) CHECK(std::abs(got[k] - expect[k]) <= 1e-13L);
+        CHECK(match_error(expect, diagonal_of(schur<C>(A).T)) <= 1e-13L);
     }
 }
 
@@ -280,8 +288,7 @@ TEST_CASE("complex schur: agrees with the real Schur form of a real matrix", "[o
     auto [Qr, Tr] = schur(A);
     auto real_eigs = diagonal_of(rsf2csf(Qr, Tr).T);
     for (bool inhouse : {false, true}) {
-        auto got = diagonal_of(inhouse ? schur<C>(Ac).T : schur(Ac).T);
-        for (std::size_t k = 0; k < n; ++k) CHECK(std::abs(got[k] - real_eigs[k]) <= 1e-12L);
+        CHECK(match_error(real_eigs, diagonal_of(inhouse ? schur<C>(Ac).T : schur(Ac).T)) <= 1e-12L);
     }
 }
 
@@ -306,9 +313,7 @@ TEST_CASE("complex schur: 0x0, 1x1, 2x2 and zero matrices", "[operation][schur][
         auto q = check(A2, Q2, T2);
         CHECK(q.backward <= 10);
         CHECK(q.triangular);
-        auto ev = diagonal_of(T2);
-        CHECK(std::abs(ev[0] - LC(0, -1)) <= 1e-15L);
-        CHECK(std::abs(ev[1] - LC(0, 1)) <= 1e-15L);
+        CHECK(match_error({LC(0, -1), LC(0, 1)}, diagonal_of(T2)) <= 1e-15L);
 
         mat::dense2D<C> Z(4, 4);
         for (std::size_t i = 0; i < 4; ++i)
@@ -374,4 +379,83 @@ TEST_CASE("complex schur: the helpers", "[operation][schur][complex]") {
     CHECK(std::abs(r0 - alpha) <= 1e-15);
     CHECK(alpha.imag() == 0.0);
     CHECK(std::abs(std::abs(alpha.real()) - std::sqrt(0.25 + 0.29)) <= 1e-15);   // |[alpha; x]|
+}
+
+TEST_CASE("complex schur: shifts and phases that rounded to zero (review of #990)",
+          "[operation][schur][complex]") {
+    using C = std::complex<double>;
+    const double d = std::numeric_limits<double>::denorm_min();
+    auto finite = [](const mat::dense2D<C>& M) {
+        for (std::size_t i = 0; i < M.num_rows(); ++i)
+            for (std::size_t j = 0; j < M.num_cols(); ++j)
+                if (!std::isfinite(M(i, j).real()) || !std::isfinite(M(i, j).imag())) return false;
+        return true;
+    };
+    // Wilkinson's shift takes csqrt(i d): halving d + |i d| rounded to 0, and
+    // the shift divided by it. Eigenvalues 1 +- sqrt(i d).
+    mat::dense2D<C> A(2, 2);
+    A(0, 0) = 1.0; A(0, 1) = C(0.0, d); A(1, 0) = 1.0; A(1, 1) = 1.0;
+    // The late start at m = 1: 1 - t1 rounded to 0, and 0 / |0| was NaN.
+    const double e = std::ldexp(1.0, -106);
+    mat::dense2D<C> B(3, 3);
+    const double b[3][3] = {{1, 1, 0}, {e, 1, e}, {0, 1, 1}};
+    for (std::size_t i = 0; i < 3; ++i)
+        for (std::size_t j = 0; j < 3; ++j) B(i, j) = b[i][j];
+
+    for (const auto* M : {&A, &B}) {
+        INFO("n = " << M->num_rows());
+        // The in-house path: finite factors, backward stable.
+        auto [Q, T] = schur<C>(*M);
+        CHECK(finite(Q));
+        CHECK(finite(T));
+        auto q = check(*M, Q, T);
+        CHECK(q.backward <= 10);
+        CHECK(q.unitary <= 10);
+        CHECK(q.triangular);
+        // The default path. With LAPACK it is zgees, whose zlahqr has the same
+        // two roundings; OpenBLAS's does not converge on one of these, and
+        // schur then throws rather than returning NaN.
+        try {
+            auto [Qd, Td] = schur(*M);
+            CHECK(finite(Qd));
+            CHECK(finite(Td));
+            CHECK(check(*M, Qd, Td).backward <= 10);
+        } catch (const std::runtime_error&) {
+#ifndef MTL5_HAS_LAPACK
+            FAIL("the in-house path threw");
+#endif
+        }
+    }
+    // The square root of a subnormal is far from zero.
+    const C r = detail::csqrt(C(0.0, d));
+    CHECK(r.real() > 0.0);
+    CHECK(std::abs(r * r - C(0.0, d)) <= 4 * d);
+}
+
+TEST_CASE("complex schur: entries whose modulus overflows (review of #990)", "[operation][schur][complex]") {
+    // Each part is finite but |a| = 0.8 sqrt(2) max is not. LAPACK gees scales
+    // by that modulus and lost the entry; the copy is scaled by a power of two
+    // first, as the in-house path's is.
+    using C = std::complex<double>;
+    const double M = std::numeric_limits<double>::max();
+    for (bool inhouse : {false, true}) {
+        INFO((inhouse ? "in-house" : "default"));
+        mat::dense2D<C> A1(1, 1);
+        A1(0, 0) = C(0.8 * M, 0.8 * M);
+        auto [Q1, T1] = inhouse ? schur<C>(A1) : schur(A1);
+        CHECK(T1(0, 0) == C(0.8 * M, 0.8 * M));
+        CHECK(std::abs(std::abs(Q1(0, 0)) - 1.0) <= 1e-15);
+
+        // Diagonal entries whose modulus overflows, coupled by O(1) entries,
+        // so that T (close to A) is representable.
+        mat::dense2D<C> A(3, 3);
+        const C dg[3] = {C(0.8 * M, 0.8 * M), C(0.5 * M, -0.7 * M), C(-0.6 * M, 0.6 * M)};
+        for (std::size_t i = 0; i < 3; ++i)
+            for (std::size_t j = 0; j < 3; ++j) A(i, j) = i == j ? dg[i] : C(1.0, -0.5);
+        auto [Q, T] = inhouse ? schur<C>(A) : schur(A);
+        auto q = check(A, Q, T);
+        CHECK(q.backward <= 10);
+        CHECK(q.unitary <= 10);
+        CHECK(q.triangular);
+    }
 }
