@@ -338,3 +338,11 @@ TEST_CASE("normest1: a sparse matrix is not copied densely", "[operation][normes
     }
     CHECK(std::abs(normest1(A) - 4.0) <= 1e-14);
 }
+
+TEST_CASE("expm_cond: a norm product beyond the overflow threshold", "[operation][frechet]") {
+    // The condition number of exp at the scalar a is |a|: at a = 709,
+    // ||L|| ||A|| = 709 e^709 overflows, though ||L|| / ||exp(A)|| does not.
+    mat::dense2D<double> A(1, 1);
+    A(0, 0) = 709.0;
+    CHECK(std::abs(expm_cond(A) / 709.0 - 1.0) <= 1e-12);
+}

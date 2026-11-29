@@ -247,3 +247,19 @@ TEST_CASE("expm_multiply: a mean diagonal at the overflow threshold", "[operatio
     const auto y = expm_multiply(A, b, 1.0 / big);
     for (std::size_t i = 0; i < n; ++i) CHECK(std::abs(y(i) / std::exp(1.0) - 1.0) <= 1e-14);
 }
+
+TEST_CASE("expm_multiply: a shifted diagonal beyond the overflow threshold", "[operation][expm_multiply]") {
+    // diag(max, -max, -max) with t = 1 / max: mu = -max/3, so a_00 - mu =
+    // 4 max / 3 overflows, though e^{tA} b = (e, 1/e, 1/e) for b all ones.
+    const double big = std::numeric_limits<double>::max();
+    mat::dense2D<double> A(3, 3);
+    for (std::size_t i = 0; i < 3; ++i)
+        for (std::size_t j = 0; j < 3; ++j) A(i, j) = 0.0;
+    A(0, 0) = big; A(1, 1) = -big; A(2, 2) = -big;
+    vec::dense_vector<double> b(3);
+    for (std::size_t i = 0; i < 3; ++i) b(i) = 1.0;
+    const auto y = expm_multiply(A, b, 1.0 / big);
+    CHECK(std::abs(y(0) / std::exp(1.0) - 1.0) <= 1e-13);
+    CHECK(std::abs(y(1) / std::exp(-1.0) - 1.0) <= 1e-13);
+    CHECK(std::abs(y(2) / std::exp(-1.0) - 1.0) <= 1e-13);
+}

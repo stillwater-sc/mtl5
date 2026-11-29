@@ -184,8 +184,15 @@ mat::dense2D<T> apply_shifted(const M& A, const T& mu, const T& c, const mat::de
     detail::for_each_entry(A, [&](auto r, auto col, const auto& a_rc) {
         const std::size_t ri = std::size_t(r), ci = std::size_t(col);
         T coef = adjoint ? conj(T(a_rc)) : T(a_rc);
-        if (ri == ci && !shifted[ri]) { coef = coef - m; shifted[ri] = true; }
-        coef = cc * coef;
+        if (ri == ci && !shifted[ri]) {
+            shifted[ri] = true;
+            const T d = coef - m;
+            // a - mu overflows when a and mu are large and of opposite signs;
+            // then c a - c mu, scaled first, which the exact action allows.
+            coef = (d - d == T(0)) ? T(cc * d) : T(cc * coef - cc * m);
+        } else {
+            coef = cc * coef;
+        }
         if (adjoint) {
             for (std::size_t j = 0; j < k; ++j) Y(ci, j) = Y(ci, j) + coef * X(ri, j);
         } else {
@@ -248,7 +255,7 @@ mat::dense2D<V> expm_multiply(const MA& A, const mat::dense2D<V>& B, const V& t 
         const T a = T(a_rc);
         if (!(a - a == T(0))) finite = false;
         if (std::size_t(r) == std::size_t(c)) { mu = mu + a * inv_n; diag[std::size_t(r)] = a; }
-        else colsum[std::size_t(c)] = colsum[std::size_t(c)] + em::mag(a);
+        else colsum[std::size_t(c)] = colsum[std::size_t(c)] + em::mag(T(t * a));
     });
     if (!finite) throw std::invalid_argument("mtl::expm_multiply: A has a NaN or infinite entry");
     if (!(mu - mu == T(0))) {
@@ -274,12 +281,16 @@ mat::dense2D<V> expm_multiply(const MA& A, const mat::dense2D<V>& B, const V& t 
         if constexpr (is_complex_v<T>) mu = T(clamp(q.real()) * m, clamp(q.imag()) * m);
         else mu = clamp(q) * m;
     }
-    R norm_a(0);
+    // ||t (A - mu I)||_1, with t applied entry by entry: the column sums are
+    // of |t a_ij|, and the diagonal term is t (a_jj - mu), or t a_jj - t mu
+    // where a_jj - mu overflows. ||A - mu I||_1 itself need not be finite.
+    R tn(0);
     for (std::size_t j = 0; j < n; ++j) {
-        const R s = colsum[j] + em::mag(T(diag[j] - mu));
-        if (norm_a < s) norm_a = s;
+        const T d = diag[j] - mu;
+        const T td = (d - d == T(0)) ? T(t * d) : T(t * diag[j] - t * mu);
+        const R s = colsum[j] + em::mag(td);
+        if (tn < s) tn = s;
     }
-    const R tn = em::mag(t) * norm_a;   // ||t (A - mu I)||_1
 
     const auto& th = em::theta_table[em::table_index<R>()].theta;
     auto theta = [&](int m) { return R(th[std::size_t(m - 1)]); };

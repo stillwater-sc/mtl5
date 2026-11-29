@@ -189,7 +189,9 @@ typename real_of<T>::type cond_estimate(const mat::dense2D<T>& A, const mat::den
         if constexpr (std::numeric_limits<R>::has_infinity) return std::numeric_limits<R>::infinity();
         else return std::numeric_limits<R>::max();
     }
-    return nk * one_norm(A) / nf;
+    // nk / nf first: nk and nf can both be near the overflow threshold
+    // (exp at [709]), where nk ||A|| would overflow.
+    return (nk / nf) * one_norm(A);
 }
 
 } // namespace detail::frechet_impl
