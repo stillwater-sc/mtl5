@@ -388,6 +388,23 @@ TEST_CASE("sylvester: a back-transformed X that overflows (review of #990)", "[o
     };
     run(double(1));
     run(std::complex<double>(1));
+
+    // The converse: X = ((0.8 max, 0.8 max), 0) is representable, although the
+    // modulus of its first entry is not, so it is returned, not rejected.
+    using Cx = std::complex<double>;
+    mat::dense2D<Cx> A(2, 2), B(1, 1), C(2, 1);
+    A(0, 0) = 0.0; A(0, 1) = 0.25; A(1, 0) = 0.25; A(1, 1) = 0.0;
+    B(0, 0) = 0.5;
+    C(0, 0) = Cx(0.4 * M, 0.4 * M); C(1, 0) = Cx(0.2 * M, 0.2 * M);
+    for (bool inhouse : {false, true}) {
+        INFO((inhouse ? "in-house" : "default"));
+        auto [X, perturbed] = inhouse ? sylvester<Cx>(A, B, C) : sylvester(A, B, C);
+        CHECK_FALSE(perturbed);
+        CHECK(std::abs(X(0, 0).real() / (0.8 * M) - 1.0) <= 1e-14);
+        CHECK(std::abs(X(0, 0).imag() / (0.8 * M) - 1.0) <= 1e-14);
+        CHECK(std::abs(X(1, 0).real()) / M <= 1e-14);
+        CHECK(std::abs(X(1, 0).imag()) / M <= 1e-14);
+    }
 }
 
 TEST_CASE("sylvester_triangular_scaled: solutions beyond the range", "[operation][sylvester]") {

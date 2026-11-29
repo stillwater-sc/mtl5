@@ -73,7 +73,11 @@ quality check(const mat::dense2D<std::complex<R>>& A, const mat::dense2D<std::co
     const std::size_t n = A.num_rows();
     long double amax = 0;
     for (std::size_t i = 0; i < n; ++i)
-        for (std::size_t j = 0; j < n; ++j) amax = std::max(amax, std::abs(ldc(A(i, j))));
+        for (std::size_t j = 0; j < n; ++j)
+            // The largest part, not the modulus: where long double is double
+            // (MSVC, Apple ARM64) the modulus of (0.8 max, 0.8 max) overflows,
+            // and dividing by infinity would hide any error (review of #990).
+            amax = std::max({amax, std::abs(ldc(A(i, j)).real()), std::abs(ldc(A(i, j)).imag())});
     if (amax == 0) amax = 1;
     long double na = 0, nb = 0, no = 0;
     for (std::size_t i = 0; i < n; ++i)

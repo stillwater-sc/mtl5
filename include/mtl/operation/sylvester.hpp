@@ -68,6 +68,22 @@ struct sylvester_scaled_result {
 
 namespace detail {
 
+/// Whether a solution entry is representable: finite, and below the largest
+/// value of the real type (a posit saturates there rather than overflowing).
+/// A complex entry is checked part by part: (0.8 max, 0.8 max) is representable
+/// although its modulus is not (review of #990).
+template <typename T>
+bool sylvester_representable(const T& x) {
+    using std::abs;
+    using real_type = magnitude_t<T>;
+    if (!(x - x == T(0))) return false;
+    const real_type big = std::numeric_limits<real_type>::max();
+    if constexpr (is_complex_v<T>)
+        return abs(x.real()) < big && abs(x.imag()) < big;
+    else
+        return abs(x) < big;
+}
+
 /// The diagonal blocks of an upper quasi-triangular square matrix, as their
 /// starting indices followed by n. A 2x2 block starts at k when T(k+1, k) != 0.
 /// Throws std::invalid_argument when T is not square or not quasi-triangular:
@@ -486,10 +502,7 @@ auto sylvester_triangular(const MA& A, const MB& B, const MC& C,
     // type that saturates (a posit's maxpos). The inputs are finite.
     for (std::size_t i = 0; i < m; ++i)
         for (std::size_t j = 0; j < n; ++j) {
-            const value_type& x = s.X(i, j);
-            const bool bad = !(x - x == value_type(0))
-                          || !(abs(x) < std::numeric_limits<real_type>::max());
-            if (bad) throw std::overflow_error(overflow_message);
+            if (!detail::sylvester_representable(s.X(i, j))) throw std::overflow_error(overflow_message);
         }
     return sylvester_result<value_type>{std::move(s.X), s.perturbed};
 }
@@ -552,15 +565,11 @@ auto sylvester(const MA& A, const MB& B, const MC& C, sylvester_sign sign = sylv
 
     // sylvester_triangular checked Y; the back-transform can still overflow,
     // by up to a factor sqrt(m n), so check X with the same test.
-    using std::abs;
-    using real_type = magnitude_t<value_type>;
     for (size_type i = 0; i < m; ++i)
-        for (size_type j = 0; j < n; ++j) {
-            const value_type& x = r.X(i, j);
-            if (!(x - x == value_type(0)) || !(abs(x) < std::numeric_limits<real_type>::max()))
+        for (size_type j = 0; j < n; ++j)
+            if (!detail::sylvester_representable(r.X(i, j)))
                 throw std::overflow_error("mtl::sylvester: the solution is too large to represent "
                                           "in the element type");
-        }
     return r;
 }
 
