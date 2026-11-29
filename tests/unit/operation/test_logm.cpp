@@ -382,3 +382,38 @@ TEST_CASE("logm: a superdiagonal entry near the overflow threshold", "[operation
     CHECK(std::abs(L(0, 0) - std::log(0.25)) <= 1e-15);
     CHECK(std::abs(L(1, 1) - std::log(1.25)) <= 1e-15);
 }
+
+TEST_CASE("logm: a modulus beyond the overflow threshold", "[operation][logm]") {
+    const double s = 1.5e308;
+    const double lm = std::log(s) + std::numbers::ln2 / 2;   // log |s (1 + i)|
+    // A real 2x2 block s (1 +- i): its modulus overflows, its log does not.
+    SECTION("real 2x2 block") {
+        mat::dense2D<double> A(2, 2);
+        A(0, 0) = s; A(0, 1) = s; A(1, 0) = -s; A(1, 1) = s;
+        const auto L = logm(A);
+        CHECK(std::abs(L(0, 0) - lm) <= 1e-13);
+        CHECK(std::abs(L(1, 1) - lm) <= 1e-13);
+        CHECK(std::abs(L(0, 1) - std::numbers::pi / 4) <= 1e-14);
+        CHECK(std::abs(L(1, 0) + std::numbers::pi / 4) <= 1e-14);
+    }
+    // The complex number s (1 + i), through clog.
+    SECTION("complex, through clog") {
+        mat::dense2D<std::complex<double>> Z(1, 1);
+        Z(0, 0) = std::complex<double>(s, s);
+        const auto L = logm(Z);
+        CHECK(std::abs(L(0, 0).real() - lm) <= 1e-13);
+        CHECK(std::abs(L(0, 0).imag() - std::numbers::pi / 4) <= 1e-14);
+    }
+}
+
+TEST_CASE("logm: a superdiagonal numerator beyond the overflow threshold", "[operation][logm]") {
+    // Well separated eigenvalues 1 and 1e100 with t = 1e308: t log(1e100)
+    // overflows, though the entry t log(1e100) / (1e100 - 1) = 2.3e210 does not.
+    {
+        mat::dense2D<double> A(2, 2);
+        A(0, 0) = 1.0; A(0, 1) = 1e308; A(1, 0) = 0.0; A(1, 1) = 1e100;
+        const auto L = logm(A);
+        CHECK(std::abs(L(0, 1) / (1e208 * std::log(1e100)) - 1.0) <= 1e-14);
+        CHECK(std::abs(L(1, 1) - std::log(1e100)) <= 1e-13);
+    }
+}

@@ -139,10 +139,23 @@ inline constexpr bool exact_entries = [] {
     else return adl::has_log<R>;
 }();
 
+/// log sqrt(x^2 + y^2). A part above a quarter of the largest finite value
+/// would overflow the modulus, although its log is finite, so both are then
+/// scaled by 1/4, exactly, and log 4 is added back.
+template <typename R>
+R log_lapy2(const R& x, const R& y) {
+    using std::abs;
+    const R quarter(0.25);
+    const R big = std::numeric_limits<R>::max() * quarter;
+    if (abs(x) > big || abs(y) > big)
+        return adl::call_log(lapy2(R(x * quarter), R(y * quarter))) + adl::call_log(R(4));
+    return adl::call_log(lapy2(x, y));
+}
+
 /// The principal logarithm of a complex number: log|z| + i arg z.
 template <typename R>
 std::complex<R> clog(const std::complex<R>& z) {
-    return {adl::call_log(cmod(z)), adl::call_atan2(z.imag(), z.real())};
+    return {log_lapy2(z.real(), z.imag()), adl::call_atan2(z.imag(), z.real())};
 }
 
 /// ||M||_1 of a dense square matrix: the largest column sum of |m_ij|, with
@@ -349,7 +362,7 @@ void log_block2(const R& a, const R& b, const R& c, R (&l)[2][2]) {
     using std::sqrt;
     const R sb = sqrt(abs(b)), sc = sqrt(abs(c));
     const R mu = sb * sc;
-    const R lr = adl::call_log(lapy2(a, mu));
+    const R lr = log_lapy2(a, mu);
     const R th = adl::call_atan2(mu, a);
     const R rb = sb / sc, rc = sc / sb;
     l[0][0] = lr; l[1][1] = lr;
@@ -384,7 +397,14 @@ T superdiagonal_log(const T& l1, const T& l2, const T& t) {
     const T th = T(t * h);
     const T d = T(l2 * h) - T(l1 * h);
     const T sum = T(l1 * h) + T(l2 * h);
-    if (mag(d) > mag(sum) / R(2)) return quot(T(th * T(lg(l2) - lg(l1))), d);
+    // th f / d, ordered so that an intermediate overflows only if the entry
+    // does: with |f| <= 1 the product is no larger than th, and with |f| > 1
+    // the quotient is smaller than the entry.
+    auto mul_div = [&](const T& f) -> T {
+        if (!(mag(f) > R(1))) return quot(T(th * f), d);
+        return T(quot(th, d) * f);
+    };
+    if (mag(d) > mag(sum) / R(2)) return mul_div(T(lg(l2) - lg(l1)));
     const T z = quot(d, sum);
     if constexpr (is_complex_v<T>) {
         if constexpr (std::is_floating_point_v<R>) {
@@ -392,13 +412,13 @@ T superdiagonal_log(const T& l1, const T& l2, const T& t) {
             const R pi = adl::call_atan2(R(0), R(-1));
             const int u = dl.imag() > pi ? 1 : (dl.imag() <= -pi ? -1 : 0);
             const T at = std::atanh(z) + T(R(0), pi * R(double(u)));
-            return quot(T(th * R(2) * at), d);
+            return mul_div(T(at * R(2)));
         } else {
-            return quot(T(th * T(lg(l2) - lg(l1))), d);
+            return mul_div(T(lg(l2) - lg(l1)));
         }
     } else {
-        if constexpr (adl::has_atanh<R>) return th * R(2) * adl::call_atanh(z) / d;
-        else return th * (lg(l2) - lg(l1)) / d;
+        if constexpr (adl::has_atanh<R>) return mul_div(R(2) * adl::call_atanh(z));
+        else return mul_div(lg(l2) - lg(l1));
     }
 }
 

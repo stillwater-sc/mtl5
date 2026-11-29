@@ -98,14 +98,21 @@ std::complex<R> ladiv(const std::complex<R>& x, const std::complex<R>& y) {
 /// t = sqrt((|x| + |z|) / 2) is formed as sqrt(|x| + |z|) sqrt(1/2), so that
 /// halving a subnormal |x| + |z| cannot round it to zero and leave t = 0 to
 /// divide by (review of #990). Where |x| + |z| overflows, the halves are added
-/// instead, which is safe there.
+/// instead, which is safe there. A part above a quarter of the largest finite
+/// value would overflow |z| itself, so z is then scaled by 1/4, exactly, and
+/// the root by 2 (review of #992).
 template <typename R>
 std::complex<R> csqrt(const std::complex<R>& z) {
     using std::abs;
     using std::sqrt;
     const R x = z.real(), y = z.imag();
     if (x == R(0) && y == R(0)) return {R(0), y};
-    const R half(0.5);
+    const R half(0.5), quarter(0.25), two(2);
+    const R big = std::numeric_limits<R>::max() * quarter;
+    if (abs(x) > big || abs(y) > big) {
+        const std::complex<R> w = csqrt(std::complex<R>(x * quarter, y * quarter));
+        return {w.real() * two, w.imag() * two};
+    }
     const R r = lapy2(x, y), sum = abs(x) + r;
     const R t = (sum - sum == R(0)) ? R(sqrt(sum) * sqrt(half)) : R(sqrt(half * abs(x) + half * r));
     if (!(x < R(0))) return {t, y / (R(2) * t)};
