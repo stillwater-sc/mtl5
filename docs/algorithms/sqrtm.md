@@ -51,7 +51,7 @@ triangular factor by a recurrence, and transform back.
      `a ± iμ`:
      - **A 1×1 block** `t` gives `sqrt(t)`, which needs `t > 0`.
      - **A 2×2 block** gives `α I + (T_jj − a I) / (2α)`, where `α + iβ = sqrt(a + iμ)`
-      . `α` is formed without cancellation for either sign
+       (Higham 1987). `α` is formed without cancellation for either sign
        of `a`, and `μ = sqrt|b| · sqrt|c|` without overflow in `b c`.
      - **An off-diagonal block** solves `R_ii X + X R_jj = T_ij − Σ_k R_ik R_kj`,
        a Sylvester equation of at most four unknowns. `sylvester`'s block solver

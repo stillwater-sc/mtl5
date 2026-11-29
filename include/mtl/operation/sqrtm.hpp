@@ -13,7 +13,7 @@
 //    - a 1x1 block t gives sqrt(t), and t <= 0 has no principal root;
 //    - a 2x2 block [a b; c a] with b c < 0, eigenvalues a +- i mu, gives
 //      alpha I + (T_jj - a I) / (2 alpha), where alpha + i beta = sqrt(a + i mu)
-//     ; alpha > 0, so R_jj's eigenvalues are principal;
+//      (Higham 1987); alpha > 0, so R_jj's eigenvalues are principal;
 //    - an off-diagonal block solves R_ii X + X R_jj = T_ij - sum_k R_ik R_kj,
 //      a Sylvester equation of at most 2x2 unknowns. Its coefficient matrices
 //      have eigenvalues of positive real part, so it is nonsingular.
@@ -48,7 +48,7 @@ namespace mtl {
 namespace detail::sqrtm_impl {
 
 /// The principal square root of a real 2x2 block [a b; c a] with b c < 0
-///: alpha I + (T - a I) / (2 alpha), alpha the real part
+/// (Higham 1987): alpha I + (T - a I) / (2 alpha), alpha the real part
 /// of sqrt(a + i mu), mu = sqrt(-b c). Formed in real arithmetic: alpha =
 /// sqrt((|z| + a) / 2) for a >= 0, and mu / (2 sqrt((|z| - a) / 2)) for a < 0,
 /// which avoids the cancellation in |z| + a. mu is sqrt|b| sqrt|c|, which does
