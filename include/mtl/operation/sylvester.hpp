@@ -668,11 +668,20 @@ auto sylvester(const MA& A, const MB& B, const MC& C, sylvester_sign sign = sylv
     // The Schur form of a finite matrix can still overflow: T's diagonal holds
     // the eigenvalues, which can exceed the largest entry by up to a factor n.
     // sylvester_triangular would report that as a NaN or infinite input.
-    auto require_schur = [](const mat::dense2D<value_type>& Q, const mat::dense2D<value_type>& T,
-                            const char* name) {
+    // A type with an infinity overflows to it, so an entry equal to max is a
+    // valid coefficient (A = [max]); a type without one (a posit) saturates
+    // there instead, so max itself is taken as overflow.
+    auto schur_entry_ok = [](const value_type& x) {
+        if constexpr (std::numeric_limits<real_type>::has_infinity)
+            return x - x == value_type(0);
+        else
+            return detail::sylvester_representable(x);
+    };
+    auto require_schur = [&](const mat::dense2D<value_type>& Q, const mat::dense2D<value_type>& T,
+                             const char* name) {
         for (size_type i = 0; i < T.num_rows(); ++i)
             for (size_type j = 0; j < T.num_cols(); ++j)
-                if (!detail::sylvester_representable(T(i, j)) || !detail::sylvester_representable(Q(i, j)))
+                if (!schur_entry_ok(T(i, j)) || !schur_entry_ok(Q(i, j)))
                     throw std::overflow_error(std::string("mtl::sylvester: the Schur form of ") + name +
                                               " is too large to represent in the element type, although " +
                                               name + " is finite");

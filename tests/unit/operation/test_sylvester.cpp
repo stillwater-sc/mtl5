@@ -503,6 +503,24 @@ TEST_CASE("sylvester: a large finite C or Y whose X is representable (issue 991)
     SECTION("Y overflows, X does not: double") { big_y(1.0); }
     SECTION("Y overflows, X does not: complex") { big_y(Cx(1.0, 1.0)); }
 
+    // A coefficient at the largest finite value is valid input: its Schur form
+    // is itself, and X = C / A = 0.5 (review of the fix for issue 991).
+    SECTION("a Schur form at the largest finite value") {
+        auto at_max = [&](auto one) {
+            using T = decltype(one);
+            mat::dense2D<T> A(1, 1), B(1, 1), C(1, 1);
+            A(0, 0) = T(M); B(0, 0) = T(0.0); C(0, 0) = T(M / 2);
+            for (bool inhouse : {false, true}) {
+                INFO((inhouse ? "in-house" : "default"));
+                auto [X, perturbed] = inhouse ? sylvester<T>(A, B, C) : sylvester(A, B, C);
+                CHECK_FALSE(perturbed);
+                CHECK(X(0, 0) == T(0.5));
+            }
+        };
+        at_max(1.0);
+        at_max(Cx(1.0));
+    }
+
     // Y and X both fit, but a partial sum of X = Q_A Y overflows: A's
     // eigenvectors are far from the axes and the sum cancels at the last term.
     // A = 2^-64 S for a symmetric S, B = [5 2^-64], so C = (A + B) X stays small.
