@@ -333,8 +333,8 @@ Issue #650 has four phases. `expm` is phase 1.
   [Schur decomposition](eigenvalues.md#schur-decomposition). So are
   `sylvester_triangular` and `sylvester`, the Sylvester solvers that `sqrtm`
   and the Fréchet derivatives build on; see
-  [Sylvester equations](sylvester.md). The complex Schur form of a complex
-  matrix follows.
+  [Sylvester equations](sylvester.md). So is the complex Schur form of a
+  complex matrix.
 - **Phase 3:** `sqrtm`, by the Schur method (Björck & Hammarling 1983; Higham
   1987 for real matrices), and `logm`, by inverse scaling and squaring (Al-Mohy &
   Higham 2012).

@@ -76,6 +76,17 @@ void dgees_(const char* jobvs, const char* sort, gees_select_d select, const int
             double* A, const int* lda, int* sdim, double* wr, double* wi,
             double* vs, const int* ldvs, double* work, const int* lwork,
             int* bwork, int* info);
+// Complex Schur decomposition with Schur vectors (#650)
+using gees_select_c = int (*)(const std::complex<float>*);
+using gees_select_z = int (*)(const std::complex<double>*);
+void cgees_(const char* jobvs, const char* sort, gees_select_c select, const int* n,
+            std::complex<float>* A, const int* lda, int* sdim, std::complex<float>* w,
+            std::complex<float>* vs, const int* ldvs, std::complex<float>* work,
+            const int* lwork, float* rwork, int* bwork, int* info);
+void zgees_(const char* jobvs, const char* sort, gees_select_z select, const int* n,
+            std::complex<double>* A, const int* lda, int* sdim, std::complex<double>* w,
+            std::complex<double>* vs, const int* ldvs, std::complex<double>* work,
+            const int* lwork, double* rwork, int* bwork, int* info);
 
 // Triangular Sylvester equation op(A) X + isgn X op(B) = scale C, with A and B
 // upper quasi-triangular (real) or upper triangular (complex)
@@ -273,6 +284,29 @@ inline int gees(char jobvs, int n, double* A, int lda, double* wr, double* wi,
     int sdim = 0, info = 0;
     dgees_(&jobvs, &sort, nullptr, &n, A, &lda, &sdim, wr, wi, vs, &ldvs,
            work, &lwork, bwork, &info);
+    return info;
+}
+
+// -- Complex Schur decomposition (gees, unsorted) -------------------------
+
+inline int gees(char jobvs, int n, std::complex<float>* A, int lda, std::complex<float>* w,
+                std::complex<float>* vs, int ldvs, std::complex<float>* work, int lwork,
+                float* rwork, int* bwork) {
+    ::mtl::interface::detail::nested_blas_cap cap;
+    const char sort = 'N';
+    int sdim = 0, info = 0;
+    cgees_(&jobvs, &sort, nullptr, &n, A, &lda, &sdim, w, vs, &ldvs, work, &lwork,
+           rwork, bwork, &info);
+    return info;
+}
+inline int gees(char jobvs, int n, std::complex<double>* A, int lda, std::complex<double>* w,
+                std::complex<double>* vs, int ldvs, std::complex<double>* work, int lwork,
+                double* rwork, int* bwork) {
+    ::mtl::interface::detail::nested_blas_cap cap;
+    const char sort = 'N';
+    int sdim = 0, info = 0;
+    zgees_(&jobvs, &sort, nullptr, &n, A, &lda, &sdim, w, vs, &ldvs, work, &lwork,
+           rwork, bwork, &info);
     return info;
 }
 

@@ -188,9 +188,8 @@ they cannot represent becomes the identity, as it did before #658.
 - **Saturation in an intermediate sum.** For a posit, a sum of products can
   saturate at maxpos while every entry of `X` stays below it. The overflow check
   sees only `X`. It takes products `|a_ij| · |x_jl|` near maxpos.
-- **`sylvester` takes real matrices.** For complex `A` and `B` it needs the
-  complex Schur form of a complex matrix (issue #650); until then, reduce them
-  yourself and call `sylvester_triangular` on the triangular factors.
+- **Complex `A` and `B`** reduce to the complex Schur form, and the transforms
+  use `Qᴴ` (issue #650).
 - **Fixed-point types are not supported**, for the same reason as in `schur`:
   their precision is absolute, not relative.
 

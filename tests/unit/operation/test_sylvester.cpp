@@ -348,6 +348,30 @@ TEST_CASE("sylvester: general real A and B (Bartels-Stewart)", "[operation][sylv
     CHECK(e.X.num_rows() == 0);
 }
 
+TEST_CASE("sylvester: general complex A and B (Bartels-Stewart)", "[operation][sylvester]") {
+    // Complex A and B reduce to the complex Schur form, and the transforms
+    // use Q^H (#650).
+    using C = std::complex<double>;
+    std::mt19937_64 g(19);
+    for (auto sign : {sylvester_sign::plus, sylvester_sign::minus})
+        for (std::size_t m : {1u, 4u, 9u})
+            for (std::size_t n : {2u, 7u}) {
+                auto A = random_matrix<C>(m, m, g);
+                auto B = random_matrix<C>(n, n, g);
+                for (std::size_t i = 0; i < m; ++i) A(i, i) += C(3.0, 1.0);
+                for (std::size_t i = 0; i < n; ++i) B(i, i) += sign == sylvester_sign::plus ? C(3.0, -1.0) : C(-3.0, 1.0);
+                auto X0 = random_matrix<C>(m, n, g);
+                auto Cm = apply(A, B, X0, sign);
+                for (bool inhouse : {false, true}) {
+                    auto [X, perturbed] = inhouse ? sylvester<C>(A, B, Cm, sign) : sylvester(A, B, Cm, sign);
+                    INFO("m " << m << ", n " << n << ", sign " << int(sign) << (inhouse ? " in-house" : ""));
+                    CHECK_FALSE(perturbed);
+                    CHECK(residual(A, B, Cm, X, sign) <= 10.0L * (m + n));
+                    CHECK(forward(X, X0) <= 1e-12L);
+                }
+            }
+}
+
 TEST_CASE("sylvester_triangular_scaled: solutions beyond the range", "[operation][sylvester]") {
     // X = C / (a + b) with a + b = 1e-20 and C = 1e300 is 1e320, beyond
     // double's range: the scaled solve returns scale < 1 with

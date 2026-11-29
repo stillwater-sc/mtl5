@@ -8,14 +8,16 @@
 // X is computed one diagonal block at a time, and each block solves a system
 // of at most four unknowns.
 //
-// sylvester() solves it for general real A and B, by reducing both to real
-// Schur form first (Bartels-Stewart), as MATLAB's sylvester does.
+// sylvester() solves it for general A and B, by reducing both to Schur form
+// first (Bartels-Stewart), as MATLAB's sylvester does: the real Schur form for
+// real A and B, the complex one for complex A and B (#650).
 //
 // Both are generic in the element type: they need + - * /, comparisons, and
 // abs found by ADL, so they run for posits, cfloats, LNS, double-double and
 // the other user-defined types, real or complex. dense2D<float/double> and
 // dense2D<std::complex<float/double>> dispatch to LAPACK trsyl when
 // MTL5_HAS_LAPACK is defined.
+#include <complex>
 #include <cstddef>
 #include <limits>
 #include <stdexcept>
@@ -501,16 +503,12 @@ auto sylvester_triangular(const MA& A, const MB& B, const MC& C,
 ///
 /// Throws as schur() and sylvester_triangular() do. `Accumulator` (leading,
 /// default void) is forwarded to both and to the four matrix products.
-/// Real element types only, until the complex Schur form of a complex matrix
-/// is available (#650); for complex triangular A and B, call
-/// sylvester_triangular() directly.
+/// Real and complex element types: for complex A and B the Schur forms are
+/// complex and triangular, and the transforms use Q^H (#650).
 template <typename Accumulator = void, FieldMatrix MA, FieldMatrix MB, FieldMatrix MC>
 auto sylvester(const MA& A, const MB& B, const MC& C, sylvester_sign sign = sylvester_sign::plus) {
     using value_type = typename MC::value_type;
     using size_type  = std::size_t;
-    static_assert(!is_complex_v<value_type>,
-                  "mtl::sylvester: complex A and B need the complex Schur form, which is "
-                  "not available yet (#650); use sylvester_triangular for triangular input");
     static_assert(std::is_same_v<typename MA::value_type, value_type> &&
                   std::is_same_v<typename MB::value_type, value_type>,
                   "mtl::sylvester: A, B and C must have the same element type");
@@ -525,24 +523,28 @@ auto sylvester(const MA& A, const MB& B, const MC& C, sylvester_sign sign = sylv
     auto [QA, TA] = schur<Accumulator>(A);
     auto [QB, TB] = schur<Accumulator>(B);
 
+    // Q^H: the transpose, conjugated for a complex type.
     auto transpose = [](const mat::dense2D<value_type>& Q) {
         mat::dense2D<value_type> Qt(Q.num_cols(), Q.num_rows());
         for (size_type i = 0; i < Q.num_rows(); ++i)
-            for (size_type j = 0; j < Q.num_cols(); ++j) Qt(j, i) = Q(i, j);
+            for (size_type j = 0; j < Q.num_cols(); ++j) {
+                if constexpr (is_complex_v<value_type>) Qt(j, i) = std::conj(Q(i, j));
+                else Qt(j, i) = Q(i, j);
+            }
         return Qt;
     };
     mat::dense2D<value_type> Cm(m, n);
     for (size_type i = 0; i < m; ++i)
         for (size_type j = 0; j < n; ++j) Cm(i, j) = C(i, j);
 
-    // F = Q_A^T C Q_B
+    // F = Q_A^H C Q_B
     mat::dense2D<value_type> W(m, n), F(m, n);
     mult<Accumulator>(transpose(QA), Cm, W);
     mult<Accumulator>(W, QB, F);
 
     auto r = sylvester_triangular<Accumulator>(TA, TB, F, sign);
 
-    // X = Q_A Y Q_B^T
+    // X = Q_A Y Q_B^H
     mult<Accumulator>(QA, r.X, W);
     mult<Accumulator>(W, transpose(QB), r.X);
     return r;
