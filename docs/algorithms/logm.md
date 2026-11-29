@@ -24,10 +24,12 @@ the logarithm map of a matrix Lie group.
 | an eigenvalue on (−∞, 0] | `std::domain_error`: no principal logarithm |
 
 - **A singular matrix** has no logarithm at all, so `logm` throws for it.
-- **A real matrix with a negative eigenvalue** has no real principal logarithm.
-  `logm` throws for it, as `sqrtm` does. Pass it as complex.
+- **A negative eigenvalue** leaves no principal logarithm, real or complex, and
+  `logm` throws for it, as `sqrtm` does. Casting a real matrix to complex does
+  not help: `logm` of `diag(1, −1)` as a complex matrix throws as well.
 - **A non-square matrix, or a NaN or infinite entry,** throws
   `std::invalid_argument`.
+- **A logarithm too large to represent** throws `std::overflow_error`.
 
 ## How it is computed
 
@@ -50,6 +52,11 @@ Higham's Algorithm 4.1 (2012), the method of SciPy's `logm`, on the Schur form:
 3. **`X = T^{1/2^s} − I`.** Each 1×1 diagonal entry is formed as
    `(a − 1) / Π_j (1 + a^{1/2^j})` (Al-Mohy 2012), which avoids the cancellation
    in `a^{1/2^s} − 1` when `s` is large.
+   - **The first superdiagonal is kept.** Al-Mohy & Higham recompute it here
+     too.
+   - **Between 1×1 blocks, the square-root recurrence already forms it without
+     cancellation,** as `t / Π_i (λ₁^{1/2^i} + λ₂^{1/2^i})`. Its error is `s`
+     rounding errors: measured at most 23u after 29 roots.
 4. **The Padé approximant,** in partial fractions:
    `r_m(X) = Σ_j w_j (I + x_j X)^{−1} X`, with the `m`-point Gauss–Legendre rule
    `(x_j, w_j)` on [0, 1]. The nodes are computed by Newton's method in the
@@ -75,7 +82,11 @@ binary256. `logm` uses the table with the largest `u` not above the type's own,
 as [`expm`](matrix-functions.md) does.
 
 - **θ_m is capped at 0.9.** Theorem 2.2 needs `ρ(r_m(X)) < π`, which the paper
-  shows holds for `ρ(X) < 0.91`. The cap binds only for half and bfloat16.
+  shows holds for `ρ(X) < 0.91`.
+  - **Where it binds:** for half and bfloat16 from `m = 4` or 5, and for float
+    from `m = 12`.
+  - **Rounding:** the cap is rounded down like every other θ_m, to the double
+    just below 0.9.
 - **The double values are below the paper's Table 2.1.** The table does not
   follow from the paper's own definition:
   - for `m = 1`, `r_1(x) = 2x/(2 + x)` and `c_3 = −1/12` exactly, so

@@ -135,17 +135,20 @@ TEST_CASE("logm: the theta table follows the type's unit roundoff", "[operation]
     // theta_1 = (12 u)^(1/2) to leading order: c_3 = -1/12 exactly.
     const double t1 = lm::theta_table[lm::table_index<double>()].theta[0];
     CHECK(std::abs(t1 / std::sqrt(12.0 * 0x1p-53) - 1.0) <= 1e-6);
-    // Increasing in m up to the cap of 0.9, and decreasing with u.
+    // Increasing in m up to the cap of 0.9, and decreasing with u. The cap is
+    // rounded down like every other theta: the double below 0.9, since the
+    // double nearest 0.9 is above it.
+    const double cap = std::nextafter(0.9, 0.0);
     for (const auto& row : lm::theta_table)
         for (std::size_t m = 1; m < 16; ++m) {
             CHECK(row.theta[m] >= row.theta[m - 1]);
-            CHECK(row.theta[m] <= 0.9);
-            if (row.theta[m] < 0.9) CHECK(row.theta[m] > row.theta[m - 1]);
+            CHECK(row.theta[m] <= cap);
+            if (row.theta[m] < cap) CHECK(row.theta[m] > row.theta[m - 1]);
         }
     constexpr std::size_t rows = sizeof(lm::theta_table) / sizeof(lm::theta_table[0]);
     for (std::size_t r = 1; r < rows; ++r) {
         CHECK(lm::theta_table[r].theta[6] <= lm::theta_table[r - 1].theta[6]);
-        if (lm::theta_table[r - 1].theta[6] < 0.9)
+        if (lm::theta_table[r - 1].theta[6] < cap)
             CHECK(lm::theta_table[r].theta[6] < lm::theta_table[r - 1].theta[6]);
     }
 }
@@ -313,4 +316,58 @@ TEST_CASE("logm: errors and empty", "[operation][logm]") {
     mat::dense2D<std::complex<double>> Z(1, 1);
     Z(0, 0) = -2.0;
     REQUIRE_THROWS_AS(logm(Z), std::domain_error);
+}
+
+TEST_CASE("logm: entries near the overflow and underflow thresholds", "[operation][logm]") {
+    using M = mat::dense2D<double>;
+    // I + N, N nilpotent with superdiagonal 2^343, 2^341, 2^341: log(I + N) =
+    // N - N^2/2 + N^3/3, whose (0,3) entry 2^1025/3 is finite although N^3's
+    // is not. The power norms overflow, and must not pass the theta tests.
+    {
+        M T(4, 4);
+        for (std::size_t i = 0; i < 4; ++i)
+            for (std::size_t j = 0; j < 4; ++j) T(i, j) = i == j ? 1.0 : 0.0;
+        T(0, 1) = std::ldexp(1.0, 343); T(1, 2) = std::ldexp(1.0, 341); T(2, 3) = std::ldexp(1.0, 341);
+        const auto L = logm(T);
+        CHECK(L(0, 1) == T(0, 1));
+        CHECK(std::abs(L(0, 2) / -std::ldexp(1.0, 683) - 1.0) <= 1e-12);
+        CHECK(std::abs(L(1, 3) / -std::ldexp(1.0, 681) - 1.0) <= 1e-12);
+        CHECK(std::abs(L(0, 3) / std::ldexp(4.0 / 3.0, 1023) - 1.0) <= 1e-12);
+        // Twice the (0,3) entry is out of range: an error, not an infinity.
+        T(1, 2) = std::ldexp(1.0, 342);
+        CHECK_THROWS_AS(logm(T), std::overflow_error);
+    }
+    // A rotation by a subnormal angle: log = log(b) I + (pi/2) J, where
+    // theta / mu alone would overflow.
+    {
+        const double b = std::ldexp(1.0, -1024);
+        M A(2, 2);
+        A(0, 0) = 0.0; A(0, 1) = b; A(1, 0) = -b; A(1, 1) = 0.0;
+        const auto L = logm(A);
+        const double h = std::numbers::pi / 2;
+        CHECK(std::abs(L(0, 1) - h) <= 1e-15 * h);
+        CHECK(std::abs(L(1, 0) + h) <= 1e-15 * h);
+        CHECK(std::abs(L(0, 0) + 1024 * std::numbers::ln2) <= 1e-12);
+    }
+    // Close eigenvalues near the overflow threshold: l1 + l2 overflows, and
+    // the superdiagonal is log(l2) - log(l1) = log(1.125).
+    {
+        const double l1 = std::ldexp(1.0, 1023), l2 = 1.125 * l1;
+        M A(2, 2);
+        A(0, 0) = l1; A(0, 1) = l2 - l1; A(1, 0) = 0.0; A(1, 1) = l2;
+        const auto L = logm(A);
+        CHECK(std::abs(L(0, 1) - std::log(1.125)) <= 1e-15);
+        CHECK(std::abs(L(1, 1) - std::log(l2)) <= 1e-12);
+    }
+}
+
+TEST_CASE("logm: one square root near 1, without a log to recompute", "[operation][logm]") {
+    // class_double has no log, so the diagonal keeps the Pade value of
+    // T^(1/2) - I. With one root, sqrt(a) - 1 cancels to 0 for a = 1 + 2^-52.
+    const double a = std::nextafter(1.0, 2.0);
+    mat::dense2D<class_double> D(2, 2);
+    D(0, 0) = a; D(0, 1) = 0.0; D(1, 0) = 0.0; D(1, 1) = 1.25;
+    const auto L = logm(D);
+    CHECK(std::abs(ld(L(0, 0)) / std::log1p(0x1.0p-52L) - 1.0L) <= 1e-10L);
+    CHECK(std::abs(ld(L(1, 1)) - std::log(1.25L)) <= 1e-14L);
 }

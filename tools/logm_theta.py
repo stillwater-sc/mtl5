@@ -50,7 +50,9 @@ import sys
 import mpmath as mp
 
 MMAX = 16
-THETA_CAP = mp.mpf("0.9")
+# The cap, as a string: an mpf made here, before main() sets the working
+# precision, would hold the binary64 value just above 0.9.
+THETA_CAP = "0.9"
 NTERMS = 600
 
 TABLES = (
@@ -132,12 +134,19 @@ def theta(coeffs, m, u):
         return sum(ab[k] * t ** (k - 1) for k in range(start, NTERMS)) - u
 
     # Capped at THETA_CAP: Theorem 2.2 needs rho(r_m(X)) < pi, which the paper
-    # shows holds for rho(X) < 0.91. For u >= 2^-11 (half, bfloat16) the
-    # equation would otherwise allow theta_m beyond it.
-    if f(THETA_CAP) <= 0:
-        return THETA_CAP
-    lo, hi = mp.mpf(0), THETA_CAP
-    for _ in range(140):
+    # shows holds for rho(X) < 0.91. For half and bfloat16 from m = 4 or 5,
+    # and for float from m = 12, the equation would otherwise allow theta_m
+    # beyond it.
+    cap = mp.mpf(THETA_CAP)
+    if f(cap) <= 0:
+        return cap
+    # Bisection to a RELATIVE width of 2^-120: an absolute one leaves the
+    # smallest roots (theta_1 is 7e-36 at binary256) with only a few digits.
+    lo, hi = mp.mpf(0), cap
+    rel = mp.mpf(2) ** -120
+    for _ in range(2000):
+        if lo > 0 and hi - lo <= rel * lo:
+            break
         mid = (lo + hi) / 2
         if f(mid) > 0:
             hi = mid

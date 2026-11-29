@@ -31,7 +31,7 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
   - **Benchmarked:** `mtl5_bench` has a `sparse/expm_multiply` entry: `e^{−10A} b` on the 2-D Laplacian, checked against the closed form, on the `normest1` path. `frechet.hpp` is mapped to `expm`'s entry, whose kernels it runs at 2n.
   - Docs: `docs/algorithms/frechet.md`, `docs/algorithms/expm-multiply.md`.
 
-- **`sqrtm(A)` and `logm(A)`: the principal matrix square root and logarithm** (issue 650, phase 3). Both work on the Schur form, so a real `A` stays in real arithmetic and a real matrix with complex eigenvalues gets a real result. An eigenvalue on the closed negative real axis throws `std::domain_error`.
+- **`sqrtm(A)` and `logm(A)`: the principal matrix square root and logarithm** (issue 650, phase 3). Both work on the Schur form, so a real `A` stays in real arithmetic and a real matrix with complex eigenvalues gets a real result. An eigenvalue on the closed negative real axis throws `std::domain_error`, for a real and a complex `A` alike. A result too large to represent throws `std::overflow_error`.
   - **`sqrtm`:**
     - **Real `A`:** Higham's (1987) real Schur method. Square roots of 1×1 blocks, a closed form for 2×2 blocks, and block Sylvester equations (`sylvester`'s block solver) for the rest.
     - **Complex `A`:** Björck & Hammarling's (1983) recurrence.
@@ -42,7 +42,7 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
     - **Recomputed from `T`:** the diagonal, the real 2×2 blocks and the first superdiagonal (Higham 2008, (11.28)).
   - **θ_m for `logm`** come from `tools/logm_theta.py` (mpmath), for nine unit roundoffs, as `expm`'s do.
     - **They follow the paper's stated definition**, and are below its Table 2.1, which does not: for m = 1, `c_3 = −1/12` exactly, so `θ_1 = (12u)^{1/2} = 3.65·10⁻⁸`, where the table prints 1.59·10⁻⁵. Smaller values are the safe direction.
-    - **They are capped at 0.9**, where the paper's ρ(r_m(X)) < π needs it (half and bfloat16 only).
+    - **They are capped at 0.9**, where the paper's ρ(r_m(X)) < π needs it: for half and bfloat16 from m = 4 or 5, and for float from m = 12.
   - **Generic in the element type:** `+ − × ÷`, comparisons, `abs` and `sqrt`. `logm`'s recomputed entries also need `log` (and `atan2` for complex or 2×2 blocks) by ADL; a type without them keeps the Padé values.
   - **Tested:**
     - `logm(expm(B)) = B` and `expm(logm(A)) = A`, real and complex, normal and nonnormal;
