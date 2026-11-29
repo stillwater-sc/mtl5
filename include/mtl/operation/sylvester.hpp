@@ -538,17 +538,22 @@ sylvester_triangular_solve(const MA& A, const MB& B, const MC& C, sylvester_sign
     // products can overflow and return an infinite X with scale = 1 although
     // the exact X fits (issue 997). Such a result is solved again in-house,
     // which bounds those sums when scaled; unscaled, it reports the overflow.
-    auto all_finite = [&](const mat::dense2D<value_type>& X) {
+    // trsyl also multiplies its scale factors without a check, so a long
+    // chain of them can underflow to scale = 0 beside a finite, nonzero X
+    // (review of #998). That result goes to the in-house solve too, which
+    // reports it.
+    auto acceptable = [&](const sylvester_scaled_result<value_type>& res) {
+        if (!(res.scale > real_type(0))) return false;
         for (std::size_t i = 0; i < m; ++i)
             for (std::size_t j = 0; j < n; ++j)
-                if (!finite(X(i, j))) return false;
+                if (!finite(res.X(i, j))) return false;
         return true;
     };
     if constexpr (interface::accumulator_allows_blas_v<Accumulator>) {
         if constexpr (interface::BlasDenseMatrix<MA> && interface::BlasDenseMatrix<MB> &&
                       interface::BlasDenseMatrix<MC>) {
             auto res = lapack_trsyl(A, B, C, sign);
-            if (all_finite(res.X)) return res;
+            if (acceptable(res)) return res;
         } else if constexpr (interface::BlasHermitianMatrix<MA> && interface::BlasHermitianMatrix<MB> &&
                              interface::BlasHermitianMatrix<MC>) {
             // ctrsyl/ztrsyl read A and B as upper triangular: a 2x2 block would
@@ -569,7 +574,7 @@ sylvester_triangular_solve(const MA& A, const MB& B, const MC& C, sylvester_sign
             scan(B, n);
             if (!huge && ablocks.size() == m + 1 && bblocks.size() == n + 1) {
                 auto res = lapack_trsyl(A, B, C, sign);
-                if (all_finite(res.X)) return res;
+                if (acceptable(res)) return res;
             }
         }
     }

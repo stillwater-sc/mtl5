@@ -121,7 +121,8 @@ of it.
   `C = (2^1010, 2^1010)` forms `2^975 · 2^59`, although `X ≈ (−2^59, 2^34)`.
 
 With LAPACK, `trsyl` scales by its own rule in both calls. A `trsyl` result
-with an infinite or NaN entry is solved again in-house.
+with an infinite or NaN entry, or a scale that underflowed to 0 (trsyl
+multiplies its scale factors unchecked), is solved again in-house.
 `sylvester_triangular` divides its `X` by `scale` when the result is
 representable, and throws otherwise.
 

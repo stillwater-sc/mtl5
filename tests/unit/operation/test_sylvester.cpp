@@ -954,4 +954,30 @@ TEST_CASE("sylvester_triangular: saturation and a scale that underflows (issue 9
         REQUIRE_THROWS_AS(sylvester_triangular_scaled(A, B, C), std::overflow_error);
         REQUIRE_THROWS_AS(sylvester_triangular(A, B, C), std::overflow_error);
     }
+    SECTION("a LAPACK scale that underflows is not returned") {
+        // A = 800 x 800 upper bidiagonal, diagonal 1/2 and superdiagonal 4:
+        // each unknown is 8 times the next, so X(0) ~ 8^800. Reference trsyl
+        // multiplies its scale factors unchecked, and OpenBLAS dtrsyl returned
+        // scale = 0 beside a finite, nonzero X (review of #998).
+        const std::size_t n = 800;
+        mat::dense2D<double> A(n, n), B(1, 1), C(n, 1);
+        for (std::size_t i = 0; i < n; ++i) {
+            for (std::size_t j = 0; j < n; ++j) A(i, j) = 0.0;
+            A(i, i) = 0.5;
+            if (i + 1 < n) A(i, i + 1) = 4.0;
+            C(i, 0) = 0.0;
+        }
+        B(0, 0) = 0.0;
+        C(n - 1, 0) = 1.0;
+        for (bool inhouse : {false, true}) {
+            INFO((inhouse ? "in-house" : "default"));
+            if (inhouse) {
+                CHECK_THROWS_AS(sylvester_triangular_scaled<double>(A, B, C), std::overflow_error);
+                CHECK_THROWS_AS(sylvester_triangular<double>(A, B, C), std::overflow_error);
+            } else {
+                CHECK_THROWS_AS(sylvester_triangular_scaled(A, B, C), std::overflow_error);
+                CHECK_THROWS_AS(sylvester_triangular(A, B, C), std::overflow_error);
+            }
+        }
+    }
 }
