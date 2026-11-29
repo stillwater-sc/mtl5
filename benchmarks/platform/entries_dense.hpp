@@ -23,15 +23,18 @@
 //   svd                                  U S V^T = A, U^T U = V^T V = I, sum of
 //                                        sigma^2, S nonnegative and descending
 //   expm                                 expm(A) expm(-A) = I
+//   sqrtm                                X X = A
+//   logm                                 expm(logm(A)) = A
 //   sylvester                            the residual A X + X B - C
 //   householder                          H x = beta e_1
 //   exp, log, sin, sqrt, erf             against std:: element by element
 //
-// The matrix identities (inv, schur, svd, expm, sylvester, and the
-// orthogonality of Q, U and V) are checked twice, and both must pass: on 64
+// The matrix identities (inv, schur, svd, expm, sqrtm, logm, sylvester, and
+// the orthogonality of Q, U and V) are checked twice, and both must pass: on 64
 // sampled entries, and by Freivalds' normwise check on all of the residual,
 // |R x| <= tol * scale * |x| for two probe vectors x (common.hpp). The infinity
-// norm goes with a scale in |.|_inf (inv, expm), the 2-norm with one in |.|_F.
+// norm goes with a scale in |.|_inf (inv, expm, sqrtm, logm), the 2-norm with
+// one in |.|_F.
 //
 // Tolerances use gamma_k (common.hpp) with k the problem dimension: a stable
 // algorithm sits orders of magnitude inside it, and a wrong one is O(1) outside.
@@ -70,6 +73,7 @@
 #include <mtl/operation/ldlt.hpp>
 #include <mtl/operation/ldlt_bk.hpp>
 #include <mtl/operation/log.hpp>
+#include <mtl/operation/logm.hpp>
 #include <mtl/operation/lq.hpp>
 #include <mtl/operation/lu.hpp>
 #include <mtl/operation/lu_iterative_refine.hpp>
@@ -77,6 +81,7 @@
 #include <mtl/operation/schur.hpp>
 #include <mtl/operation/sin.hpp>
 #include <mtl/operation/sqrt.hpp>
+#include <mtl/operation/sqrtm.hpp>
 #include <mtl/operation/svd.hpp>
 #include <mtl/operation/sylvester.hpp>
 
@@ -571,6 +576,66 @@ problem expm(size_class c) {
     return p;
 }
 
+/// X X = A. A is shifted by 2 sqrt(n) I, which moves its spectrum into the
+/// right half plane, away from the branch cut on the negative real axis.
+template <typename T>
+problem sqrtm(size_class c) {
+    const std::size_t n = n_eig(c);
+    struct S { mat::dense2D<T> A, X; };
+    auto s = std::make_shared<S>(S{shifted(mat_of<T>(n, n, 126), 2.0 * std::sqrt(double(n))), mat::dense2D<T>(1, 1)});
+    // The real Schur form (~25 n^3), the quasi-triangular root (n^3/3) and
+    // the two products of the back-transformation (4 n^3).
+    problem p{sq(n), 30.0 * n3(n), 2.0 * n * n * sizeof(T), [] {},
+              [s] { s->X = mtl::sqrtm(s->A); }, {}};
+    p.check = [s, n] {
+        error_tracker e(tol<T>(n), "X X - A per |X|_inf^2 (64 samples)");
+        const long double scale = inf_norm(s->X) * inf_norm(s->X);
+        for_samples(n, [&](std::size_t i, std::size_t j) {
+            long double r = 0;
+            for (std::size_t k = 0; k < n; ++k) r += (long double)s->X(i, k) * s->X(k, j);
+            e.add(r, s->A(i, j), scale);
+        });
+        return both(e.result(), freivalds_normwise<T>(n, n, 2 * n, scale, probe_norm::inf, [&](const ldvec& x) {
+            ldvec r = ld_mv(s->X, ld_mv(s->X, x));
+            const ldvec ax = ld_mv(s->A, x);
+            for (std::size_t i = 0; i < n; ++i) r[i] -= ax[i];
+            return r;
+        }, "Freivalds: |X (X x) - A x|_inf per |X|_inf^2 |x|_inf"));
+    };
+    return p;
+}
+
+/// expm(logm(A)) = A. A is I + R / (2 sqrt(n)) for a random R, so its
+/// eigenvalues lie near 1, where the logarithm is well conditioned and the
+/// check measures the algorithm, not the problem.
+template <typename T>
+problem logm(size_class c) {
+    const std::size_t n = n_eig(c);
+    struct S { mat::dense2D<T> A, L; };
+    auto A = mat_of<T>(n, n, 127);
+    const T scale = T(1.0 / (2.0 * std::sqrt(double(n))));
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j) A(i, j) = A(i, j) * scale + (i == j ? T(1) : T(0));
+    auto s = std::make_shared<S>(S{std::move(A), mat::dense2D<T>(1, 1)});
+    // The real Schur form (~25 n^3), a few square roots and Pade solves on
+    // the quasi-triangular factor (~n^3/3 each), the back-transformation (4 n^3).
+    problem p{sq(n), 35.0 * n3(n), 2.0 * n * n * sizeof(T), [] {},
+              [s] { s->L = mtl::logm(s->A); }, {}};
+    p.check = [s, n] {
+        const auto E = mtl::expm(s->L);
+        error_tracker e(tol<T>(n), "expm(logm(A)) - A per |A|_inf (64 samples)");
+        const long double scale = inf_norm(s->A);
+        for_samples(n, [&](std::size_t i, std::size_t j) { e.add(E(i, j), s->A(i, j), scale); });
+        return both(e.result(), freivalds_normwise<T>(n, n, 2 * n, scale, probe_norm::inf, [&](const ldvec& x) {
+            ldvec r = ld_mv(E, x);
+            const ldvec ax = ld_mv(s->A, x);
+            for (std::size_t i = 0; i < n; ++i) r[i] -= ax[i];
+            return r;
+        }, "Freivalds: |expm(L) x - A x|_inf per |A|_inf |x|_inf"));
+    };
+    return p;
+}
+
 /// A X + X B = C. A and B are shifted by 2 sqrt(n) I, which moves both spectra
 /// into the right half plane, so lambda_i(A) + lambda_j(B) stays far from 0 and
 /// the equation is well conditioned.
@@ -692,6 +757,8 @@ inline void register_all(registry& r) {
     r.add("eigen", "schur", "f64", schur<double>);
     r.add("eigen", "svd", "f64", svd<double>);
     r.add("eigen", "expm", "f64", expm<double>);
+    r.add("eigen", "sqrtm", "f64", sqrtm<double>);
+    r.add("eigen", "logm", "f64", logm<double>);
     r.add("eigen", "sylvester", "f64", sylvester<double>);
 
     r.add("elementwise", "exp", "f64", elementwise<double, 0>);

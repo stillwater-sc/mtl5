@@ -100,6 +100,8 @@ operation/eigenvalue_symmetric_jacobi.hpp  bench  eigen/eigen_symmetric_jacobi/
 operation/schur.hpp                 bench   eigen/schur/
 operation/svd.hpp                   bench   eigen/svd/
 operation/expm.hpp                  bench   eigen/expm/
+operation/sqrtm.hpp                 bench   eigen/sqrtm/
+operation/logm.hpp                  bench   eigen/logm/
 operation/sylvester.hpp             bench   eigen/sylvester/
 operation/spectral_properties.hpp   via     eigen/svd/           # condition_number, rank: an SVD or eigensolve
 
