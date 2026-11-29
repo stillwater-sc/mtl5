@@ -22,6 +22,11 @@
 // parts (ladiv, cmod, csqrt), because std::complex's own for a user-defined R
 // are unspecified, and the naive division in some standard libraries
 // overflows where Smith's algorithm does not.
+//
+// The Hessenberg reduction before it (householder_reflector) takes std::abs of
+// a std::complex<R>. libc++ computes that with std::hypot, which has no
+// overload for a user-defined R, so schur() of std::complex<R> compiles for
+// such an R only with libstdc++, whose generic std::abs uses abs and sqrt of R.
 #include <algorithm>
 #include <complex>
 #include <limits>

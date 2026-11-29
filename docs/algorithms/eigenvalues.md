@@ -211,7 +211,10 @@ no 2×2 blocks.
 - **Generic in `R`,** as the real path is: `+ − × ÷`, comparisons, and `abs` and
   `sqrt` of `R` by ADL. Complex division (Smith's algorithm), modulus and square
   root are computed from the real and imaginary parts, so `std::complex`'s own
-  versions, unspecified for a user-defined `R`, are not used.
+  versions, unspecified for a user-defined `R`, are not used. The Hessenberg
+  reduction before the iteration takes `std::abs` of a `std::complex<R>`, which
+  libc++ computes with `std::hypot`. That has no overload for a user-defined `R`,
+  so for such an `R` the complex `schur` compiles with libstdc++ only.
 - **Scaling:** `A` is scaled by a power of two so that its largest real or
   imaginary part is in [½, 1], and `T` is scaled back.
 - **LAPACK:** `dense2D<std::complex<float/double>>` dispatch to `cgees`/`zgees`.
@@ -230,7 +233,7 @@ of n·ε of the real type:
 | `complex<double>` | 3.5 | 4.4 |
 | `complex<long double>` | 2.6 | 3.4 |
 | `complex<double>`, entries scaled by 1e200 / 1e-200 / 1e300 | ≤ 3.6 | ≤ 3.9 |
-| `complex<R>`, R a class-typed test real (`+ − × ÷`, comparisons, `abs`, `sqrt`) | 2.7 | 3.2 |
+| `complex<R>`, R a class-typed test real (`+ − × ÷`, comparisons, `abs`, `sqrt`), libstdc++ | 2.7 | 3.2 |
 
 `rsf2csf` for types other than `float`, `double` and `long double` needs a
 complex type for them, such as Universal's `complex<T>`, and is later work in

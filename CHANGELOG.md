@@ -9,10 +9,10 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 - **`schur(A)` for a complex matrix: the complex Schur form** (issue 650, phase 2). For `A` of `std::complex<R>`, `schur` returns `Q` unitary and `T` upper triangular, `A = Q T Qᴴ`, with the eigenvalues on `T`'s diagonal. It was a `static_assert` before.
   - **The in-house path** reduces `A` to Hessenberg form and runs LAPACK `zlahqr`'s single-shift complex QR iteration (`detail/complex_qr.hpp`). It keeps zlahqr's Ahues & Kahan deflation, its Wilkinson and exceptional shifts, and its real subdiagonal.
-  - **Generic in `R`:** it uses only `+ − × ÷`, comparisons, and `abs` and `sqrt` of `R`. Division, modulus and square root are computed from the real and imaginary parts, by Smith's algorithm for the division.
+  - **Generic in `R`:** it uses only `+ − × ÷`, comparisons, and `abs` and `sqrt` of `R`. Division, modulus and square root are computed from the real and imaginary parts, by Smith's algorithm for the division. The Hessenberg reduction takes `std::abs` of a `std::complex<R>`, which libc++ computes with `std::hypot`, so a user-defined `R` compiles with libstdc++ only.
   - **LAPACK:** `dense2D<std::complex<float/double>>` dispatch to `cgees`/`zgees`. A non-void `Accumulator` selects the in-house path. That path keeps the default accumulation, since `householder_reflector` takes no single accumulator type for a complex matrix.
   - **`sylvester(A, B, C)` takes complex `A` and `B`.** It reduces them to the complex Schur form, and transforms with `Qᴴ`.
-  - **Measured:** worst case 3.5 n·ε backward error and 4.4 n·ε loss of unitarity, over ten matrix families with n ≤ 16. This holds for `complex<float/double/long double>`, a class-typed `R`, and entries near 1e±200 and 1e300.
+  - **Measured:** worst case 3.5 n·ε backward error and 4.4 n·ε loss of unitarity, over ten matrix families with n ≤ 16. This holds for `complex<float/double/long double>`, a class-typed `R` (libstdc++), and entries near 1e±200 and 1e300.
   - Docs: "The complex Schur form of a complex matrix" in `docs/algorithms/eigenvalues.md`.
 
 - **SIMD on scalable SVE: vector-length-agnostic reductions and GEMM** (issue 427; #985 and #986). On SVE without `-msve-vector-bits` (`-march=armv9-a`, `-mcpu=neoverse-n2`, or `MTL5_NATIVE_ARCH` with `MTL5_NATIVE_SCALABLE_SVE=ON`), `simd::batch` has one lane, because a scalable vector has no compile-time length.
