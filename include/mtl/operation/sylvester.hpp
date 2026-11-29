@@ -487,10 +487,19 @@ auto sylvester_triangular(const MA& A, const MB& B, const MC& C,
     if (!(s.scale == real_type(1))) {
         // Only LAPACK trsyl scales here. X = X_scaled / scale is returned when
         // it is representable.
+        // The largest part, not the modulus, as in sylvester_representable:
+        // a complex X/scale with parts near max is representable although its
+        // modulus is not (review of #990).
         real_type amax(0);
         for (std::size_t i = 0; i < m; ++i)
-            for (std::size_t j = 0; j < n; ++j)
-                if (amax < abs(s.X(i, j))) amax = abs(s.X(i, j));
+            for (std::size_t j = 0; j < n; ++j) {
+                if constexpr (is_complex_v<value_type>) {
+                    if (amax < abs(s.X(i, j).real())) amax = abs(s.X(i, j).real());
+                    if (amax < abs(s.X(i, j).imag())) amax = abs(s.X(i, j).imag());
+                } else if (amax < abs(s.X(i, j))) {
+                    amax = abs(s.X(i, j));
+                }
+            }
         const bool fits = amax <= std::numeric_limits<real_type>::max() * s.scale;
         if (!fits) throw std::overflow_error(overflow_message);
         const value_type sc(s.scale);

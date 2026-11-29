@@ -405,6 +405,20 @@ TEST_CASE("sylvester: a back-transformed X that overflows (review of #990)", "[o
         CHECK(std::abs(X(1, 0).real()) / M <= 1e-14);
         CHECK(std::abs(X(1, 0).imag()) / M <= 1e-14);
     }
+
+    // The same through sylvester_triangular, where LAPACK trsyl scales the
+    // solve: X = C / A = (0.8 max, 0.8 max), whose scaled modulus exceeds
+    // max * scale although each part fits.
+    mat::dense2D<Cx> At(1, 1), Bt(1, 1), Ct(1, 1);
+    At(0, 0) = 1e-20; Bt(0, 0) = 0.0;
+    Ct(0, 0) = Cx(0.8 * M * 1e-20, 0.8 * M * 1e-20);
+    for (bool inhouse : {false, true}) {
+        INFO((inhouse ? "in-house" : "default"));
+        auto [Xt, pt] = inhouse ? sylvester_triangular<Cx>(At, Bt, Ct) : sylvester_triangular(At, Bt, Ct);
+        CHECK_FALSE(pt);
+        CHECK(std::abs(Xt(0, 0).real() / (0.8 * M) - 1.0) <= 1e-14);
+        CHECK(std::abs(Xt(0, 0).imag() / (0.8 * M) - 1.0) <= 1e-14);
+    }
 }
 
 TEST_CASE("sylvester_triangular_scaled: solutions beyond the range", "[operation][sylvester]") {
