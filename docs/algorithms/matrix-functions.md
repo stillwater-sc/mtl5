@@ -336,8 +336,9 @@ Issue #650 has four phases. `expm` is phase 1.
   [Sylvester equations](sylvester.md). So is the complex Schur form of a
   complex matrix.
 - **Phase 3:** `sqrtm`, by the Schur method (Björck & Hammarling 1983; Higham
-  1987 for real matrices), is done; see [The matrix square root](sqrtm.md).
-  `logm`, by inverse scaling and squaring (Al-Mohy & Higham 2012), follows.
+  1987 for real matrices), is done; see [The matrix square root](sqrtm.md). So
+  is `logm`, by inverse scaling and squaring (Al-Mohy & Higham 2012); see
+  [The matrix logarithm](logm.md).
 - **Phase 4:** Fréchet derivatives and condition estimates. Also
   `expm_multiply(A, b)`, which computes the action of the exponential without
   forming it and matters for sparse `A` (Al-Mohy & Higham 2011).

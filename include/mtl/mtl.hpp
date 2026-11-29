@@ -211,6 +211,7 @@
 #include <mtl/operation/schur.hpp>
 #include <mtl/operation/sylvester.hpp>
 #include <mtl/operation/sqrtm.hpp>
+#include <mtl/operation/logm.hpp>
 #include <mtl/operation/svd.hpp>
 #include <mtl/operation/spectral_properties.hpp>
 #include <mtl/operation/kron.hpp>
