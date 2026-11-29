@@ -212,6 +212,9 @@
 #include <mtl/operation/sylvester.hpp>
 #include <mtl/operation/sqrtm.hpp>
 #include <mtl/operation/logm.hpp>
+#include <mtl/operation/normest1.hpp>
+#include <mtl/operation/frechet.hpp>
+#include <mtl/operation/expm_multiply.hpp>
 #include <mtl/operation/svd.hpp>
 #include <mtl/operation/spectral_properties.hpp>
 #include <mtl/operation/kron.hpp>

@@ -88,6 +88,8 @@ const FILE_MAP = {
   'algorithms/sylvester.md':                    'algorithms/sylvester.md',
   'algorithms/sqrtm.md':                        'algorithms/sqrtm.md',
   'algorithms/logm.md':                         'algorithms/logm.md',
+  'algorithms/frechet.md':                      'algorithms/frechet.md',
+  'algorithms/expm-multiply.md':                'algorithms/expm-multiply.md',
   'algorithms/gemmt.md':                        'algorithms/gemmt.md',
   'algorithms/gemmt-origins.md':                'algorithms/gemmt-origins.md',
   'algorithms/givens-householder-history.md':   'algorithms/givens-householder-history.md',
