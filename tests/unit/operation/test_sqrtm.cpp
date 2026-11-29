@@ -229,3 +229,30 @@ TEST_CASE("sqrtm: errors and empty", "[operation][sqrtm]") {
     Z(0, 0) = 0.0;
     REQUIRE_THROWS_AS(sqrtm(Z), std::domain_error);
 }
+
+TEST_CASE("sqrtm: a block near the overflow threshold, and a small exact pivot", "[operation][sqrtm]") {
+    using M = mat::dense2D<double>;
+    // A 2x2 block near the overflow threshold: |z| + a would overflow, the
+    // root 1e154 sqrt(1 + 0.1 i) as a real block does not.
+    {
+        M A(2, 2);
+        A(0, 0) = 1e308; A(0, 1) = 1e307; A(1, 0) = -1e307; A(1, 1) = 1e308;
+        const auto X = sqrtm(A);
+        const auto r = std::sqrt(std::complex<double>(1.0, 0.1));
+        CHECK(std::abs(X(0, 0) / (1e154 * r.real()) - 1.0) <= 1e-14);
+        CHECK(std::abs(X(1, 1) / (1e154 * r.real()) - 1.0) <= 1e-14);
+        CHECK(std::abs(X(0, 1) / (1e154 * r.imag()) - 1.0) <= 1e-14);
+        CHECK(std::abs(X(1, 0) / (-1e154 * r.imag()) - 1.0) <= 1e-14);
+    }
+    // A small pivot that is exact: r_11 + r_22 = 2e-20, below eps times the
+    // first block's root. Only the two blocks it couples set its threshold.
+    {
+        M A(3, 3);
+        for (std::size_t i = 0; i < 3; ++i)
+            for (std::size_t j = 0; j < 3; ++j) A(i, j) = 0.0;
+        A(0, 0) = 1.0; A(1, 1) = 1e-40; A(2, 2) = 1e-40; A(1, 2) = 1.0;
+        const auto X = sqrtm(A);
+        CHECK(std::abs(X(1, 2) / 5e19 - 1.0) <= 1e-14);
+        CHECK(std::abs((X(1, 1) * X(1, 2) + X(1, 2) * X(2, 2)) - 1.0) <= 1e-14);
+    }
+}

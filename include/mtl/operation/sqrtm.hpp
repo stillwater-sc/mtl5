@@ -52,7 +52,8 @@ namespace detail::sqrtm_impl {
 /// of sqrt(a + i mu), mu = sqrt(-b c). Formed in real arithmetic: alpha =
 /// sqrt((|z| + a) / 2) for a >= 0, and mu / (2 sqrt((|z| - a) / 2)) for a < 0,
 /// which avoids the cancellation in |z| + a. mu is sqrt|b| sqrt|c|, which does
-/// not overflow where b c would.
+/// not overflow where b c would, and |z| and a are halved before they are
+/// added, so that a block near the overflow threshold has a finite root.
 template <typename R>
 void sqrt_block2(const R& a, const R& b, const R& c, R (&r)[2][2]) {
     using std::abs;
@@ -62,15 +63,24 @@ void sqrt_block2(const R& a, const R& b, const R& c, R (&r)[2][2]) {
     const R z = lapy2(a, mu);
     R alpha;
     if (!(a < R(0))) {
-        alpha = sqrt(z + a) * sqrt(half);
+        alpha = sqrt(z * half + a * half);
     } else {
-        const R beta = sqrt(z - a) * sqrt(half);
+        const R beta = sqrt(z * half - a * half);
         alpha = mu / (two * beta);
     }
     r[0][0] = alpha;
     r[1][1] = alpha;
     r[0][1] = b / (two * alpha);
     r[1][0] = c / (two * alpha);
+}
+
+/// Throws std::overflow_error unless every entry of the result X is finite.
+template <typename T>
+void require_finite_result(const mat::dense2D<T>& X, const char* who) {
+    for (std::size_t i = 0; i < X.num_rows(); ++i)
+        for (std::size_t j = 0; j < X.num_cols(); ++j)
+            if (!(X(i, j) - X(i, j) == T(0)))
+                throw std::overflow_error(std::string(who) + ": the result is too large to represent");
 }
 
 [[noreturn]] inline void no_principal_root(const char* who) {
@@ -126,18 +136,12 @@ mat::dense2D<T> sqrt_quasi_triangular(const mat::dense2D<T>& Tm, const char* who
                     for (size_type b = 0; b < 2; ++b) Rm(k + a, k + b) = r[a][b];
             }
         }
-        // The singularity threshold of the block solves: the equations are
-        // nonsingular for a principal root, so this only guards roundoff.
+        // The singularity threshold of each block solve is eps times the
+        // largest entry of the two diagonal blocks it involves, as dlasy2's is
+        // for its own blocks. A threshold from all of R would let an unrelated
+        // block perturb a solve whose pivots are small but exact.
         const R eps = machine_epsilon<R>();
-        R rmax(0);
-        for (size_type i = 0; i < n; ++i)
-            for (size_type j = 0; j < n; ++j) {
-                using std::abs;
-                if (rmax < abs(Rm(i, j))) rmax = abs(Rm(i, j));
-            }
         const auto lim = make_sylvester_limits<R>(2, 2, eps);
-        R smin = eps * rmax;
-        if (lim.have_floor && smin < lim.smlnum) smin = lim.smlnum;
 
         for (size_type jb = 1; jb < nb; ++jb) {
             const size_type j = blocks[jb], q = blocks[jb + 1] - j;
@@ -155,8 +159,29 @@ mat::dense2D<T> sqrt_quasi_triangular(const mat::dense2D<T>& Tm, const char* who
                         for (size_type k = i + p; k < j; ++k) s = s - Rm(i + x, k) * Rm(k, j + y);
                         rhs[x][y] = s;
                     }
+                R bmax(0);
+                for (size_type x = 0; x < p; ++x)
+                    for (size_type y = 0; y < p; ++y) {
+                        using std::abs;
+                        if (bmax < abs(a[x][y])) bmax = abs(a[x][y]);
+                    }
+                for (size_type x = 0; x < q; ++x)
+                    for (size_type y = 0; y < q; ++y) {
+                        using std::abs;
+                        if (bmax < abs(b[x][y])) bmax = abs(b[x][y]);
+                    }
+                R smin = eps * bmax;
+                if (lim.have_floor && smin < lim.smlnum) smin = lim.smlnum;
                 R scaloc(1);
-                solve_sylvester_block(a, int(p), b, int(q), R(1), rhs, smin, lim, false, scaloc);
+                // The operator's eigenvalues are sums of principal roots, of
+                // positive real part. A pivot below the threshold means that
+                // two of them are within rounding of cancelling: A has an
+                // eigenvalue pair on the negative real axis to working precision.
+                if (solve_sylvester_block(a, int(p), b, int(q), R(1), rhs, smin, lim, false, scaloc))
+                    throw std::domain_error(std::string(who) +
+                                            ": the matrix has an eigenvalue pair within rounding of the "
+                                            "negative real axis, so its principal square root is not "
+                                            "determined to working precision");
                 for (size_type x = 0; x < p; ++x)
                     for (size_type y = 0; y < q; ++y) Rm(i + x, j + y) = rhs[x][y];
             }
@@ -185,8 +210,8 @@ mat::dense2D<T> adjoint(const mat::dense2D<T>& Q) {
 ///
 /// Throws std::invalid_argument if A is not square or has a NaN or infinite
 /// entry, std::domain_error if A has an eigenvalue on the closed negative real
-/// axis (then no principal square root exists; for a real A with a negative
-/// eigenvalue, pass it as complex to get a complex root), and
+/// axis (then no principal square root exists, for a real and a complex A
+/// alike), std::overflow_error if the root is too large to represent, and
 /// std::runtime_error if the Schur decomposition does not converge.
 ///
 /// `Accumulator` (leading, default void) is forwarded to schur() and to the
@@ -204,6 +229,7 @@ auto sqrtm(const M& A) {
     mat::dense2D<T> W(n, n), X(n, n);
     mult<Accumulator>(Q, Rm, W);
     mult<Accumulator>(W, detail::sqrtm_impl::adjoint(Q), X);
+    detail::sqrtm_impl::require_finite_result(X, "mtl::sqrtm");
     return X;
 }
 

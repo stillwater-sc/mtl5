@@ -25,13 +25,16 @@ element.
 
 - **Zero is on the closed axis.** A singular matrix has no principal square
   root, and `sqrtm` throws for it.
-- **A real matrix with a negative eigenvalue** has no real principal root, and
-  `sqrtm` throws for it. Pass it as complex to get the complex principal root.
-  A complex Schur form holds such an eigenvalue with a zero imaginary part only
-  when the input has exactly real structure there, as `diag(−4, −9)` does. In
-  that case it is still on the axis, and the complex call throws as well.
+- **A negative eigenvalue** leaves no principal root, real or complex, and
+  `sqrtm` throws for it. Casting a real matrix to complex does not help: the
+  eigenvalue stays on the axis, and `sqrtm` of `diag(−4, −9)` as a complex
+  matrix throws as well.
+- **An eigenvalue pair within rounding of the negative axis** throws
+  `std::domain_error` too. Then a Sylvester equation of the recurrence is
+  singular to working precision, and the root is not determined.
 - **A non-square matrix, or a NaN or infinite entry,** throws
   `std::invalid_argument`.
+- **A root too large to represent** throws `std::overflow_error`.
 
 ## How it is computed
 

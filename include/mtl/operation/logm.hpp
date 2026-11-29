@@ -52,6 +52,7 @@
 #include <complex>
 #include <concepts>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -81,15 +82,15 @@ struct theta_row {
 };
 
 inline constexpr theta_row theta_table[] = {
-    {  8, {2.0556378113565385e-01, 6.6787324907318391e-01, 8.6321237071950396e-01, 9.0000000000000002e-01, 9.0000000000000002e-01, 9.0000000000000002e-01, 9.0000000000000002e-01, 9.0000000000000002e-01, 9.0000000000000002e-01, 9.0000000000000002e-01, 9.0000000000000002e-01, 9.0000000000000002e-01, 9.0000000000000002e-01, 9.0000000000000002e-01, 9.0000000000000002e-01, 9.0000000000000002e-01}},  // bfloat16
-    { 11, {7.5117418789611839e-02, 4.4837093538742018e-01, 7.0614669543529140e-01, 8.3495220542349435e-01, 9.0000000000000002e-01, 9.0000000000000002e-01, 9.0000000000000002e-01, 9.0000000000000002e-01, 9.0000000000000002e-01, 9.0000000000000002e-01, 9.0000000000000002e-01, 9.0000000000000002e-01, 9.0000000000000002e-01, 9.0000000000000002e-01, 9.0000000000000002e-01, 9.0000000000000002e-01}},  // binary16
-    { 24, {8.4554916858733324e-04, 5.6023059002159405e-02, 2.1323982449115605e-01, 3.9001579176794809e-01, 5.3632358197441876e-01, 6.4568664286693300e-01, 7.2524828289477494e-01, 7.8323135329348248e-01, 8.2603280216228403e-01, 8.5815396704041957e-01, 8.8267695218190567e-01, 9.0000000000000002e-01, 9.0000000000000002e-01, 9.0000000000000002e-01, 9.0000000000000002e-01, 9.0000000000000002e-01}},  // binary32
+    {  8, {2.0556378113565385e-01, 6.6787324907318391e-01, 8.6321237071950396e-01, 8.9999999999999991e-01, 8.9999999999999991e-01, 8.9999999999999991e-01, 8.9999999999999991e-01, 8.9999999999999991e-01, 8.9999999999999991e-01, 8.9999999999999991e-01, 8.9999999999999991e-01, 8.9999999999999991e-01, 8.9999999999999991e-01, 8.9999999999999991e-01, 8.9999999999999991e-01, 8.9999999999999991e-01}},  // bfloat16
+    { 11, {7.5117418789611839e-02, 4.4837093538742018e-01, 7.0614669543529140e-01, 8.3495220542349435e-01, 8.9999999999999991e-01, 8.9999999999999991e-01, 8.9999999999999991e-01, 8.9999999999999991e-01, 8.9999999999999991e-01, 8.9999999999999991e-01, 8.9999999999999991e-01, 8.9999999999999991e-01, 8.9999999999999991e-01, 8.9999999999999991e-01, 8.9999999999999991e-01, 8.9999999999999991e-01}},  // binary16
+    { 24, {8.4554916858733324e-04, 5.6023059002159405e-02, 2.1323982449115605e-01, 3.9001579176794809e-01, 5.3632358197441876e-01, 6.4568664286693300e-01, 7.2524828289477494e-01, 7.8323135329348248e-01, 8.2603280216228403e-01, 8.5815396704041957e-01, 8.8267695218190567e-01, 8.9999999999999991e-01, 8.9999999999999991e-01, 8.9999999999999991e-01, 8.9999999999999991e-01, 8.9999999999999991e-01}},  // binary32
     { 53, {3.6500241166821667e-08, 3.7593213639263378e-04, 8.2023793049542000e-03, 3.7925485813213540e-02, 9.3346522964603135e-02, 1.6680834400298361e-01, 2.4796015202926916e-01, 3.2875993178081814e-01, 4.0443220710631639e-01, 4.7276766041649781e-01, 5.3316981326948798e-01, 5.8591754955734332e-01, 6.3169593749397313e-01, 6.7132910485514108e-01, 7.0564130496404942e-01, 7.3539225760317928e-01}},  // binary64
     { 64, {8.0654900857230240e-10, 5.5889354452327250e-05, 2.3073945975618597e-03, 1.4773849843546462e-02, 4.4563652096338661e-02, 9.1775475165195658e-02, 1.5156379216555396e-01, 2.1787178735944562e-01, 2.8559204975067637e-01, 3.5120613353605401e-01, 4.1264786885038723e-01, 4.6892448598286285e-01, 5.1974522008903090e-01, 5.6523641177058614e-01, 6.0574743217904337e-01, 6.4172811356228154e-01}},  // x87 extended
     {106, {3.8459253727671271e-16, 3.8594305912052708e-08, 1.8043736793233080e-05, 3.9069075866104681e-04, 2.4718262149449645e-03, 8.4396425071008360e-03, 2.0218605031865226e-02, 3.8750410814695706e-02, 6.3921258553562468e-02, 9.4850089680560329e-02, 1.3025214828683826e-01, 1.6873661665627471e-01, 2.0900036958358659e-01, 2.4992913567091538e-01, 2.9063269102706912e-01, 3.3043993748915051e-01}},  // double-double
     {113, {3.3993498887762956e-17, 1.1474155913993978e-08, 8.0376045005431223e-06, 2.1304220733306831e-04, 1.5222387529037428e-03, 5.6400539111747779e-03, 1.4336298641625554e-02, 2.8751582374573582e-02, 4.9173558792335786e-02, 7.5163434349813110e-02, 1.0581520995963382e-01, 1.4000913145889102e-01, 1.7660238594475969e-01, 2.1454833307678264e-01, 2.5295666593775379e-01, 2.9111235004677877e-01}},  // binary128
-    {212, {4.2698348998254102e-32, 4.0665709705008996e-16, 8.6722773446227496e-11, 4.0110671345012426e-08, 1.5943481310289909e-06, 1.8574066122523088e-05, 1.0730225385226058e-04, 3.9982645547527299e-04, 1.1120045017315231e-03, 2.5196059340318769e-03, 4.9172117405206946e-03, 8.5775108784407143e-03, 1.3721276441635606e-02, 2.0500796338515807e-02, 2.8995156706767427e-02, 3.9214142266363064e-02}},  // quad-double
-    {237, {7.3711646914306260e-36, 5.3430702366703530e-18, 4.8288254812159674e-12, 4.5977060463129696e-09, 2.8184376022025850e-07, 4.3829244816509238e-06, 3.1122225279742368e-05, 1.3538358278270023e-04, 4.2476658840507936e-04, 1.0600994265624985e-03, 2.2397306587981823e-03, 4.1755019937513302e-03, 7.0687438062081278e-03, 1.1091422745517152e-02, 1.6374243657316531e-02, 2.3001359087794028e-02}},  // binary256
+    {212, {4.2698348998361531e-32, 4.0665709705008996e-16, 8.6722773446227496e-11, 4.0110671345012426e-08, 1.5943481310289909e-06, 1.8574066122523088e-05, 1.0730225385226058e-04, 3.9982645547527299e-04, 1.1120045017315231e-03, 2.5196059340318769e-03, 4.9172117405206946e-03, 8.5775108784407143e-03, 1.3721276441635606e-02, 2.0500796338515807e-02, 2.8995156706767427e-02, 3.9214142266363064e-02}},  // quad-double
+    {237, {7.3711650688992350e-36, 5.3430702366703530e-18, 4.8288254812159674e-12, 4.5977060463129696e-09, 2.8184376022025850e-07, 4.3829244816509238e-06, 3.1122225279742368e-05, 1.3538358278270023e-04, 4.2476658840507936e-04, 1.0600994265624985e-03, 2.2397306587981823e-03, 4.1755019937513302e-03, 7.0687438062081278e-03, 1.1091422745517152e-02, 1.6374243657316531e-02, 2.3001359087794028e-02}},  // binary256
 };
 
 static_assert(sizeof(theta_table) / sizeof(theta_table[0]) == 9, "logm: theta_table must hold its nine rows");
@@ -146,11 +147,15 @@ std::complex<R> clog(const std::complex<R>& z) {
 
 /// ||M||_1 of a dense square matrix: the largest column sum of |m_ij|, with
 /// a complex entry measured as |re| + |im| as LAPACK's cabs1 does. That is an
-/// upper bound on the modulus, so every theta test stays conservative.
+/// upper bound on the modulus, so every theta test stays conservative. A
+/// column sum that is not finite (a power that overflowed, and NaN where
+/// infinity met zero in the next product) counts as the largest finite value,
+/// so that it fails every theta test instead of passing them all.
 template <typename T>
 typename real_of<T>::type one_norm(const mat::dense2D<T>& M) {
     using R = typename real_of<T>::type;
     using std::abs;
+    const R big = std::numeric_limits<R>::max();
     R best(0);
     for (std::size_t j = 0; j < M.num_cols(); ++j) {
         R s(0);
@@ -158,6 +163,7 @@ typename real_of<T>::type one_norm(const mat::dense2D<T>& M) {
             if constexpr (is_complex_v<T>) s = s + cabs1(M(i, j));
             else s = s + abs(M(i, j));
         }
+        if (!(s <= big)) return big;
         if (best < s) best = s;
     }
     return best;
@@ -234,7 +240,9 @@ T briggs(T a, int k) {
         else return x / y;
     };
     if (k == 0) return a - T(1);
-    if (k == 1) return root(a) - T(1);
+    // sqrt(a) - 1 = (a - 1) / (1 + sqrt(a)): no cancellation for a near 1,
+    // and 1 + sqrt(a) has real part at least 1 for every a.
+    if (k == 1) return quot(a - T(1), T(1) + root(a));
     int kh = k;
     if constexpr (is_complex_v<T>) {
         using R = typename T::value_type;
@@ -333,16 +341,20 @@ void gauss_legendre(int m, std::vector<R>& x, std::vector<R>& w) {
 
 /// log of a real 2x2 block [a b; c a] with b c < 0: log(rho) I + (theta / mu) N,
 /// N = [0 b; c 0], since N^2 = -mu^2 I; rho = |a + i mu|, theta = arg(a + i mu).
+/// b / mu and c / mu are formed as +-sqrt|b| / sqrt|c| and its reciprocal,
+/// which stay finite where theta / mu would overflow for a tiny mu.
 template <typename R>
 void log_block2(const R& a, const R& b, const R& c, R (&l)[2][2]) {
     using std::abs;
     using std::sqrt;
-    const R mu = sqrt(abs(b)) * sqrt(abs(c));
+    const R sb = sqrt(abs(b)), sc = sqrt(abs(c));
+    const R mu = sb * sc;
     const R lr = adl::call_log(lapy2(a, mu));
     const R th = adl::call_atan2(mu, a);
+    const R rb = sb / sc, rc = sc / sb;
     l[0][0] = lr; l[1][1] = lr;
-    l[0][1] = th / mu * b;
-    l[1][0] = th / mu * c;
+    l[0][1] = th * (b < R(0) ? -rb : rb);
+    l[1][0] = th * (c < R(0) ? -rc : rc);
 }
 
 /// The (1,2) entry of log([l1 t; 0 l2]) (Higham 2008, (11.28), with SciPy's
@@ -363,22 +375,28 @@ T superdiagonal_log(const T& l1, const T& l2, const T& t) {
         else { using std::abs; return abs(z); }
     };
     if (l1 == l2) return quot(t, l1);
-    const T d = l2 - l1;
-    if (mag(d) > mag(T(l1 + l2)) / R(2)) return quot(T(t * T(lg(l2) - lg(l1))), d);
-    const T z = quot(d, T(l1 + l2));
+    // With an eigenvalue above 1, both are halved before their sum and
+    // difference are formed, so that neither overflows. Halving is exact
+    // there; below it, it would lose a subnormal's last bit, and is not needed.
+    // d is h (l2 - l1), so each quotient by d below is multiplied by h.
+    const R h = (mag(l1) > R(1) || mag(l2) > R(1)) ? R(0.5) : R(1);
+    const T d = T(l2 * h) - T(l1 * h);
+    const T sum = T(l1 * h) + T(l2 * h);
+    if (mag(d) > mag(sum) / R(2)) return T(quot(T(t * T(lg(l2) - lg(l1))), d) * h);
+    const T z = quot(d, sum);
     if constexpr (is_complex_v<T>) {
         if constexpr (std::is_floating_point_v<R>) {
             const T dl = lg(l2) - lg(l1);
             const R pi = adl::call_atan2(R(0), R(-1));
             const int u = dl.imag() > pi ? 1 : (dl.imag() <= -pi ? -1 : 0);
             const T at = std::atanh(z) + T(R(0), pi * R(double(u)));
-            return quot(T(t * R(2) * at), d);
+            return T(quot(T(t * R(2) * at), d) * h);
         } else {
-            return quot(T(t * T(lg(l2) - lg(l1))), d);
+            return T(quot(T(t * T(lg(l2) - lg(l1))), d) * h);
         }
     } else {
-        if constexpr (adl::has_atanh<R>) return t * R(2) * adl::call_atanh(z) / d;
-        else return t * (lg(l2) - lg(l1)) / d;
+        if constexpr (adl::has_atanh<R>) return t * R(2) * adl::call_atanh(z) / d * h;
+        else return t * (lg(l2) - lg(l1)) / d * h;
     }
 }
 
@@ -460,6 +478,11 @@ mat::dense2D<T> log_quasi_triangular(const mat::dense2D<T>& T0, const char* who)
     if (m == 0) throw std::runtime_error(std::string(who) + ": the square-root phase did not converge");
 
     // X = T^(1/2^s) - I, the 1x1 diagonal entries by the Briggs helper.
+    // Only the diagonal cancels when I is subtracted. Al-Mohy & Higham also
+    // recompute the first superdiagonal here, from their (5.6). Between 1x1
+    // blocks, the square-root recurrence already gives that entry as
+    // t / prod_i (l1^(1/2^i) + l2^(1/2^i)), with no cancellation, so its
+    // error is s rounding errors: measured at most 23 u after 29 roots.
     mat::dense2D<T> X(n, n);
     for (std::size_t i = 0; i < n; ++i)
         for (std::size_t j = 0; j < n; ++j) X(i, j) = Tm(i, j) - (i == j ? T(1) : T(0));
@@ -517,9 +540,9 @@ mat::dense2D<T> log_quasi_triangular(const mat::dense2D<T>& T0, const char* who)
 ///
 /// Throws std::invalid_argument if A is not square or has a NaN or infinite
 /// entry, std::domain_error if A has an eigenvalue on the closed negative real
-/// axis (then no principal logarithm exists; for a real A with a negative
-/// eigenvalue, pass it as complex), and std::runtime_error if the Schur
-/// decomposition does not converge.
+/// axis (then no principal logarithm exists, for a real and a complex A
+/// alike), std::overflow_error if the logarithm is too large to represent, and
+/// std::runtime_error if the Schur decomposition does not converge.
 ///
 /// `Accumulator` (leading, default void) is forwarded to schur(), to the
 /// products of the norm estimates, and to the two products of Q L Q^H.
@@ -535,6 +558,7 @@ auto logm(const M& A) {
     mat::dense2D<T> W(n, n), X(n, n);
     mult<Accumulator>(Q, L, W);
     mult<Accumulator>(W, detail::sqrtm_impl::adjoint(Q), X);
+    detail::sqrtm_impl::require_finite_result(X, "mtl::logm");
     return X;
 }
 
