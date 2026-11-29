@@ -370,6 +370,12 @@ TEST_CASE("complex schur: the helpers", "[operation][schur][complex]") {
     const double M = std::numeric_limits<double>::max();
     CHECK(std::abs(detail::ladiv(C(0.1 * M, 0.0), C(0.8 * M, 0.8 * M)) - C(0.0625, -0.0625)) <= 1e-17);
     CHECK(std::abs(detail::ladiv(C(0.8 * M, -0.8 * M), C(0.9 * M, 0.9 * M)) - C(0.0, -8.0 / 9.0)) <= 1e-15);
+    // A large numerator over a small divisor: a + b e would overflow unscaled.
+    const C big = detail::ladiv(C(0.8 * M, 0.8 * M), C(2.0, 2.0));
+    CHECK(std::abs(big.real() / (0.4 * M) - 1.0) <= 1e-15);
+    CHECK(std::abs(big.imag()) / M <= 1e-15);
+    // A quotient beyond the range still overflows.
+    CHECK(std::isinf(detail::ladiv(C(0.8 * M, 0.8 * M), C(0.5, 0.0)).real()));
     // The principal square root, including the negative real axis.
     CHECK(std::abs(detail::csqrt(C(-4.0, 0.0)) - C(0.0, 2.0)) <= 1e-15);
     CHECK(std::abs(detail::csqrt(C(-4.0, -0.0)) - C(0.0, 2.0)) <= 1e-15);
