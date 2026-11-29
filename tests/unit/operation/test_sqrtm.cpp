@@ -296,6 +296,15 @@ TEST_CASE("sqrtm: a 2x2 block near the overflow and underflow thresholds", "[ope
         CHECK(std::abs(x[0][1] / e - 1.0) <= 1e-15);
         CHECK(std::abs(x[1][0] / -e - 1.0) <= 1e-15);
     }
+    // A complex 1x1 s (1 + i), whose modulus overflows.
+    {
+        mat::dense2D<std::complex<double>> Z(1, 1);
+        Z(0, 0) = std::complex<double>(1.5e308, 1.5e308);
+        const auto X = sqrtm(Z);
+        const double q = std::sqrt(1.5e308);
+        CHECK(std::abs(X(0, 0).real() / (q * r.real()) - 1.0) <= 1e-14);
+        CHECK(std::abs(X(0, 0).imag() / (q * r.imag()) - 1.0) <= 1e-14);
+    }
     // Through sqrtm, near the overflow threshold.
     {
         mat::dense2D<double> A(2, 2);
