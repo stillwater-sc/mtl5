@@ -92,8 +92,10 @@ of it.
   `std::overflow_error`. They reject NaN and infinite input with
   `std::invalid_argument`. Overflow then shows in `X` itself, as an infinite or
   NaN entry or an entry at the type's largest value, and is reported. The
-  in-house path does not scale, so the small entries of an `X` with a wide
-  range are kept.
+  in-house path solves unscaled first, so the small entries of an `X` with a
+  wide range are kept. If that solve overflows, it solves again scaled, and
+  returns `X` divided back when that fits: an intermediate can overflow
+  although `X` does not (issue 997).
 - **`sylvester_triangular_scaled`** is LAPACK `trsyl`'s contract: it returns
   `{X, scale, perturbed}` with `A X + sgn X B = scale · C` and `0 < scale ≤ 1`.
   The solve scales the right-hand side by powers of two once a block's solution
@@ -103,8 +105,24 @@ of it.
   `X`, such as condition estimators, which solve many nearly singular
   equations. Scaling can push entries of `X` much smaller than its largest
   into the subnormals or to zero.
+- **Each block's right-hand side is bounded before it is formed** (issue 997).
+  It is `C_kl` minus sums of products of `A`, `B` and the `X` already solved,
+  and those sums can overflow before the division that would bring them back,
+  with `scale = 1` and an infinite `X`. Reference `trsyl` leaves them unguarded,
+  and LAPACK's `trsyl3` bounds them. The in-house solve bounds
+  `|scale C_kl| + n_a max|A_kj| max|X_jl| + n_b max|X_kj| max|B_jl|` in binary
+  exponents, so the bound cannot overflow, and scales `X` and `scale` once it
+  passes `max / 32`. That leaves room for the sum of three terms and for the
+  growth of elimination in a 4×4 block.
+- **Inside a block, the back substitution is bounded the same way.** A large
+  off-diagonal entry in the first pivot row, times an unknown that a small
+  second pivot made large, can overflow while both pivots exceed 1, so the
+  pivot guard does not run. `A = [2^975 2^1000; −2^950 2^975]` with
+  `C = (2^1010, 2^1010)` forms `2^975 · 2^59`, although `X ≈ (−2^59, 2^34)`.
 
-With LAPACK, `trsyl` scales by its own rule in both calls.
+With LAPACK, `trsyl` scales by its own rule in both calls. A `trsyl` result
+with an infinite or NaN entry, or a scale that underflowed to 0 (trsyl
+multiplies its scale factors unchecked), is solved again in-house.
 `sylvester_triangular` divides its `X` by `scale` when the result is
 representable, and throws otherwise.
 
@@ -128,8 +146,9 @@ second as a solution too large to represent.
   is solved again for `2^-k F`. `k` comes from `m + n` and the largest entry `t`
   of the Schur forms: with `2^-k ≤ 1 / (2 (m + n)² t)` every sum stays below
   `max / 4` whenever `X` is representable. So an overflow in that second solve
-  means `X` is out of range. `sylvester_triangular_scaled` is not used for this:
-  it scales only at a division by a pivot below 1, not at those products.
+  means `X` is out of range. This keeps `X` unscaled on the first attempt, and
+  predates the right-hand-side bound in `sylvester_triangular_scaled`
+  (issue 997).
 - **Input below these bounds takes none of these steps** and gives the same
   `X`, bit for bit, as the plain Bartels–Stewart steps.
 
@@ -221,8 +240,15 @@ they cannot represent becomes the identity, as it did before #658.
 - **`op(A)` and `op(B)` are `A` and `B`.** The transposed forms of `trsyl`
   (`Aᵀ X + X B = C` and so on) are not offered yet.
 - **Saturation in an intermediate sum.** For a posit, a sum of products can
-  saturate at maxpos while every entry of `X` stays below it. The overflow check
-  sees only `X`. It takes products `|a_ij| · |x_jl|` near maxpos.
+  saturate at maxpos while every entry of `X` stays below it, and a later
+  division hides it. A type without an infinity therefore takes the guarded
+  (scaled) solve in `sylvester_triangular` too, which bounds those sums
+  (issue 997). The Gaussian elimination inside a block, on entries of `A` and
+  `B` themselves near maxpos, is still unguarded.
+- **The scale factor itself has a range.** In a narrow type such as binary16,
+  the product of the scalings can pass the smallest subnormal. The scaled
+  solve then throws `std::overflow_error` instead of returning `scale = 0`,
+  with which `(X, scale)` would no longer represent the solution.
 - **Complex `A` and `B`** reduce to the complex Schur form, and the transforms
   use `Qᴴ` (issue #650).
 - **Fixed-point types are not supported**, for the same reason as in `schur`:

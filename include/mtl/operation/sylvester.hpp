@@ -163,6 +163,18 @@ R scale_down_to_one(R x) {
     return f;
 }
 
+/// x * 2^k, part by part for a complex type: exact in a binary type unless
+/// the result overflows or becomes subnormal.
+template <typename Value>
+Value sylvester_scale_pow2(const Value& x, int k) {
+    using real_type = magnitude_t<Value>;
+    if constexpr (is_complex_v<Value>)
+        return Value(math::pow2_scaling<real_type>::scale(x.real(), k),
+                     math::pow2_scaling<real_type>::scale(x.imag(), k));
+    else
+        return math::pow2_scaling<real_type>::scale(x, k);
+}
+
 /// Solve the p*q unknowns of a p x p block a and a q x q block b (p, q <= 2),
 ///
 ///   a y + sgn y b = scaloc * rhs,
@@ -232,7 +244,43 @@ bool solve_sylvester_block(const T (&a)[2][2], int p, const T (&b)[2][2], int q,
     }
     scaloc = R(1);
     T y[4];
+    // The back substitution's products M_kj y_j can overflow although y does
+    // not: a large off-diagonal pivot row times a y_j that a small second
+    // pivot made large (review of issue 997's fix). When scaled, bound
+    // |v_k| + sum_j |M_kj| |y_j| in binary exponents first, part by part for
+    // a complex T, and scale the block's state by a power of two when the
+    // bound could reach max. At most four terms, so 2 more bits.
+    auto part = [](const T& x) -> R {
+        using std::abs;
+        if constexpr (is_complex_v<T>) {
+            const R r = abs(x.real()), i = abs(x.imag());
+            return r < i ? i : r;
+        } else {
+            return abs(x);
+        }
+    };
+    using pow2 = math::pow2_scaling<R>;
+    const int e_limit = pow2::exponent(std::numeric_limits<R>::max()) - 1;
+    constexpr int complex_bit = is_complex_v<T> ? 1 : 0;
     for (int k = n; k-- > 0; ) {
+        if (scaled) {
+            int top = std::numeric_limits<int>::min();
+            const R av = part(v[k]);
+            if (av > R(0)) top = pow2::exponent(av) + 1;
+            for (int j = k + 1; j < n; ++j) {
+                const R am = part(M[k][j]), ay = part(y[j]);
+                if (am > R(0) && ay > R(0)) {
+                    const int e = pow2::exponent(am) + pow2::exponent(ay) + 2 + complex_bit;
+                    if (top < e) top = e;
+                }
+            }
+            if (top != std::numeric_limits<int>::min() && top + 2 > e_limit) {
+                const int d = top + 2 - e_limit;
+                for (int j = k + 1; j < n; ++j) y[j] = sylvester_scale_pow2(y[j], -d);
+                for (int i = 0; i <= k; ++i) v[i] = sylvester_scale_pow2(v[i], -d);
+                scaloc = pow2::scale(scaloc, -d);
+            }
+        }
         T s = v[k];
         for (int j = k + 1; j < n; ++j) s -= M[k][j] * y[j];
         // |s / M_kk| > bignum: scale everything computed so far and the
@@ -303,6 +351,66 @@ sylvester_triangular_inhouse(const MA& A, const MB& B, const MC& C, sylvester_si
     auto& X = r.X;
     for (size_type i = 0; i < m; ++i)
         for (size_type j = 0; j < n; ++j) X(i, j) = value_type(0);
+
+    // The scaled solve bounds each block's right-hand side before forming it
+    // (issue 997). Reference trsyl scales only at a division by a pivot below
+    // 1, so a sum of products such as A(k, j) X(j, l) could overflow first and
+    // X came back infinite with scale = 1, although the exact X fits. LAPACK's
+    // trsyl3 bounds these sums; this is the same idea, block by block.
+    //
+    // The bound is |scale C_kl| + na max|A_kj| max|X_jl| + nb max|X_kj| max|B_jl|
+    // over the block, with na and nb the numbers of terms, taken in binary
+    // exponents so that the bound itself cannot overflow. A product of complex
+    // entries has parts up to 2 |a|_part |b|_part. Its target is max / 32:
+    // the sum of three terms is below 4 times the largest, and Gaussian
+    // elimination in a 4 x 4 block (2 x 2 against 2 x 2) grows an entry by at
+    // most 8 with complete pivoting.
+    // The product of the scalings must stay a positive value of the type, or
+    // (X, scale) no longer represents the solution: in a narrow type such as
+    // binary16, 2^-25 rounds to 0. That is reported rather than returned.
+    auto require_positive_scale = [&] {
+        if (!(r.scale > real_type(0)))
+            throw std::overflow_error("mtl::sylvester_triangular_scaled: the scale factor that keeps the "
+                                      "solve's intermediates in range underflows the element type");
+    };
+    using pow2 = math::pow2_scaling<real_type>;
+    const int e_target = pow2::exponent(std::numeric_limits<real_type>::max()) - 5;
+    constexpr int complex_bit = is_complex_v<value_type> ? 1 : 0;
+    auto exponent_or_none = [](const real_type& x, int& e) {
+        if (!(x > real_type(0))) return false;
+        e = pow2::exponent(x);
+        return true;
+    };
+    // The exponent by which the bound exceeds the target, or 0.
+    auto rhs_excess = [&](size_type k, int p, size_type l, int q) -> int {
+        const size_type k1 = k + static_cast<size_type>(p), l1 = l + static_cast<size_type>(q);
+        real_type cw(0), aw(0), xa(0), bw(0), xb(0);
+        for (size_type i = k; i < k1; ++i)
+            for (size_type c = l; c < l1; ++c)
+                if (cw < size_of(C(i, c))) cw = size_of(C(i, c));
+        for (size_type i = k; i < k1; ++i)
+            for (size_type j = k1; j < m; ++j)
+                if (aw < size_of(A(i, j))) aw = size_of(A(i, j));
+        for (size_type j = k1; j < m; ++j)
+            for (size_type c = l; c < l1; ++c)
+                if (xa < size_of(X(j, c))) xa = size_of(X(j, c));
+        for (size_type j = 0; j < l; ++j)
+            for (size_type c = l; c < l1; ++c)
+                if (bw < size_of(B(j, c))) bw = size_of(B(j, c));
+        for (size_type i = k; i < k1; ++i)
+            for (size_type j = 0; j < l; ++j)
+                if (xb < size_of(X(i, j))) xb = size_of(X(i, j));
+        // Each term t < 2^(e + 1); the exponent of r.scale is at most 0.
+        int top = std::numeric_limits<int>::min();
+        int ec = 0, es = 0, ea = 0, ex = 0, en = 0;
+        if (exponent_or_none(cw, ec) && exponent_or_none(r.scale, es)) top = top < ec + es + 2 ? ec + es + 2 : top;
+        if (exponent_or_none(aw, ea) && exponent_or_none(xa, ex) &&
+            exponent_or_none(real_type(double(m - k1)), en))
+            top = top < ea + ex + en + 3 + complex_bit ? ea + ex + en + 3 + complex_bit : top;
+        if (exponent_or_none(bw, ea) && exponent_or_none(xb, ex) && exponent_or_none(real_type(double(l)), en))
+            top = top < ea + ex + en + 3 + complex_bit ? ea + ex + en + 3 + complex_bit : top;
+        return top > e_target ? top - e_target : 0;
+    };
     for (size_type lb = 0; lb + 1 < bblocks.size(); ++lb) {
         const size_type l = bblocks[lb];
         const int q = static_cast<int>(bblocks[lb + 1] - l);
@@ -316,6 +424,16 @@ sylvester_triangular_inhouse(const MA& A, const MB& B, const MC& C, sylvester_si
                 for (int j = 0; j < q; ++j) b[i][j] = B(l + i, l + j);
             // rhs = scale C_kl - sum_{j past block k} A(k, j) X(j, l)
             //                  - sgn sum_{j before block l} X(k, j) B(j, l)
+            if (scaled) {
+                const int d = rhs_excess(k, p, l, q);
+                if (d > 0) {
+                    // Everything solved so far, and C through r.scale, by 2^-d.
+                    for (size_type i = 0; i < m; ++i)
+                        for (size_type j = 0; j < n; ++j) X(i, j) = sylvester_scale_pow2(X(i, j), -d);
+                    r.scale = math::pow2_scaling<real_type>::scale(r.scale, -d);
+                    require_positive_scale();
+                }
+            }
             const bool c_scaled = !(r.scale == real_type(1));
             const value_type sc(r.scale);
             for (int i = 0; i < p; ++i)
@@ -339,6 +457,7 @@ sylvester_triangular_inhouse(const MA& A, const MB& B, const MC& C, sylvester_si
                 for (size_type i = 0; i < m; ++i)
                     for (size_type j = 0; j < n; ++j) X(i, j) = X(i, j) * f;
                 r.scale = r.scale * scaloc;
+                require_positive_scale();
             }
             for (int i = 0; i < p; ++i)
                 for (int c = 0; c < q; ++c)
@@ -415,10 +534,26 @@ sylvester_triangular_solve(const MA& A, const MB& B, const MC& C, sylvester_sign
         return sylvester_scaled_result<value_type>{mat::dense2D<value_type>(m, n), real_type(1), false};
 
 #ifdef MTL5_HAS_LAPACK
+    // trsyl scales only at a division by a small pivot, so a block's sum of
+    // products can overflow and return an infinite X with scale = 1 although
+    // the exact X fits (issue 997). Such a result is solved again in-house,
+    // which bounds those sums when scaled; unscaled, it reports the overflow.
+    // trsyl also multiplies its scale factors without a check, so a long
+    // chain of them can underflow to scale = 0 beside a finite, nonzero X
+    // (review of #998). That result goes to the in-house solve too, which
+    // reports it.
+    auto acceptable = [&](const sylvester_scaled_result<value_type>& res) {
+        if (!(res.scale > real_type(0))) return false;
+        for (std::size_t i = 0; i < m; ++i)
+            for (std::size_t j = 0; j < n; ++j)
+                if (!finite(res.X(i, j))) return false;
+        return true;
+    };
     if constexpr (interface::accumulator_allows_blas_v<Accumulator>) {
         if constexpr (interface::BlasDenseMatrix<MA> && interface::BlasDenseMatrix<MB> &&
                       interface::BlasDenseMatrix<MC>) {
-            return lapack_trsyl(A, B, C, sign);
+            auto res = lapack_trsyl(A, B, C, sign);
+            if (acceptable(res)) return res;
         } else if constexpr (interface::BlasHermitianMatrix<MA> && interface::BlasHermitianMatrix<MB> &&
                              interface::BlasHermitianMatrix<MC>) {
             // ctrsyl/ztrsyl read A and B as upper triangular: a 2x2 block would
@@ -437,8 +572,10 @@ sylvester_triangular_solve(const MA& A, const MB& B, const MC& C, sylvester_sign
             };
             scan(A, m);
             scan(B, n);
-            if (!huge && ablocks.size() == m + 1 && bblocks.size() == n + 1)
-                return lapack_trsyl(A, B, C, sign);
+            if (!huge && ablocks.size() == m + 1 && bblocks.size() == n + 1) {
+                auto res = lapack_trsyl(A, B, C, sign);
+                if (acceptable(res)) return res;
+            }
         }
     }
 #endif
@@ -453,9 +590,10 @@ sylvester_triangular_solve(const MA& A, const MB& B, const MC& C, sylvester_sign
 /// sylvester_triangular(). Use as
 /// `auto [X, scale, perturbed] = mtl::sylvester_triangular_scaled(TA, TB, C);`.
 ///
-/// scale is 1 unless the solution would exceed the range of the element type.
-/// Then the solve scales the right-hand side down by powers of two as it goes,
-/// so that X stays representable, and reports the product of those factors.
+/// scale is 1 unless the solution, or an intermediate of its computation,
+/// would exceed the range of the element type. Then the solve scales the
+/// right-hand side down by powers of two as it goes, so that X stays
+/// representable, and reports the product of those factors.
 /// This is for callers that need only the direction or the relative size of X,
 /// such as condition estimators, which solve many nearly singular equations;
 /// sylvester_triangular() is the call for X itself.
@@ -464,7 +602,12 @@ sylvester_triangular_solve(const MA& A, const MB& B, const MC& C, sylvester_sign
 /// from numeric_limits; for double and for posits that is LAPACK's
 /// eps / (safmin m n). The margin of eps / (m n) below the largest value keeps
 /// the later sums of products of A, B and X in range. A type without
-/// numeric_limits has no threshold and always gets scale = 1. Scaling is by
+/// numeric_limits has no threshold and always gets scale = 1. It also scales
+/// before forming a block's right-hand side, C_kl minus the sums of products
+/// of A, B and the X already solved, once a bound on it, taken in binary
+/// exponents, exceeds max / 32 (issue 997); reference trsyl leaves those sums
+/// unguarded, as LAPACK's trsyl3 does not. A LAPACK result with an infinite or
+/// NaN entry is solved again in-house. Scaling is by
 /// powers of two, so entries of X far smaller than its largest can become
 /// subnormal or zero; that is the price of a representable X.
 ///
@@ -492,8 +635,10 @@ auto sylvester_triangular_scaled(const MA& A, const MB& B, const MC& C,
 /// the element type: an entry that is infinite, NaN, or at the type's largest
 /// value, where a posit saturates. Without that check an IEEE type would return
 /// infinities and a posit maxpos, silently. sylvester_triangular_scaled()
-/// returns such an X scaled down instead. The in-house path does not scale, so
-/// it never loses the small entries of an X with a wide range.
+/// returns such an X scaled down instead. The in-house path solves unscaled
+/// first, so it keeps the small entries of an X with a wide range. When that
+/// overflows, it solves again scaled and returns X divided back if that fits:
+/// a block's sum of products can overflow although X does not (issue 997).
 ///
 /// In-house path, for every element type, real or complex:
 ///   - X is computed block column by block column of B from the left, and in
@@ -518,11 +663,33 @@ auto sylvester_triangular(const MA& A, const MB& B, const MC& C,
     constexpr const char* overflow_message =
         "mtl::sylvester_triangular: the solution is too large to represent in the element "
         "type (sylvester_triangular_scaled returns it scaled)";
-    auto s = detail::sylvester_triangular_solve<Accumulator>(A, B, C, sign, false);
+    // A type without an infinity (a posit) saturates at its largest value, so
+    // an intermediate that overflows can leave a wrong but finite X: 32 (P / 16)
+    // saturates to P = maxpos, and a later division hides it. Such a type
+    // takes the guarded, scaled solve from the start; it returns scale = 1 and
+    // the unscaled X for input that never comes near the bound.
+    constexpr bool saturating = !std::numeric_limits<real_type>::has_infinity;
+    auto s = detail::sylvester_triangular_solve<Accumulator>(A, B, C, sign, saturating);
     const std::size_t m = s.X.num_rows(), n = s.X.num_cols();
+    auto representable = [&](const mat::dense2D<value_type>& X) {
+        for (std::size_t i = 0; i < m; ++i)
+            for (std::size_t j = 0; j < n; ++j)
+                if (!detail::sylvester_representable(X(i, j))) return false;
+        return true;
+    };
+    // The in-house solve does not scale, so overflow shows in X itself: an
+    // infinity or NaN in an IEEE type, or an entry at the largest value in a
+    // type that saturates (a posit's maxpos). The inputs are finite. An
+    // overflow there may be only in an intermediate, a block's sum of products,
+    // while X fits (issue 997): the scaled solve then returns X scaled, and X
+    // is returned when dividing back fits.
+    if (!saturating && s.scale == real_type(1) && !representable(s.X)) {
+        s = detail::sylvester_triangular_solve<Accumulator>(A, B, C, sign, true);
+        if (s.scale == real_type(1)) throw std::overflow_error(overflow_message);
+    }
     if (!(s.scale == real_type(1))) {
-        // Only LAPACK trsyl scales here. X = X_scaled / scale is returned when
-        // it is representable.
+        // LAPACK trsyl, or the scaled retry. X = X_scaled / scale is returned
+        // when it is representable.
         // The largest part, not the modulus, as in sylvester_representable:
         // a complex X/scale with parts near max is representable although its
         // modulus is not (review of #990).
@@ -542,13 +709,7 @@ auto sylvester_triangular(const MA& A, const MB& B, const MC& C,
         for (std::size_t i = 0; i < m; ++i)
             for (std::size_t j = 0; j < n; ++j) s.X(i, j) = s.X(i, j) / sc;
     }
-    // The in-house solve does not scale, so overflow shows in X itself: an
-    // infinity or NaN in an IEEE type, or an entry at the largest value in a
-    // type that saturates (a posit's maxpos). The inputs are finite.
-    for (std::size_t i = 0; i < m; ++i)
-        for (std::size_t j = 0; j < n; ++j) {
-            if (!detail::sylvester_representable(s.X(i, j))) throw std::overflow_error(overflow_message);
-        }
+    if (!representable(s.X)) throw std::overflow_error(overflow_message);
     return sylvester_result<value_type>{std::move(s.X), s.perturbed};
 }
 
@@ -570,18 +731,6 @@ magnitude_t<Value> sylvester_max_part(const mat::dense2D<Value>& X) {
             }
         }
     return amax;
-}
-
-/// x * 2^k, part by part for a complex type: exact in a binary type unless
-/// the result overflows or becomes subnormal.
-template <typename Value>
-Value sylvester_scale_pow2(const Value& x, int k) {
-    using real_type = magnitude_t<Value>;
-    if constexpr (is_complex_v<Value>)
-        return Value(math::pow2_scaling<real_type>::scale(x.real(), k),
-                     math::pow2_scaling<real_type>::scale(x.imag(), k));
-    else
-        return math::pow2_scaling<real_type>::scale(x, k);
 }
 
 /// The k >= 0 for which p * 2^-k <= bound: 0 when p <= bound already, and

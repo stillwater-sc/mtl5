@@ -13,6 +13,7 @@
 #include <limits>
 #include <random>
 #include <stdexcept>
+#include <string>
 #include <vector>
 #include <mtl/mtl.hpp>
 #include <mtl5_test/limits_of.hpp>
@@ -45,6 +46,64 @@ struct class_double {
 
 // Every MTL5 element type has numeric_limits (#838).
 template <> class std::numeric_limits<class_double> : public mtl5_test::limits_of<class_double, double> {};
+
+namespace {
+
+/// A double with a narrow range, to model binary16 or a posit without their
+/// libraries: results beyond 2^MaxExp become infinite (Saturate = false) or
+/// saturate at 2^MaxExp (Saturate = true, as a posit does at maxpos), and
+/// results below 2^MinExp flush to zero. Precision stays double's.
+template <int MaxExp, int MinExp, bool Saturate>
+struct ranged {
+    static constexpr double pow2(int e) {
+        double x = 1.0;
+        for (; e > 0; --e) x *= 2.0;
+        for (; e < 0; ++e) x *= 0.5;
+        return x;
+    }
+    static constexpr double hi = pow2(MaxExp), lo = pow2(MinExp);
+    static constexpr double clamp(double d) {
+        const double a = d < 0 ? -d : d;
+        if (a > hi) return Saturate ? (d < 0 ? -hi : hi) : (d < 0 ? -std::numeric_limits<double>::infinity()
+                                                                   : std::numeric_limits<double>::infinity());
+        if (a < lo) return 0.0;
+        return d;
+    }
+    double v = 0.0;
+    ranged() = default;
+    constexpr ranged(double d) : v(clamp(d)) {}
+    friend ranged operator+(ranged a, ranged b) { return a.v + b.v; }
+    friend ranged operator-(ranged a, ranged b) { return a.v - b.v; }
+    friend ranged operator*(ranged a, ranged b) { return a.v * b.v; }
+    friend ranged operator/(ranged a, ranged b) { return a.v / b.v; }
+    friend ranged operator-(ranged a) { return -a.v; }
+    ranged& operator+=(ranged o) { return *this = *this + o; }
+    ranged& operator-=(ranged o) { return *this = *this - o; }
+    ranged& operator*=(ranged o) { return *this = *this * o; }
+    ranged& operator/=(ranged o) { return *this = *this / o; }
+    friend bool operator==(ranged a, ranged b) { return a.v == b.v; }
+    friend auto operator<=>(ranged a, ranged b) { return a.v <=> b.v; }
+    friend ranged sqrt(ranged a) { return std::sqrt(a.v); }
+    friend ranged abs(ranged a) { return std::abs(a.v); }
+};
+using half_like  = ranged<16, -24, false>;   // binary16's range: max ~ 2^16, smallest subnormal 2^-24
+using posit_like = ranged<40, -40, true>;    // saturates at maxpos = 2^40
+} // namespace
+
+template <int MaxExp, int MinExp, bool Saturate>
+class std::numeric_limits<ranged<MaxExp, MinExp, Saturate>>
+    : public mtl5_test::limits_of<ranged<MaxExp, MinExp, Saturate>, double> {
+    using T = ranged<MaxExp, MinExp, Saturate>;
+
+public:
+    static constexpr bool has_infinity = !Saturate;
+    static constexpr T max() noexcept { return T(T::hi); }
+    static constexpr T lowest() noexcept { return T(-T::hi); }
+    static constexpr T min() noexcept { return T(T::lo); }
+    static constexpr T denorm_min() noexcept { return T(T::lo); }
+    // binary16's epsilon for both: it sets only the thresholds here.
+    static constexpr T epsilon() noexcept { return T(0x1p-10); }
+};
 
 namespace {
 static_assert(Scalar<class_double>);   // a class type, with its own numeric_limits (#838)
@@ -736,4 +795,189 @@ TEST_CASE("sylvester_triangular_scaled: solutions beyond the range", "[operation
     CHECK(sylvester_triangular_scaled<double>(A1, B1, C2).scale == 1.0);
     CHECK(sylvester_triangular_scaled(A1, B1, C2).scale == 1.0);
     CHECK(sylvester_triangular<double>(A1, B1, C2).X(0, 0) == 1e200 / 1e-20);
+}
+
+TEST_CASE("sylvester_triangular_scaled: a block right-hand side that overflows (issue 997)",
+          "[operation][sylvester]") {
+    // Each case has an exact X that fits, but a sum of products in a block's
+    // right-hand side, such as -c - 32 (c / 4) = -9c, overflows before the
+    // division. The scaled solve must return scale < 1 and X = scale * X0.
+    const double c = std::ldexp(7.0, 1019);
+    using Cx = std::complex<double>;
+    struct problem {
+        const char* name;
+        mat::dense2D<double> A, B, C;
+        std::vector<double> x0;   // the exact X, column-major
+    };
+    const std::vector<problem> problems = {
+        // A upper triangular: rows of A times X.
+        {"1x1 blocks of A", mat::dense2D<double>{{2.0, 32.0}, {0.0, 4.0}}, mat::dense2D<double>{{0.0}},
+         mat::dense2D<double>{{-c}, {c}}, {-4.5 * c, c / 4}},
+        // A 2x2 block (eigenvalues 2 +- i) above a 1x1 one, coupled by 32:
+        // the block's right-hand side is (-8c, 0), solved by the 2x2 path.
+        {"a 2x2 block of A", mat::dense2D<double>{{2.0, 1.0, 32.0}, {-1.0, 2.0, 0.0}, {0.0, 0.0, 4.0}},
+         mat::dense2D<double>{{0.0}}, mat::dense2D<double>{{0.0}, {0.0}, {c}}, {-3.2 * c, -1.6 * c, c / 4}},
+        // Inside a 2x2 block: complete pivoting takes 2^1000, the second pivot
+        // is -2^951, y_1 is near -2^59, and the back substitution's product
+        // 2^975 y_1 overflows, although X = (2^34 - 2^59, 2^34 + 2^9) fits
+        // (local review of the fix).
+        {"the back substitution inside a 2x2 block",
+         mat::dense2D<double>{{std::ldexp(1.0, 975), std::ldexp(1.0, 1000)},
+                              {-std::ldexp(1.0, 950), std::ldexp(1.0, 975)}},
+         mat::dense2D<double>{{0.0}}, mat::dense2D<double>{{std::ldexp(1.0, 1010)}, {std::ldexp(1.0, 1010)}},
+         {std::ldexp(1.0, 34) - std::ldexp(1.0, 59), std::ldexp(1.0, 34) + std::ldexp(1.0, 9)}},
+        // B upper triangular: X times columns of B; the second column's
+        // right-hand side is 0 - (c / 4) 32 = -8c.
+        {"1x1 blocks of B", mat::dense2D<double>{{0.0}}, mat::dense2D<double>{{2.0, 32.0}, {0.0, 4.0}},
+         mat::dense2D<double>{{c / 2, 0.0}}, {c / 4, -2.0 * c}},
+    };
+    auto check = [&](const problem& pb, auto one, bool inhouse) {
+        using T = decltype(one);
+        mat::dense2D<T> A(pb.A.num_rows(), pb.A.num_cols()), B(pb.B.num_rows(), pb.B.num_cols()),
+            C(pb.C.num_rows(), pb.C.num_cols());
+        for (std::size_t i = 0; i < A.num_rows(); ++i)
+            for (std::size_t j = 0; j < A.num_cols(); ++j) A(i, j) = T(pb.A(i, j));
+        for (std::size_t i = 0; i < B.num_rows(); ++i)
+            for (std::size_t j = 0; j < B.num_cols(); ++j) B(i, j) = T(pb.B(i, j));
+        for (std::size_t i = 0; i < C.num_rows(); ++i)
+            for (std::size_t j = 0; j < C.num_cols(); ++j) C(i, j) = T(pb.C(i, j)) * one;
+        INFO(pb.name << (inhouse ? ", in-house" : ", default") << (std::is_same_v<T, Cx> ? ", complex" : ""));
+        auto s = inhouse ? sylvester_triangular_scaled<T>(A, B, C) : sylvester_triangular_scaled(A, B, C);
+        CHECK_FALSE(s.perturbed);
+        CHECK(s.scale < 1.0);
+        CHECK(s.scale > 0.0);
+        std::size_t k = 0;
+        for (std::size_t j = 0; j < C.num_cols(); ++j)
+            for (std::size_t i = 0; i < C.num_rows(); ++i, ++k) {
+                const T expected = T(pb.x0[k] * s.scale) * one;
+                const double tol = 1e-14 * std::abs(pb.x0[k] * s.scale);
+                if constexpr (std::is_same_v<T, Cx>) {
+                    CHECK(std::abs(s.X(i, j).real() - expected.real()) <= tol);
+                    CHECK(std::abs(s.X(i, j).imag() - expected.imag()) <= tol);
+                } else {
+                    CHECK(std::abs(s.X(i, j) - expected) <= tol);
+                }
+            }
+        // The unscaled solve returns the same X divided back, which fits.
+        auto u = inhouse ? sylvester_triangular<T>(A, B, C) : sylvester_triangular(A, B, C);
+        k = 0;
+        for (std::size_t j = 0; j < C.num_cols(); ++j)
+            for (std::size_t i = 0; i < C.num_rows(); ++i, ++k) {
+                // Part by part: the modulus of X0 (1 + i) can overflow.
+                const double tol = 1e-14 * std::abs(pb.x0[k]);
+                if constexpr (std::is_same_v<T, Cx>) {
+                    CHECK(std::abs(u.X(i, j).real() - pb.x0[k]) <= tol);
+                    CHECK(std::abs(u.X(i, j).imag() - pb.x0[k]) <= tol);
+                } else {
+                    CHECK(std::abs(u.X(i, j) - pb.x0[k]) <= tol);
+                }
+            }
+    };
+    // A section per case, so that an exception in one does not hide the others.
+    for (const auto& pb : problems)
+        for (bool inhouse : {false, true}) {
+            DYNAMIC_SECTION(pb.name << (inhouse ? ", in-house" : ", default")) { check(pb, 1.0, inhouse); }
+            // Complex: C times 1 + i, so X is X0 (1 + i); the parts are those of X0.
+            // The 2x2 blocks of A are real-Schur only, so they are skipped here.
+            if (std::string(pb.name).find("2x2") == std::string::npos)
+                DYNAMIC_SECTION(pb.name << (inhouse ? ", in-house" : ", default") << ", complex") {
+                    check(pb, Cx(1.0, 1.0), inhouse);
+                }
+        }
+
+    // Ordinary input: scale stays exactly 1 and X is the unscaled solve's, bit for bit.
+    std::mt19937_64 g(997);
+    for (std::size_t m : {1u, 5u, 9u})
+        for (std::size_t n : {2u, 6u}) {
+            auto A = quasi_triangular<double>(m, 3.0, g);
+            auto B = quasi_triangular<double>(n, 3.0, g);
+            const auto C0 = random_matrix<double>(m, n, g);
+            for (bool inhouse : {false, true}) {
+                INFO("m " << m << ", n " << n << (inhouse ? ", in-house" : ", default"));
+                // In-house, X near 1e299 is still far below the bound's max / 32.
+                // LAPACK trsyl scales there by its own threshold, about
+                // 1e292 / (m n) (see "solutions beyond the range"), so the
+                // default path is checked further from it.
+                auto C = C0;
+                const double big = inhouse ? 1e300 : 1e250;
+                for (std::size_t i = 0; i < m; ++i)
+                    for (std::size_t j = 0; j < n; ++j) C(i, j) = C(i, j) * big;
+                auto s = inhouse ? sylvester_triangular_scaled<double>(A, B, C) : sylvester_triangular_scaled(A, B, C);
+                auto u = inhouse ? sylvester_triangular<double>(A, B, C) : sylvester_triangular(A, B, C);
+                CHECK(s.scale == 1.0);
+                std::size_t diff = 0;
+                for (std::size_t i = 0; i < m; ++i)
+                    for (std::size_t j = 0; j < n; ++j) diff += !(s.X(i, j) == u.X(i, j));
+                CHECK(diff == 0);
+            }
+        }
+}
+
+TEST_CASE("sylvester_triangular: saturation and a scale that underflows (issue 997)", "[operation][sylvester]") {
+    SECTION("a saturating type takes the guarded solve") {
+        // P = maxpos, A = [4 32; 0 4], B = [0], C = (0, P / 4): X = (-P / 2, P / 16).
+        // Unscaled, 32 (P / 16) saturates to P, and X(0) came back as -P / 4.
+        using T = posit_like;
+        const double P = T::hi;
+        const mat::dense2D<T> A{{T(4.0), T(32.0)}, {T(0.0), T(4.0)}};
+        const mat::dense2D<T> B{{T(0.0)}};
+        const mat::dense2D<T> C{{T(0.0)}, {T(P / 4)}};
+        auto [X, perturbed] = sylvester_triangular(A, B, C);
+        CHECK_FALSE(perturbed);
+        CHECK(X(0, 0).v == -P / 2);
+        CHECK(X(1, 0).v == P / 16);
+        // Ordinary input in a saturating type: scale stays 1, X unscaled.
+        const mat::dense2D<T> Co{{T(0.0)}, {T(4.0)}};
+        CHECK(sylvester_triangular_scaled(A, B, Co).scale == T(1.0));
+        auto Xo = sylvester_triangular(A, B, Co).X;
+        CHECK(Xo(0, 0).v == -8.0);
+        CHECK(Xo(1, 0).v == 1.0);
+    }
+    SECTION("a scale factor that would underflow is reported") {
+        // In a binary16 range: a chain A(i, i + 1) = 32768 over pivots of 512
+        // grows each unknown by 64, and each block's right-hand side asks for
+        // more scaling. The product passes 2^-24, the smallest subnormal, so
+        // it became 0 while X stayed nonzero, and (X, scale) no longer
+        // represented the solution (local review). X(1) = -3.9e6 is beyond
+        // the range, so the unscaled solve throws as well.
+        using T = half_like;
+        const std::size_t n = 6;
+        mat::dense2D<T> A(n, n), B(1, 1), C(n, 1);
+        for (std::size_t i = 0; i < n; ++i) {
+            for (std::size_t j = 0; j < n; ++j) A(i, j) = T(0.0);
+            A(i, i) = T(i == 0 ? 32768.0 : (i + 2 < n ? 512.0 : 64.0));
+            if (i + 2 < n) A(i, i + 1) = T(32768.0);
+            C(i, 0) = T(0.0);
+        }
+        B(0, 0) = T(0.0);
+        C(n - 2, 0) = T(960.0);
+        REQUIRE_THROWS_AS(sylvester_triangular_scaled(A, B, C), std::overflow_error);
+        REQUIRE_THROWS_AS(sylvester_triangular(A, B, C), std::overflow_error);
+    }
+    SECTION("a LAPACK scale that underflows is not returned") {
+        // A = 800 x 800 upper bidiagonal, diagonal 1/2 and superdiagonal 4:
+        // each unknown is 8 times the next, so X(0) ~ 8^800. Reference trsyl
+        // multiplies its scale factors unchecked, and OpenBLAS dtrsyl returned
+        // scale = 0 beside a finite, nonzero X (review of #998).
+        const std::size_t n = 800;
+        mat::dense2D<double> A(n, n), B(1, 1), C(n, 1);
+        for (std::size_t i = 0; i < n; ++i) {
+            for (std::size_t j = 0; j < n; ++j) A(i, j) = 0.0;
+            A(i, i) = 0.5;
+            if (i + 1 < n) A(i, i + 1) = 4.0;
+            C(i, 0) = 0.0;
+        }
+        B(0, 0) = 0.0;
+        C(n - 1, 0) = 1.0;
+        for (bool inhouse : {false, true}) {
+            INFO((inhouse ? "in-house" : "default"));
+            if (inhouse) {
+                CHECK_THROWS_AS(sylvester_triangular_scaled<double>(A, B, C), std::overflow_error);
+                CHECK_THROWS_AS(sylvester_triangular<double>(A, B, C), std::overflow_error);
+            } else {
+                CHECK_THROWS_AS(sylvester_triangular_scaled(A, B, C), std::overflow_error);
+                CHECK_THROWS_AS(sylvester_triangular(A, B, C), std::overflow_error);
+            }
+        }
+    }
 }
