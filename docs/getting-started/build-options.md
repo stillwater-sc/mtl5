@@ -142,13 +142,16 @@ Highway's x86 targets need more than the instruction set names suggest:
 - **Half the width:** `mtl::simd::batch<float>` has 4 lanes instead of 8.
 - **Results depend on the index.** The compiler can still use FMA, and with GCC's default `-ffp-contract=fast` it fuses some of the multiply-adds that Highway issues separately on that target, and not others. A kernel's vector body and its scalar tail then round differently (#512), and `test_tail_body_agreement` fails.
 
-Configure warns about this case. Any of these selects the AVX2 target:
+Configure warns about this case, checking each build configuration's own flags (`CMAKE_CXX_FLAGS_<CONFIG>`). Either of these selects the AVX2 target:
 
 ```bash
+# The target CPU has AES and CLMUL:
 cmake -B build -DMTL5_WITH_HIGHWAY=ON -DCMAKE_CXX_FLAGS="-march=x86-64-v3 -maes -mpclmul"
-cmake -B build -DMTL5_WITH_HIGHWAY=ON -DCMAKE_CXX_FLAGS="-march=x86-64-v3 -DHWY_DISABLE_PCLMUL_AES"  # CPU without AES/CLMUL; MTL5 uses neither
-cmake -B build -DMTL5_WITH_HIGHWAY=ON -DMTL5_NATIVE_ARCH=ON
+# It does not (some VMs hide them). MTL5 uses neither, so Highway need not require them:
+cmake -B build -DMTL5_WITH_HIGHWAY=ON -DCMAKE_CXX_FLAGS="-march=x86-64-v3 -DHWY_DISABLE_PCLMUL_AES"
 ```
+
+`MTL5_NATIVE_ARCH=ON` (`-march=native`) also selects AVX2, but only on a host that has AES and CLMUL. `-march=native` cannot enable features the host lacks, so on such a host use the second line instead.
 
 ### Multithreaded GEMM
 
