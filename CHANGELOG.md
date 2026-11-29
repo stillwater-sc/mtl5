@@ -7,6 +7,12 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Added
 
+- **`mtl::simd::exp` on `batch<float>` and `batch<double>` lanes, and over an array** (issue 654). This replaces a scalar `std::exp` per element in kernels such as softmax.
+  - **One algorithm on both backends:** Cephes' range reduction and polynomial, with `2^k` built from the exponent bits. The scalar build, the Highway AVX2 build and a baseline x86-64 build give the same results, bit for bit, on 1,074,578 inputs. A target without hardware FMA differs in the last bit.
+  - **Accuracy:** below 1.5 ULP for `float` (1.003 measured) and below 2 ULP for `double` (1.66 measured). `+inf`, `-inf`, NaN, overflow and underflow give defined results, and subnormal results are not flushed.
+  - **Speed:** 0.50 ns/element with Highway AVX2 on an i7-12700K, against 1.44 for glibc's `expf`. The scalar fallback is slower than `expf`: it is there for identical results, not speed.
+  - **Lane-wise `min(a, b)` and `max(a, b)`** on every lane type, with `std::min` and `std::max`'s NaN rule on every backend.
+  - **Documented in** `docs/algorithms/simd-exp.md`.
 - **Fréchet derivatives, condition numbers, `normest1` and `expm_multiply`** (issue 650, phase 4).
   - **`expm_frechet(A, E)`, `logm_frechet(A, E)`, `sqrtm_frechet(A, E)`** return `{f(A), L_f(A, E)}`.
     - **`expm` and `logm`:** `f([A E; 0 A])` (Mathias 1996), with MTL5's own precision-aware `expm` and `logm` on the 2n × 2n matrix.

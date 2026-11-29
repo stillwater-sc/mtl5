@@ -6,8 +6,9 @@
 // this type and the lane width becomes the unroll factor -- the algorithm is
 // decoupled from the SIMD width (the xtensor/xsimd idea; cf. std::simd, Eigen
 // PacketMath). It exposes: aligned/unaligned load & store, broadcast, + - * /,
-// a single fma() primitive (one FMA decision point), and horizontal
-// reduce_add / reduce_min / reduce_max.
+// a single fma() primitive (one FMA decision point), lane-wise min / max, and
+// horizontal reduce_add / reduce_min / reduce_max. Vector math functions on
+// the lanes (exp) are in simd/math.hpp (#654).
 //
 // Backends, selected at compile time:
 //   * Google Highway (Apache-2.0 / BSD-3-Clause), when MTL5_HAS_HIGHWAY is
@@ -43,6 +44,7 @@
 //
 // Division is NOT provided for integer lanes -- deliberately; see operator/.
 
+#include <cfloat>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -68,6 +70,8 @@
 #endif
 
 namespace mtl::simd {
+
+namespace detail { struct batch_access; }   // the internal operations exp() is built on (#654)
 
 /// Lane types `batch<T>` supports.
 ///
@@ -212,6 +216,7 @@ class batch {
     explicit batch(V v) : v_(v) {}
 
     template <typename> friend class batch;   // convert() reads another lane type's register
+    friend struct detail::batch_access;
 
 public:
     using value_type = T;
@@ -429,6 +434,18 @@ public:
     /// and the integer answer is exact by construction.
     friend batch fma(batch a, batch b, batch c) { return batch(hn::MulAdd(a.v_, b.v_, c.v_)); }
 
+    /// Lane-wise minimum and maximum, with std::min and std::max's rule:
+    /// min(a, b) is b where b < a, and a otherwise; max(a, b) is b where a < b,
+    /// and a otherwise. So a NaN in b gives a, and a NaN in a gives NaN. The
+    /// rule is written out with a comparison and a select rather than taken
+    /// from the ISA's min/max, whose NaN result differs between targets (x86
+    /// returns the second operand, NEON returns NaN), so every backend gives
+    /// the same lanes (#654). They are hidden friends, found by ADL, so a call
+    /// is unqualified: min(a, b). The declarations are parenthesized against a
+    /// min/max macro (windows.h).
+    friend batch (min)(batch a, batch b) { return batch(hn::IfThenElse(hn::Lt(b.v_, a.v_), b.v_, a.v_)); }
+    friend batch (max)(batch a, batch b) { return batch(hn::IfThenElse(hn::Lt(a.v_, b.v_), b.v_, a.v_)); }
+
     friend T reduce_add(batch a) { return hn::ReduceSum(d_, a.v_); }
     friend T reduce_min(batch a) { return hn::ReduceMin(d_, a.v_); }
     friend T reduce_max(batch a) { return hn::ReduceMax(d_, a.v_); }
@@ -446,6 +463,7 @@ class batch {
     T v_{};
 
     template <typename> friend class batch;   // convert() reads another lane type's value
+    friend struct detail::batch_access;
 
 public:
     using value_type = T;
@@ -562,12 +580,131 @@ public:
         }
     }
 
+    /// Lane-wise minimum and maximum, as std::min and std::max; see the
+    /// Highway variant.
+    friend batch (min)(batch a, batch b) { return b.v_ < a.v_ ? b : a; }
+    friend batch (max)(batch a, batch b) { return a.v_ < b.v_ ? b : a; }
+
     friend T reduce_add(batch a) { return a.v_; }
     friend T reduce_min(batch a) { return a.v_; }
     friend T reduce_max(batch a) { return a.v_; }
 };
 
 #endif
+
+namespace detail {
+
+/// The lane operations the vector math functions are built on (#654), kept
+/// out of the public batch API: round to nearest, 2^k from integral lanes,
+/// and selects on a comparison. Each has one definition per backend, and the
+/// two give the same lanes, so a function written on them runs the same
+/// sequence of operations on Highway and on the scalar fallback.
+struct batch_access {
+#if MTL5_SIMD_USE_HIGHWAY
+    /// Round to the nearest integer, ties to even (the default rounding mode).
+    template <typename T>
+    static batch<T> round_nearest(batch<T> x) { return batch<T>(hn::Round(x.v_)); }
+
+    /// x clamped to [lo, hi], with the ISA's own min and max: one instruction
+    /// each. A NaN lane comes out as some value the target chooses (lo on x86,
+    /// NaN on NEON), so a caller must replace NaN lanes afterwards, as exp()
+    /// does; every other lane is the same on every backend.
+    template <typename T>
+    static batch<T> clamp_unordered(batch<T> x, batch<T> lo, batch<T> hi) {
+        return batch<T>(hn::Min(hn::Max(x.v_, lo.v_), hi.v_));
+    }
+
+    /// 2^k for lanes holding integers k in the normal exponent range of T, from
+    /// the exponent bits: (k + bias) << (mantissa bits), reinterpreted. The
+    /// conversion skips Highway's out-of-range fix-up, since k is in range; a
+    /// lane outside it gives an unspecified value, not undefined behaviour.
+    template <typename T>
+    static batch<T> pow2(batch<T> k) {
+        using D = typename batch<T>::D;
+        const D d;
+        if constexpr (std::is_same_v<T, float>) {
+            const hn::Rebind<std::int32_t, D> di;
+            const auto e = hn::Add(hn::ConvertInRangeTo(di, k.v_), hn::Set(di, 127));
+            return batch<T>(hn::BitCast(d, hn::ShiftLeft<23>(e)));
+        } else {
+            const hn::Rebind<std::int64_t, D> di;
+            const auto e = hn::Add(hn::ConvertInRangeTo(di, k.v_), hn::Set(di, std::int64_t{1023}));
+            return batch<T>(hn::BitCast(d, hn::ShiftLeft<52>(e)));
+        }
+    }
+
+    /// yes where x > t, otherwise no.
+    template <typename T>
+    static batch<T> select_greater(batch<T> x, batch<T> t, batch<T> yes, batch<T> no) {
+        return batch<T>(hn::IfThenElse(hn::Gt(x.v_, t.v_), yes.v_, no.v_));
+    }
+    /// yes where x < t, otherwise no.
+    template <typename T>
+    static batch<T> select_less(batch<T> x, batch<T> t, batch<T> yes, batch<T> no) {
+        return batch<T>(hn::IfThenElse(hn::Lt(x.v_, t.v_), yes.v_, no.v_));
+    }
+    /// yes where x is NaN, otherwise no.
+    template <typename T>
+    static batch<T> select_nan(batch<T> x, batch<T> yes, batch<T> no) {
+        return batch<T>(hn::IfThenElse(hn::IsNaN(x.v_), yes.v_, no.v_));
+    }
+#else
+    /// x clamped to [lo, hi]; a NaN lane becomes lo, so that no NaN reaches the
+    /// integer conversion in pow2, which would be undefined behaviour here.
+    template <typename T>
+    static batch<T> clamp_unordered(batch<T> x, batch<T> lo, batch<T> hi) {
+        return batch<T>(x.v_ > hi.v_ ? hi.v_ : (x.v_ >= lo.v_ ? x.v_ : lo.v_));
+    }
+
+    /// Round to the nearest integer, ties to even, for |x| < 2^(digits - 2): adding
+    /// and subtracting 1.5 2^(digits - 1) leaves the integer part, rounded by
+    /// the addition itself in the default rounding mode. Equal to Highway's
+    /// Round on that range, and inlined, where std::nearbyint is a library call
+    /// on baseline x86-64 (a vector exp's scalar build ran 5 times slower than
+    /// std::exp with it). The vector math functions use it for k with |k| < 1100.
+    template <typename T>
+    static batch<T> round_nearest(batch<T> x) {
+        static_assert(std::is_floating_point_v<T>);
+        constexpr T magic = std::is_same_v<T, float> ? T(0x1.8p23) : T(0x1.8p52);
+#if defined(FLT_EVAL_METHOD) && FLT_EVAL_METHOD == 0
+        const T t = x.v_ + magic;
+#else
+        volatile T t = x.v_ + magic;   // excess precision (x87): the sum must round to T
+#endif
+        return batch<T>(t - magic);
+    }
+
+    /// 2^k from the exponent bits, as the Highway variant builds it, for
+    /// integral k in the normal exponent range of T.
+    template <typename T>
+    static batch<T> pow2(batch<T> k) {
+        T out;
+        if constexpr (std::is_same_v<T, float>) {
+            const auto e = static_cast<std::uint32_t>(static_cast<std::int32_t>(k.v_) + 127) << 23;
+            std::memcpy(&out, &e, sizeof out);
+        } else {
+            const auto e = static_cast<std::uint64_t>(static_cast<std::int64_t>(k.v_) + 1023) << 52;
+            std::memcpy(&out, &e, sizeof out);
+        }
+        return batch<T>(out);
+    }
+
+    template <typename T>
+    static batch<T> select_greater(batch<T> x, batch<T> t, batch<T> yes, batch<T> no) {
+        return x.v_ > t.v_ ? yes : no;
+    }
+    template <typename T>
+    static batch<T> select_less(batch<T> x, batch<T> t, batch<T> yes, batch<T> no) {
+        return x.v_ < t.v_ ? yes : no;
+    }
+    template <typename T>
+    static batch<T> select_nan(batch<T> x, batch<T> yes, batch<T> no) {
+        return std::isnan(x.v_) ? yes : no;
+    }
+#endif
+};
+
+} // namespace detail
 
 /// Name of the SIMD backend actually compiled -- "scalar", or Highway's target
 /// ("AVX3_DL", "AVX2", "SSE4", "NEON", ...).
