@@ -95,6 +95,11 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Fixed
 
+- **`sylvester_triangular_scaled` bounds each block's right-hand side** (issue 997).
+  - **The cause:** the solve scaled only at a division by a pivot below 1, as reference `trsyl` does. A block's right-hand side, `C_kl` minus sums of products of `A`, `B` and the `X` already solved, could overflow first. `X` then came back infinite with `scale = 1`, although the exact `X` fits. Example: `A = [2 32; 0 4]`, `C = (−c, c)` with `c = 7·2^1019`, whose first row needs `−9c`.
+  - **The fix:** before forming each block's right-hand side, the in-house solve bounds it in binary exponents, and scales `X` and `scale` by a power of two once the bound passes `max / 32`. This is the idea of LAPACK's `trsyl3`. A LAPACK `trsyl` result with an infinite entry is solved again in-house.
+  - **`sylvester_triangular`** retries with the scaled solve when its unscaled solve overflows, and returns `X` when dividing back fits. It no longer reports such an `X` as too large to represent.
+  - **Ordinary input** keeps `scale = 1` and the same `X`, bit for bit.
 - **`sylvester` no longer rejects a large finite `C` whose solution is representable** (issue 991).
   - **The cause:** the basis change `Q_Aᴴ C Q_B` can grow an entry by up to `√(m n)`, and so can `Y`, the triangular solve's products, and the back-transform `Q_A Y Q_Bᴴ`. A finite `C` was then reported as "C has a NaN or infinite entry", and a representable `X` as too large to represent.
   - **The fix:** `C` and `Y` are scaled by powers of two when the bound requires it, and `X` is scaled back. A triangular solve that overflows, in `Y` or in its products of the Schur forms with `Y`, is repeated for a right-hand side scaled by a bound from `m + n` and the largest Schur entry. Ordinary input gives the same `X` bit for bit.
