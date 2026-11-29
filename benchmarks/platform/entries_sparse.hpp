@@ -14,6 +14,8 @@
 // CHECKS -- each is one a wrong result cannot pass:
 //   spmv, spmv_trans, crs_dense    per row, against sum |a_ij||x_j| (gamma_k)
 //   spgemm                         C x against A (A x) for a random x
+//   expm_multiply                  e^{-tau A} b against the closed form, for b
+//                                  a sum of two of A's eigenvectors
 //   lower_solve (level-scheduled)  componentwise backward error per row,
 //                                  |L x - b| <= gamma_n |L||x| (Higham): NOT bit
 //                                  identity with dense_lower_solve, which
@@ -52,6 +54,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <numbers>
 #include <string>
 #include <utility>
 #include <vector>
@@ -59,6 +62,7 @@
 #include <mtl/generators/laplacian.hpp>
 #include <mtl/mat/compressed2D.hpp>
 #include <mtl/mat/inserter.hpp>
+#include <mtl/operation/expm_multiply.hpp>
 #include <mtl/operation/mult.hpp>
 #include <mtl/operation/spgemm.hpp>
 #include <mtl/operation/trans.hpp>
@@ -389,6 +393,53 @@ inline problem spgemm(size_class c) {
     return p;
 }
 
+/// e^{-tau A} b for the 5-point Laplacian A, without forming e^{-tau A}. b is
+/// the sum of two of A's eigenvectors, v(1,1) and v(3,2), known in closed form,
+/// so the exact result is the same sum scaled by e^{-tau mu}. tau = 10 makes
+/// |tau A|_1 = 80, beyond Al-Mohy & Higham's (3.13) bound of about 63, so the
+/// degree selection takes the normest1 path: this entry measures normest1 too.
+/// The number of products is chosen at run time, so no flop count is claimed.
+inline problem expm_multiply(size_class c) {
+    const std::size_t k = grid_kernel(c) / 2;
+    constexpr double tau = 10.0;
+    struct S { csr A; vec::dense_vector<double> b, y; std::vector<long double> exact; };
+    auto A = poisson2d(k);
+    const std::size_t n = A.num_rows();
+    const long double pi = std::numbers::pi_v<long double>;
+    const long double h = pi / (long double)(k + 1);
+    vec::dense_vector<double> b(n);
+    std::vector<long double> exact(n);
+    const std::size_t modes[2][2] = {{1, 1}, {3, 2}};
+    for (std::size_t iy = 0; iy < k; ++iy)
+        for (std::size_t ix = 0; ix < k; ++ix) {
+            long double bi = 0, ei = 0;
+            for (const auto& m : modes) {
+                const long double v = std::sin(m[0] * h * (ix + 1)) * std::sin(m[1] * h * (iy + 1));
+                const long double mu = 4 - 2 * std::cos(m[0] * h) - 2 * std::cos(m[1] * h);
+                bi += v;
+                ei += std::exp(-(long double)tau * mu) * v;
+            }
+            b(iy * k + ix) = double(bi);
+            exact[iy * k + ix] = ei;
+        }
+    // The reference is the image of the unrounded b. Rounding b to double
+    // moves the result by about u |b|_inf, well inside the tolerance.
+    auto s = std::make_shared<S>(S{std::move(A), std::move(b), vec::dense_vector<double>(1), std::move(exact)});
+    problem p{grid_shape(k, s->A) + ", t = -10", 0.0, 0.0, [] {},
+              [s] { s->y = mtl::expm_multiply(s->A, s->b, -tau); }, {}};
+    p.check = [s, n] {
+        long double bmax = 0;
+        for (std::size_t i = 0; i < n; ++i) bmax = std::max(bmax, std::abs((long double)s->b(i)));
+        // gamma_k with k = 4 x the row length: about 20 times the error
+        // measured on x86-64 (1.1e-15 at the medium size), and still orders of
+        // magnitude below a wrong degree or step count, which is O(1) off.
+        error_tracker e(tol<double>(4 * max_row_nnz(s->A)), "e^{-tau A} b vs the closed form, per |b|_inf");
+        for (std::size_t i = 0; i < n; ++i) e.add(s->y(i), s->exact[i], bmax);
+        return e.result();
+    };
+    return p;
+}
+
 /// The level-scheduled lower solve on a Cholesky factor (rows of a level run in
 /// parallel on the pool). Checked by its componentwise backward error, which a
 /// triangular solve keeps within gamma_n whatever the summation order or FMA use.
@@ -639,6 +690,7 @@ inline void register_all(registry& r) {
     r.add("sparse", "spmv_trans", "f64", spmv_trans);
     r.add("sparse", "crs_dense", "f64", crs_dense);
     r.add("sparse", "spgemm", "f64", spgemm);
+    r.add("sparse", "expm_multiply", "f64", expm_multiply);
     r.add("sparse", "lower_solve_level", "f64", lower_solve_level);
 
     r.add("direct", "sparse_cholesky", "f64", direct<0>);

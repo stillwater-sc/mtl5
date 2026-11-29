@@ -45,6 +45,8 @@ operation/dot.hpp                   bench   blas1/dot/
 operation/axpy.hpp                  bench   blas1/axpy/
 operation/scale.hpp                 bench   blas1/scale/
 operation/norms.hpp                 bench   blas1/two_norm/      # also one_norm, infinity_norm
+operation/normest1.hpp              via     sparse/expm_multiply # its degree selection at |tA|_1 = 80
+operation/expm_multiply.hpp         bench   sparse/expm_multiply
 operation/sum.hpp                   bench   blas1/sum/
 operation/sum_dot_k.hpp             bench   blas1/dot_k3/
 operation/product.hpp               class   blas1/sum/           # the same reduction, * for +
@@ -102,6 +104,7 @@ operation/svd.hpp                   bench   eigen/svd/
 operation/expm.hpp                  bench   eigen/expm/
 operation/sqrtm.hpp                 bench   eigen/sqrtm/
 operation/logm.hpp                  bench   eigen/logm/
+operation/frechet.hpp               class   eigen/expm/          # expm, logm and sqrtm of [A E; 0 A]: the same kernels at 2n
 operation/sylvester.hpp             bench   eigen/sylvester/
 operation/spectral_properties.hpp   via     eigen/svd/           # condition_number, rank: an SVD or eigensolve
 
