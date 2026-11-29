@@ -759,6 +759,15 @@ TEST_CASE("sylvester_triangular_scaled: a block right-hand side that overflows (
         // the block's right-hand side is (-8c, 0), solved by the 2x2 path.
         {"a 2x2 block of A", mat::dense2D<double>{{2.0, 1.0, 32.0}, {-1.0, 2.0, 0.0}, {0.0, 0.0, 4.0}},
          mat::dense2D<double>{{0.0}}, mat::dense2D<double>{{0.0}, {0.0}, {c}}, {-3.2 * c, -1.6 * c, c / 4}},
+        // Inside a 2x2 block: complete pivoting takes 2^1000, the second pivot
+        // is -2^951, y_1 is near -2^59, and the back substitution's product
+        // 2^975 y_1 overflows, although X = (2^34 - 2^59, 2^34 + 2^9) fits
+        // (local review of the fix).
+        {"the back substitution inside a 2x2 block",
+         mat::dense2D<double>{{std::ldexp(1.0, 975), std::ldexp(1.0, 1000)},
+                              {-std::ldexp(1.0, 950), std::ldexp(1.0, 975)}},
+         mat::dense2D<double>{{0.0}}, mat::dense2D<double>{{std::ldexp(1.0, 1010)}, {std::ldexp(1.0, 1010)}},
+         {std::ldexp(1.0, 34) - std::ldexp(1.0, 59), std::ldexp(1.0, 34) + std::ldexp(1.0, 9)}},
         // B upper triangular: X times columns of B; the second column's
         // right-hand side is 0 - (c / 4) 32 = -8c.
         {"1x1 blocks of B", mat::dense2D<double>{{0.0}}, mat::dense2D<double>{{2.0, 32.0}, {0.0, 4.0}},
@@ -811,8 +820,8 @@ TEST_CASE("sylvester_triangular_scaled: a block right-hand side that overflows (
         for (bool inhouse : {false, true}) {
             DYNAMIC_SECTION(pb.name << (inhouse ? ", in-house" : ", default")) { check(pb, 1.0, inhouse); }
             // Complex: C times 1 + i, so X is X0 (1 + i); the parts are those of X0.
-            // The 2x2 block of A is real-Schur only, so it is skipped here.
-            if (std::string(pb.name) != "a 2x2 block of A")
+            // The 2x2 blocks of A are real-Schur only, so they are skipped here.
+            if (std::string(pb.name).find("2x2") == std::string::npos)
                 DYNAMIC_SECTION(pb.name << (inhouse ? ", in-house" : ", default") << ", complex") {
                     check(pb, Cx(1.0, 1.0), inhouse);
                 }

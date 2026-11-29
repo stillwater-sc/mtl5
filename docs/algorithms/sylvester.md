@@ -114,6 +114,11 @@ of it.
   exponents, so the bound cannot overflow, and scales `X` and `scale` once it
   passes `max / 32`. That leaves room for the sum of three terms and for the
   growth of elimination in a 4×4 block.
+- **Inside a block, the back substitution is bounded the same way.** A large
+  off-diagonal entry in the first pivot row, times an unknown that a small
+  second pivot made large, can overflow while both pivots exceed 1, so the
+  pivot guard does not run. `A = [2^975 2^1000; −2^950 2^975]` with
+  `C = (2^1010, 2^1010)` forms `2^975 · 2^59`, although `X ≈ (−2^59, 2^34)`.
 
 With LAPACK, `trsyl` scales by its own rule in both calls. A `trsyl` result
 with an infinite or NaN entry is solved again in-house.

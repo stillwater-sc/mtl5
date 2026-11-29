@@ -163,6 +163,18 @@ R scale_down_to_one(R x) {
     return f;
 }
 
+/// x * 2^k, part by part for a complex type: exact in a binary type unless
+/// the result overflows or becomes subnormal.
+template <typename Value>
+Value sylvester_scale_pow2(const Value& x, int k) {
+    using real_type = magnitude_t<Value>;
+    if constexpr (is_complex_v<Value>)
+        return Value(math::pow2_scaling<real_type>::scale(x.real(), k),
+                     math::pow2_scaling<real_type>::scale(x.imag(), k));
+    else
+        return math::pow2_scaling<real_type>::scale(x, k);
+}
+
 /// Solve the p*q unknowns of a p x p block a and a q x q block b (p, q <= 2),
 ///
 ///   a y + sgn y b = scaloc * rhs,
@@ -232,7 +244,43 @@ bool solve_sylvester_block(const T (&a)[2][2], int p, const T (&b)[2][2], int q,
     }
     scaloc = R(1);
     T y[4];
+    // The back substitution's products M_kj y_j can overflow although y does
+    // not: a large off-diagonal pivot row times a y_j that a small second
+    // pivot made large (review of issue 997's fix). When scaled, bound
+    // |v_k| + sum_j |M_kj| |y_j| in binary exponents first, part by part for
+    // a complex T, and scale the block's state by a power of two when the
+    // bound could reach max. At most four terms, so 2 more bits.
+    auto part = [](const T& x) -> R {
+        using std::abs;
+        if constexpr (is_complex_v<T>) {
+            const R r = abs(x.real()), i = abs(x.imag());
+            return r < i ? i : r;
+        } else {
+            return abs(x);
+        }
+    };
+    using pow2 = math::pow2_scaling<R>;
+    const int e_limit = lim.have_bignum ? pow2::exponent(std::numeric_limits<R>::max()) - 1 : 0;
+    constexpr int complex_bit = is_complex_v<T> ? 1 : 0;
     for (int k = n; k-- > 0; ) {
+        if (scaled && lim.have_bignum) {
+            int top = std::numeric_limits<int>::min();
+            const R av = part(v[k]);
+            if (av > R(0)) top = pow2::exponent(av) + 1;
+            for (int j = k + 1; j < n; ++j) {
+                const R am = part(M[k][j]), ay = part(y[j]);
+                if (am > R(0) && ay > R(0)) {
+                    const int e = pow2::exponent(am) + pow2::exponent(ay) + 2 + complex_bit;
+                    if (top < e) top = e;
+                }
+            }
+            if (top != std::numeric_limits<int>::min() && top + 2 > e_limit) {
+                const int d = top + 2 - e_limit;
+                for (int j = k + 1; j < n; ++j) y[j] = sylvester_scale_pow2(y[j], -d);
+                for (int i = 0; i <= k; ++i) v[i] = sylvester_scale_pow2(v[i], -d);
+                scaloc = pow2::scale(scaloc, -d);
+            }
+        }
         T s = v[k];
         for (int j = k + 1; j < n; ++j) s -= M[k][j] * y[j];
         // |s / M_kk| > bignum: scale everything computed so far and the
@@ -252,18 +300,6 @@ bool solve_sylvester_block(const T (&a)[2][2], int p, const T (&b)[2][2], int q,
     }
     for (int k = 0; k < n; ++k) rhs[col[k] % p][col[k] / p] = y[k];
     return perturbed;
-}
-
-/// x * 2^k, part by part for a complex type: exact in a binary type unless
-/// the result overflows or becomes subnormal.
-template <typename Value>
-Value sylvester_scale_pow2(const Value& x, int k) {
-    using real_type = magnitude_t<Value>;
-    if constexpr (is_complex_v<Value>)
-        return Value(math::pow2_scaling<real_type>::scale(x.real(), k),
-                     math::pow2_scaling<real_type>::scale(x.imag(), k));
-    else
-        return math::pow2_scaling<real_type>::scale(x, k);
 }
 
 /// The in-house solve behind sylvester_triangular (scaled == false: no
