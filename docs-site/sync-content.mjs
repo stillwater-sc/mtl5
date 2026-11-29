@@ -90,6 +90,7 @@ const FILE_MAP = {
   'algorithms/logm.md':                         'algorithms/logm.md',
   'algorithms/frechet.md':                      'algorithms/frechet.md',
   'algorithms/expm-multiply.md':                'algorithms/expm-multiply.md',
+  'algorithms/simd-exp.md':                     'algorithms/simd-exp.md',
   'algorithms/gemmt.md':                        'algorithms/gemmt.md',
   'algorithms/gemmt-origins.md':                'algorithms/gemmt-origins.md',
   'algorithms/givens-householder-history.md':   'algorithms/givens-householder-history.md',
