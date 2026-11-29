@@ -425,3 +425,25 @@ TEST_CASE("logm: a superdiagonal numerator beyond the overflow threshold", "[ope
         CHECK(std::abs(L(0, 1) / (1e308 / 1022.0 * std::log(512.0)) - 1.0) <= 1e-14);
     }
 }
+
+TEST_CASE("logm: a subnormal modulus, and a large entry without log", "[operation][logm]") {
+    // log|d (1 + i)| = log d + log(2)/2 for the smallest subnormal d: the
+    // modulus itself rounds to d.
+    {
+        const double d = std::numeric_limits<double>::denorm_min();
+        mat::dense2D<std::complex<double>> Z(1, 1);
+        Z(0, 0) = std::complex<double>(d, d);
+        const auto L = logm(Z);
+        CHECK(std::abs(L(0, 0).real() - (std::log(d) + std::numbers::ln2 / 2)) <= 1e-12);
+        CHECK(std::abs(L(0, 0).imag() - std::numbers::pi / 4) <= 1e-15);
+    }
+    // class_double has no log, so the diagonal keeps the Pade value, built on
+    // the Briggs helper's a^(1/2^s) - 1. For a = 1e308 the product of its
+    // factors 1 + a^(1/2^j) overflows.
+    {
+        mat::dense2D<class_double> A(1, 1);
+        A(0, 0) = 1e308;
+        const auto L = logm(A);
+        CHECK(std::abs(ld(L(0, 0)) / std::log(1e308L) - 1.0L) <= 1e-12L);
+    }
+}
