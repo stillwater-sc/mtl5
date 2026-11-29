@@ -24,6 +24,13 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
     - **θ_m** come from `tools/expm_multiply_theta.py`, for nine unit roundoffs.
       - **Self-checks:** `θ_1 = 2u` and `θ_2 = (6u)^{1/2}`.
       - **The double row matches the published table**, apart from θ₁: 2.22·10⁻¹⁶, where the table prints 2.29·10⁻¹⁶.
+  - **Errors and the range limits** (from the review of #993):
+    - **`expm_multiply`** throws `std::overflow_error` when `‖t(A − μI)‖₁` would need more than 2^50 steps. The step count is an `int64_t`, because `long` is 32 bits on Windows.
+    - **`expm_multiply` applies the shift μ and the scale t entry by entry,** before the products. So a large diagonal does not absorb an off-diagonal entry, and a tiny `t` does not let a product overflow.
+    - **`normest1`** returns infinity when a product overflows. Its matrix overload applies `Aᴴ` from the stored entries, without a dense copy.
+    - **The condition estimates** are infinite when `f(A) = 0` and the derivative is not, as for `logm_cond(I)`.
+    - **`sqrtm_frechet`** throws `std::runtime_error` when its Sylvester solve had to perturb a pivot.
+    - **`expm_frechet` and `logm_frechet`** recompute with `E` unscaled when balancing `E` upward would overflow the derivative's block.
   - **Tested:**
     - **Derivatives:** against divided differences at a diagonal matrix, and central differences at nonnormal real and complex matrices.
     - **Condition estimates:** against the exact Kronecker 1-norm, within a factor 3, as a lower bound.
@@ -43,6 +50,10 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
   - **θ_m for `logm`** come from `tools/logm_theta.py` (mpmath), for nine unit roundoffs, as `expm`'s do.
     - **They follow the paper's stated definition**, and are below its Table 2.1, which does not: for m = 1, `c_3 = −1/12` exactly, so `θ_1 = (12u)^{1/2} = 3.65·10⁻⁸`, where the table prints 1.59·10⁻⁵. Smaller values are the safe direction.
     - **They are capped at 0.9**, where the paper's ρ(r_m(X)) < π needs it: for half and bfloat16 from m = 4 or 5, and for float from m = 12.
+  - **Near the limits of the range** (from the review of #992): entries near the overflow or underflow threshold give a finite result wherever the exact one is finite.
+    - **Scaling:** `sqrtm`'s 2×2 blocks and the complex square root and modulus are scaled by powers of 4. The Briggs helper divides by each factor in turn, and the superdiagonal formula orders its multiply and divide.
+    - **Pivots:** `sqrtm`'s recurrence uses no eps-relative threshold, since its equations are never singular. A nonnormal block has exact small pivots, and only an underflowed pivot throws `std::runtime_error`.
+    - **Schur overflow:** a Schur form that overflowed (an eigenvalue past the largest double, from finite entries) throws `std::overflow_error`.
   - **Generic in the element type:** `+ − × ÷`, comparisons, `abs` and `sqrt`. `logm`'s recomputed entries also need `log` (and `atan2` for complex or 2×2 blocks) by ADL; a type without them keeps the Padé values.
   - **Tested:**
     - `logm(expm(B)) = B` and `expm(logm(A)) = A`, real and complex, normal and nonnormal;
