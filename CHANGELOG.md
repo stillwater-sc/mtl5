@@ -7,6 +7,28 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Added
 
+- **`sqrtm(A)` and `logm(A)`: the principal matrix square root and logarithm** (issue 650, phase 3). Both work on the Schur form, so a real `A` stays in real arithmetic and a real matrix with complex eigenvalues gets a real result. An eigenvalue on the closed negative real axis throws `std::domain_error`.
+  - **`sqrtm`:**
+    - **Real `A`:** Higham's (1987) real Schur method. Square roots of 1×1 blocks, a closed form for 2×2 blocks, and block Sylvester equations (`sylvester`'s block solver) for the rest.
+    - **Complex `A`:** Björck & Hammarling's (1983) recurrence.
+  - **`logm`:** Al-Mohy & Higham (2012), Algorithm 4.1, as SciPy implements it.
+    - **Square roots:** of `T`, chosen by `α_p(T − I)` against θ_m, with the norms of the powers computed exactly.
+    - **`T^{1/2^s} − I`:** the Briggs helper (Al-Mohy 2012) forms its diagonal.
+    - **The Padé approximant:** in partial fractions, with Gauss–Legendre nodes computed by Newton's method in the element type.
+    - **Recomputed from `T`:** the diagonal, the real 2×2 blocks and the first superdiagonal (Higham 2008, (11.28)).
+  - **θ_m for `logm`** come from `tools/logm_theta.py` (mpmath), for nine unit roundoffs, as `expm`'s do.
+    - **They follow the paper's stated definition**, and are below its Table 2.1, which does not: for m = 1, `c_3 = −1/12` exactly, so `θ_1 = (12u)^{1/2} = 3.65·10⁻⁸`, where the table prints 1.59·10⁻⁵. Smaller values are the safe direction.
+    - **They are capped at 0.9**, where the paper's ρ(r_m(X)) < π needs it (half and bfloat16 only).
+  - **Generic in the element type:** `+ − × ÷`, comparisons, `abs` and `sqrt`. `logm`'s recomputed entries also need `log` (and `atan2` for complex or 2×2 blocks) by ADL; a type without them keeps the Padé values.
+  - **Tested:**
+    - `logm(expm(B)) = B` and `expm(logm(A)) = A`, real and complex, normal and nonnormal;
+    - closed forms: rotations, Jordan blocks, close eigenvalues;
+    - near the identity, against the series `log(I + E)`;
+    - a spectrum from 10⁻⁶ to 10⁶;
+    - `float`, `long double` and class-typed reals with and without `log`.
+    - Switching off the Briggs helper and the recomputation fails 14 of the assertions.
+  - Docs: `docs/algorithms/sqrtm.md`, `docs/algorithms/logm.md`.
+
 - **`schur(A)` for a complex matrix: the complex Schur form** (issue 650, phase 2). For `A` of `std::complex<R>`, `schur` returns `Q` unitary and `T` upper triangular, `A = Q T Qᴴ`, with the eigenvalues on `T`'s diagonal. It was a `static_assert` before.
   - **The in-house path** reduces `A` to Hessenberg form and runs LAPACK `zlahqr`'s single-shift complex QR iteration (`detail/complex_qr.hpp`). It keeps zlahqr's Ahues & Kahan deflation, its Wilkinson and exceptional shifts, and its real subdiagonal.
   - **Generic in `R`:** it uses only `+ − × ÷`, comparisons, and `abs` and `sqrt` of `R`. Division, modulus and square root are computed from the real and imaginary parts, by Smith's algorithm for the division. The Hessenberg reduction takes `std::abs` of a `std::complex<R>`, which libc++ computes with `std::hypot`, so a user-defined `R` compiles with libstdc++ only.
