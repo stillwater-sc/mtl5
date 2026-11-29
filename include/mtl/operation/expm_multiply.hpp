@@ -162,7 +162,12 @@ typename real_of<T>::type inf_norm(const mat::dense2D<T>& Y) {
     return best;
 }
 
-/// Y = c (A - mu I) X, from A's stored entries.
+/// Y = c (A - mu I) X (or its adjoint), from A's stored entries. Each entry's
+/// coefficient is formed first, c (a - mu) on the diagonal and c a off it, and
+/// only then applied to X. Subtracting mu X after the sum would cancel an
+/// off-diagonal term that rounding had absorbed into a large diagonal one.
+/// Applying c after the products would let a product overflow that c then
+/// cannot recover.
 template <typename M, typename T>
 mat::dense2D<T> apply_shifted(const M& A, const T& mu, const T& c, const mat::dense2D<T>& X, bool adjoint) {
     const std::size_t n = X.num_rows(), k = X.num_cols();
@@ -173,20 +178,25 @@ mat::dense2D<T> apply_shifted(const M& A, const T& mu, const T& c, const mat::de
         if constexpr (is_complex_v<T>) return T(x.real(), -x.imag());
         else return x;
     };
-    detail::for_each_entry(A, [&](auto r, auto col, const auto& a_rc) {
-        const T a = T(a_rc);
-        const std::size_t ri = std::size_t(r), ci = std::size_t(col);
-        if (adjoint) {
-            const T ah = conj(a);
-            for (std::size_t j = 0; j < k; ++j) Y(ci, j) = Y(ci, j) + ah * X(ri, j);
-        } else {
-            for (std::size_t j = 0; j < k; ++j) Y(ri, j) = Y(ri, j) + a * X(ci, j);
-        }
-    });
     const T m = adjoint ? conj(mu) : mu;
     const T cc = adjoint ? conj(c) : c;
+    std::vector<bool> shifted(n, false);   // the diagonal entries that took -mu
+    detail::for_each_entry(A, [&](auto r, auto col, const auto& a_rc) {
+        const std::size_t ri = std::size_t(r), ci = std::size_t(col);
+        T coef = adjoint ? conj(T(a_rc)) : T(a_rc);
+        if (ri == ci && !shifted[ri]) { coef = coef - m; shifted[ri] = true; }
+        coef = cc * coef;
+        if (adjoint) {
+            for (std::size_t j = 0; j < k; ++j) Y(ci, j) = Y(ci, j) + coef * X(ri, j);
+        } else {
+            for (std::size_t j = 0; j < k; ++j) Y(ri, j) = Y(ri, j) + coef * X(ci, j);
+        }
+    });
+    // A diagonal entry that is not stored is 0, and its coefficient -c mu.
+    const T cm = cc * m;
     for (std::size_t i = 0; i < n; ++i)
-        for (std::size_t j = 0; j < k; ++j) Y(i, j) = cc * (Y(i, j) - m * X(i, j));
+        if (!shifted[i])
+            for (std::size_t j = 0; j < k; ++j) Y(i, j) = Y(i, j) - cm * X(i, j);
     return Y;
 }
 
@@ -227,19 +237,20 @@ mat::dense2D<V> expm_multiply(const MA& A, const mat::dense2D<V>& B, const V& t 
         for (std::size_t j = 0; j < n0; ++j) F(i, j) = B(i, j);
     if (n == 0 || n0 == 0) return F;
 
-    // mu = trace(A) / n, the column sums of |A - mu I|, and finiteness.
-    T trace(0);
+    // mu = trace(A) / n, as the sum of a_ii / n so that it cannot overflow
+    // where the trace would; the column sums of |A - mu I|, and finiteness.
+    const T inv_n = T(R(1) / R(double(n)));
+    T mu(0);
     std::vector<R> colsum(n, R(0));
     std::vector<T> diag(n, T(0));
     bool finite = true;
     detail::for_each_entry(A, [&](auto r, auto c, const auto& a_rc) {
         const T a = T(a_rc);
         if (!(a - a == T(0))) finite = false;
-        if (std::size_t(r) == std::size_t(c)) { trace = trace + a; diag[std::size_t(r)] = a; }
+        if (std::size_t(r) == std::size_t(c)) { mu = mu + a * inv_n; diag[std::size_t(r)] = a; }
         else colsum[std::size_t(c)] = colsum[std::size_t(c)] + em::mag(a);
     });
     if (!finite) throw std::invalid_argument("mtl::expm_multiply: A has a NaN or infinite entry");
-    const T mu = trace / T(R(double(n)));
     R norm_a(0);
     for (std::size_t j = 0; j < n; ++j) {
         const R s = colsum[j] + em::mag(T(diag[j] - mu));

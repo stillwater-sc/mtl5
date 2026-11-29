@@ -33,6 +33,7 @@
 //
 // Generic in the element type, as expm, logm, sqrtm and sylvester are.
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -99,13 +100,19 @@ void check_pair(const MA& A, const ME& E, const char* who) {
         throw std::invalid_argument(std::string(who) + ": A and E must be square and of the same size");
 }
 
-/// f(A) and L_f(A, E) from f([A cE; 0 A]) with c = 2^k balancing E against A.
+template <typename T>
+bool all_finite(const mat::dense2D<T>& X) {
+    for (std::size_t i = 0; i < X.num_rows(); ++i)
+        for (std::size_t j = 0; j < X.num_cols(); ++j)
+            if (!(X(i, j) - X(i, j) == T(0))) return false;
+    return true;
+}
+
+/// f([A 2^k E; 0 A]): f(A), and L_f(A, E) scaled back by 2^-k.
 template <typename F, typename MA, typename ME>
-auto block_frechet(F&& f, const MA& A, const ME& E) {
+auto block_frechet_at(F& f, const MA& A, const ME& E, int k) {
     using T = typename MA::value_type;
-    using R = typename real_of<T>::type;
     const std::size_t n = A.num_rows();
-    const int k = balance_exponent<R>(one_norm(A), one_norm(E));
     mat::dense2D<T> W(2 * n, 2 * n);
     for (std::size_t i = 0; i < 2 * n; ++i)
         for (std::size_t j = 0; j < 2 * n; ++j) W(i, j) = T(0);
@@ -123,6 +130,26 @@ auto block_frechet(F&& f, const MA& A, const ME& E) {
             r.L(i, j) = scale_pow2(T(FW(i, n + j)), -k);
         }
     return r;
+}
+
+/// f(A) and L_f(A, E) from f([A cE; 0 A]) with c = 2^k balancing E against A.
+/// Scaling E up (k > 0) keeps the derivative's block from being swamped by
+/// f(A)'s rounding, but it can push that block past the overflow threshold
+/// (A = [709], E = [1]: 512 e^709). Then the unscaled E is used instead.
+template <typename F, typename MA, typename ME>
+auto block_frechet(F&& f, const MA& A, const ME& E) {
+    using T = typename MA::value_type;
+    using R = typename real_of<T>::type;
+    const int k = balance_exponent<R>(one_norm(A), one_norm(E));
+    if (k > 0) {
+        try {
+            auto r = block_frechet_at(f, A, E, k);
+            if (all_finite(r.L)) return r;
+        } catch (const std::overflow_error&) {
+        }
+        return block_frechet_at(f, A, E, 0);
+    }
+    return block_frechet_at(f, A, E, k);
 }
 
 template <typename T>
@@ -155,7 +182,13 @@ typename real_of<T>::type cond_estimate(const mat::dense2D<T>& A, const mat::den
     };
     const R nk = normest1<T>(n * n, make_apply(A), make_apply(Ah));
     const R nf = one_norm(FA);
-    if (!(nf > R(0))) return R(0);
+    // f(A) = 0 with a nonzero derivative (logm at I): the relative condition
+    // number is infinite, not 0.
+    if (!(nf > R(0))) {
+        if (!(nk > R(0))) return R(0);
+        if constexpr (std::numeric_limits<R>::has_infinity) return std::numeric_limits<R>::infinity();
+        else return std::numeric_limits<R>::max();
+    }
     return nk * one_norm(A) / nf;
 }
 
@@ -178,7 +211,9 @@ auto logm_frechet(const MA& A, const ME& E) {
 }
 
 /// sqrt(A) and the Frechet derivative L_sqrt(A, E): X = sqrtm(A), and L
-/// solves X L + L X = E. Throws as sqrtm() and sylvester() do.
+/// solves X L + L X = E. Throws as sqrtm() and sylvester() do, and
+/// std::runtime_error when sylvester() had to perturb a pivot to solve it:
+/// the derivative is then not determined to working precision.
 template <typename Accumulator = void, FieldMatrix MA, FieldMatrix ME>
 auto sqrtm_frechet(const MA& A, const ME& E) {
     using T = typename MA::value_type;
@@ -189,6 +224,9 @@ auto sqrtm_frechet(const MA& A, const ME& E) {
     for (std::size_t i = 0; i < n; ++i)
         for (std::size_t j = 0; j < n; ++j) Ed(i, j) = E(i, j);
     auto s = sylvester<Accumulator>(X, X, Ed);
+    if (s.perturbed)
+        throw std::runtime_error("mtl::sqrtm_frechet: the Sylvester equation X L + L X = E is singular "
+                                 "to working precision, so the derivative is not determined");
     return frechet_result<T>{std::move(X), std::move(s.X)};
 }
 

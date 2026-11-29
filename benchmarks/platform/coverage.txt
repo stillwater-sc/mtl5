@@ -45,7 +45,7 @@ operation/dot.hpp                   bench   blas1/dot/
 operation/axpy.hpp                  bench   blas1/axpy/
 operation/scale.hpp                 bench   blas1/scale/
 operation/norms.hpp                 bench   blas1/two_norm/      # also one_norm, infinity_norm
-operation/normest1.hpp              via     sparse/expm_multiply # its degree selection at |tA|_1 = 80
+operation/normest1.hpp              via     sparse/expm_multiply # its degree selection at |t(A - mu I)|_1 = 80
 operation/expm_multiply.hpp         bench   sparse/expm_multiply
 operation/sum.hpp                   bench   blas1/sum/
 operation/sum_dot_k.hpp             bench   blas1/dot_k3/

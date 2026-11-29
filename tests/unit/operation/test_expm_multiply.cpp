@@ -194,3 +194,41 @@ TEST_CASE("expm_multiply: the step count is exact beyond 32 bits", "[operation][
     CHECK(em::ceil_at_least_one(std::ldexp(1.0, 51)) == -1);
     CHECK(em::ceil_at_least_one(std::numeric_limits<double>::infinity()) == -1);
 }
+
+TEST_CASE("expm_multiply: the shift and the scaling act entry by entry", "[operation][expm_multiply]") {
+    // [2^53 1; 0 2^53] with t = i: e^{tA} b = e^{i 2^53} (I + t N) b. Summing
+    // 2^53 x + 1 y before subtracting mu x lost the 1.
+    {
+        using C = std::complex<double>;
+        const double big = std::ldexp(1.0, 53);
+        mat::dense2D<C> A(2, 2);
+        A(0, 0) = big; A(0, 1) = 1.0; A(1, 0) = 0.0; A(1, 1) = big;
+        vec::dense_vector<C> b(2);
+        b(0) = 1.0; b(1) = 1.0;
+        const auto y = expm_multiply(A, b, C(0.0, 1.0));
+        const C r = y(0) / y(1);
+        CHECK(std::abs(r - C(1.0, 1.0)) <= 1e-14);
+        CHECK(std::abs(std::abs(y(1)) - 1.0) <= 1e-14);
+    }
+    // [0 1e308; 0 0] with t = 1e-308: (I + tA) b = [2, 2]; t applied after
+    // the product overflowed 1e308 * 2.
+    {
+        mat::dense2D<double> A(2, 2);
+        A(0, 0) = 0.0; A(0, 1) = 1e308; A(1, 0) = 0.0; A(1, 1) = 0.0;
+        vec::dense_vector<double> b(2);
+        b(0) = 0.0; b(1) = 2.0;
+        const auto y = expm_multiply(A, b, 1e-308);
+        CHECK(std::abs(y(0) - 2.0) <= 1e-14);
+        CHECK(std::abs(y(1) - 2.0) <= 1e-14);
+    }
+    // 1e308 I with t = 1e-308: e b. The trace overflowed, and mu with it.
+    {
+        mat::dense2D<double> A(2, 2);
+        A(0, 0) = 1e308; A(0, 1) = 0.0; A(1, 0) = 0.0; A(1, 1) = 1e308;
+        vec::dense_vector<double> b(2);
+        b(0) = 1.0; b(1) = 1.0;
+        const auto y = expm_multiply(A, b, 1e-308);
+        CHECK(std::abs(y(0) / std::exp(1.0) - 1.0) <= 1e-14);
+        CHECK(std::abs(y(1) / std::exp(1.0) - 1.0) <= 1e-14);
+    }
+}

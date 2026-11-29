@@ -293,3 +293,48 @@ TEST_CASE("normest1: a product that overflows", "[operation][normest1]") {
     const double e = normest1<double>(2, cube(false), cube(true));
     CHECK(e == std::numeric_limits<double>::infinity());
 }
+
+TEST_CASE("frechet: balancing, a zero f(A), and a perturbed Sylvester solve", "[operation][frechet]") {
+    // A = [709], E = [1]: L = e^709 is finite, but balancing E up by 2^9 made
+    // the block's derivative entry 512 e^709.
+    {
+        mat::dense2D<double> A(1, 1), E(1, 1);
+        A(0, 0) = 709.0; E(0, 0) = 1.0;
+        const auto r = expm_frechet(A, E);
+        CHECK(std::abs(r.L(0, 0) / std::exp(709.0) - 1.0) <= 1e-13);
+        CHECK(std::abs(r.F(0, 0) / std::exp(709.0) - 1.0) <= 1e-13);
+    }
+    // logm at I: log(I) = 0 and L = E, so the relative condition number is
+    // infinite, not 0.
+    {
+        mat::dense2D<double> I(1, 1);
+        I(0, 0) = 1.0;
+        CHECK(logm_cond(I) == std::numeric_limits<double>::infinity());
+        mat::dense2D<double> Z(0, 0);
+        CHECK(logm_cond(Z) == 0.0);
+    }
+    // A nearly nilpotent A: sqrtm succeeds, and sylvester perturbs a pivot of
+    // X L + L X = E. The derivative is not returned as if it solved it.
+    {
+        mat::dense2D<double> A(2, 2), E(2, 2);
+        A(0, 0) = 1e-17; A(0, 1) = 1.0; A(1, 0) = 0.0; A(1, 1) = 1e-17;
+        E(0, 0) = 1.0; E(0, 1) = 0.0; E(1, 0) = 0.0; E(1, 1) = 1.0;
+        CHECK_THROWS_AS(sqrtm_frechet(A, E), std::runtime_error);
+    }
+}
+
+TEST_CASE("normest1: a sparse matrix is not copied densely", "[operation][normest1]") {
+    // The 1-D Laplacian of size 20000 as a compressed2D: ||A||_1 = 4. The
+    // dense adjoint the matrix overload formed would take 3.2 GB.
+    const std::size_t n = 20000;
+    mat::compressed2D<double> A(n, n);
+    {
+        mat::inserter<mat::compressed2D<double>> ins(A, 3);
+        for (std::size_t i = 0; i < n; ++i) {
+            ins[i][i] << 2.0;
+            if (i > 0) ins[i][i - 1] << -1.0;
+            if (i + 1 < n) ins[i][i + 1] << -1.0;
+        }
+    }
+    CHECK(std::abs(normest1(A) - 4.0) <= 1e-14);
+}

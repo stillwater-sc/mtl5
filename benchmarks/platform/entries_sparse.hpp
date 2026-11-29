@@ -395,13 +395,15 @@ inline problem spgemm(size_class c) {
 
 /// e^{-tau A} b for the 5-point Laplacian A, without forming e^{-tau A}. b is
 /// the sum of two of A's eigenvectors, v(1,1) and v(3,2), known in closed form,
-/// so the exact result is the same sum scaled by e^{-tau mu}. tau = 10 makes
-/// |tau A|_1 = 80, beyond Al-Mohy & Higham's (3.13) bound of about 63, so the
-/// degree selection takes the normest1 path: this entry measures normest1 too.
+/// so the exact result is the same sum scaled by e^{-tau mu}. expm_multiply
+/// shifts by the mean diagonal, 4, which leaves |A - 4I|_1 = 4, so tau = 20
+/// makes |tau (A - 4I)|_1 = 80. That is beyond Al-Mohy & Higham's (3.13) bound
+/// of about 63, so the degree selection takes the normest1 path: this entry
+/// measures normest1 too. (tau = 10 gave 40, below it.)
 /// The number of products is chosen at run time, so no flop count is claimed.
 inline problem expm_multiply(size_class c) {
     const std::size_t k = grid_kernel(c) / 2;
-    constexpr double tau = 10.0;
+    constexpr double tau = 20.0;
     struct S { csr A; vec::dense_vector<double> b, y; std::vector<long double> exact; };
     auto A = poisson2d(k);
     const std::size_t n = A.num_rows();
@@ -425,7 +427,7 @@ inline problem expm_multiply(size_class c) {
     // The reference is the image of the unrounded b. Rounding b to double
     // moves the result by about u |b|_inf, well inside the tolerance.
     auto s = std::make_shared<S>(S{std::move(A), std::move(b), vec::dense_vector<double>(1), std::move(exact)});
-    problem p{grid_shape(k, s->A) + ", t = -10", 0.0, 0.0, [] {},
+    problem p{grid_shape(k, s->A) + ", t = -20", 0.0, 0.0, [] {},
               [s] { s->y = mtl::expm_multiply(s->A, s->b, -tau); }, {}};
     p.check = [s, n] {
         long double bmax = 0;

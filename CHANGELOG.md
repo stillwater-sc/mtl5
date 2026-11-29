@@ -28,7 +28,7 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
     - **Derivatives:** against divided differences at a diagonal matrix, and central differences at nonnormal real and complex matrices.
     - **Condition estimates:** against the exact Kronecker 1-norm, within a factor 3, as a lower bound.
     - **`expm_multiply`:** against `expm(tA) B` for dense, sparse, complex, shifted and large-norm `A`.
-  - **Benchmarked:** `mtl5_bench` has a `sparse/expm_multiply` entry: `e^{−10A} b` on the 2-D Laplacian, checked against the closed form, on the `normest1` path. `frechet.hpp` is mapped to `expm`'s entry, whose kernels it runs at 2n.
+  - **Benchmarked:** `mtl5_bench` has a `sparse/expm_multiply` entry: `e^{−20A} b` on the 2-D Laplacian, checked against the closed form, on the `normest1` path. `frechet.hpp` is mapped to `expm`'s entry, whose kernels it runs at 2n.
   - Docs: `docs/algorithms/frechet.md`, `docs/algorithms/expm-multiply.md`.
 
 - **`sqrtm(A)` and `logm(A)`: the principal matrix square root and logarithm** (issue 650, phase 3). Both work on the Schur form, so a real `A` stays in real arithmetic and a real matrix with complex eigenvalues gets a real result. An eigenvalue on the closed negative real axis throws `std::domain_error`, for a real and a complex `A` alike. A result too large to represent throws `std::overflow_error`.

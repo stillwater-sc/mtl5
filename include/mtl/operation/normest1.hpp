@@ -34,6 +34,7 @@
 #include <mtl/concepts/magnitude.hpp>
 #include <mtl/mat/dense2D.hpp>
 #include <mtl/operation/mult.hpp>
+#include <mtl/operation/norms.hpp>
 #include <mtl/detail/complex_qr.hpp>
 
 namespace mtl {
@@ -205,20 +206,24 @@ auto normest1(const M& A, std::size_t t = 2, int itmax = 5) {
     using T = typename M::value_type;
     const std::size_t n = A.num_rows();
     if (A.num_cols() != n) throw std::invalid_argument("mtl::normest1: matrix must be square");
-    mat::dense2D<T> Ah(n, n);
-    for (std::size_t i = 0; i < n; ++i)
-        for (std::size_t j = 0; j < n; ++j) {
-            if constexpr (is_complex_v<T>) Ah(j, i) = T(A(i, j).real(), -A(i, j).imag());
-            else Ah(j, i) = A(i, j);
-        }
     auto apply = [&A, n](const mat::dense2D<T>& X) {
         mat::dense2D<T> Y(n, X.num_cols());
         mult(A, X, Y);
         return Y;
     };
-    auto apply_adj = [&Ah, n](const mat::dense2D<T>& X) {
-        mat::dense2D<T> Y(n, X.num_cols());
-        mult(Ah, X, Y);
+    // A^H X from A's stored entries: O(nnz) per column and no copy of A, so
+    // a compressed2D stays sparse.
+    auto apply_adj = [&A, n](const mat::dense2D<T>& X) {
+        const std::size_t k = X.num_cols();
+        mat::dense2D<T> Y(n, k);
+        for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j < k; ++j) Y(i, j) = T(0);
+        detail::for_each_entry(A, [&](auto r, auto c, const auto& a_rc) {
+            T a = T(a_rc);
+            if constexpr (is_complex_v<T>) a = T(a.real(), -a.imag());
+            for (std::size_t j = 0; j < k; ++j)
+                Y(std::size_t(c), j) = Y(std::size_t(c), j) + a * X(std::size_t(r), j);
+        });
         return Y;
     };
     return normest1<T>(n, apply, apply_adj, t, itmax);
