@@ -108,6 +108,35 @@ With LAPACK, `trsyl` scales by its own rule in both calls.
 `sylvester_triangular` divides its `X` by `scale` when the result is
 representable, and throws otherwise.
 
+### The basis changes in `sylvester`
+
+`sylvester` forms `F = Q_Aᴴ C Q_B`, solves for `Y`, and forms `X = Q_A Y Q_Bᴴ`.
+Each basis change can grow an entry by up to `√(m n)`, a real or imaginary
+part of a complex entry by up to `√(2 m n)`, and so can each partial sum of
+the products. So a finite `C` can give an infinite `F`, and a representable
+`X` can have a `Y` or a partial sum that is not (issue 991). Before it was
+fixed, the first was reported as "C has a NaN or infinite entry" and the
+second as a solution too large to represent.
+
+- **`C` and `Y` are scaled by powers of two** when a part exceeds
+  `max / (m + n)` (`max / (2 (m + n))` for a complex type). `X` is scaled back
+  at the end. Since `2 √(m n) ≤ m + n`, that keeps every entry and partial sum
+  in range with a factor of 2 to spare. In a binary type the scaling rounds
+  nothing, unless it pushes an entry into the subnormals.
+- **`Y` is solved unscaled first,** so that `X` keeps its small entries. Only
+  when that `Y` would overflow is it solved by `sylvester_triangular_scaled`,
+  and `X` divided by the scale at the end.
+- **Input below these bounds takes none of these steps** and gives the same
+  `X`, bit for bit, as the plain Bartels–Stewart steps.
+
+Each error names its cause:
+
+| Cause | Exception and message |
+|---|---|
+| a NaN or infinite entry of `A`, `B` or `C` | `std::invalid_argument`, "mtl::sylvester: C has a NaN or infinite entry" (or A, B), checked in the caller's basis |
+| a Schur form beyond the range, although `A` or `B` is finite: `[0.9 max, 0.9 max; 0.9 max, 0.9 max]` has the eigenvalue `1.8 max` | `std::overflow_error`, "mtl::sylvester: the Schur form of A is too large to represent …" |
+| `X` itself out of range | `std::overflow_error`, "mtl::sylvester: the solution is too large to represent in the element type" |
+
 ## Accumulator
 
 The sums on the right-hand side of each block are dot products. They are

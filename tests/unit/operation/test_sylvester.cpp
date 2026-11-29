@@ -7,6 +7,7 @@
 // LAPACK the default float/double calls take trsyl and the Accumulator calls
 // the in-house path, so both are checked.
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/matchers/catch_matchers_string.hpp>
 #include <cmath>
 #include <complex>
 #include <limits>
@@ -442,6 +443,195 @@ TEST_CASE("sylvester: a back-transformed X that overflows (review of #990)", "[o
         CHECK(std::abs(Xt(0, 0).real() / (0.8 * M) - 1.0) <= 1e-14);
         CHECK(std::abs(Xt(0, 0).imag() / (0.8 * M) - 1.0) <= 1e-14);
     }
+}
+
+TEST_CASE("sylvester: a large finite C or Y whose X is representable (issue 991)", "[operation][sylvester]") {
+    const double M = std::numeric_limits<double>::max();
+    using Cx = std::complex<double>;
+    auto close = [](double x, double ref) { return std::abs(x / ref - 1.0) <= 1e-14; };
+
+    // A = [0 1; 1 0], B = [3], C = (0.8 M, 0.8 M): X = C / 4. Q_A is a 45 degree
+    // rotation, so Q_A^T C has an entry of sqrt(2) 0.8 M, which overflowed and
+    // was reported as "C has a NaN or infinite entry".
+    auto repro = [&](auto one) {
+        using T = decltype(one);
+        mat::dense2D<T> A(2, 2), B(1, 1), C(2, 1);
+        A(0, 0) = T(0.0); A(0, 1) = T(1.0); A(1, 0) = T(1.0); A(1, 1) = T(0.0);
+        B(0, 0) = T(3.0);
+        C(0, 0) = T(0.8 * M) * one; C(1, 0) = T(0.8 * M) * one;
+        for (bool inhouse : {false, true}) {
+            INFO((inhouse ? "in-house" : "default"));
+            auto [X, perturbed] = inhouse ? sylvester<T>(A, B, C) : sylvester(A, B, C);
+            CHECK_FALSE(perturbed);
+            for (std::size_t i = 0; i < 2; ++i) {
+                if constexpr (std::is_same_v<T, Cx>) {
+                    CHECK(close(X(i, 0).real(), 0.2 * M));
+                    CHECK(close(X(i, 0).imag(), 0.2 * M));
+                } else {
+                    CHECK(close(X(i, 0), 0.2 * M));
+                }
+            }
+        }
+    };
+    SECTION("C overflows in the Schur basis: double") { repro(1.0); }
+    SECTION("C overflows in the Schur basis: complex") { repro(Cx(1.0, 1.0)); }  // parts 0.8 M
+
+    // A small C whose Y overflows: A = 1e-20 [0 1; 1 0], B = [2e-20],
+    // X = (0.8 M, 0.8 M), C = 3e-20 X. Y = Q_A^T X has an entry of
+    // sqrt(2) 0.8 M, which sylvester_triangular reports as a solution too large
+    // to represent, although X is not.
+    auto big_y = [&](auto one) {
+        using T = decltype(one);
+        mat::dense2D<T> A(2, 2), B(1, 1), C(2, 1);
+        A(0, 0) = T(0.0); A(0, 1) = T(1e-20); A(1, 0) = T(1e-20); A(1, 1) = T(0.0);
+        B(0, 0) = T(2e-20);
+        C(0, 0) = T(3e-20 * 0.8 * M) * one; C(1, 0) = C(0, 0);
+        for (bool inhouse : {false, true}) {
+            INFO((inhouse ? "in-house" : "default"));
+            auto [X, perturbed] = inhouse ? sylvester<T>(A, B, C) : sylvester(A, B, C);
+            CHECK_FALSE(perturbed);
+            for (std::size_t i = 0; i < 2; ++i) {
+                if constexpr (std::is_same_v<T, Cx>) {
+                    CHECK(close(X(i, 0).real(), 0.8 * M));
+                    CHECK(close(X(i, 0).imag(), 0.8 * M));
+                } else {
+                    CHECK(close(X(i, 0), 0.8 * M));
+                }
+            }
+        }
+    };
+    SECTION("Y overflows, X does not: double") { big_y(1.0); }
+    SECTION("Y overflows, X does not: complex") { big_y(Cx(1.0, 1.0)); }
+
+    // Y and X both fit, but a partial sum of X = Q_A Y overflows: A's
+    // eigenvectors are far from the axes and the sum cancels at the last term.
+    // A = 2^-64 S for a symmetric S, B = [5 2^-64], so C = (A + B) X stays small.
+    SECTION("a partial sum of the back-transform overflows") {
+        const double S[3][3] = {{1.6151707329497378, -0.85233437219153241, 1.1156085849981328},
+                                {-0.85233437219153241, -0.70452892276268764, -0.68173761990305926},
+                                {1.1156085849981328, -0.68173761990305926, -0.25546416494086999}};
+        const double x0[3] = {0.98507798141877168 * M, -0.66654454833540544 * M, -0.82012775601717547 * M};
+        mat::dense2D<double> A(3, 3), B(1, 1), C(3, 1);
+        for (std::size_t i = 0; i < 3; ++i)
+            for (std::size_t j = 0; j < 3; ++j) A(i, j) = std::ldexp(S[i][j], -64);
+        B(0, 0) = std::ldexp(5.0, -64);
+        for (std::size_t i = 0; i < 3; ++i) {
+            double c = B(0, 0) * x0[i];
+            for (std::size_t j = 0; j < 3; ++j) c += A(i, j) * x0[j];
+            C(i, 0) = c;
+        }
+        for (bool inhouse : {false, true}) {
+            INFO((inhouse ? "in-house" : "default"));
+            auto [X, perturbed] = inhouse ? sylvester<double>(A, B, C) : sylvester(A, B, C);
+            CHECK_FALSE(perturbed);
+            for (std::size_t i = 0; i < 3; ++i) CHECK(std::abs(X(i, 0) / x0[i] - 1.0) <= 1e-13);
+        }
+    }
+}
+
+TEST_CASE("sylvester: each error names its cause (issue 991)", "[operation][sylvester]") {
+    using Catch::Matchers::ContainsSubstring;
+    const double M   = std::numeric_limits<double>::max();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    auto run = [&](auto one) {
+        using T = decltype(one);
+        mat::dense2D<T> A(2, 2), B(1, 1), C(2, 1);
+        A(0, 0) = T(2.0); A(0, 1) = T(1.0); A(1, 0) = T(0.0); A(1, 1) = T(3.0);
+        B(0, 0) = T(1.0);
+        C(0, 0) = T(1.0); C(1, 0) = T(1.0);
+        for (bool inhouse : {false, true}) {
+            INFO((inhouse ? "in-house" : "default"));
+            auto solve = [&](const auto& a, const auto& b, const auto& c) {
+                return inhouse ? sylvester<T>(a, b, c) : sylvester(a, b, c);
+            };
+            {
+                auto Cn = C; Cn(1, 0) = T(nan);
+                CHECK_THROWS_WITH(solve(A, B, Cn), ContainsSubstring("mtl::sylvester: C has a NaN or infinite entry"));
+                CHECK_THROWS_AS(solve(A, B, Cn), std::invalid_argument);
+            }
+            {
+                auto An = A; An(0, 1) = T(inf);
+                CHECK_THROWS_WITH(solve(An, B, C), ContainsSubstring("mtl::sylvester: A has a NaN or infinite entry"));
+            }
+            {
+                auto Bn = B; Bn(0, 0) = T(-inf);
+                CHECK_THROWS_WITH(solve(A, Bn, C), ContainsSubstring("mtl::sylvester: B has a NaN or infinite entry"));
+            }
+            {
+                // Finite entries of 0.9 M, but the eigenvalue 1.8 M of
+                // [0.9 M 0.9 M; 0.9 M 0.9 M] is beyond the range.
+                mat::dense2D<T> Ah(2, 2);
+                for (std::size_t i = 0; i < 2; ++i)
+                    for (std::size_t j = 0; j < 2; ++j) Ah(i, j) = T(0.9 * M);
+                CHECK_THROWS_WITH(solve(Ah, B, C), ContainsSubstring("mtl::sylvester: the Schur form of A"));
+                CHECK_THROWS_AS(solve(Ah, B, C), std::overflow_error);
+                mat::dense2D<T> Ct(1, 2);
+                Ct(0, 0) = T(1.0); Ct(0, 1) = T(1.0);
+                CHECK_THROWS_WITH(solve(B, Ah, Ct), ContainsSubstring("mtl::sylvester: the Schur form of B"));
+            }
+            {
+                // X = A^-1 C = (0, 1.2 M) with A = [0 1/2; 1/2 0], B = [0]:
+                // the solution itself is out of range.
+                mat::dense2D<T> Ao(2, 2), Bo(1, 1), Co(2, 1);
+                Ao(0, 0) = T(0.0); Ao(0, 1) = T(0.5); Ao(1, 0) = T(0.5); Ao(1, 1) = T(0.0);
+                Bo(0, 0) = T(0.0);
+                Co(0, 0) = T(0.6 * M); Co(1, 0) = T(0.0);
+                CHECK_THROWS_WITH(solve(Ao, Bo, Co), ContainsSubstring("mtl::sylvester: the solution is too large"));
+            }
+        }
+    };
+    run(1.0);
+    run(std::complex<double>(1.0));
+}
+
+TEST_CASE("sylvester: ordinary input takes no scaling step (issue 991)", "[operation][sylvester]") {
+    // Bit for bit the Bartels-Stewart steps without any scaling.
+    std::mt19937_64 g(991);
+    auto check = [&](auto one) {
+        using T = decltype(one);
+        for (std::size_t m : {1u, 4u, 9u})
+            for (std::size_t n : {2u, 7u}) {
+                auto A = random_matrix<T>(m, m, g);
+                auto B = random_matrix<T>(n, n, g);
+                for (std::size_t i = 0; i < m; ++i) A(i, i) += T(3.0);
+                for (std::size_t i = 0; i < n; ++i) B(i, i) += T(3.0);
+                auto C = random_matrix<T>(m, n, g);
+                for (std::size_t i = 0; i < m; ++i)
+                    for (std::size_t j = 0; j < n; ++j) C(i, j) = C(i, j) * T(1e300);
+                auto ct = [](const mat::dense2D<T>& Q) {
+                    mat::dense2D<T> Qt(Q.num_cols(), Q.num_rows());
+                    for (std::size_t i = 0; i < Q.num_rows(); ++i)
+                        for (std::size_t j = 0; j < Q.num_cols(); ++j) {
+                            if constexpr (std::is_same_v<T, std::complex<double>>) Qt(j, i) = std::conj(Q(i, j));
+                            else Qt(j, i) = Q(i, j);
+                        }
+                    return Qt;
+                };
+                auto reference = [&]<typename Acc>() {
+                    auto [QA, TA] = schur<Acc>(A);
+                    auto [QB, TB] = schur<Acc>(B);
+                    mat::dense2D<T> W(m, n), F(m, n), X(m, n);
+                    mult<Acc>(ct(QA), C, W);
+                    mult<Acc>(W, QB, F);
+                    auto Y = sylvester_triangular<Acc>(TA, TB, F).X;
+                    mult<Acc>(QA, Y, W);
+                    mult<Acc>(W, ct(QB), X);
+                    return X;
+                };
+                auto same = [&](const mat::dense2D<T>& X, const mat::dense2D<T>& R) {
+                    std::size_t diff = 0;
+                    for (std::size_t i = 0; i < m; ++i)
+                        for (std::size_t j = 0; j < n; ++j) diff += !(X(i, j) == R(i, j));
+                    return diff == 0;
+                };
+                INFO("m " << m << ", n " << n);
+                CHECK(same(sylvester(A, B, C).X, reference.template operator()<void>()));
+                CHECK(same(sylvester<T>(A, B, C).X, reference.template operator()<T>()));
+            }
+    };
+    check(1.0);
+    check(std::complex<double>(1.0));
 }
 
 TEST_CASE("sylvester_triangular_scaled: solutions beyond the range", "[operation][sylvester]") {
