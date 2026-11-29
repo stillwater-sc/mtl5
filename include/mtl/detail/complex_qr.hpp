@@ -100,23 +100,23 @@ std::complex<R> ladiv(const std::complex<R>& x, const std::complex<R>& y) {
 /// divide by (review of #990). Where |x| + |z| overflows, the halves are added
 /// instead, which is safe there. A part above a quarter of the largest finite
 /// value would overflow |z| itself, so z is then scaled by 1/4, exactly, and
-/// the root by 2 (review of #992).
+/// the root by 2 (review of #992). That is one step, not a recursion: an
+/// infinite part stays infinite under scaling, and gives a non-finite root.
 template <typename R>
 std::complex<R> csqrt(const std::complex<R>& z) {
     using std::abs;
     using std::sqrt;
-    const R x = z.real(), y = z.imag();
-    if (x == R(0) && y == R(0)) return {R(0), y};
+    if (z.real() == R(0) && z.imag() == R(0)) return {R(0), z.imag()};
     const R half(0.5), quarter(0.25), two(2);
     const R big = std::numeric_limits<R>::max() * quarter;
-    if (abs(x) > big || abs(y) > big) {
-        const std::complex<R> w = csqrt(std::complex<R>(x * quarter, y * quarter));
-        return {w.real() * two, w.imag() * two};
-    }
+    const bool large = abs(z.real()) > big || abs(z.imag()) > big;
+    const R x = large ? R(z.real() * quarter) : z.real();
+    const R y = large ? R(z.imag() * quarter) : z.imag();
+    const R out = large ? two : R(1);
     const R r = lapy2(x, y), sum = abs(x) + r;
     const R t = (sum - sum == R(0)) ? R(sqrt(sum) * sqrt(half)) : R(sqrt(half * abs(x) + half * r));
-    if (!(x < R(0))) return {t, y / (R(2) * t)};
-    return {abs(y) / (R(2) * t), y < R(0) ? -t : t};
+    if (!(x < R(0))) return {t * out, (y / (R(2) * t)) * out};
+    return {(abs(y) / (R(2) * t)) * out, (y < R(0) ? -t : t) * out};
 }
 
 /// zlarfg for n = 2: the reflector G = I - tau [1; v] [1; v]^H with

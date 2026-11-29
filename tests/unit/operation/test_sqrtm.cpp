@@ -296,6 +296,18 @@ TEST_CASE("sqrtm: a 2x2 block near the overflow and underflow thresholds", "[ope
         CHECK(std::abs(x[0][1] / e - 1.0) <= 1e-15);
         CHECK(std::abs(x[1][0] / -e - 1.0) <= 1e-15);
     }
+    // Mixed scale, [0 1e308; -1e-308 0]: mu = 1, and the root is
+    // [r 1e308/(2r); -1e-308/(2r) r] with r = 1/sqrt(2). Scaling b and c
+    // with the block's largest entry would flush c to zero.
+    {
+        double x[2][2];
+        si::sqrt_block2(0.0, 1e308, -1e-308, x);
+        const double h = 1.0 / std::numbers::sqrt2;
+        CHECK(std::abs(x[0][0] / h - 1.0) <= 1e-15);
+        CHECK(std::abs(x[1][1] / h - 1.0) <= 1e-15);
+        CHECK(std::abs(x[0][1] / (1e308 * h) - 1.0) <= 1e-15);
+        CHECK(std::abs(x[1][0] / (-1e-308 * h) - 1.0) <= 1e-14);
+    }
     // A complex 1x1 s (1 + i), whose modulus overflows.
     {
         mat::dense2D<std::complex<double>> Z(1, 1);
@@ -314,4 +326,21 @@ TEST_CASE("sqrtm: a 2x2 block near the overflow and underflow thresholds", "[ope
         CHECK(std::abs(X(0, 0) / (q * r.real()) - 1.0) <= 1e-14);
         CHECK(std::abs(X(0, 1) / (q * r.imag()) - 1.0) <= 1e-14);
     }
+}
+
+TEST_CASE("sqrtm: an eigenvalue beyond the overflow threshold", "[operation][sqrtm]") {
+    // [s s/2; s/2 s] for s = 1.5e308 has the eigenvalue 1.5 s = 2.25e308: finite
+    // entries, an infinite Schur diagonal. An error, not a hang or an infinity.
+    const double s = 1.5e308;
+    mat::dense2D<std::complex<double>> Z(2, 2);
+    Z(0, 0) = s; Z(0, 1) = s / 2; Z(1, 0) = s / 2; Z(1, 1) = s;
+    CHECK_THROWS_AS(sqrtm(Z), std::overflow_error);
+    CHECK_THROWS_AS(logm(Z), std::overflow_error);
+    mat::dense2D<double> A(2, 2);
+    A(0, 0) = s; A(0, 1) = s / 2; A(1, 0) = s / 2; A(1, 1) = s;
+    CHECK_THROWS_AS(sqrtm(A), std::overflow_error);
+    CHECK_THROWS_AS(logm(A), std::overflow_error);
+    // csqrt of an infinite part returns, with a non-finite root.
+    const auto w = detail::csqrt(std::complex<double>(std::numeric_limits<double>::infinity(), 0.0));
+    CHECK(!(w.real() - w.real() == 0.0));
 }
