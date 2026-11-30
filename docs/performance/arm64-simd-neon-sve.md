@@ -222,7 +222,7 @@ What SVE adds:
   square ones. Highway exposes it as `FirstN` + `MaskedLoad` / `BlendedStore`,
   which also compile on NEON (emulated), so one source can serve both.
 - **Gather/scatter.** `LD1D` with a vector of indices. This is relevant to the
-  CRS kernels (`mult_sparse_crs_rows`, CRS×dense), whose `x[col[k]]` access is
+  CSR kernels (`mult_sparse_csr_rows`, CSR×dense), whose `x[col[k]]` access is
   a gather. Whether hardware gathers beat scalar loads on N2 is unknown and
   often negative; measure it before building on it.
 - **Wider integer dot products.** SVE2's `SDOT`/`UDOT` and `USDOT` (with I8MM)
@@ -241,9 +241,9 @@ sidecar. `simd::backend_name()` already reports `SVE2_128`, so a NEON number
 and an SVE number can't be confused afterwards.
 
 **Experiment:** on the same N2 host, build the same commit twice: NEON (default)
-and `SVE2_128`. Compare GEMM n = 256..2048, GEMV, dot and the CRS kernels.
+and `SVE2_128`. Compare GEMM n = 256..2048, GEMV, dot and the CSR kernels.
 The prediction is parity on large GEMM, an SVE win on odd and skinny shapes
-from predication, and an unknown result for CRS gathers. On a V1 host,
+from predication, and an unknown result for CSR gathers. On a V1 host,
 `SVE_256` against NEON on GEMM is the one place a width gain should appear.
 
 ### Scalable SVE2 (#427)

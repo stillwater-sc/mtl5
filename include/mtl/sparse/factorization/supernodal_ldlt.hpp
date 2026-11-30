@@ -186,7 +186,7 @@ inline supernodal_symbolic build_supernodal_symbolic(
     sym.sperm = util::compose_permutations(base.perm, base.post);  // sperm[f]=perm[post[f]]
     sym.spinv = util::invert_permutation(sym.sperm);
 
-    auto C = util::crs_to_csc(util::symmetric_permute(A, sym.sperm));
+    auto C = util::csr_to_csc(util::symmetric_permute(A, sym.sperm));
     sym.parent = analysis::elimination_tree(C);
     sym.snodes = analysis::find_supernodes(C, sym.parent, relax);
     sym.nnz_L = analysis::total_nnz(sym.snodes.col_counts);
@@ -249,7 +249,7 @@ supernodal_ldlt_factor<Value> supernodal_ldlt_numeric(
             "supernodal_ldlt_numeric: symbolic analysis is invalid or wrong size");
     }
 
-    auto C = util::crs_to_csc(util::symmetric_permute(A, sym.sperm));
+    auto C = util::csr_to_csc(util::symmetric_permute(A, sym.sperm));
 
     const auto& snodes   = sym.snodes;
     const auto& sn_first = snodes.sn_first;

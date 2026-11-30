@@ -42,7 +42,7 @@ namespace {
 
 using rm = mat::dense2D<double>;
 using cm = mat::dense2D<double, mat::parameters<tag::col_major>>;
-using crs = mat::compressed2D<double>;
+using csr = mat::compressed2D<double>;
 
 double val(std::size_t i, std::size_t j) { return double(int((i * 7 + j * 3) % 11) - 5) / 4.0; }
 
@@ -56,10 +56,10 @@ M filled(std::size_t m, std::size_t n) {
 
 /// A sparse matrix from the entries of `pattern(i, j)` (nonzero where true).
 template <typename P>
-crs make_sparse(std::size_t m, std::size_t n, P pattern) {
-    crs S(m, n);
+csr make_sparse(std::size_t m, std::size_t n, P pattern) {
+    csr S(m, n);
     {
-        mat::inserter<crs> ins(S);
+        mat::inserter<csr> ins(S);
         for (std::size_t i = 0; i < m; ++i)
             for (std::size_t j = 0; j < n; ++j)
                 if (pattern(i, j)) ins[i][j] << val(i, j) + (i == j ? 4.0 : 0.0);
@@ -67,7 +67,7 @@ crs make_sparse(std::size_t m, std::size_t n, P pattern) {
     return S;
 }
 
-rm dense_of(const crs& S) {
+rm dense_of(const csr& S) {
     rm D(S.num_rows(), S.num_cols());
     for (std::size_t i = 0; i < S.num_rows(); ++i)
         for (std::size_t j = 0; j < S.num_cols(); ++j) D(i, j) = S(i, j);
@@ -126,15 +126,15 @@ TEST_CASE("matrix norms are the same on every layout and on sparse storage (issu
     // frobenius_norm on column-major sums in another order: close.
     CHECK(std::abs(frobenius_norm(C) - frobenius_norm(R)) <= 1e-14 * frobenius_norm(R));
 
-    const crs S = make_sparse(m, n, [](std::size_t i, std::size_t j) { return (i + 2 * j) % 5 == 0 || i == j; });
+    const csr S = make_sparse(m, n, [](std::size_t i, std::size_t j) { return (i + 2 * j) % 5 == 0 || i == j; });
     const rm D = dense_of(S);
     CHECK(one_norm(S) == one_norm(D));
     CHECK(infinity_norm(S) == infinity_norm(D));
     CHECK(frobenius_norm(S) == frobenius_norm(D));   // a skipped zero adds +0
     // NaN in a stored entry still propagates.
-    crs N(3, 3);
+    csr N(3, 3);
     {
-        mat::inserter<crs> ins(N);
+        mat::inserter<csr> ins(N);
         ins[1][2] << std::numeric_limits<double>::quiet_NaN();
     }
     CHECK(std::isnan(one_norm(N)));
@@ -146,9 +146,9 @@ TEST_CASE("sparse norms and predicates are O(nnz) (issue 886)", "[operation][nor
     // A 200000 x 200000 diagonal: the m x n loops were 4e10 binary searches,
     // which would not finish within the test timeout; O(nnz) is instant.
     const std::size_t n = 200000;
-    crs D(n, n);
+    csr D(n, n);
     {
-        mat::inserter<crs> ins(D);
+        mat::inserter<csr> ins(D);
         for (std::size_t i = 0; i < n; ++i) ins[i][i] << 2.0;
     }
     CHECK(frobenius_norm(D) == std::sqrt(4.0 * double(n)));
@@ -164,9 +164,9 @@ TEST_CASE("sparse norms and predicates are O(nnz) (issue 886)", "[operation][nor
     CHECK(double(frobenius_norm<long double>(D)) == std::sqrt(4.0 * double(n)));
     // A 1 x 1e8 row with one entry: a num_cols() column-sum buffer would be
     // 800 MB; the wide-matrix path sorts the stored entries instead.
-    crs W(1, 100000000);
+    csr W(1, 100000000);
     {
-        mat::inserter<crs> ins(W);
+        mat::inserter<csr> ins(W);
         ins[0][99999999] << -3.5;
     }
     CHECK(one_norm(W) == 3.5);
@@ -176,9 +176,9 @@ TEST_CASE("sparse norms and predicates are O(nnz) (issue 886)", "[operation][nor
     // single entry is below both: a bug that stops summing within a column
     // gives 4 or 2.5, and one that sums across columns more (issue 909: with
     // 1, -2, 0.5 the lone 4.0 was the answer either way).
-    crs V(3, 50000000);
+    csr V(3, 50000000);
     {
-        mat::inserter<crs> ins(V);
+        mat::inserter<csr> ins(V);
         ins[0][7] << 1.0; ins[1][7] << -2.0; ins[2][7] << 2.5; ins[1][40000000] << 4.0;
     }
     CHECK(one_norm(V) == 5.5);
@@ -192,7 +192,7 @@ TEST_CASE("sparse norms and predicates are O(nnz) (issue 886)", "[operation][nor
 
 TEST_CASE("structural predicates on a compressed2D agree with the dense loops (issue 886)", "[operation][properties][886]") {
     const std::size_t n = 12;
-    auto check_same = [](const crs& S) {
+    auto check_same = [](const csr& S) {
         const rm D = dense_of(S);
         CHECK(is_symmetric(S) == is_symmetric(D));
         CHECK(is_hermitian(S) == is_hermitian(D));
@@ -209,15 +209,15 @@ TEST_CASE("structural predicates on a compressed2D agree with the dense loops (i
     check_same(make_sparse(n, n, [](std::size_t i, std::size_t j) { return (i + j) % 3 == 0; }));           // symmetric pattern
     check_same(make_sparse(n, n, [](std::size_t i, std::size_t j) { return i == j || j == i + 3; }));       // an unmatched transpose
     // Symmetric values, and one entry whose transpose is not stored.
-    crs Y(3, 3);
+    csr Y(3, 3);
     {
-        mat::inserter<crs> ins(Y);
+        mat::inserter<csr> ins(Y);
         ins[0][0] << 1.0; ins[0][1] << 2.0; ins[1][0] << 2.0; ins[2][2] << 5.0;
     }
     CHECK(is_symmetric(Y));
-    crs Z(3, 3);
+    csr Z(3, 3);
     {
-        mat::inserter<crs> ins(Z);
+        mat::inserter<csr> ins(Z);
         ins[0][2] << 1.0;
     }
     CHECK(!is_symmetric(Z));
@@ -229,10 +229,10 @@ TEST_CASE("structural predicates on a compressed2D agree with the dense loops (i
 
 TEST_CASE("mult with a compressed2D A and any B, and mult<Accumulator> (issue 886)", "[operation][mult][886]") {
     const std::size_t m = 17, k = 13, n = 5;
-    const crs A = make_sparse(m, k, [](std::size_t i, std::size_t j) { return (i * 3 + j) % 4 == 0; });
+    const csr A = make_sparse(m, k, [](std::size_t i, std::size_t j) { return (i * 3 + j) % 4 == 0; });
     const rm Ad = dense_of(A);
     const cm Bc = filled<cm>(k, n);
-    const crs Bs = make_sparse(k, n, [](std::size_t i, std::size_t j) { return (i + j) % 2 == 0; });
+    const csr Bs = make_sparse(k, n, [](std::size_t i, std::size_t j) { return (i + j) % 2 == 0; });
     rm ref(m, n);
     {
         rm Bd(k, n);
@@ -540,14 +540,14 @@ TEST_CASE("frobenius_norm<Accumulator> walks the storage order (issue 909)", "[o
 TEST_CASE("a large sparse operand formed as a compressed2D is not copied dense (issue 909)",
           "[operation][mult][909]") {
     const std::size_t n = 200000;
-    crs S(n, n);
+    csr S(n, n);
     {
-        mat::inserter<crs> ins(S);
+        mat::inserter<csr> ins(S);
         for (std::size_t i = 0; i < n; i += 1000) ins[i][i] << 1.5;
     }
-    crs T = S;                                   // 2.0 * S, formed sparse
+    csr T = S;                                   // 2.0 * S, formed sparse
     for (auto& v : T.ref_data()) v *= 2.0;
-    static_assert(!detail::holds_expression_v<crs>);
+    static_assert(!detail::holds_expression_v<csr>);
     rm B(n, 1), C(n, 1);
     for (std::size_t i = 0; i < n; ++i) B(i, 0) = 1.0;
     mult(T, B, C);

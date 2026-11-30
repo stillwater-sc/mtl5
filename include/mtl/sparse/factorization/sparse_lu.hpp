@@ -471,7 +471,7 @@ private:
 /// Perform symbolic LU analysis on a square sparse matrix.
 /// Computes the column permutation for fill reduction.
 ///
-/// \param A        Square sparse matrix in CRS format
+/// \param A        Square sparse matrix in CSR format
 /// \param ordering Fill-reducing ordering functor
 /// \return         Symbolic analysis result
 template <typename Value, typename Parameters, typename Ordering>
@@ -530,7 +530,7 @@ struct accumulator_traits : mtl::math::accumulator_traits<Acc, Value> {};
 /// triangular solve with the already-factored columns of L, then selects
 /// a pivot from the remaining entries.
 ///
-/// \param A         Square sparse matrix in CRS format
+/// \param A         Square sparse matrix in CSR format
 /// \param sym       Symbolic analysis from sparse_lu_symbolic()
 /// \param threshold Pivoting threshold in (0, 1]. A pivot candidate at row i
 ///                  is acceptable if |a(i,k)| >= threshold * max|a(j,k)| for j>=k.
@@ -589,7 +589,7 @@ lu_numeric<Value> sparse_lu_numeric(
 
     // Column-permute A (apply the fill-reducing ordering) and convert to CSC.
     auto AQ = util::column_permute(A, sym.col_perm);
-    auto C = util::crs_to_csc(AQ);
+    auto C = util::csr_to_csc(AQ);
 
     // Left-looking Gilbert-Peierls LU with threshold partial pivoting
     // (Davis, "Direct Methods for Sparse Linear Systems", cs_lu). Each column
@@ -886,7 +886,7 @@ void sparse_lu_refactor_in_place(
     }
 
     auto AQ = util::column_permute(A, fac.symbolic.col_perm);
-    auto C  = util::crs_to_csc(AQ);
+    auto C  = util::csr_to_csc(AQ);
 
     const auto& pinv = fac.row_pinv;     // original row -> pivot position (fixed)
     // The installed factors' PATTERN is reused verbatim (read-only); only the

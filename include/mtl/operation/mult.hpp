@@ -215,8 +215,8 @@ void mult_generic(const M& A, const VIn& x, VOut& y) {
                                    static_cast<std::size_t>(A.num_rows()));
 }
 
-/// Sparse CRS mat*vec over the OUTPUT ROW RANGE [rb, re): the loop body of
-/// `mult_sparse_crs` below, split out for the threaded caller exactly as the
+/// Sparse CSR mat*vec over the OUTPUT ROW RANGE [rb, re): the loop body of
+/// `mult_sparse_csr` below, split out for the threaded caller exactly as the
 /// dense kernels are.
 ///
 /// Each y(r) reads only row r's slice of the CSR arrays and writes only y(r), so
@@ -228,7 +228,7 @@ void mult_generic(const M& A, const VIn& x, VOut& y) {
 /// The assertions are `mult`'s, restated -- see `mult_generic_rows` for why that
 /// matters beyond documentation.
 template <typename Accumulator = void, typename V, typename P, typename VIn, typename VOut>
-void mult_sparse_crs_rows(const mat::compressed2D<V, P>& A, const VIn& x, VOut& y,
+void mult_sparse_csr_rows(const mat::compressed2D<V, P>& A, const VIn& x, VOut& y,
                           std::size_t rb, std::size_t re) {
     assert(A.num_cols() == x.size());
     assert(A.num_rows() == y.size());
@@ -258,14 +258,14 @@ void mult_sparse_crs_rows(const mat::compressed2D<V, P>& A, const VIn& x, VOut& 
     }
 }
 
-/// Sparse CRS mat*vec: y = A * x, iterating only stored nonzeros. Mirrors
+/// Sparse CSR mat*vec: y = A * x, iterating only stored nonzeros. Mirrors
 /// mat::operator*(compressed2D, dense_vector)'s traversal but adds
 /// Accumulator support (accumulator_traits), so mixed-precision / quire
 /// accumulation works on sparse matrices too, not just dense ones.
 ///
-/// Serial; `mult_sparse_crs_par` is the threading entry point.
+/// Serial; `mult_sparse_csr_par` is the threading entry point.
 ///
-/// THIS LOOP IS DUPLICATED from `mult_sparse_crs_rows` above, deliberately, and
+/// THIS LOOP IS DUPLICATED from `mult_sparse_csr_rows` above, deliberately, and
 /// the duplication is worth more than it costs. Expressing it as a whole-range
 /// call to the row-range kernel -- the shape the dense path uses -- measured 6.5%
 /// SLOWER here (0.004396s -> 0.004681s, n=200000 nnz=2.4M, min of 5): starting
@@ -280,7 +280,7 @@ void mult_sparse_crs_rows(const mat::compressed2D<V, P>& A, const VIn& x, VOut& 
 /// Keep the two bodies in step. They are the same arithmetic, and a test asserts
 /// they agree exactly.
 template <typename Accumulator = void, typename V, typename P, typename VIn, typename VOut>
-void mult_sparse_crs(const mat::compressed2D<V, P>& A, const VIn& x, VOut& y) {
+void mult_sparse_csr(const mat::compressed2D<V, P>& A, const VIn& x, VOut& y) {
     using Result = typename VOut::value_type;
     using size_type = typename mat::compressed2D<V, P>::size_type;
     const auto& starts  = A.ref_major();
@@ -307,7 +307,7 @@ void mult_sparse_crs(const mat::compressed2D<V, P>& A, const VIn& x, VOut& y) {
     }
 }
 
-/// Sparse CRS mat*vec with the output rows spread over the pool.
+/// Sparse CSR mat*vec with the output rows spread over the pool.
 ///
 /// `mat::operator*(compressed2D, dense_vector)` has threaded this same traversal
 /// for any value type since #221; this is the accumulator-aware entry point
@@ -323,7 +323,7 @@ void mult_sparse_crs(const mat::compressed2D<V, P>& A, const VIn& x, VOut& y) {
 /// land together without changing any result, so it is a pure scheduling
 /// improvement that belongs behind a measurement rather than in this change.
 template <typename Accumulator = void, typename V, typename P, typename VIn, typename VOut>
-void mult_sparse_crs_par(const mat::compressed2D<V, P>& A, const VIn& x, VOut& y) {
+void mult_sparse_csr_par(const mat::compressed2D<V, P>& A, const VIn& x, VOut& y) {
     if constexpr (interface::ThreadableDenseVector<VIn> &&
                   interface::ThreadableDenseVector<VOut>) {
         const std::size_t nrows = static_cast<std::size_t>(A.num_rows());
@@ -334,22 +334,22 @@ void mult_sparse_crs_par(const mat::compressed2D<V, P>& A, const VIn& x, VOut& y
         if (pool.size() > 1 && nrows >= grain * 2) {
             pool.parallel_for(nrows, grain,
                 [&](std::size_t b, std::size_t e) {
-                    mult_sparse_crs_rows<Accumulator>(A, x, y, b, e);
+                    mult_sparse_csr_rows<Accumulator>(A, x, y, b, e);
                 });
             return;
         }
     }
-    mult_sparse_crs<Accumulator>(A, x, y);
+    mult_sparse_csr<Accumulator>(A, x, y);
 }
 
-/// Sparse (CRS) x dense mat*mat over the OUTPUT ROW RANGE [rb, re) of C (#550):
+/// Sparse (CSR) x dense mat*mat over the OUTPUT ROW RANGE [rb, re) of C (#550):
 /// C.row(r) = sum over A's stored entries (k, v) of row r, in ascending k, of
 /// v * B.row(k). Each C(r, c) is zero + v_k0*B(k0,c) + v_k1*B(k1,c) + ... -- the
 /// dense product's order with A's unstored (zero) terms left out, so it equals
 /// the dense result whenever those terms are exact zeros. B and C row-major
 /// dense; C must not alias B.
 template <typename V, typename P, typename MB, typename MC>
-void mult_sparse_crs_dense_rows(const mat::compressed2D<V, P>& A, const MB& B, MC& C,
+void mult_sparse_csr_dense_rows(const mat::compressed2D<V, P>& A, const MB& B, MC& C,
                                 std::size_t rb, std::size_t re) {
     using Result = typename MC::value_type;
     using size_type = typename MC::size_type;
@@ -372,15 +372,15 @@ void mult_sparse_crs_dense_rows(const mat::compressed2D<V, P>& A, const MB& B, M
     }
 }
 
-/// Sparse (CRS) A times any B into any dense C (issue 886): column-major
+/// Sparse (CSR) A times any B into any dense C (issue 886): column-major
 /// dense B or C, a compressed B, and mult<Accumulator>. For each C(r, c), the
 /// stored entries (k, v) of A's row r in ascending k, so the terms and their
 /// order are mult_generic_rows' with A's unstored zeros left out (exactly
 /// the dense result when those terms are exact zeros, as for
-/// mult_sparse_crs_dense_rows). mult_generic_rows read A(r, k) by binary
+/// mult_sparse_csr_dense_rows). mult_generic_rows read A(r, k) by binary
 /// search for every (r, c, k): O(m n K log nnz).
 template <typename Accumulator, typename V, typename P, typename MB, typename MC>
-void mult_sparse_crs_any(const mat::compressed2D<V, P>& A, const MB& B, MC& C) {
+void mult_sparse_csr_any(const mat::compressed2D<V, P>& A, const MB& B, MC& C) {
     using Result = typename MC::value_type;
     using size_type = typename MC::size_type;
     const size_type ncols = C.num_cols();
@@ -410,11 +410,11 @@ void mult_sparse_crs_any(const mat::compressed2D<V, P>& A, const MB& B, MC& C) {
     }
 }
 
-/// `mult_sparse_crs_dense_rows` over all rows, threaded over row bands like
-/// `mult_sparse_crs_par` (each output row is one band's, so the result does not
+/// `mult_sparse_csr_dense_rows` over all rows, threaded over row bands like
+/// `mult_sparse_csr_par` (each output row is one band's, so the result does not
 /// depend on the thread count).
 template <typename V, typename P, typename MB, typename MC>
-void mult_sparse_crs_dense_par(const mat::compressed2D<V, P>& A, const MB& B, MC& C) {
+void mult_sparse_csr_dense_par(const mat::compressed2D<V, P>& A, const MB& B, MC& C) {
     const std::size_t nrows = static_cast<std::size_t>(A.num_rows());
     if constexpr (interface::ThreadableDenseMatrix<MB> && interface::ThreadableDenseMatrix<MC>) {
         const std::size_t nnz   = A.ref_data().size();
@@ -424,12 +424,12 @@ void mult_sparse_crs_dense_par(const mat::compressed2D<V, P>& A, const MB& B, MC
         if (pool.size() > 1 && nrows >= grain * 2) {
             pool.parallel_for(nrows, grain,
                 [&](std::size_t b, std::size_t e) {
-                    mult_sparse_crs_dense_rows(A, B, C, b, e);
+                    mult_sparse_csr_dense_rows(A, B, C, b, e);
                 });
             return;
         }
     }
-    mult_sparse_crs_dense_rows(A, B, C, std::size_t{0}, nrows);
+    mult_sparse_csr_dense_rows(A, B, C, std::size_t{0}, nrows);
 }
 
 /// Generic mat*mat over the OUTPUT ROW RANGE [rb, re) of C -- the mat*mat
@@ -716,7 +716,7 @@ void mult_generic_par(const MA& A, const MB& B, MC& C) {
 }
 
 
-/// Transposed sparse CRS mat*vec: y = A^T * x, O(nnz), scatter into y.
+/// Transposed sparse CSR mat*vec: y = A^T * x, O(nnz), scatter into y.
 /// Mirrors mat::operator*(transposed_view<compressed2D>, dense_vector) but
 /// adds Accumulator support so mixed-precision / quire accumulation works
 /// on transposed sparse matvecs too. Scatter pattern means each y(j)
@@ -737,7 +737,7 @@ void mult_generic_par(const MA& A, const MB& B, MC& C) {
 /// CSC view, or a symbolic split of the output range), not a partition of this
 /// loop.
 template <typename Accumulator = void, typename V, typename P, typename VIn, typename VOut>
-void mult_sparse_crs_transposed(const mat::view::transposed_view<mat::compressed2D<V, P>>& At,
+void mult_sparse_csr_transposed(const mat::view::transposed_view<mat::compressed2D<V, P>>& At,
                                  const VIn& x, VOut& y) {
     using Result = typename VOut::value_type;
     using size_type = typename mat::compressed2D<V, P>::size_type;
@@ -805,7 +805,7 @@ void mult(const mat::view::transposed_view<mat::compressed2D<V, P>>& At, const V
         detail::mult_via_temporary(y, [&](auto& t) { mult<Accumulator>(At, x, t); });
         return;
     }
-    detail::mult_sparse_crs_transposed<Accumulator>(At, x, y);
+    detail::mult_sparse_csr_transposed<Accumulator>(At, x, y);
 }
 
 /// y = A x. Every kernel writes y while it still reads x and A (the column-major
@@ -824,7 +824,7 @@ void mult(const M& A, const VIn& x, VOut& y) {
     }
 
     if constexpr (interface::is_compressed2D_v<M>) {
-        detail::mult_sparse_crs_par<Accumulator>(A, x, y);
+        detail::mult_sparse_csr_par<Accumulator>(A, x, y);
         return;
     } else if constexpr (!interface::accumulator_allows_blas_v<Accumulator>) {
         MTL5_DISPATCH_HIT(gemv_generic);
@@ -1055,17 +1055,17 @@ void mult(const MA& A, const MB& B, MC& C) {
         assert(!detail::storage_overlaps(C, B) && "mult: C must not alias B");
     }
 
-    // Sparse (CRS) x row-major dense (#550): walk A's stored entries instead of
+    // Sparse (CSR) x row-major dense (#550): walk A's stored entries instead of
     // reading A(r, k) by binary search for every (r, c, k).
     if constexpr (std::is_void_v<Accumulator> && interface::is_compressed2D_v<MA> &&
                   detail::row_major_contiguous_v<MB> && detail::row_major_contiguous_v<MC>) {
-        detail::mult_sparse_crs_dense_par(A, B, C);
+        detail::mult_sparse_csr_dense_par(A, B, C);
         return;
     }
-    // Sparse (CRS) A with any other B, or an Accumulator, into a dense C
+    // Sparse (CSR) A with any other B, or an Accumulator, into a dense C
     // (issue 886): still walk A's stored entries.
     if constexpr (interface::is_compressed2D_v<MA> && !interface::is_compressed2D_v<MC>) {
-        detail::mult_sparse_crs_any<Accumulator>(A, B, C);
+        detail::mult_sparse_csr_any<Accumulator>(A, B, C);
         return;
     }
 

@@ -51,9 +51,9 @@
   ├─────────────────────────────┼────────────────────────────────────────────────────────────┤
   │ mat/identity2D.hpp          │ Implicit identity matrix (no storage)                      │
   ├─────────────────────────────┼────────────────────────────────────────────────────────────┤
-  │ mat/coordinate2D.hpp        │ COO sparse format with sort() and compress() to CRS        │
+  │ mat/coordinate2D.hpp        │ COO sparse format with sort() and compress() to CSR        │
   ├─────────────────────────────┼────────────────────────────────────────────────────────────┤
-  │ mat/ell_matrix.hpp          │ ELLPACK sparse format with CRS constructor                 │
+  │ mat/ell_matrix.hpp          │ ELLPACK sparse format with CSR constructor                 │
   ├─────────────────────────────┼────────────────────────────────────────────────────────────┤
   │ mat/view/banded_view.hpp    │ Band-restricted read-only view                             │
   ├─────────────────────────────┼────────────────────────────────────────────────────────────┤

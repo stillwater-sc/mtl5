@@ -60,7 +60,7 @@ pointing at the option. Plain `.mtx` reading is unaffected and needs no zlib.
 cmake -B build -DCMAKE_CXX_STANDARD=20 -DMTL5_WITH_ZLIB=ON
 ```
 
-**Large-file load path.** The sparse coordinate reader assembles CRS directly from
+**Large-file load path.** The sparse coordinate reader assembles CSR directly from
 a single triplet buffer sized from the header `nnz` and sorts it in place,
 avoiding the extra full-size copy that the generic `coordinate2D::compress()`
 makes. This roughly halves transient peak memory on very large matrices while
@@ -104,7 +104,7 @@ built to handle this scale, but it is an opt-in large run (multi-GB file and RAM
 the matrix is not downloaded or factored in CI. To validate locally, fetch the
 matrix, then load and factor it with native KLU in `double`, recording wall-clock
 load/factor time and peak RSS. Expect the load to be dominated by I/O and the
-single triplet buffer (~`nnz × 24` bytes) plus the CRS output; factor cost is
+single triplet buffer (~`nnz × 24` bytes) plus the CSR output; factor cost is
 governed by the per-block ordering (see the native-KLU notes).
 
 ## Native Performance & Development

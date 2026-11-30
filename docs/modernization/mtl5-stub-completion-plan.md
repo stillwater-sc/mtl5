@@ -22,7 +22,7 @@
 - Forward substitution: solve `L*x = b` for lower triangular L
 - Back substitution: solve `U*x = b` for upper triangular U
 - Generic version using `A(i,j)` for any Matrix
-- compressed2D specialization using raw CRS access for O(nnz)
+- compressed2D specialization using raw CSR access for O(nnz)
 - Unit-diagonal variant (for LU without diagonal storage)
 
 ### Step 4: `operation/lu.hpp`
@@ -173,7 +173,7 @@
 - `mm_read(filename)` → matrix, `mm_write(filename, A)`
 
 **Tests to add:**
-- `test_coordinate2D.cpp` — COO construction, sorting, compression to CRS
+- `test_coordinate2D.cpp` — COO construction, sorting, compression to CSR
 - `test_ell_matrix.cpp` — ELLPACK construction and matvec
 - `test_matrix_views.cpp` — banded, hermitian, map views
 - `test_matrix_market.cpp` — read/write round-trip with sample .mtx files

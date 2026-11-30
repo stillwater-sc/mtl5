@@ -118,7 +118,7 @@ auto operator*(const M& A, const V& x) {
 // mat_mat_times_expr directly.
 //
 // It is mtl::mult into a fresh C (#824): BLAS or the native-fast GEMM for
-// dense float and double, the CRS kernel for compressed2D * row-major dense
+// dense float and double, the CSR kernel for compressed2D * row-major dense
 // (#550), and mult's generic kernel for everything else. It used to be its
 // own unblocked triple loop, reading B down its columns through operator()
 // and a compressed2D operand by binary search per element. C is a new matrix,
@@ -150,7 +150,7 @@ auto operator*(const compressed2D<V1, P1>& A, const compressed2D<V2, P2>& B) {
     return mtl::spgemm(A, B);
 }
 
-// -- Sparse (CRS) matvec: compressed2D * dense_vector (stays eager) -----
+// -- Sparse (CSR) matvec: compressed2D * dense_vector (stays eager) -----
 
 template <typename V, typename P, typename VV, typename VP>
 auto operator*(const compressed2D<V, P>& A,

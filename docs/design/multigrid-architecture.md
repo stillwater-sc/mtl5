@@ -101,7 +101,7 @@ For the shipped 1-D geometric case, `make_restriction_1d` builds `R` with the
 standard **full-weighting** stencil `[¼, ½, ¼]`, and `make_prolongation_1d` builds
 `P` by **linear interpolation** — related by the classic `P = 2·Rᵀ`. Both are
 assembled with the [`compressed2D` inserter](../architecture/containers/compressed2d-architecture.md) and applied
-with a hand CRS matvec. Casting grid transfer as "just" SpMV with purpose-built
+with a hand CSR matvec. Casting grid transfer as "just" SpMV with purpose-built
 sparse operators means the entire sparse-matrix and matvec toolchain is reused; the
 multigrid driver adds no new linear-algebra primitive, only the cycle that sequences
 them.
@@ -199,5 +199,5 @@ grid-independent preconditioner, assembled from pieces documented elsewhere.
 For the smoothers it sequences, see the
 [smoothers architecture](smoothers-architecture.md); for the Krylov methods it can
 precondition, the [iterative solvers](iterative-solvers-architecture.md) doc; for the
-CRS matrices and inserter it builds transfers with, the
+CSR matrices and inserter it builds transfers with, the
 [compressed2D](../architecture/containers/compressed2d-architecture.md) doc.

@@ -2,7 +2,7 @@
 
 How MTL5 turns a single call — `mult(A, x, y)` — into whichever kernel the operand
 types and the build configuration allow: an external BLAS `gemv`, MTL5's own SIMD
-GEMV, a sparse CRS traversal, or the portable generic loop — and *why* every one
+GEMV, a sparse CSR traversal, or the portable generic loop — and *why* every one
 of those choices is made at **compile time**, with no runtime branch, no virtual
 call, and no policy object.
 
@@ -52,7 +52,7 @@ The public `mult(M, x, y)` is a single function template whose body is a chain o
 template <typename Accumulator = void, Matrix M, Vector VIn, Vector VOut>
 void mult(const M& A, const VIn& x, VOut& y) {
     if constexpr (interface::is_compressed2D_v<M>) {
-        detail::mult_sparse_crs<Accumulator>(A, x, y);            // sparse: CRS traversal
+        detail::mult_sparse_csr<Accumulator>(A, x, y);            // sparse: CSR traversal
     } else if constexpr (!interface::accumulator_allows_blas_v<Accumulator>) {
         detail::mult_generic<Accumulator>(A, x, y);              // custom accumulator: generic
     } else {
@@ -87,10 +87,10 @@ reusable predicates in
 | `is_blas_scalar_v<T>` | is `T` a `float` or `double`? (what standard BLAS/LAPACK support) |
 | `BlasDenseMatrix<M>` / `BlasDenseVector<V>` | float/double element **and** a contiguous `data()` **and** shape? |
 | `is_row_major_v<M>` | row-major layout? (drives the orientation bridge, Decision 8) |
-| `is_compressed2D_v<M>` | is this the CRS sparse matrix? (route to the sparse kernel) |
+| `is_compressed2D_v<M>` | is this the CSR sparse matrix? (route to the sparse kernel) |
 | `accumulator_allows_blas_v<Acc>` | is the accumulator the default `void`? (Decision 6) |
-| `is_suitesparse_eligible_v<M>` | CRS + float/double? |
-| `suitesparse_solve_dispatches_v<M, X, B>` | CRS `double` **and** `dense_vector<double>` x and b? (route to an external sparse solver; the bindings take only `double`, #850) |
+| `is_suitesparse_eligible_v<M>` | CSR + float/double? |
+| `suitesparse_solve_dispatches_v<M, X, B>` | CSR `double` **and** `dense_vector<double>` x and b? (route to an external sparse solver; the bindings take only `double`, #850) |
 
 Every operation gates on this shared vocabulary rather than open-coding "is it
 float, contiguous, right orientation." Eligibility logic is written once and read
@@ -239,10 +239,10 @@ it is centralized and covered by tests rather than re-derived per call site.)
 
 ## Decision 9 — sparse and dense are different kernels under one name
 
-`is_compressed2D_v<M>` routes a CRS matrix-vector product to `mult_sparse_crs`,
+`is_compressed2D_v<M>` routes a CSR matrix-vector product to `mult_sparse_csr`,
 which walks `starts`/`indices`/`data` and touches only stored nonzeros (O(nnz)) —
 never a dense BLAS `gemv`, which would be O(n²) over mostly zeros. A transposed
-sparse view routes to a scatter kernel (`mult_sparse_crs_transposed`). Dense
+sparse view routes to a scatter kernel (`mult_sparse_csr_transposed`). Dense
 operands, meanwhile, take the BLAS/native-fast/generic ladder. The *same* public
 `mult` name covers all of them; the `category`/type identity decides which body
 runs. This is the payoff of the whole tag system the container docs describe: a

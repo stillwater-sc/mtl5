@@ -81,7 +81,7 @@ public:
   - Drop entries below `tau * ||original_row||_2`
   - Keep at most `fill` largest entries in each of L and U parts
   - Sort by magnitude before truncation
-- **Storage**: Same CRS L/U format as ILU(0)
+- **Storage**: Same CSR L/U format as ILU(0)
 - **File**: `include/mtl/itl/pc/ilut.hpp`
 
 ### ILDL — Incomplete LDL^T for Symmetric Systems

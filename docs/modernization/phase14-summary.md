@@ -50,7 +50,7 @@ Added to `interface/lapack.hpp`:
 
 - **CMake** -- `MTL5_ENABLE_UMFPACK` option with `find_path`/`find_library` detection
 - **`interface/umfpack.hpp`** (new):
-  - `crs_to_ccs()` -- CSR to CSC format conversion (UMFPACK requires CCS)
+  - `csr_to_csc()` -- CSR to CSC format conversion (UMFPACK requires CSC)
   - `umfpack_solver` -- RAII class managing symbolic/numeric factorization handles
   - `umfpack_solve()` -- convenience free function for one-shot sparse solves
 

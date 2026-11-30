@@ -173,7 +173,7 @@ ldlt_symbolic sparse_ldlt_symbolic(
 ///   3. For each reached column k, scatter L(j,k)*D(k)*L(:,k) in one pass
 ///   4. Store D(j) and L(j+1:n, j) = x/D(j)
 ///
-/// \param A    Symmetric sparse matrix in CRS format
+/// \param A    Symmetric sparse matrix in CSR format
 /// \param sym  Symbolic analysis from sparse_ldlt_symbolic()
 /// \return     Numeric factorization result containing L (unit lower, no
 ///             diagonal stored) and D
@@ -205,7 +205,7 @@ ldlt_numeric<Value> sparse_ldlt_numeric(
     }
 
     auto PA = util::symmetric_permute(A, sym.perm);
-    auto C = util::crs_to_csc(PA);
+    auto C = util::csr_to_csc(PA);
 
     util::csc_matrix<Value> L;
     L.nrows = n;

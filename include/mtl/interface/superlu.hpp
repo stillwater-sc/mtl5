@@ -224,7 +224,7 @@ public:
         }
         n_ = static_cast<int>(A.num_rows());
         if (n_ == 0) return;
-        convert_to_ccs(A);
+        convert_to_csc(A);
         factor();
     }
 
@@ -376,7 +376,7 @@ private:
     }
 
     template <typename Parameters>
-    void convert_to_ccs(const mat::compressed2D<double, Parameters>& A) {
+    void convert_to_csc(const mat::compressed2D<double, Parameters>& A) {
         std::size_t nnz = A.nnz();
         std::size_t ncols = A.num_cols();
         std::size_t nrows = A.num_rows();

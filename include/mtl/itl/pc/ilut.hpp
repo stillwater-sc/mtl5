@@ -370,12 +370,12 @@ private:
             }
         }
 
-        // Convert to CRS
-        build_crs(l_rows, l_starts_, l_indices_, l_data_);
-        build_crs(u_rows, u_starts_, u_indices_, u_data_);
+        // Convert to CSR
+        build_csr(l_rows, l_starts_, l_indices_, l_data_);
+        build_csr(u_rows, u_starts_, u_indices_, u_data_);
     }
 
-    void build_crs(const std::vector<std::vector<std::pair<size_type, value_type>>>& rows,
+    void build_csr(const std::vector<std::vector<std::pair<size_type, value_type>>>& rows,
                    std::vector<size_type>& starts,
                    std::vector<size_type>& indices,
                    std::vector<value_type>& data) {

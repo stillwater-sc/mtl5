@@ -1,6 +1,6 @@
 #pragma once
 // MTL5 -- Gauss-Seidel smoother
-// Generic version uses A(i,j); compressed2D specialization uses raw CRS access.
+// Generic version uses A(i,j); compressed2D specialization uses raw CSR access.
 #include <mtl/itl/detail/zero_diagonal.hpp>
 #include <mtl/concepts/scalar.hpp>   // Field (#505)
 #include <mtl/concepts/matrix.hpp>   // FieldMatrix (#505)
@@ -95,7 +95,7 @@ private:
     vec::dense_vector<value_type> dia_inv_;
 };
 
-/// Specialization for compressed2D: O(nnz) sweep using raw CRS arrays.
+/// Specialization for compressed2D: O(nnz) sweep using raw CSR arrays.
 template <Field Value, typename Parameters, typename Accumulator>
 class gauss_seidel<mat::compressed2D<Value, Parameters>, Accumulator> {
     using matrix_type = mat::compressed2D<Value, Parameters>;

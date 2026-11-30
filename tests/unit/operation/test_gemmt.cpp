@@ -86,7 +86,7 @@ void fill_jacobian(M& A, std::mt19937_64& g) {
 }
 
 template <typename M>
-mat::compressed2D<typename M::value_type> to_crs(const M& A) {
+mat::compressed2D<typename M::value_type> to_csr(const M& A) {
     mat::compressed2D<typename M::value_type> S(A.num_rows(), A.num_cols());
     {
         mat::inserter<mat::compressed2D<typename M::value_type>> ins(S);
@@ -358,7 +358,7 @@ TEST_CASE("congruence: CRS and dense A agree bit for bit", "[operation][gemmt][c
                 dmat<T> A(m, n), P(n, n), Cd(m, m), Cs(m, m);
                 fill_jacobian(A, g);
                 fill_symmetric(P, g);
-                const auto S = to_crs(A);
+                const auto S = to_csr(A);
                 congruence(A, P, Cd);
                 congruence(S, P, Cs);
                 REQUIRE(same_bits(Cd, Cs));
@@ -404,7 +404,7 @@ TEST_CASE("congruence: diagonal middle term", "[operation][gemmt][congruence]") 
     // CRS K, and the Joseph-form accumulation C += K diag(r) K^T
     dmat<fl> J(m, n), Cd(m, m), Cs(m, m);
     fill_jacobian(J, g);
-    const auto S = to_crs(J);
+    const auto S = to_csr(J);
     fill_symmetric(Cd, g);
     for (std::size_t i = 0; i < m; ++i)
         for (std::size_t j = 0; j < m; ++j)

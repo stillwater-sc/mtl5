@@ -53,7 +53,7 @@ void require_equal(const M& a, const mat::dense2D<double>& b) {
 }
 
 /// The CRS matrix with A's nonzeros.
-mat::compressed2D<double> to_crs(const mat::dense2D<double>& A) {
+mat::compressed2D<double> to_csr(const mat::dense2D<double>& A) {
     mat::compressed2D<double> S(A.num_rows(), A.num_cols());
     {
         mat::compressed2D_inserter<double> ins(S, 4);
@@ -134,9 +134,9 @@ TEST_CASE("Matrix * Matrix at the edges", "[mat][operators][824]") {
 TEST_CASE("Sparse operands of Matrix * Matrix", "[mat][operators][sparse][824]") {
     mat::dense2D<double> Ad{{1, 0, 2, 0}, {0, 0, 0, 3}, {4, 5, 0, 0}};   // 3x4
     const auto Bd = counting(4, 3);
-    const auto S = to_crs(Ad);
+    const auto S = to_csr(Ad);
     require_equal(S * Bd, naive(Ad, Bd));            // CRS kernel (#550)
-    const auto Sb = to_crs(counting(3, 2));
+    const auto Sb = to_csr(counting(3, 2));
     require_equal(Bd * Sb, naive(Bd, counting(3, 2)));   // dense * CRS
     // trans(CRS) * dense: the transposed sparse mult is for vectors only.
     const auto St = trans(S);   // 4x3
@@ -178,7 +178,7 @@ TEST_CASE("Matrix * Vector at the edges", "[mat][operators][824]") {
 TEST_CASE("trans(compressed2D) * Vector: empty and non-square", "[mat][operators][sparse][824]") {
     SECTION("non-square") {
         mat::dense2D<double> Ad{{1, 0, 2, 0}, {0, 0, 0, 3}, {4, 5, 0, 0}};   // 3x4
-        const auto S = to_crs(Ad);
+        const auto S = to_csr(Ad);
         const mat::view::transposed_view<mat::compressed2D<double>> St(S);
         vec::dense_vector<double> x(3);
         x(0) = 1; x(1) = 2; x(2) = 3;

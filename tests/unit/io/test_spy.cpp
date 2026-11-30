@@ -57,22 +57,22 @@ TEST_CASE("build_spy_grid: 1:1 mapping marks the right cells", "[io][spy]") {
 
 TEST_CASE("for_each_nonzero agrees across CRS / COO / ELL / dense", "[io][spy]") {
     auto coo = tridiag_coo(5);
-    auto crs = coo.compress();
-    mat::ell_matrix<double> ell(crs);
+    auto csr = coo.compress();
+    mat::ell_matrix<double> ell(csr);
 
     mat::dense2D<double> dense(5, 5);
     for (std::size_t i = 0; i < 5; ++i)
-        for (std::size_t j = 0; j < 5; ++j) dense(i, j) = crs(i, j);
+        for (std::size_t j = 0; j < 5; ++j) dense(i, j) = csr(i, j);
 
     auto g_coo   = io::detail::build_spy_grid(coo, 1024);
-    auto g_crs   = io::detail::build_spy_grid(crs, 1024);
+    auto g_csr   = io::detail::build_spy_grid(csr, 1024);
     auto g_ell   = io::detail::build_spy_grid(ell, 1024);
     auto g_dense = io::detail::build_spy_grid(dense, 1024);
 
-    REQUIRE(g_crs.counts == g_coo.counts);
+    REQUIRE(g_csr.counts == g_coo.counts);
     REQUIRE(g_ell.counts == g_coo.counts);
     REQUIRE(g_dense.counts == g_coo.counts);
-    REQUIRE(g_crs.maxabs == g_dense.maxabs);
+    REQUIRE(g_csr.maxabs == g_dense.maxabs);
     REQUIRE(g_ell.maxabs == g_dense.maxabs);
 }
 

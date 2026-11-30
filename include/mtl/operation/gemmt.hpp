@@ -43,7 +43,7 @@
 // that GEMM's, as for mult on those builds.
 //
 // B may be trans(compressed2D): entry (i,j) is then the sum over the stored
-// entries of row j of the CRS matrix, in ascending column order. That is the
+// entries of row j of the CSR matrix, in ascending column order. That is the
 // dense order with the unstored (zero) terms left out, so it equals the dense
 // result whenever A's entries are finite.
 #include <cassert>
@@ -93,9 +93,9 @@ template <typename M>
 inline constexpr bool is_transposed_view_v<mat::view::transposed_view<M>> = true;
 
 template <typename M>
-inline constexpr bool is_transposed_crs_v = false;
+inline constexpr bool is_transposed_csr_v = false;
 template <typename V, typename P>
-inline constexpr bool is_transposed_crs_v<mat::view::transposed_view<mat::compressed2D<V, P>>> = true;
+inline constexpr bool is_transposed_csr_v<mat::view::transposed_view<mat::compressed2D<V, P>>> = true;
 
 /// Copy the `t` triangle of the n x n matrix C across the diagonal.
 ///
@@ -518,8 +518,8 @@ void gemmt(const S& alpha_in, const MA& A, const MB& B, const S& beta_in, MC& C,
             for (size_type j = jb; j < je; ++j)
                 crow[j] = beta_zero ? value_type(alpha * a[j]) : value_type(alpha * a[j] + beta * crow[j]);
         }
-    } else if constexpr (detail::is_transposed_crs_v<MB>) {
-        // B = R^T for a CRS R: B(k, j) = R(j, k), the stored entries of row j.
+    } else if constexpr (detail::is_transposed_csr_v<MB>) {
+        // B = R^T for a CSR R: B(k, j) = R(j, k), the stored entries of row j.
         const auto& R = B.base();
         const auto& starts  = R.ref_major();
         const auto& indices = R.ref_minor();
@@ -548,7 +548,7 @@ using congruence_temp_t = mat::dense2D<typename MC::value_type,
                                        mat::parameters<typename MC::orientation>>;
 
 /// The second product of a congruence, C = alpha * T*A^T + beta*C, lower
-/// triangle mirrored. A CRS A goes to gemmt as trans(A), which walks its rows.
+/// triangle mirrored. A CSR A goes to gemmt as trans(A), which walks its rows.
 /// So does a dense A that ?gemmt takes, through its transb argument, and one
 /// the blocked path takes above gemmt_block rows, by its strides (#744). Any
 /// other dense A is copied out as A^T first: an O(mn) copy that lets a

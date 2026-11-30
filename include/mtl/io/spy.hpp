@@ -55,7 +55,7 @@ void for_each_nonzero(const M& A, F&& f) {
         }
 }
 
-/// CRS: iterate the three arrays directly (O(nnz)), skipping stored zeros.
+/// CSR: iterate the three arrays directly (O(nnz)), skipping stored zeros.
 template <typename Value, typename Parameters, typename F>
 void for_each_nonzero(const mat::compressed2D<Value, Parameters>& A, F&& f) {
     const auto zero = math::zero<Value>();

@@ -51,7 +51,7 @@ public:
 
         klu_defaults(&common_);
         if (n_ == 0) return;   // klu_analyze rejects n = 0; there is nothing to factor
-        convert_to_ccs(A);
+        convert_to_csc(A);
 
         symbolic_ = klu_analyze(n_, Cp_.data(), Ci_.data(), &common_);
         if (!symbolic_) {
@@ -157,7 +157,7 @@ private:
     klu_numeric* numeric_;
 
     template <typename Parameters>
-    void convert_to_ccs(const mat::compressed2D<double, Parameters>& A) {
+    void convert_to_csc(const mat::compressed2D<double, Parameters>& A) {
         std::size_t nnz = A.nnz();
         std::size_t ncols = A.num_cols();
         std::size_t nrows = A.num_rows();

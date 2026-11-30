@@ -1,6 +1,6 @@
 #pragma once
 // MTL5 -- COO (coordinate) sparse matrix format
-// Stores triplets (row, col, value). Supports sort() and compress() to CRS.
+// Stores triplets (row, col, value). Supports sort() and compress() to CSR.
 #include <algorithm>
 #include <cstddef>
 #include <stdexcept>
@@ -79,7 +79,7 @@ public:
 
     bool is_sorted() const { return sorted_; }
 
-    // -- Compression to CRS -----------------------------------------------
+    // -- Compression to CSR -----------------------------------------------
 
     /// Convert to compressed2D, accumulating duplicate entries.
     ///
@@ -107,7 +107,7 @@ public:
         }
         const std::vector<triplet_type>& sorted_entries = sorted_ ? entries_ : copy;
 
-        // Merge duplicates and build CRS arrays
+        // Merge duplicates and build CSR arrays
         std::vector<size_type> starts(nrows_ + 1, size_type(0));
         std::vector<size_type> indices;
         std::vector<Value>     data;

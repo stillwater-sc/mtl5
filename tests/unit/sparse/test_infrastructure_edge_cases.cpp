@@ -21,7 +21,7 @@ using namespace mtl::sparse;
 
 TEST_CASE("CSC conversion of empty matrix", "[sparse][csc][edge]") {
     mat::compressed2D<double> A(0, 0);
-    auto csc = util::crs_to_csc(A);
+    auto csc = util::csr_to_csc(A);
     REQUIRE(csc.nrows == 0);
     REQUIRE(csc.ncols == 0);
     REQUIRE(csc.nnz() == 0);
@@ -33,7 +33,7 @@ TEST_CASE("CSC conversion of 1x1 matrix", "[sparse][csc][edge]") {
         mat::inserter<mat::compressed2D<double>> ins(A);
         ins[0][0] << 7.0;
     }
-    auto csc = util::crs_to_csc(A);
+    auto csc = util::csr_to_csc(A);
     REQUIRE(csc.nrows == 1);
     REQUIRE(csc.ncols == 1);
     REQUIRE(csc.nnz() == 1);
@@ -43,7 +43,7 @@ TEST_CASE("CSC conversion of 1x1 matrix", "[sparse][csc][edge]") {
 TEST_CASE("CSC conversion of empty sparse matrix (allocated but no entries)", "[sparse][csc][edge]") {
     mat::compressed2D<double> A(5, 5);
     // No entries inserted
-    auto csc = util::crs_to_csc(A);
+    auto csc = util::csr_to_csc(A);
     REQUIRE(csc.nrows == 5);
     REQUIRE(csc.ncols == 5);
     REQUIRE(csc.nnz() == 0);
@@ -59,8 +59,8 @@ TEST_CASE("CSC round-trip on rectangular 5x3", "[sparse][csc][edge]") {
         ins[3][0] << 4.0; ins[3][2] << 5.0;
         ins[4][1] << 6.0;
     }
-    auto csc = util::crs_to_csc(A);
-    auto B = util::csc_to_crs(csc);
+    auto csc = util::csr_to_csc(A);
+    auto B = util::csc_to_csr(csc);
     REQUIRE(B.num_rows() == 5);
     REQUIRE(B.num_cols() == 3);
     for (std::size_t i = 0; i < 5; ++i)
@@ -76,8 +76,8 @@ TEST_CASE("CSC round-trip on rectangular 3x5", "[sparse][csc][edge]") {
         ins[1][2] << 3.0;
         ins[2][1] << 4.0; ins[2][3] << 5.0;
     }
-    auto csc = util::crs_to_csc(A);
-    auto B = util::csc_to_crs(csc);
+    auto csc = util::csr_to_csc(A);
+    auto B = util::csc_to_csr(csc);
     for (std::size_t i = 0; i < 3; ++i)
         for (std::size_t j = 0; j < 5; ++j)
             REQUIRE(B(i, j) == A(i, j));
@@ -106,7 +106,7 @@ TEST_CASE("Elimination tree of block diagonal", "[sparse][etree][edge]") {
         ins[2][2] << 3.0; ins[2][3] << 1.0;
         ins[3][2] << 1.0; ins[3][3] << 3.0;
     }
-    auto csc = util::crs_to_csc(A);
+    auto csc = util::csr_to_csc(A);
     auto parent = analysis::elimination_tree(csc);
 
     // Two separate subtrees: 0->1 and 2->3
@@ -129,7 +129,7 @@ TEST_CASE("Column counts for arrow matrix", "[sparse][etree][edge]") {
             ins[i][i] << 5.0;
         }
     }
-    auto csc = util::crs_to_csc(A);
+    auto csc = util::csr_to_csc(A);
     auto parent = analysis::elimination_tree(csc);
     auto counts = analysis::column_counts(csc, parent);
 
@@ -239,7 +239,7 @@ TEST_CASE("Lower triangular solve with identity matrix", "[sparse][trisolve][edg
         ins[1][1] << 1.0;
         ins[2][2] << 1.0;
     }
-    auto L = util::crs_to_csc(I);
+    auto L = util::csr_to_csc(I);
     std::vector<double> x = {7.0, 8.0, 9.0};
     factorization::dense_lower_solve(L, x);
     REQUIRE(x[0] == 7.0);
@@ -255,7 +255,7 @@ TEST_CASE("Upper triangular solve with diagonal matrix", "[sparse][trisolve][edg
         ins[1][1] << 3.0;
         ins[2][2] << 4.0;
     }
-    auto U = util::crs_to_csc(D);
+    auto U = util::csr_to_csc(D);
     std::vector<double> x = {6.0, 12.0, 20.0};
     factorization::dense_upper_solve(U, x);
     REQUIRE_THAT(x[0], Catch::Matchers::WithinAbs(3.0, 1e-12));

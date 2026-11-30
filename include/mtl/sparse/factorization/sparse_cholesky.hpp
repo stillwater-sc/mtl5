@@ -153,7 +153,7 @@ private:
 /// sparsity structure of L. This result can be reused for multiple matrices
 /// with the same nonzero pattern.
 ///
-/// \param A       Symmetric sparse matrix in CRS format
+/// \param A       Symmetric sparse matrix in CSR format
 /// \param ordering  Fill-reducing ordering functor (e.g., ordering::rcm{})
 /// \return        Symbolic analysis result
 template <typename Value, typename Parameters, typename Ordering>
@@ -180,7 +180,7 @@ cholesky_symbolic sparse_cholesky_symbolic(
 
     // Step 2: Apply symmetric permutation and convert to CSC
     auto PA = util::symmetric_permute(A, sym.perm);
-    auto C = util::crs_to_csc(PA);
+    auto C = util::csr_to_csc(PA);
 
     // Step 3: Compute elimination tree of permuted matrix
     sym.parent = analysis::elimination_tree(C);
@@ -213,7 +213,7 @@ cholesky_symbolic sparse_cholesky_symbolic(
     sym.perm = util::identity_permutation(n);
     sym.pinv = sym.perm;
 
-    auto C = util::crs_to_csc(A);
+    auto C = util::csr_to_csc(A);
     sym.parent = analysis::elimination_tree(C);
     sym.post = analysis::tree_postorder(sym.parent);
     sym.col_counts = analysis::column_counts(C, sym.parent);
@@ -228,7 +228,7 @@ cholesky_symbolic sparse_cholesky_symbolic(
 /// For each column j, compute L(:,j) by subtracting contributions from
 /// all previously factored columns k where L(j,k) != 0.
 ///
-/// \param A    Symmetric positive definite sparse matrix in CRS format
+/// \param A    Symmetric positive definite sparse matrix in CSR format
 /// \param sym  Symbolic analysis from sparse_cholesky_symbolic()
 /// \return     Numeric factorization result containing L in CSC
 ///
@@ -259,7 +259,7 @@ cholesky_numeric<Value> sparse_cholesky_numeric(
     }
 
     auto PA = util::symmetric_permute(A, sym.perm);
-    auto C = util::crs_to_csc(PA);
+    auto C = util::csr_to_csc(PA);
 
     util::csc_matrix<Value> L;
     L.nrows = n;
