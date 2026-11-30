@@ -5,6 +5,10 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ## [Unreleased]
 
+## [5.27.0] - 2026-11-30
+
+Features since 5.26.0, so it is a minor release: the complex Schur form, `sqrtm`/`logm` and the Fréchet derivatives that finish issue 650, SIMD on scalable SVE (issue 427), `simd::exp` (issue 654), and memory spaces in the storage layer (issue 223). The CSR/CSC renaming (issue 1006) keeps the old names as deprecated forwarders: existing calls still compile, with a warning, except in builds that treat deprecation warnings as errors. The range also carries new BLAS sweep data for the i7-12700K (#1008). MAJOR stays at 5.
+
 ### Added
 
 - **Memory spaces in the dense storage layer** (issue 223, first of two PRs). This is the prerequisite for the distributed (#224) and GPU (#225) backends.
