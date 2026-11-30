@@ -114,7 +114,7 @@ These tune or instrument **in-tree** builds (tests, benchmarks). They are
 
 | Option | Default | Description |
 |---|---|---|
-| `MTL5_WITH_HIGHWAY` | OFF | Use Google Highway for SIMD-accelerated native kernels (found or fetched at a pinned tag); scalar fallback otherwise |
+| `MTL5_WITH_HIGHWAY` | OFF | Use Google Highway for SIMD-accelerated native kernels (found or fetched at a pinned tag); scalar fallback otherwise. On x86, configure warns when the flags enable FMA but not Highway's AVX2 target; see [Highway on x86-64-v3](#highway-on-x86-64-v3) |
 | `MTL5_NATIVE_ARCH` | OFF | Tune for the host CPU (`-march=native`); lets the SIMD layer pick the widest ISA (non-portable binaries) |
 | `MTL5_NATIVE_ARCH_FLAGS` | `-march=native` | The flags `MTL5_NATIVE_ARCH` adds, space-separated. Set it where the compiler under-detects the host: GCC 13 resolves `-march=native` to baseline Armv8.0-a on the Arduino Ventuno Q (Cortex-A78C + A55), which loses DotProd, so that board's profiles pass `-march=armv8.2-a+dotprod+fp16+rcpc -mtune=cortex-a78c` (#806). On AArch64 Linux, configure warns when the flags miss a feature `/proc/cpuinfo` lists (DotProd, I8MM) |
 | `MTL5_NATIVE_SCALABLE_SVE` | OFF | With `MTL5_NATIVE_ARCH` and Highway on AArch64: where the flags enable SVE without a fixed vector length (`-march=native` on Neoverse N2, V1, V2, Graviton 3/4, Grace), MTL5 disables Highway's SVE targets, so `mtl::simd` uses NEON instead of a one-lane batch (#720, until #427). ON keeps the scalable target, with a warning. Adding `-msve-vector-bits=<bits>` to `MTL5_NATIVE_ARCH_FLAGS` builds fixed-length SVE instead |
@@ -130,6 +130,28 @@ cmake -B build -DMTL5_NATIVE_FAST_GEMM=ON -DMTL5_WITH_HIGHWAY=ON -DMTL5_NATIVE_A
 # ASan + UBSan over the kernels:
 cmake -B build-asan -DMTL5_SANITIZE=address,undefined -DMTL5_WITH_HIGHWAY=ON
 ```
+
+### Highway on x86-64-v3
+
+Highway's x86 targets need more than the instruction set names suggest:
+- **Its SSE4 target** is SSE4.2 plus AES and CLMUL.
+- **Its AVX2 target** adds BMI2, FMA and F16C to that.
+
+`-march=x86-64-v3` enables AVX2 and FMA, but not AES or CLMUL, so Highway compiles its **SSSE3** target. That has two costs:
+
+- **Half the width:** `mtl::simd::batch<float>` has 4 lanes instead of 8.
+- **Results depend on the index.** The compiler can still use FMA, and with GCC's default `-ffp-contract=fast` it fuses some of the multiply-adds that Highway issues separately on that target, and not others. A kernel's vector body and its scalar tail then round differently (#512), and `test_tail_body_agreement` fails.
+
+Configure warns about this case, checking each build configuration's own flags (`CMAKE_CXX_FLAGS_<CONFIG>`). Either of these selects the AVX2 target:
+
+```bash
+# The target CPU has AES and CLMUL:
+cmake -B build -DMTL5_WITH_HIGHWAY=ON -DCMAKE_CXX_FLAGS="-march=x86-64-v3 -maes -mpclmul"
+# It does not (some VMs hide them). MTL5 uses neither, so Highway need not require them:
+cmake -B build -DMTL5_WITH_HIGHWAY=ON -DCMAKE_CXX_FLAGS="-march=x86-64-v3 -DHWY_DISABLE_PCLMUL_AES"
+```
+
+`MTL5_NATIVE_ARCH=ON` (`-march=native`) also selects AVX2, but only on a host that has AES and CLMUL. `-march=native` cannot enable features the host lacks, so on such a host use the second line instead.
 
 ### Multithreaded GEMM
 

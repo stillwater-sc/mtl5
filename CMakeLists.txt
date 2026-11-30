@@ -474,6 +474,111 @@ if(MTL5_WITH_HIGHWAY)
     # its own Highway, like the BLAS/LAPACK backends.
     target_compile_definitions(mtl5 INTERFACE $<BUILD_INTERFACE:MTL5_HAS_HIGHWAY>)
     target_link_libraries(mtl5 INTERFACE $<BUILD_INTERFACE:hwy>)
+
+    # x86: flags that enable FMA but not Highway's AVX2 target. Highway's x86
+    # baselines need AES and CLMUL from SSE4 up (SSE4 is "SSE4.2 plus AES +
+    # CLMUL", AVX2 adds BMI2, FMA and F16C), so -march=x86-64-v3, which has no
+    # AES or CLMUL, compiles Highway's SSSE3 target: 4 float lanes, not 8. The
+    # compiler can still use FMA, and with its default -ffp-contract=fast it
+    # fuses some of the multiply-adds Highway issues separately on that target
+    # and not others. A kernel's vector body and its scalar tail then round
+    # differently, which test_tail_body_agreement reports (#512).
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86)$" AND NOT MSVC)
+        include(CheckCXXSourceCompiles)
+        # Each configuration is checked with its own flags, in the order the mtl5
+        # targets see them: CMAKE_CXX_FLAGS, then CMAKE_CXX_FLAGS_<CONFIG>, then
+        # MTL5_NATIVE_ARCH_FLAGS (a target_compile_options, so last; a later
+        # -march wins). check_cxx_source_compiles puts CMAKE_REQUIRED_FLAGS before
+        # the try-compile configuration's own flags. So the probe is compiled in
+        # the configuration, with CMAKE_CXX_FLAGS_<CONFIG> blanked for the
+        # probe only (a normal variable over the cache entry, unset after), and
+        # gets that configuration's flags and the native flags, in that order,
+        # through CMAKE_REQUIRED_FLAGS. A multi-config generator lists every
+        # configuration; a single-config build has CMAKE_BUILD_TYPE, and with
+        # none it is checked once with CMAKE_CXX_FLAGS alone.
+        if(CMAKE_CONFIGURATION_TYPES)
+            set(_mtl5_configs ${CMAKE_CONFIGURATION_TYPES})
+        elseif(CMAKE_BUILD_TYPE)
+            set(_mtl5_configs "${CMAKE_BUILD_TYPE}")
+        else()
+            set(_mtl5_configs "_MTL5_NO_BUILD_TYPE")
+        endif()
+        set(_mtl5_saved_flags "${CMAKE_REQUIRED_FLAGS}")
+        set(_mtl5_saved_config "${CMAKE_TRY_COMPILE_CONFIGURATION}")
+        set(_mtl5_fma_mismatch "")
+        set(_mtl5_fma_not_aes_only FALSE)
+        # Highway 1.4's AVX2 baseline (hwy/detect_targets.h), with its overrides:
+        # AVX2, BMI2 and FMA (or HWY_DISABLE_BMI2_FMA), F16C (or HWY_DISABLE_F16C),
+        # and AES and CLMUL (or HWY_DISABLE_PCLMUL_AES).
+        set(_mtl5_hwy_avx2_but_aes "defined(__AVX2__) && (defined(HWY_DISABLE_BMI2_FMA) || (defined(__BMI2__) && defined(__FMA__))) && (defined(HWY_DISABLE_F16C) || defined(__F16C__))")
+        set(_mtl5_hwy_aes "(defined(HWY_DISABLE_PCLMUL_AES) || (defined(__AES__) && defined(__PCLMUL__)))")
+        foreach(_mtl5_config IN LISTS _mtl5_configs)
+            if(_mtl5_config STREQUAL "_MTL5_NO_BUILD_TYPE")
+                set(CMAKE_TRY_COMPILE_CONFIGURATION "")
+                set(CMAKE_REQUIRED_FLAGS "")
+                set(_mtl5_label "(no build type)")
+            else()
+                string(TOUPPER "${_mtl5_config}" _mtl5_cfg_uc)
+                set(CMAKE_TRY_COMPILE_CONFIGURATION "${_mtl5_config}")
+                set(CMAKE_REQUIRED_FLAGS "${CMAKE_CXX_FLAGS_${_mtl5_cfg_uc}}")
+                set(CMAKE_CXX_FLAGS_${_mtl5_cfg_uc} "")   # blank for the probe; unset below
+                set(_mtl5_label "${_mtl5_config}")
+            endif()
+            if(MTL5_NATIVE_ARCH)
+                string(APPEND CMAKE_REQUIRED_FLAGS " ${MTL5_NATIVE_ARCH_FLAGS}")
+            endif()
+            string(TOUPPER "${_mtl5_config}" _mtl5_config_uc)
+            # Re-checked on every configure: the result depends on the flags.
+            set(_mtl5_var "MTL5_HIGHWAY_FMA_WITHOUT_AVX2_TARGET_${_mtl5_config_uc}")
+            unset(${_mtl5_var} CACHE)
+            check_cxx_source_compiles("
+                #if !defined(__FMA__) || (${_mtl5_hwy_avx2_but_aes} && ${_mtl5_hwy_aes})
+                #error the flags select Highway's AVX2 target, or do not enable FMA
+                #endif
+                int main() { return 0; }" ${_mtl5_var})
+            if(${_mtl5_var})
+                list(APPEND _mtl5_fma_mismatch "${_mtl5_label}")
+                # Is AES/CLMUL all that is missing (the x86-64-v3 case)?
+                unset(${_mtl5_var}_AES_ONLY CACHE)
+                check_cxx_source_compiles("
+                    #if !(${_mtl5_hwy_avx2_but_aes})
+                    #error more than AES and CLMUL is missing
+                    #endif
+                    int main() { return 0; }" ${_mtl5_var}_AES_ONLY)
+                if(NOT ${_mtl5_var}_AES_ONLY)
+                    set(_mtl5_fma_not_aes_only TRUE)
+                endif()
+            endif()
+            if(NOT _mtl5_config STREQUAL "_MTL5_NO_BUILD_TYPE")
+                unset(CMAKE_CXX_FLAGS_${_mtl5_cfg_uc})   # back to the cache entry
+            endif()
+        endforeach()
+        set(CMAKE_REQUIRED_FLAGS "${_mtl5_saved_flags}")
+        set(CMAKE_TRY_COMPILE_CONFIGURATION "${_mtl5_saved_config}")
+        if(_mtl5_fma_mismatch)
+            list(JOIN _mtl5_fma_mismatch ", " _mtl5_fma_mismatch)
+            set(_mtl5_fma_msg
+                "MTL5_WITH_HIGHWAY: the compiler flags for ${_mtl5_fma_mismatch} enable FMA "
+                "but not Highway's AVX2 target, so Highway compiles an SSE target: "
+                "mtl::simd gets 4 float lanes instead of 8, and the compiler's FMA "
+                "contraction makes a kernel's vector body and scalar tail round differently "
+                "(test_tail_body_agreement fails). ")
+            if(_mtl5_fma_not_aes_only)
+                string(APPEND _mtl5_fma_msg
+                    "Highway's AVX2 target needs AVX2, BMI2, F16C, AES and CLMUL, and the "
+                    "flags lack more than AES and CLMUL. Enable the missing ones if the target "
+                    "CPU has them (-mavx2 -mbmi2 -mf16c -maes -mpclmul), or build without FMA "
+                    "(-mno-fma), so that no multiply-add is fused.")
+            else()
+                string(APPEND _mtl5_fma_msg
+                    "Only AES and CLMUL are missing, as with -march=x86-64-v3. Add -maes "
+                    "-mpclmul to the flags if the target CPU has them, or "
+                    "-DHWY_DISABLE_PCLMUL_AES if it does not (MTL5 uses neither). "
+                    "-march=native helps only on a host that has AES and CLMUL.")
+            endif()
+            message(WARNING "${_mtl5_fma_msg}")
+        endif()
+    endif()
 endif()
 
 if(MTL5_WITH_UMFPACK)
