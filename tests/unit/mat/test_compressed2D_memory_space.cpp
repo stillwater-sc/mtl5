@@ -216,3 +216,50 @@ TEST_CASE("compressed2D memory space: space_allocator keeps object lifetimes bal
     REQUIRE(tracked::live == 0);
     REQUIRE(counting_space::allocations == counting_space::deallocations);
 }
+
+TEST_CASE("compressed2D memory space: empty, 1x1 and rectangular shapes (local review)",
+          "[mat][compressed2D][memory_space]") {
+    counting_space::reset();
+    {
+        counting_csr E;                                  // 0x0
+        REQUIRE(E.num_rows() == 0);
+        REQUIRE(E.nnz() == 0);
+        REQUIRE(E.ref_major().size() == 1);
+        REQUIRE(E.ref_major()[0] == 0);
+        REQUIRE(E.ref_minor().empty());
+
+        counting_csr Z(0, 0);
+        { mat::inserter<counting_csr> ins(Z); }
+        REQUIRE(Z.ref_major().size() == 1);
+        REQUIRE(Z.nnz() == 0);
+
+        counting_csr O(1, 1);
+        { mat::inserter<counting_csr> ins(O); ins[0][0] << 7.0; }
+        REQUIRE(O.nnz() == 1);
+        REQUIRE(O(0, 0) == 7.0);
+        vec::dense_vector<double> one = {2.0}, yo(1);
+        yo = O * one;
+        REQUIRE(yo(0) == 14.0);
+
+        // 2x3: [1 0 2; 0 3 0]
+        counting_csr R(2, 3);
+        {
+            mat::inserter<counting_csr> ins(R);
+            ins[0][0] << 1.0; ins[0][2] << 2.0; ins[1][1] << 3.0;
+        }
+        REQUIRE(R.ref_major().size() == 3);
+        REQUIRE(R.ref_minor().size() == 3);
+        REQUIRE(R.ref_data().size() == 3);
+        vec::dense_vector<double> x = {1.0, 2.0, 3.0}, y(2);
+        y = R * x;
+        REQUIRE(y(0) == 7.0);
+        REQUIRE(y(1) == 6.0);
+        vec::dense_vector<double> w = {1.0, 1.0}, z(3);
+        z = trans(R) * w;
+        REQUIRE(z(0) == 1.0);
+        REQUIRE(z(1) == 3.0);
+        REQUIRE(z(2) == 2.0);
+    }
+    REQUIRE(counting_space::allocations > 0);
+    REQUIRE(counting_space::allocations == counting_space::deallocations);
+}
