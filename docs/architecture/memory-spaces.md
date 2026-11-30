@@ -1,0 +1,70 @@
+# Memory spaces: where a container's elements live
+
+Before issue #223, all of MTL5's dense storage was host memory. `contiguous_memory_block` allocated with over-aligned `new`, and its non-owning modes, `external` and `view`, could only describe another host pointer. That left the distributed backend (#224) and the GPU backend (#225) nowhere to put their buffers. The dispatch traits could not ask where data lives, only its scalar type and whether it had `data()`.
+
+A **memory space** is the missing axis. It is a small policy type that says where storage lives, who may touch it, and how it is allocated. The default changes nothing.
+
+## The policy
+
+`include/mtl/memory/memory_space.hpp`:
+
+| space | `host_accessible` | `device_accessible` | allocator |
+|---|---|---|---|
+| `memory_space::host` | yes | no | over-aligned `new` and `delete` (`detail::allocate_aligned`), as before |
+| `memory_space::device` | no | yes | none yet: #225 |
+| `memory_space::unified` | yes | yes | none yet: #225 |
+
+A type satisfies **`MemorySpace`** if it has `host_accessible`, `device_accessible` and `name`. An **`AllocatingMemorySpace`** also has `allocate<T>(n)`, which returns `n` value-initialized, SIMD-aligned elements (or `nullptr` for `n == 0`), and `deallocate<T>(p, n)`. A user-defined space needs nothing else. The tests use a host space that counts its allocations.
+
+## Where the space is chosen
+
+The space is the last template argument of the parameter bundles, and it defaults to host:
+
+```cpp
+mat::parameters<Orientation, Index, Dimensions, Storage, SizeType, Space = memory_space::host>
+vec::parameters<Orientation, Dimensions, Storage, SizeType, Space = memory_space::host>
+```
+
+**`parameters<>` is the same type as before**, and so are `dense2D<double>` and `dense_vector<float>`. The containers pass the space to their `contiguous_memory_block<Value, Storage, StaticSize, Space>`.
+
+How the block uses the space:
+- **An owning block** allocates and frees through it. A space without an allocator is a compile error, not host memory relabelled.
+- **A non-owning block** (`external`, `view`) only records where the caller's memory lives.
+- **Copying elements**, in copy construction and assignment, is a host operation. It needs a host-accessible space, and the next section explains why.
+- **Stack storage** is host memory.
+
+## Element access needs host access
+
+`A(i, j)`, `v[i]`, `v(i)` and the iterators of `dense2D` and `dense_vector` carry `requires host_access`. For a device space they do not exist, so host code that would read device memory fails to compile instead of crashing at run time:
+
+```cpp
+using device_params = vec::parameters<tag::col_major, vec::non_fixed::dimension,
+                                      tag::on_heap, std::size_t, memory_space::device>;
+vec::dense_vector<double, device_params> v(n, device_ptr);   // a view of the caller's device buffer
+v.size();   // fine
+v.data();   // fine: hand it to a device kernel
+v[0];       // compile error: the constraint host_access is not satisfied
+```
+
+`data()` stays available, since it is how a device kernel gets the buffer. Unified memory is host-accessible, so element access works there. `const_view` keeps the space of the container it views.
+
+## The dispatch key
+
+`include/mtl/interface/dispatch_traits.hpp`:
+
+- **`interface::memory_space_t<M>`:** `M::memory_space`, or `memory_space::host` for a type that does not name one, such as expressions, strided views and user types, all of which address host memory.
+- **`interface::host_resident_v<M>`** and **`interface::in_memory_space_v<M, Space>`.**
+
+Every fast path in that header hands `data()` to host code: BLAS and LAPACK, the `mtl::simd` kernels, and the thread pool. So the concepts that gate them now require host-resident data:
+- `BlasDenseMatrix` and `BlasHermitianMatrix`;
+- `ContiguousVector`, and so `BlasDenseVector`, the `Simd*Vector` concepts and `ThreadableDenseVector`;
+- `ContiguousMatrixData`, and so `ThreadableDenseMatrix`;
+- `SimdDenseMatrix`.
+
+For host storage, which is every container today, they say exactly what they said before. A device backend adds its own concepts keyed on `memory_space::device`.
+
+## What is not done yet
+
+- **`compressed2D`** still keeps its three `std::vector`s. Moving it to the same policy is the second PR of #223.
+- **Device and unified allocators**, host–device transfer, and device dispatch belong to #225.
+- **Per-rank host buffers** belong to #224. They are host memory, so they may need nothing beyond `memory_space::host`.

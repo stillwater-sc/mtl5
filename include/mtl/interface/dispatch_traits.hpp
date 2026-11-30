@@ -9,6 +9,7 @@
 #include <mtl/tag/orientation.hpp>
 #include <mtl/mat/compressed2D.hpp>
 #include <mtl/mtl_fwd.hpp>
+#include <mtl/memory/memory_space.hpp>
 #include <mtl/simd/batch.hpp>
 
 namespace mtl::interface {
@@ -36,11 +37,43 @@ inline constexpr bool is_lapack_complex_v<std::complex<T>> = is_blas_scalar_v<T>
 template <typename Accumulator>
 inline constexpr bool accumulator_allows_blas_v = std::is_void_v<Accumulator>;
 
+// -- Where the data lives (#223) ----------------------------------------------
+//
+// Every fast path in this header hands data() to code that runs on the host:
+// a BLAS or LAPACK routine, an mtl::simd kernel, or the thread pool. Before
+// #223 every container's storage was host memory, so "has data()" implied
+// "the host may read data()". A container now carries a memory space
+// (Parameters::memory_space), and the dispatch ladders can key on it: the
+// host-path concepts below require host-resident data, and a later device
+// backend (#225) adds its own concepts keyed on memory_space::device.
+
+/// The memory space of a container type: M::memory_space where M names one,
+/// otherwise memory_space::host, as for expressions, views and user types,
+/// which all address host memory.
+template <typename M>
+struct memory_space_of { using type = memory_space::host; };
+template <typename M>
+    requires requires { typename M::memory_space; }
+struct memory_space_of<M> { using type = typename M::memory_space; };
+
+template <typename M>
+using memory_space_t = typename memory_space_of<std::remove_cvref_t<M>>::type;
+
+/// Whether host code, and so every dispatch target in this header, may read
+/// M's elements.
+template <typename M>
+inline constexpr bool host_resident_v = memory_space_t<M>::host_accessible;
+
+/// Whether M's elements live in memory space Space.
+template <typename M, typename Space>
+inline constexpr bool in_memory_space_v = std::is_same_v<memory_space_t<M>, Space>;
+
 /// Concept satisfied by dense matrix types eligible for BLAS/LAPACK dispatch.
-/// Requires: float/double value_type, contiguous data() pointer, num_rows/num_cols.
+/// Requires: float/double value_type, host-resident contiguous data() pointer,
+/// num_rows/num_cols.
 template <typename M>
 concept BlasDenseMatrix =
-    is_blas_scalar_v<typename M::value_type> &&
+    is_blas_scalar_v<typename M::value_type> && host_resident_v<M> &&
     requires(const M& m) {
         { m.data() } -> std::convertible_to<const typename M::value_type*>;
         { m.num_rows() };
@@ -53,7 +86,7 @@ concept BlasDenseMatrix =
 /// actually being Hermitian; only the storage/scalar shape is checked here.
 template <typename M>
 concept BlasHermitianMatrix =
-    is_lapack_complex_v<typename M::value_type> &&
+    is_lapack_complex_v<typename M::value_type> && host_resident_v<M> &&
     requires(const M& m) {
         { m.data() } -> std::convertible_to<const typename M::value_type*>;
         { m.num_rows() };
@@ -85,8 +118,9 @@ concept BlasHermitianMatrix =
 /// it ever measures.
 template <typename V>
 concept ContiguousVector =
-    !requires(const V& v) { v.stride(); } ||     // no stride notion
-    requires { requires V::stride() == 1; };     // ... or unit stride, statically
+    host_resident_v<V> &&                        // host code walks data() (#223)
+    (!requires(const V& v) { v.stride(); } ||    // no stride notion
+     requires { requires V::stride() == 1; });   // ... or unit stride, statically
 
 /// Concept satisfied by dense vector types eligible for BLAS dispatch.
 /// Requires: float/double value_type, contiguous unit-stride storage, size().
@@ -160,6 +194,7 @@ concept SimdQuadVector =
 /// thing.
 template <typename M>
 concept ContiguousMatrixData =
+    host_resident_v<M> &&                        // host code walks data() (#223)
     requires(const M& m) {
         { m.data() } -> std::convertible_to<const typename M::value_type*>;
         { m.num_rows() };
@@ -171,7 +206,7 @@ concept ContiguousMatrixData =
 /// same reason as `SimdDenseVector`.
 template <typename M>
 concept SimdDenseMatrix =
-    simd::is_lane_v<typename M::value_type> &&
+    simd::is_lane_v<typename M::value_type> && host_resident_v<M> &&
     requires(const M& m) {
         { m.data() } -> std::convertible_to<const typename M::value_type*>;
         { m.num_rows() };

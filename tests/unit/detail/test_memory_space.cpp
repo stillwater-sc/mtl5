@@ -1,0 +1,206 @@
+// Memory spaces in the storage layer (#223): the default is host memory and
+// changes nothing, an owning container allocates through its space, a space
+// without host access forbids element access, and the dispatch traits key on
+// where the data lives.
+#include <catch2/catch_test_macros.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <type_traits>
+#include <vector>
+
+#include <mtl/mtl.hpp>
+#include <mtl/memory/memory_space.hpp>
+#include <mtl/interface/dispatch_traits.hpp>
+
+using namespace mtl;
+
+namespace {
+
+/// Host memory, with every allocation and deallocation counted: shows that an
+/// owning container allocates through its space and not around it.
+struct counting_space {
+    static constexpr bool host_accessible   = true;
+    static constexpr bool device_accessible = false;
+    static constexpr const char* name = "counting";
+    static inline std::size_t allocations = 0, deallocations = 0, elements = 0;
+
+    template <typename T>
+    [[nodiscard]] static T* allocate(std::size_t n) {
+        ++allocations;
+        elements += n;
+        return memory_space::host::allocate<T>(n);
+    }
+    template <typename T>
+    static void deallocate(T* p, std::size_t n) noexcept {
+        ++deallocations;
+        memory_space::host::deallocate<T>(p, n);
+    }
+    static void reset() { allocations = deallocations = elements = 0; }
+};
+
+template <typename Space>
+using vector_in = vec::dense_vector<double, vec::parameters<tag::col_major, vec::non_fixed::dimension,
+                                                            tag::on_heap, std::size_t, Space>>;
+template <typename Space>
+using matrix_in = mat::dense2D<double, mat::parameters<tag::row_major, detail::c_index,
+                                                       mat::non_fixed::dimensions, tag::on_heap,
+                                                       std::size_t, Space>>;
+
+// Element access, asked of a type: a requires-expression must depend on a
+// template parameter to report false instead of failing to compile.
+template <typename T> concept has_subscript   = requires(T& x) { x[0]; };
+template <typename T> concept has_call1       = requires(const T& x) { x(0); };
+template <typename T> concept has_call2       = requires(T& x) { x(0, 0); };
+template <typename T> concept has_begin       = requires(T& x) { x.begin(); };
+template <typename T> concept has_const_end   = requires(const T& x) { x.end(); };
+template <typename T> concept has_data        = requires(T& x) { x.data(); };
+
+} // namespace
+
+TEST_CASE("memory spaces: the concepts", "[detail][memory_space]") {
+    STATIC_REQUIRE(MemorySpace<memory_space::host>);
+    STATIC_REQUIRE(MemorySpace<memory_space::device>);
+    STATIC_REQUIRE(MemorySpace<memory_space::unified>);
+    STATIC_REQUIRE(MemorySpace<counting_space>);
+    STATIC_REQUIRE_FALSE(MemorySpace<int>);
+    STATIC_REQUIRE(AllocatingMemorySpace<memory_space::host>);
+    STATIC_REQUIRE(AllocatingMemorySpace<counting_space, float>);
+    STATIC_REQUIRE_FALSE(AllocatingMemorySpace<memory_space::device>);    // until #225
+    STATIC_REQUIRE_FALSE(AllocatingMemorySpace<memory_space::unified>);   // until #225
+    STATIC_REQUIRE(host_accessible_v<memory_space::host>);
+    STATIC_REQUIRE(host_accessible_v<memory_space::unified>);
+    STATIC_REQUIRE_FALSE(host_accessible_v<memory_space::device>);
+}
+
+TEST_CASE("memory spaces: the default is host and the types are unchanged", "[detail][memory_space]") {
+    // parameters<> spelled with five arguments is the same type as before #223.
+    STATIC_REQUIRE(std::is_same_v<
+        mat::parameters<>,
+        mat::parameters<tag::row_major, detail::c_index, mat::non_fixed::dimensions, tag::on_heap, std::size_t>>);
+    STATIC_REQUIRE(std::is_same_v<
+        mat::parameters<>,
+        mat::parameters<tag::row_major, detail::c_index, mat::non_fixed::dimensions, tag::on_heap,
+                        std::size_t, memory_space::host>>);
+    STATIC_REQUIRE(std::is_same_v<vec::parameters<>::memory_space, memory_space::host>);
+    STATIC_REQUIRE(std::is_same_v<mat::dense2D<double>::memory_space, memory_space::host>);
+    STATIC_REQUIRE(std::is_same_v<vec::dense_vector<float>::memory_space, memory_space::host>);
+    STATIC_REQUIRE(std::is_same_v<
+        mat::dense2D<double>::memory_type,
+        detail::contiguous_memory_block<double, tag::on_heap, 0, memory_space::host>>);
+    STATIC_REQUIRE(std::is_same_v<
+        detail::contiguous_memory_block<double, tag::on_heap>,
+        detail::contiguous_memory_block<double, tag::on_heap, 0, memory_space::host>>);
+    // Host storage is still over-aligned for SIMD loads.
+    vec::dense_vector<double> v(37);
+    CHECK(reinterpret_cast<std::uintptr_t>(v.data()) % detail::block_alignment<double> == 0);
+}
+
+TEST_CASE("memory spaces: an owning container allocates through its space", "[detail][memory_space]") {
+    counting_space::reset();
+    {
+        vector_in<counting_space> v(10);
+        CHECK(counting_space::allocations == 1);
+        CHECK(counting_space::elements == 10);
+        for (std::size_t i = 0; i < v.size(); ++i) CHECK(v[i] == 0.0);   // value-initialized
+        v[3] = 2.5;
+
+        vector_in<counting_space> w(v);                // a copy allocates
+        CHECK(counting_space::allocations == 2);
+        CHECK(w[3] == 2.5);
+
+        vector_in<counting_space> m(std::move(w));     // a move does not
+        CHECK(counting_space::allocations == 2);
+        CHECK(m[3] == 2.5);
+
+        matrix_in<counting_space> A(3, 4);
+        CHECK(counting_space::allocations == 3);
+        CHECK(counting_space::elements == 10 + 10 + 12);
+        A(2, 3) = 7.0;
+        CHECK(A(2, 3) == 7.0);
+        CHECK(reinterpret_cast<std::uintptr_t>(A.data()) % detail::block_alignment<double> == 0);
+
+        // A view of the caller's memory does not allocate, and frees nothing.
+        std::vector<double> buf(5, 1.0);
+        vector_in<counting_space> view(buf.size(), buf.data());
+        CHECK(counting_space::allocations == 3);
+        CHECK(view[4] == 1.0);
+    }
+    CHECK(counting_space::deallocations == 3);    // v, m (w's storage), A
+}
+
+TEST_CASE("memory spaces: device storage is described, not touched", "[detail][memory_space]") {
+    // A device buffer the caller owns: the host pointer stands in for one here,
+    // which is safe because nothing dereferences it.
+    std::vector<double> stand_in(8);
+    using V = vector_in<memory_space::device>;
+    using M = matrix_in<memory_space::device>;
+    V v(stand_in.size(), stand_in.data());
+    M A(2, 4, stand_in.data());
+    CHECK(v.size() == 8);
+    CHECK(v.data() == stand_in.data());
+    CHECK(A.num_rows() == 2);
+    CHECK(A.data() == stand_in.data());
+    CHECK_FALSE(v.owns_memory());
+
+    // Element access does not exist for it (see compile_fail/
+    // device_element_access.cpp for the diagnostic).
+    STATIC_REQUIRE_FALSE(has_subscript<V>);
+    STATIC_REQUIRE_FALSE(has_call1<V>);
+    STATIC_REQUIRE_FALSE(has_begin<V>);
+    STATIC_REQUIRE_FALSE(has_call2<M>);
+    STATIC_REQUIRE_FALSE(has_const_end<M>);
+    STATIC_REQUIRE(has_data<V>);
+    // The same checks pass for host storage, so they test the constraint.
+    STATIC_REQUIRE(has_subscript<vec::dense_vector<double>>);
+    STATIC_REQUIRE(has_call1<vec::dense_vector<double>>);
+    STATIC_REQUIRE(has_begin<vec::dense_vector<double>>);
+    STATIC_REQUIRE(has_call2<mat::dense2D<double>>);
+    STATIC_REQUIRE(has_const_end<mat::dense2D<double>>);
+
+    // Moving the handle moves the pointer, not the elements.
+    V w(std::move(v));
+    CHECK(w.data() == stand_in.data());
+
+    // Unified memory is host-accessible: element access works.
+    using U = vector_in<memory_space::unified>;
+    std::vector<double> ubuf{1.0, 2.0, 3.0};
+    U u(ubuf.size(), ubuf.data());
+    CHECK(u[2] == 3.0);
+}
+
+TEST_CASE("memory spaces: the dispatch traits key on where the data lives", "[detail][memory_space]") {
+    using interface::memory_space_t;
+    using DV = vector_in<memory_space::device>;
+    using DM = matrix_in<memory_space::device>;
+    using UV = vector_in<memory_space::unified>;
+    STATIC_REQUIRE(std::is_same_v<memory_space_t<vec::dense_vector<double>>, memory_space::host>);
+    STATIC_REQUIRE(std::is_same_v<memory_space_t<const mat::dense2D<float>&>, memory_space::host>);
+    STATIC_REQUIRE(std::is_same_v<memory_space_t<DV>, memory_space::device>);
+    STATIC_REQUIRE(std::is_same_v<memory_space_t<UV>, memory_space::unified>);
+    STATIC_REQUIRE(std::is_same_v<memory_space_t<int>, memory_space::host>);   // no memory_space: host
+    STATIC_REQUIRE(interface::in_memory_space_v<DM, memory_space::device>);
+    STATIC_REQUIRE(interface::host_resident_v<mat::dense2D<double>>);
+    STATIC_REQUIRE_FALSE(interface::host_resident_v<DM>);
+
+    // The host fast paths accept host and unified storage, not device storage.
+    STATIC_REQUIRE(interface::BlasDenseVector<vec::dense_vector<double>>);
+    STATIC_REQUIRE(interface::BlasDenseVector<UV>);
+    STATIC_REQUIRE_FALSE(interface::BlasDenseVector<DV>);
+    STATIC_REQUIRE_FALSE(interface::SimdDenseVector<DV>);
+    STATIC_REQUIRE_FALSE(interface::ThreadableDenseVector<DV>);
+    STATIC_REQUIRE(interface::BlasDenseMatrix<mat::dense2D<double>>);
+    STATIC_REQUIRE_FALSE(interface::BlasDenseMatrix<DM>);
+    STATIC_REQUIRE_FALSE(interface::SimdDenseMatrix<DM>);
+    STATIC_REQUIRE_FALSE(interface::ContiguousMatrixData<DM>);
+}
+
+TEST_CASE("memory spaces: views keep the space of what they view", "[detail][memory_space]") {
+    vector_in<counting_space> v(4);
+    auto cv = vec::const_view(v);
+    STATIC_REQUIRE(std::is_same_v<decltype(cv)::memory_space, counting_space>);
+    matrix_in<counting_space> A(2, 2);
+    auto cA = mat::const_view(A);
+    STATIC_REQUIRE(std::is_same_v<decltype(cA)::memory_space, counting_space>);
+    CHECK(cA(1, 1) == 0.0);
+}

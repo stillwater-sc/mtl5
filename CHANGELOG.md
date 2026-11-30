@@ -7,6 +7,13 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Added
 
+- **Memory spaces in the dense storage layer** (issue 223, first of two PRs). This is the prerequisite for the distributed (#224) and GPU (#225) backends.
+  - **`include/mtl/memory/memory_space.hpp`:** `memory_space::host` (MTL5's over-aligned allocation, unchanged), and `device` and `unified`, which are declared but have no allocator until #225. It also adds the `MemorySpace` and `AllocatingMemorySpace` concepts.
+  - **`mat::parameters` and `vec::parameters` take a memory space** as their last argument, defaulting to host. `parameters<>`, `dense2D<double>` and `dense_vector<float>` are the same types as before.
+  - **`contiguous_memory_block` allocates through its space.** An owning block in a space without an allocator is a compile error.
+  - **Element access needs a host-accessible space:** `A(i, j)`, `v[i]` and the iterators of `dense2D` and `dense_vector` do not exist for device storage, so host code cannot read it by accident. `data()` remains, and `const_view` keeps the space.
+  - **The dispatch key:** `interface::memory_space_t<M>`, `host_resident_v` and `in_memory_space_v`. The BLAS, SIMD and threading concepts require host-resident data.
+  - **Documented in** `docs/architecture/memory-spaces.md`.
 - **`mtl::simd::exp` on `batch<float>` and `batch<double>` lanes, and over an array** (issue 654). This replaces a scalar `std::exp` per element in kernels such as softmax.
   - **One algorithm on both backends:** Cephes' range reduction and polynomial, with `2^k` built from the exponent bits. The scalar build, the Highway AVX2 build and a baseline x86-64 build give the same results, bit for bit, on 1,074,578 inputs. A target without hardware FMA differs in the last bit.
   - **Accuracy:** below 1.5 ULP for `float` (1.003 measured) and below 2 ULP for `double` (1.66 measured). `+inf`, `-inf`, NaN, overflow and underflow give defined results, and subnormal results are not flushed.

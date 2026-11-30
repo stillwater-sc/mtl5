@@ -47,7 +47,10 @@ public:
     }();
 
     using actual_storage = typename Parameters::storage;
-    using memory_type = detail::contiguous_memory_block<Value, actual_storage, static_size>;
+    /// Where the elements live (#223). Element access needs host access.
+    using memory_space = typename Parameters::memory_space;
+    static constexpr bool host_access = memory_space::host_accessible;
+    using memory_type = detail::contiguous_memory_block<Value, actual_storage, static_size, memory_space>;
 
     /// A read-only view (tag::read_only storage) over a caller's `const Value*`:
     /// only const access, so writing through it does not compile. It is still a
@@ -332,7 +335,7 @@ private:
 
 public:
     // -- Element access --------------------------------------------------
-    Value& operator()(size_type r, size_type c) requires (!read_only) {
+    Value& operator()(size_type r, size_type c) requires (!read_only && host_access) {
         auto ri = index_type::to_internal(r);
         auto ci = index_type::to_internal(c);
         if constexpr (bounds_checking) {
@@ -342,7 +345,7 @@ public:
         return mem_[compute_offset(ri, ci, ldim_)];
     }
 
-    const_reference operator()(size_type r, size_type c) const {
+    const_reference operator()(size_type r, size_type c) const requires host_access {
         auto ri = index_type::to_internal(r);
         auto ci = index_type::to_internal(c);
         if constexpr (bounds_checking) {
@@ -377,10 +380,10 @@ public:
     Value*        data()        requires (!read_only) { return mem_.data(); }
     const_pointer data() const { return mem_.data(); }
 
-    Value*        begin()       requires (!read_only) { return data(); }
-    const_pointer begin() const { return data(); }
-    Value*        end()         requires (!read_only) { return data() + size(); }
-    const_pointer end()   const { return data() + size(); }
+    Value*        begin()       requires (!read_only && host_access) { return data(); }
+    const_pointer begin() const requires host_access { return data(); }
+    Value*        end()         requires (!read_only && host_access) { return data() + size(); }
+    const_pointer end()   const requires host_access { return data() + size(); }
 
     // -- Dimension modification ------------------------------------------
     void change_dim(size_type r, size_type c) requires (!read_only) {
@@ -478,7 +481,8 @@ const_matrix_view<Value> const_view(std::size_t rows, std::size_t cols, const Va
 template <typename Value, typename Parameters>
 auto const_view(const dense2D<Value, Parameters>& A) {
     using view_params = parameters<typename Parameters::orientation, typename Parameters::index_type,
-                                   non_fixed::dimensions, tag::read_only, typename Parameters::size_type>;
+                                   non_fixed::dimensions, tag::read_only, typename Parameters::size_type,
+                                   typename Parameters::memory_space>;
     return dense2D<Value, view_params>(
         static_cast<typename view_params::size_type>(A.num_rows()),
         static_cast<typename view_params::size_type>(A.num_cols()), A.data());

@@ -59,6 +59,7 @@ const FILE_MAP = {
   'architecture/accuracy-architecture.md': 'architecture/accuracy-architecture.md',
 
   // Container & view type architecture (sidebar: Architecture > Containers)
+  'architecture/memory-spaces.md':                              'architecture/memory-spaces.md',
   'architecture/containers/dense2d-architecture.md':            'architecture/containers/dense2d-architecture.md',
   'architecture/containers/compressed2d-architecture.md':       'architecture/containers/compressed2d-architecture.md',
   'architecture/containers/coordinate2d-architecture.md':       'architecture/containers/coordinate2d-architecture.md',
