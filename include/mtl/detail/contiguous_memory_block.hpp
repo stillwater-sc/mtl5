@@ -226,8 +226,17 @@ public:
                         "contiguous_memory_block: cannot assign a block of another size to a non-owning block"));
             } else if (store_.size_ != other.store_.size_) {
                 // Allocate first, so a failed allocation leaves *this unchanged.
-                contiguous_memory_block fresh(other.store_.size_);
-                swap(fresh);
+                // Only a space with an allocator can resize (review of #1003):
+                // the allocation is compiled only there, so same-size copy
+                // assignment still works in unified memory, which has none yet.
+                if constexpr (AllocatingMemorySpace<Space, Value>) {
+                    contiguous_memory_block fresh(other.store_.size_);
+                    swap(fresh);
+                } else {
+                    throw_or_abort(std::domain_error(
+                        "contiguous_memory_block: cannot resize a block in a memory space without "
+                        "an allocator"));
+                }
             }
             if (other.store_.data_ && store_.data_) {
                 transfer(other.store_.data_, store_.size_, store_.data_, /*move=*/false);
@@ -344,8 +353,16 @@ public:
             assert(n == StaticSize && "Cannot realloc stack block to different size");
         } else {
             if (n == store_.size_) return;
-            deallocate();
-            allocate(n);
+            // A space without an allocator cannot resize; say so before
+            // releasing anything (review of #1003).
+            if constexpr (AllocatingMemorySpace<Space, Value>) {
+                deallocate();
+                allocate(n);
+            } else {
+                throw_or_abort(std::domain_error(
+                    "contiguous_memory_block: cannot resize a block in a memory space without "
+                    "an allocator"));
+            }
         }
     }
 

@@ -290,3 +290,35 @@ TEST_CASE("memory spaces: unified views move-assign without an allocator (review
     CHECK(a_buf == std::vector<double>{4.0, 5.0, 6.0});
     STATIC_REQUIRE(std::is_move_assignable_v<U>);
 }
+
+TEST_CASE("memory spaces: unified views copy-assign and reshape without an allocator (review of #1003)",
+          "[detail][memory_space]") {
+    // Copy assignment and change_dim allocate only to change the size; at the
+    // same size they work in a space without an allocator, and another size
+    // throws instead of failing to compile.
+    using U  = vector_in<memory_space::unified>;
+    using UM = matrix_in<memory_space::unified>;
+    std::vector<double> a_buf{1.0, 2.0, 3.0}, b_buf{4.0, 5.0, 6.0};
+    U a(a_buf.size(), a_buf.data());
+    const U b(b_buf.size(), b_buf.data());
+    a = b;
+    CHECK(a.data() == a_buf.data());
+    CHECK(a_buf == std::vector<double>{4.0, 5.0, 6.0});
+    STATIC_REQUIRE(std::is_copy_assignable_v<U>);
+
+    // A 2 x 3 view reshaped to 3 x 2 keeps its 6 elements and its buffer.
+    std::vector<double> m_buf(6, 1.5);
+    UM M(2, 3, m_buf.data());
+    M.change_dim(3, 2);
+    CHECK(M.num_rows() == 3);
+    CHECK(M.data() == m_buf.data());
+    CHECK(M(2, 1) == 1.5);
+
+#if MTL5_HAS_EXCEPTIONS
+    // An owning (empty) unified block cannot grow: there is no allocator.
+    U owning;
+    CHECK_THROWS_AS(owning = b, std::domain_error);
+    UM owning_m;
+    CHECK_THROWS_AS(owning_m.change_dim(2, 2), std::domain_error);
+#endif
+}
