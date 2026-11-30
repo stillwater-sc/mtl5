@@ -68,8 +68,7 @@ public:
     static_assert(::mtl::host_accessible_v<memory_space>,
         "compressed2D builds and reads its arrays on the host, so its memory space "
         "must be host-accessible; a device-resident CSR comes with the GPU backend (#225)");
-    static_assert(::mtl::AllocatingMemorySpace<memory_space, Value>
-                  && ::mtl::AllocatingMemorySpace<memory_space, size_type>,
+    static_assert(::mtl::AllocatingMemorySpace<memory_space, std::byte>,
         "compressed2D owns growable arrays, so it needs a memory space with an "
         "allocator (memory_space::unified gets one in #225)");
 

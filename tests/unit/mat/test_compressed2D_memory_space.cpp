@@ -186,12 +186,29 @@ TEST_CASE("compressed2D memory space: sparse algorithms run in another host spac
     }
 }
 
+TEST_CASE("compressed2D memory space: space_allocator constructs into storage it did not allocate (CI on #1004)",
+          "[mat][compressed2D][memory_space]") {
+    // A container may construct through its allocator into storage of its
+    // own: MSVC's vector::insert builds its temporary in raw union storage
+    // that way. The first space_allocator assigned to the "already live"
+    // element instead of constructing one, which corrupted the heap there.
+    tracked::live = 0;
+    using alloc_t  = detail::space_allocator<tracked, counting_space>;
+    using traits_t = std::allocator_traits<alloc_t>;
+    alloc_t a;
+    alignas(tracked) unsigned char buf[sizeof(tracked)];
+    auto* p = reinterpret_cast<tracked*>(buf);
+    traits_t::construct(a, p, std::string(100, 'x'));
+    REQUIRE(tracked::live == 1);
+    REQUIRE(p->payload == std::string(100, 'x'));
+    traits_t::destroy(a, p);
+    REQUIRE(tracked::live == 0);
+}
+
 TEST_CASE("compressed2D memory space: space_allocator keeps object lifetimes balanced",
           "[mat][compressed2D][memory_space]") {
-    // allocate() returns live elements and deallocate() destroys them, so the
-    // vector's construct and destroy must not create or end lifetimes: one
-    // construct over a live element would leak a std::string, one real destroy
-    // would destroy it twice.
+    // Every element the vector constructs it also destroys, across growth,
+    // erase, insert, shrink and copy, and every block goes back to the space.
     tracked::live = 0;
     counting_space::reset();
     {

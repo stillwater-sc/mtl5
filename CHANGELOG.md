@@ -17,7 +17,7 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
   - **Documented in** `docs/architecture/memory-spaces.md`.
 - **Memory spaces in `compressed2D`** (issue 223, second of two PRs).
   - **The three CSR arrays live in the space `Parameters` names.** For host memory, the default, they are `std::vector` as before, so `compressed2D<double>` and the return types of `ref_major()`, `ref_minor()` and `ref_data()` are unchanged.
-  - **Another host-accessible space with an allocator** gets `std::vector`s with `detail::space_allocator`, a standard allocator over the space (`include/mtl/memory/space_allocator.hpp`). The inserter, the products, `symmetric_permute` and the solvers run on such a matrix.
+  - **Another host-accessible space with an allocator** gets `std::vector`s with `detail::space_allocator`, a standard allocator that takes raw bytes from the space (`include/mtl/memory/space_allocator.hpp`). The inserter, the products, `symmetric_permute` and the solvers run on such a matrix.
   - **`compressed2D::memory_space`**, so the dispatch traits key on where a sparse matrix lives.
   - **A `compressed2D` in device memory, or in a space without an allocator, is a compile error.**
   - **UMFPACK's `crs_to_ccs`** takes any array type, not only `std::vector`.

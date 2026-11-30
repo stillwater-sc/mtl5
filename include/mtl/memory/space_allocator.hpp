@@ -16,20 +16,28 @@
 // A space's allocate<T>(n) returns n LIVE, value-initialized elements, and its
 // deallocate<T>(p, n) destroys them (the contract contiguous_memory_block
 // relies on). A standard allocator hands out raw storage instead, and the
-// vector constructs and destroys each element through allocator_traits. To
-// keep both contracts without constructing an object over a live one,
-// space_allocator provides its own construct and destroy:
-//   - construct assigns to the element that allocate already made live;
-//   - destroy resets it to a value-initialized T (a no-op for a trivially
-//     destructible T), so it releases what it held, and the element stays live
-//     for deallocate to destroy.
-// So T must be default-constructible and assignable, as every MTL5 value type is.
+// vector constructs and destroys each element itself, through
+// allocator_traits. space_allocator therefore asks the space for bytes:
+// allocate<std::byte>(n * sizeof(T)) gives storage in which the vector creates
+// its T objects, and std::byte has no lifetime to manage. construct and
+// destroy are the standard ones (placement new and ~T()), which matters: a
+// container may construct through its allocator into storage the allocator
+// never gave it (MSVC's vector::insert builds its temporary that way), so an
+// allocator must not assume the target already holds a live object.
+//
+// The space aligns its blocks for SIMD loads (memory_space::host: 64 bytes);
+// allocate checks the block against alignof(T) and throws std::bad_alloc if a
+// space hands out less.
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <memory>
+#include <new>
 #include <type_traits>
 #include <utility>
 #include <vector>
 
+#include <mtl/detail/exceptions.hpp>
 #include <mtl/memory/memory_space.hpp>
 
 namespace mtl::detail {
@@ -37,7 +45,7 @@ namespace mtl::detail {
 template <typename T, typename Space>
 class space_allocator {
     static_assert(MemorySpace<Space>, "space_allocator: Space must be a memory space");
-    static_assert(AllocatingMemorySpace<Space, T>,
+    static_assert(AllocatingMemorySpace<Space, std::byte>,
         "space_allocator: owning storage needs a memory space with an allocator "
         "(memory_space::device and memory_space::unified get one in #225)");
     static_assert(host_accessible_v<Space>,
@@ -58,29 +66,22 @@ public:
     template <typename U>
     struct rebind { using other = space_allocator<U, Space>; };
 
-    [[nodiscard]] T* allocate(std::size_t n) { return Space::template allocate<T>(n); }
-    void deallocate(T* p, std::size_t n) noexcept { Space::template deallocate<T>(p, n); }
-
-    /// The element at p is already live (allocate made it so): assign to it.
-    template <typename U>
-    void construct(U* p) { *p = U(); }
-
-    template <typename U, typename Arg>
-    void construct(U* p, Arg&& arg) {
-        if constexpr (std::is_assignable_v<U&, Arg&&>) *p = std::forward<Arg>(arg);
-        else *p = U(std::forward<Arg>(arg));
+    [[nodiscard]] T* allocate(std::size_t n) {
+        if (n == 0) return nullptr;
+        if (n > std::numeric_limits<std::size_t>::max() / sizeof(T))
+            throw_or_abort(std::bad_array_new_length());
+        std::byte* raw = Space::template allocate<std::byte>(n * sizeof(T));
+        if (raw == nullptr) throw_or_abort(std::bad_alloc());
+        if (reinterpret_cast<std::uintptr_t>(raw) % alignof(T) != 0) {
+            Space::template deallocate<std::byte>(raw, n * sizeof(T));
+            throw_or_abort(std::bad_alloc());
+        }
+        return reinterpret_cast<T*>(raw);
     }
 
-    template <typename U, typename A0, typename A1, typename... Rest>
-    void construct(U* p, A0&& a0, A1&& a1, Rest&&... rest) {
-        *p = U(std::forward<A0>(a0), std::forward<A1>(a1), std::forward<Rest>(rest)...);
-    }
-
-    /// Leave the element live for deallocate, but release what it held.
-    template <typename U>
-    void destroy(U* p) noexcept(std::is_nothrow_default_constructible_v<U>
-                                && std::is_nothrow_move_assignable_v<U>) {
-        if constexpr (!std::is_trivially_destructible_v<U>) *p = U();
+    void deallocate(T* p, std::size_t n) noexcept {
+        if (p == nullptr) return;
+        Space::template deallocate<std::byte>(reinterpret_cast<std::byte*>(p), n * sizeof(T));
     }
 
     template <typename U>
