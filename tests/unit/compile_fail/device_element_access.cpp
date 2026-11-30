@@ -6,10 +6,10 @@
 // `requires host_access` on dense_vector's subscript is ever removed, this file
 // starts compiling and the test turns red.
 //
-// GCC and Clang name the failed constraint (host_access); MSVC reports the
-// associated constraints.
+// GCC and Clang name the failed constraint (host_access); MSVC 2022 reports
+// error C7500, "no function satisfied its constraints".
 //
-// EXPECT-ERROR: host_access|associated constraints
+// EXPECT-ERROR: host_access|satisfied its constraints|associated constraints
 
 #include <mtl/vec/dense_vector.hpp>
 
