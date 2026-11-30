@@ -108,6 +108,10 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Fixed
 
+- **Configure warns when a Highway build's x86 flags enable FMA but not Highway's AVX2 target.**
+  - **The case:** `-march=x86-64-v3` has no AES or CLMUL, which Highway's SSE4 and AVX2 targets need, so `mtl::simd` compiled Highway's SSSE3 target with 4 float lanes instead of 8.
+  - **The failure it caused:** GCC's FMA contraction fused some of that target's separate multiply-adds and not others, so `test_tail_body_agreement` (`axpy`) failed. Body and tail rounded differently.
+  - **The fix it suggests:** add `-maes -mpclmul` if the target CPU has them, or define `HWY_DISABLE_PCLMUL_AES` if it does not. Either selects AVX2 and makes the test pass. `MTL5_NATIVE_ARCH` also works, but only on a host with AES and CLMUL. Each build configuration's own flags are checked. See "Highway on x86-64-v3" in `docs/getting-started/build-options.md`.
 - **`sylvester_triangular_scaled` bounds each block's right-hand side** (issue 997).
   - **The cause:** the solve scaled only at a division by a pivot below 1, as reference `trsyl` does. A block's right-hand side, `C_kl` minus sums of products of `A`, `B` and the `X` already solved, could overflow first. `X` then came back infinite with `scale = 1`, although the exact `X` fits. Example: `A = [2 32; 0 4]`, `C = (−c, c)` with `c = 7·2^1019`, whose first row needs `−9c`. The back substitution inside a 2×2 block had the same gap.
   - **The fix:** before forming each block's right-hand side, the in-house solve bounds it in binary exponents, and scales `X` and `scale` by a power of two once the bound passes `max / 32`. Each block's back substitution is bounded the same way. This is the idea of LAPACK's `trsyl3`. A LAPACK `trsyl` result with an infinite entry, or with a scale that underflowed to 0, is solved again in-house.
