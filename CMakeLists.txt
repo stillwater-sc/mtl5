@@ -485,11 +485,17 @@ if(MTL5_WITH_HIGHWAY)
     # differently, which test_tail_body_agreement reports (#512).
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86)$" AND NOT MSVC)
         include(CheckCXXSourceCompiles)
-        # Each configuration is checked with its own flags: the probe is compiled
-        # in that configuration (CMAKE_TRY_COMPILE_CONFIGURATION), so it sees
-        # CMAKE_CXX_FLAGS_<CONFIG> and no other configuration's. A multi-config
-        # generator lists them all; a single-config build has CMAKE_BUILD_TYPE,
-        # and with none it is checked once with CMAKE_CXX_FLAGS alone.
+        # Each configuration is checked with its own flags, in the order the mtl5
+        # targets see them: CMAKE_CXX_FLAGS, then CMAKE_CXX_FLAGS_<CONFIG>, then
+        # MTL5_NATIVE_ARCH_FLAGS (a target_compile_options, so last; a later
+        # -march wins). check_cxx_source_compiles puts CMAKE_REQUIRED_FLAGS before
+        # the try-compile configuration's own flags. So the probe is compiled in
+        # the configuration, with CMAKE_CXX_FLAGS_<CONFIG> blanked for the
+        # probe only (a normal variable over the cache entry, unset after), and
+        # gets that configuration's flags and the native flags, in that order,
+        # through CMAKE_REQUIRED_FLAGS. A multi-config generator lists every
+        # configuration; a single-config build has CMAKE_BUILD_TYPE, and with
+        # none it is checked once with CMAKE_CXX_FLAGS alone.
         if(CMAKE_CONFIGURATION_TYPES)
             set(_mtl5_configs ${CMAKE_CONFIGURATION_TYPES})
         elseif(CMAKE_BUILD_TYPE)
@@ -499,10 +505,6 @@ if(MTL5_WITH_HIGHWAY)
         endif()
         set(_mtl5_saved_flags "${CMAKE_REQUIRED_FLAGS}")
         set(_mtl5_saved_config "${CMAKE_TRY_COMPILE_CONFIGURATION}")
-        set(CMAKE_REQUIRED_FLAGS "")
-        if(MTL5_NATIVE_ARCH)
-            set(CMAKE_REQUIRED_FLAGS "${MTL5_NATIVE_ARCH_FLAGS}")
-        endif()
         set(_mtl5_fma_mismatch "")
         set(_mtl5_fma_not_aes_only FALSE)
         # Highway 1.4's AVX2 baseline (hwy/detect_targets.h), with its overrides:
@@ -513,10 +515,17 @@ if(MTL5_WITH_HIGHWAY)
         foreach(_mtl5_config IN LISTS _mtl5_configs)
             if(_mtl5_config STREQUAL "_MTL5_NO_BUILD_TYPE")
                 set(CMAKE_TRY_COMPILE_CONFIGURATION "")
+                set(CMAKE_REQUIRED_FLAGS "")
                 set(_mtl5_label "(no build type)")
             else()
+                string(TOUPPER "${_mtl5_config}" _mtl5_cfg_uc)
                 set(CMAKE_TRY_COMPILE_CONFIGURATION "${_mtl5_config}")
+                set(CMAKE_REQUIRED_FLAGS "${CMAKE_CXX_FLAGS_${_mtl5_cfg_uc}}")
+                set(CMAKE_CXX_FLAGS_${_mtl5_cfg_uc} "")   # blank for the probe; unset below
                 set(_mtl5_label "${_mtl5_config}")
+            endif()
+            if(MTL5_NATIVE_ARCH)
+                string(APPEND CMAKE_REQUIRED_FLAGS " ${MTL5_NATIVE_ARCH_FLAGS}")
             endif()
             string(TOUPPER "${_mtl5_config}" _mtl5_config_uc)
             # Re-checked on every configure: the result depends on the flags.
@@ -539,6 +548,9 @@ if(MTL5_WITH_HIGHWAY)
                 if(NOT ${_mtl5_var}_AES_ONLY)
                     set(_mtl5_fma_not_aes_only TRUE)
                 endif()
+            endif()
+            if(NOT _mtl5_config STREQUAL "_MTL5_NO_BUILD_TYPE")
+                unset(CMAKE_CXX_FLAGS_${_mtl5_cfg_uc})   # back to the cache entry
             endif()
         endforeach()
         set(CMAKE_REQUIRED_FLAGS "${_mtl5_saved_flags}")
