@@ -35,6 +35,13 @@ compressed2D<Value, Parameters = parameters<>>
             [ . d e ]      data_    = [a, b, c, d, e]
 ```
 
+The three arrays live in the memory space that `Parameters` names (#223). For
+host memory, the default, they are `std::vector<size_type>` and
+`std::vector<Value>`, exactly as before, and `ref_major()`, `ref_minor()` and
+`ref_data()` return them. For another host-accessible space with an allocator
+they are `std::vector`s whose allocator draws on that space. The
+[memory spaces](../memory-spaces.md) page has the details.
+
 Three invariants make the reads fast and must be preserved by whoever builds the
 matrix:
 
@@ -184,6 +191,12 @@ deliberate, and the opposite one for good reasons:
 - **Three heterogeneous arrays.** CSR is two `size_type` arrays plus one `Value`
   array of different lengths (`nnz` vs `nnz` vs `nrows+1`). That simply is not one
   block; forcing it into the single-block model would buy nothing.
+
+**The memory space (#223) kept this choice.** The space reaches the arrays
+through the vector's allocator, not by moving them into a block. In host
+memory they stay plain `std::vector`s. In another space they are
+`std::vector<T, detail::space_allocator<T, Space>>`, so growth, `resize` and
+`clear` work as before. See [memory spaces](../memory-spaces.md).
 
 So the two matrix types share concepts (a `Value`, a `Parameters` bundle, the
 category/ashape traits) but not storage machinery, because their access patterns

@@ -1,6 +1,6 @@
 # Memory spaces: where a container's elements live
 
-Before issue #223, all of MTL5's dense storage was host memory. `contiguous_memory_block` allocated with over-aligned `new`, and its non-owning modes, `external` and `view`, could only describe another host pointer. That left the distributed backend (#224) and the GPU backend (#225) nowhere to put their buffers. The dispatch traits could not ask where data lives, only its scalar type and whether it had `data()`.
+Before issue #223, all of MTL5's storage was host memory. `contiguous_memory_block` allocated with over-aligned `new`, and its non-owning modes, `external` and `view`, could only describe another host pointer. That left the distributed backend (#224) and the GPU backend (#225) nowhere to put their buffers. The dispatch traits could not ask where data lives, only its scalar type and whether it had `data()`.
 
 A **memory space** is the missing axis. It is a small policy type that says where storage lives, who may touch it, and how it is allocated. The default changes nothing.
 
@@ -77,8 +77,28 @@ Every fast path in that header hands `data()` to host code: BLAS and LAPACK, Sui
 
 For host storage, which is every container today, they say exactly what they said before. A device backend adds its own concepts keyed on `memory_space::device`.
 
+## Sparse storage: `compressed2D`
+
+`compressed2D`'s three CSR arrays grow while the matrix is built: the inserter and `symmetric_permute` resize them and push entries onto them. So they are growable vectors, not fixed blocks, and the memory space reaches them through the vector's allocator. `include/mtl/memory/space_allocator.hpp` defines:
+
+```cpp
+detail::space_vector<T, memory_space::host>   // is std::vector<T>
+detail::space_vector<T, Space>                // is std::vector<T, detail::space_allocator<T, Space>>
+```
+
+**The host case is `std::vector<T>` itself,** not an equivalent allocator. A host `compressed2D`, which every `compressed2D` written before #223 is, has the same arrays, the same code and the same accessor types: `ref_major()` still returns `std::vector<size_type>&`. `compressed2D::array_type<T>` names the array type for any space.
+
+**`compressed2D::memory_space`** is `Parameters::memory_space`, or host for a bundle that names none, so `interface::memory_space_t`, `host_resident_v` and `in_memory_space_v` answer for sparse matrices as they do for dense ones.
+
+**The space must be host-accessible and must allocate.** Every member of `compressed2D` builds or reads the arrays on the host, and so does every sparse kernel that walks `ref_major()`. A `compressed2D` in `memory_space::device` is a compile error, and so is one in `memory_space::unified` until #225 gives it an allocator. A device-resident CSR, as a view of device arrays, belongs to the GPU backend.
+
+**`space_allocator` reconciles two contracts.** A space's `allocate<T>(n)` returns live, value-initialized elements, and its `deallocate` destroys them. A standard allocator hands out raw storage, which the vector constructs into and destroys element by element. So `space_allocator::construct` assigns to the element `allocate` already made live, and `destroy` resets it to `T()`, which releases what it held but leaves it live for `deallocate`. No object is constructed over a live one, and none is destroyed twice. This needs a default-constructible, assignable `T`, as every MTL5 value type is.
+
+The sparse algorithms take the arrays through `auto&`, so they work on a `compressed2D` in any such space. The one helper that named `std::vector`, UMFPACK's `crs_to_ccs`, now takes any array type. The test `tests/unit/mat/test_compressed2D_memory_space.cpp` runs the inserter, both products, `symmetric_permute`, sparse LU and CG on a matrix in a counting host space.
+
+`coordinate2D`, `ell_matrix` and `sparse_vector` keep their `std::vector`s for now. They are host build formats, and none is a dispatch target yet.
+
 ## What is not done yet
 
-- **`compressed2D`** still keeps its three `std::vector`s. Moving it to the same policy is the second PR of #223.
 - **Device and unified allocators**, host–device transfer, and device dispatch belong to #225.
 - **Per-rank host buffers** belong to #224. They are host memory, so they may need nothing beyond `memory_space::host`.
