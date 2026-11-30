@@ -16,15 +16,19 @@ template <typename R> struct spd_accumulator_real<std::complex<R>> { using type 
 /// The rounding unit of a dot product delivered in a value of magnitude type
 /// `Mag` and summed in `Accumulator` (void: in the value type, as dot()'s
 /// default). The larger of the two epsilons: a float accumulator rounds a
-/// double dot product at float's. An accumulator without numeric_limits (an
-/// exact or extended one) is taken to round no worse than the delivery type.
+/// double dot product at float's. An accumulator without numeric_limits, or
+/// one whose limits say it is exact (a quire, whose epsilon() is a quire
+/// that the delivery type may not convert from), is taken to round no worse
+/// than the delivery type. So is one whose epsilon() does not convert to Mag.
 template <typename Accumulator, typename Mag>
 Mag dot_rounding_unit() {
     Mag e = std::numeric_limits<Mag>::epsilon();
     if constexpr (!std::is_void_v<Accumulator>) {
         using AR = typename spd_accumulator_real<Accumulator>::type;
-        if constexpr (std::numeric_limits<AR>::is_specialized) {
-            const Mag ea = Mag(std::numeric_limits<AR>::epsilon());
+        using AL = std::numeric_limits<AR>;
+        if constexpr (AL::is_specialized && !AL::is_exact
+                      && std::is_constructible_v<Mag, decltype(AL::epsilon())>) {
+            const Mag ea = Mag(AL::epsilon());
             if (ea > e) e = ea;
         }
     }
