@@ -88,6 +88,7 @@ TEST_CASE("memory spaces: the concepts", "[detail][memory_space]") {
     STATIC_REQUIRE(host_accessible_v<memory_space::host>);
     STATIC_REQUIRE(host_accessible_v<memory_space::unified>);
     STATIC_REQUIRE_FALSE(host_accessible_v<memory_space::device>);
+    STATIC_REQUIRE_FALSE(host_accessible_v<int>);   // not a space: false, not a hard error
 }
 
 TEST_CASE("memory spaces: the default is host and the types are unchanged", "[detail][memory_space]") {

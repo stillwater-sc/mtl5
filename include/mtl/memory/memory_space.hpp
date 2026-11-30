@@ -84,8 +84,13 @@ concept AllocatingMemorySpace = MemorySpace<S> && requires(std::size_t n, T* p) 
     S::template deallocate<T>(p, n);
 };
 
-/// Whether host code may read and write elements in space S.
+/// Whether host code may read and write elements in space S; false for a type
+/// that is not a MemorySpace. (`MemorySpace<S> && S::host_accessible` would
+/// still substitute S::host_accessible, a hard error for such a type.)
 template <typename S>
-inline constexpr bool host_accessible_v = MemorySpace<S> && S::host_accessible;
+inline constexpr bool host_accessible_v = [] {
+    if constexpr (MemorySpace<S>) return static_cast<bool>(S::host_accessible);
+    else return false;
+}();
 
 } // namespace mtl
