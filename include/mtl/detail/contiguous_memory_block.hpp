@@ -50,7 +50,9 @@ template <typename Value, typename Storage, std::size_t StaticSize = 0,
 class contiguous_memory_block {
     static_assert(MemorySpace<Space>, "contiguous_memory_block: Space must be a MemorySpace");
     static constexpr bool on_stack = std::is_same_v<Storage, tag::on_stack>;
-    static_assert(!on_stack || std::is_same_v<Space, memory_space::host>,
+    // Fully qualified: the class declares its own memory_space alias below, and a
+    // name must not change meaning within a class ([basic.scope.class]).
+    static_assert(!on_stack || std::is_same_v<Space, ::mtl::memory_space::host>,
                   "contiguous_memory_block: stack storage is host memory");
     static constexpr bool host_ok = Space::host_accessible;
 
