@@ -191,6 +191,13 @@ TEST_CASE("memory spaces: device storage is described, not touched", "[detail][m
     V same1(stand_in.size(), stand_in.data()), same2(stand_in.size(), stand_in.data());
     same1 = std::move(same2);
     CHECK(same1.data() == stand_in.data());
+    // An empty view moved into an empty owning block copies nothing either,
+    // and the target stays owning (review of #1003).
+    V empty_owner;
+    V empty_view(0, stand_in.data());
+    empty_owner = std::move(empty_view);
+    CHECK(empty_owner.size() == 0);
+    CHECK(empty_owner.owns_memory());
     STATIC_REQUIRE(std::is_move_assignable_v<V>);
 
     // Unified memory is host-accessible: element access works.

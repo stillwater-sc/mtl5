@@ -273,6 +273,8 @@ public:
                 // That copy is a host operation; in a space the host cannot
                 // access it aborts, and the branch is not compiled there.
                 if constexpr (!host_ok) {
+                    // Two empty blocks: nothing to copy, and this stays owning.
+                    if (store_.size_ == 0 && other.store_.size_ == 0) return *this;
                     contract_abort("contiguous_memory_block: move-assigning a non-owning block to an "
                                    "owning one copies elements, which needs host access");
                 } else {
