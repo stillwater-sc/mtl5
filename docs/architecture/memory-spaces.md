@@ -46,7 +46,20 @@ v.data();   // fine: hand it to a device kernel
 v[0];       // compile error: the constraint host_access is not satisfied
 ```
 
+**Every member that writes elements on the host needs host access too:**
+- the filling constructors (`(n, value)`, initializer lists, `std::vector`);
+- the owning copy of a read-only view, which also needs the view's space to be host-accessible;
+- expression construction and assignment;
+- the compound operators `+=`, `-=`, `*=`, `/=`.
+
+A space with an allocator but no host access, as `device` will be once #225 gives it one, can therefore own storage but not fill it from the host.
+
 `data()` stays available, since it is how a device kernel gets the buffer. Unified memory is host-accessible, so element access works there. `const_view` keeps the space of the container it views.
+
+**Move assignment compiles in every space:**
+- **An owning-to-owning move** exchanges pointers.
+- **A same-size move into a view** copies in place, which needs only host access, so it works between `unified` views.
+- **A move that would copy elements without host access**, or allocate in a space without an allocator, aborts. Move assignment is `noexcept`.
 
 ## The dispatch key
 
@@ -55,11 +68,12 @@ v[0];       // compile error: the constraint host_access is not satisfied
 - **`interface::memory_space_t<M>`:** `M::memory_space`, or `memory_space::host` for a type that does not name one, such as expressions, strided views and user types, all of which address host memory.
 - **`interface::host_resident_v<M>`** and **`interface::in_memory_space_v<M, Space>`.**
 
-Every fast path in that header hands `data()` to host code: BLAS and LAPACK, the `mtl::simd` kernels, and the thread pool. So the concepts that gate them now require host-resident data:
+Every fast path in that header hands `data()` to host code: BLAS and LAPACK, SuiteSparse, the `mtl::simd` kernels, and the thread pool. So the concepts that gate them now require host-resident data:
 - `BlasDenseMatrix` and `BlasHermitianMatrix`;
 - `ContiguousVector`, and so `BlasDenseVector`, the `Simd*Vector` concepts and `ThreadableDenseVector`;
 - `ContiguousMatrixData`, and so `ThreadableDenseMatrix`;
-- `SimdDenseMatrix`.
+- `SimdDenseMatrix`;
+- `suitesparse_solve_dispatches_v`, for both vectors.
 
 For host storage, which is every container today, they say exactly what they said before. A device backend adds its own concepts keyed on `memory_space::device`.
 

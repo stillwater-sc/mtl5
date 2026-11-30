@@ -39,6 +39,19 @@ struct counting_space {
     static void reset() { allocations = deallocations = elements = 0; }
 };
 
+/// A space with an allocator but no host access, as a device space will be
+/// once #225 gives it one. Its storage is host memory here, which nothing
+/// dereferences: the tests only ask what compiles.
+struct allocating_device_space {
+    static constexpr bool host_accessible   = false;
+    static constexpr bool device_accessible = true;
+    static constexpr const char* name = "allocating device (test)";
+    template <typename T>
+    [[nodiscard]] static T* allocate(std::size_t n) { return memory_space::host::allocate<T>(n); }
+    template <typename T>
+    static void deallocate(T* p, std::size_t n) noexcept { memory_space::host::deallocate<T>(p, n); }
+};
+
 template <typename Space>
 using vector_in = vec::dense_vector<double, vec::parameters<tag::col_major, vec::non_fixed::dimension,
                                                             tag::on_heap, std::size_t, Space>>;
@@ -55,6 +68,10 @@ template <typename T> concept has_call2       = requires(T& x) { x(0, 0); };
 template <typename T> concept has_begin       = requires(T& x) { x.begin(); };
 template <typename T> concept has_const_end   = requires(const T& x) { x.end(); };
 template <typename T> concept has_data        = requires(T& x) { x.data(); };
+template <typename T> concept has_plus_eq     = requires(T& a, const T& b) { a += b; };
+template <typename T> concept has_minus_eq    = requires(T& a, const T& b) { a -= b; };
+template <typename T> concept has_times_eq    = requires(T& a) { a *= 2.0; };
+template <typename T> concept has_divide_eq   = requires(T& a) { a /= 2.0; };
 
 } // namespace
 
@@ -211,4 +228,64 @@ TEST_CASE("memory spaces: views keep the space of what they view", "[detail][mem
     auto cA = mat::const_view(A);
     STATIC_REQUIRE(std::is_same_v<decltype(cA)::memory_space, counting_space>);
     CHECK(cA(1, 1) == 0.0);
+}
+
+TEST_CASE("memory spaces: every element write needs host access (review of #1003)", "[detail][memory_space]") {
+    // An allocating space without host access can own storage, but nothing
+    // may write its elements from the host: not the filling constructors, not
+    // expression assignment, not the compound operators.
+    using DV = vector_in<allocating_device_space>;
+    using DM = matrix_in<allocating_device_space>;
+    using HV = vec::dense_vector<double>;
+    using HM = mat::dense2D<double>;
+    STATIC_REQUIRE(std::is_constructible_v<DV, std::size_t>);   // owning storage, no writes
+    STATIC_REQUIRE_FALSE(std::is_constructible_v<DV, std::size_t, double>);
+    STATIC_REQUIRE_FALSE(std::is_constructible_v<DV, std::initializer_list<double>>);
+    STATIC_REQUIRE_FALSE(std::is_constructible_v<DV, const std::vector<double>&>);
+    STATIC_REQUIRE(std::is_constructible_v<HV, std::size_t, double>);
+    STATIC_REQUIRE(std::is_constructible_v<HV, std::initializer_list<double>>);
+    STATIC_REQUIRE(std::is_constructible_v<HV, const std::vector<double>&>);
+    STATIC_REQUIRE_FALSE(std::is_constructible_v<DM, std::initializer_list<std::initializer_list<double>>>);
+    STATIC_REQUIRE(std::is_constructible_v<HM, std::initializer_list<std::initializer_list<double>>>);
+    STATIC_REQUIRE_FALSE(has_plus_eq<DV>);
+    STATIC_REQUIRE_FALSE(has_times_eq<DV>);
+    STATIC_REQUIRE_FALSE(has_minus_eq<DM>);
+    STATIC_REQUIRE_FALSE(has_divide_eq<DM>);
+    STATIC_REQUIRE(has_plus_eq<HV>);
+    STATIC_REQUIRE(has_times_eq<HV>);
+    STATIC_REQUIRE(has_minus_eq<HM>);
+    STATIC_REQUIRE(has_divide_eq<HM>);
+
+    // An owning host matrix or vector from a device view would read the view's
+    // elements on the host.
+    std::vector<double> stand_in(6);
+    matrix_in<memory_space::device> A(2, 3, stand_in.data());
+    auto cA = mat::const_view(A);
+    STATIC_REQUIRE_FALSE(std::is_constructible_v<HM, decltype(cA)>);
+    vector_in<memory_space::device> v(6, stand_in.data());
+    auto cv = vec::const_view(v);
+    STATIC_REQUIRE_FALSE(std::is_constructible_v<HV, decltype(cv)>);
+    HM H(2, 3);
+    STATIC_REQUIRE(std::is_constructible_v<HM, decltype(mat::const_view(H))>);
+
+    // SuiteSparse runs on the host.
+    STATIC_REQUIRE(interface::suitesparse_solve_dispatches_v<mat::compressed2D<double>, HV, HV>);
+    STATIC_REQUIRE_FALSE(interface::suitesparse_solve_dispatches_v<mat::compressed2D<double>,
+                                                                   vector_in<memory_space::device>, HV>);
+    STATIC_REQUIRE_FALSE(interface::suitesparse_solve_dispatches_v<mat::compressed2D<double>, HV,
+                                                                   vector_in<memory_space::device>>);
+}
+
+TEST_CASE("memory spaces: unified views move-assign without an allocator (review of #1003)",
+          "[detail][memory_space]") {
+    // unified is host-accessible and has no allocator yet. Move assignment
+    // between two views of the same size copies the elements in place, and
+    // needs no allocation, so it compiles and runs.
+    using U = vector_in<memory_space::unified>;
+    std::vector<double> a_buf{1.0, 2.0, 3.0}, b_buf{4.0, 5.0, 6.0};
+    U a(a_buf.size(), a_buf.data()), b(b_buf.size(), b_buf.data());
+    a = std::move(b);
+    CHECK(a.data() == a_buf.data());   // still a view of a_buf
+    CHECK(a_buf == std::vector<double>{4.0, 5.0, 6.0});
+    STATIC_REQUIRE(std::is_move_assignable_v<U>);
 }

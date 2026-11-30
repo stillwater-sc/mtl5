@@ -267,12 +267,22 @@ public:
                                    "owning one copies elements, which needs host access");
                 } else {
                     if (store_.size_ != other.store_.size_) {
-                        contiguous_memory_block fresh(other.store_.size_);
-                        swap(fresh);   // fresh now holds the old storage, which the
-                                       // source may view: it lives until the copy is done
-                        if (other.store_.data_ && store_.data_)
-                            move_elements(other.store_.data_, store_.size_, store_.data_, /*move=*/false);
-                        return *this;
+                        // Another size needs fresh storage. A host-accessible space
+                        // without an allocator (unified, until #225) cannot give it,
+                        // so the allocation is compiled only where it can, and the
+                        // rest of move assignment (same size, views) still compiles.
+                        if constexpr (AllocatingMemorySpace<Space, Value>) {
+                            contiguous_memory_block fresh(other.store_.size_);
+                            swap(fresh);   // fresh now holds the old storage, which the
+                                           // source may view: it lives until the copy is done
+                            if (other.store_.data_ && store_.data_)
+                                move_elements(other.store_.data_, store_.size_, store_.data_, /*move=*/false);
+                            return *this;
+                        } else {
+                            contract_abort("contiguous_memory_block: move-assigning a block of another "
+                                           "size to an owning block needs an allocator, and this "
+                                           "memory space has none");
+                        }
                     }
                     if (other.store_.data_ && store_.data_)
                         move_elements(other.store_.data_, store_.size_, store_.data_, /*move=*/false);

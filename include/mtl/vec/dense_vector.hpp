@@ -73,7 +73,7 @@ public:
     }
 
     // -- Size + fill value constructor -----------------------------------
-    dense_vector(size_type n, const Value& val) requires (!read_only) : dense_vector(n) {
+    dense_vector(size_type n, const Value& val) requires (!read_only && host_access) : dense_vector(n) {
         std::fill_n(mem_.data(), size(), val);
     }
 
@@ -105,12 +105,12 @@ public:
     }
 
     // -- Initializer list constructor ------------------------------------
-    dense_vector(std::initializer_list<Value> il) requires (!read_only) : dense_vector(il.size()) {
+    dense_vector(std::initializer_list<Value> il) requires (!read_only && host_access) : dense_vector(il.size()) {
         std::copy(il.begin(), il.end(), mem_.data());
     }
 
     // -- Construct from std::vector --------------------------------------
-    explicit dense_vector(const std::vector<Value>& v) requires (!read_only) : dense_vector(v.size()) {
+    explicit dense_vector(const std::vector<Value>& v) requires (!read_only && host_access) : dense_vector(v.size()) {
         std::copy(v.begin(), v.end(), mem_.data());
     }
 
@@ -124,8 +124,8 @@ public:
     /// let a view passed to a by-value dense_vector parameter deep-copy
     /// without a word at the call site. Write dense_vector<double>(view).
     template <typename P2>
-        requires (!read_only && !std::same_as<P2, Parameters>
-                  && dense_vector<Value, P2>::read_only)
+        requires (!read_only && host_access && !std::same_as<P2, Parameters>
+                  && dense_vector<Value, P2>::read_only && dense_vector<Value, P2>::host_access)
     explicit dense_vector(const dense_vector<Value, P2>& view)
         : dense_vector(static_cast<size_type>(view.size())) {
         std::copy(view.begin(), view.end(), mem_.data());
@@ -164,7 +164,7 @@ public:
 
     // -- Expression template construction / assignment -------------------
     template <typename Expr>
-        requires (!read_only && Vector<Expr> && traits::is_expression_v<Expr>
+        requires (!read_only && host_access && Vector<Expr> && traits::is_expression_v<Expr>
                   && std::convertible_to<typename Expr::value_type, Value>)
     dense_vector(const Expr& expr) : dense_vector(static_cast<size_type>(expr.size())) {
         // Element-wise sweep: each element is independent, so the contiguous
@@ -176,7 +176,7 @@ public:
     }
 
     template <typename Expr>
-        requires (!read_only && Vector<Expr> && traits::is_expression_v<Expr>
+        requires (!read_only && host_access && Vector<Expr> && traits::is_expression_v<Expr>
                   && std::convertible_to<typename Expr::value_type, Value>)
     dense_vector& operator=(const Expr& expr) {
         // A vector over an external buffer is never re-pointed by assignment;
@@ -192,7 +192,7 @@ public:
     }
 
     template <typename Expr>
-        requires (!read_only && Vector<Expr> && traits::is_expression_v<Expr>
+        requires (!read_only && host_access && Vector<Expr> && traits::is_expression_v<Expr>
                   && std::convertible_to<typename Expr::value_type, Value>)
     dense_vector& operator+=(const Expr& expr) {
         assert(size() == expr.size());
@@ -203,7 +203,7 @@ public:
     }
 
     template <typename Expr>
-        requires (!read_only && Vector<Expr> && traits::is_expression_v<Expr>
+        requires (!read_only && host_access && Vector<Expr> && traits::is_expression_v<Expr>
                   && std::convertible_to<typename Expr::value_type, Value>)
     dense_vector& operator-=(const Expr& expr) {
         assert(size() == expr.size());
@@ -290,25 +290,25 @@ public:
     }
 
     // -- Compound assignment operators -----------------------------------
-    dense_vector& operator+=(const dense_vector& other) requires (!read_only) {
+    dense_vector& operator+=(const dense_vector& other) requires (!read_only && host_access) {
         assert(size() == other.size());
         for (size_type i = 0; i < size(); ++i) mem_[i] += other.mem_[i];
         return *this;
     }
 
-    dense_vector& operator-=(const dense_vector& other) requires (!read_only) {
+    dense_vector& operator-=(const dense_vector& other) requires (!read_only && host_access) {
         assert(size() == other.size());
         for (size_type i = 0; i < size(); ++i) mem_[i] -= other.mem_[i];
         return *this;
     }
 
-    template <typename S> requires (!read_only && Scalar<S>)
+    template <typename S> requires (!read_only && host_access && Scalar<S>)
     dense_vector& operator*=(const S& alpha) {
         for (size_type i = 0; i < size(); ++i) mem_[i] *= alpha;
         return *this;
     }
 
-    template <typename S> requires (!read_only && Field<S>)
+    template <typename S> requires (!read_only && host_access && Field<S>)
     dense_vector& operator/=(const S& alpha) {
         for (size_type i = 0; i < size(); ++i) mem_[i] /= alpha;
         return *this;

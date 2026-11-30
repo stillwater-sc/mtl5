@@ -360,7 +360,8 @@ inline constexpr bool suitesparse_solve_dispatches_v =
     is_compressed2D_v<std::remove_cvref_t<M>>
     && std::is_same_v<typename std::remove_cvref_t<M>::value_type, double>
     && is_dense_vector_double_v<std::remove_cvref_t<VecX>>
-    && is_dense_vector_double_v<std::remove_cvref_t<VecB>>;
+    && is_dense_vector_double_v<std::remove_cvref_t<VecB>>
+    && host_resident_v<VecX> && host_resident_v<VecB>;   // SuiteSparse runs on the host (#223)
 
 } // namespace mtl::interface
 

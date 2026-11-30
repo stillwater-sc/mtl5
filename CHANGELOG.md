@@ -12,7 +12,8 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
   - **`mat::parameters` and `vec::parameters` take a memory space** as their last argument, defaulting to host. `parameters<>`, `dense2D<double>` and `dense_vector<float>` are the same types as before.
   - **`contiguous_memory_block` allocates through its space.** An owning block in a space without an allocator is a compile error.
   - **Element access needs a host-accessible space:** `A(i, j)`, `v[i]` and the iterators of `dense2D` and `dense_vector` do not exist for device storage, so host code cannot read it by accident. `data()` remains, and `const_view` keeps the space.
-  - **The dispatch key:** `interface::memory_space_t<M>`, `host_resident_v` and `in_memory_space_v`. The BLAS, SIMD and threading concepts require host-resident data.
+  - **So does every member that writes elements on the host:** the filling constructors, an owning copy of a view, expression assignment, and `+=`, `-=`, `*=`, `/=`. Move assignment still compiles in every space.
+  - **The dispatch key:** `interface::memory_space_t<M>`, `host_resident_v` and `in_memory_space_v`. The BLAS, SuiteSparse, SIMD and threading dispatch require host-resident data.
   - **Documented in** `docs/architecture/memory-spaces.md`.
 - **`mtl::simd::exp` on `batch<float>` and `batch<double>` lanes, and over an array** (issue 654). This replaces a scalar `std::exp` per element in kernels such as softmax.
   - **One algorithm on both backends:** Cephes' range reduction and polynomial, with `2^k` built from the exponent bits. The scalar build, the Highway AVX2 build and a baseline x86-64 build give the same results, bit for bit, on 1,074,578 inputs. A target without hardware FMA differs in the last bit.
