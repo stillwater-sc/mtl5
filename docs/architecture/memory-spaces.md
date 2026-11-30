@@ -94,7 +94,7 @@ detail::space_vector<T, Space>                // is std::vector<T, detail::space
 
 **`space_allocator` asks the space for bytes.** A space's `allocate<T>(n)` returns live, value-initialized elements, and its `deallocate` destroys them. A standard allocator hands out raw storage, which the vector constructs into and destroys element by element. So `space_allocator<T>::allocate(n)` takes `allocate<std::byte>(n * sizeof(T))` from the space, where there are no lifetimes to manage, and `construct` and `destroy` are the standard ones. They have to be: a container may construct through its allocator into storage the allocator never gave it, as MSVC's `vector::insert` does for its temporary. `allocate` checks the block against `alignof(T)` and throws `std::bad_alloc` if a space aligns less.
 
-The sparse algorithms take the arrays through `auto&`, so they work on a `compressed2D` in any such space. The one helper that named `std::vector`, UMFPACK's `crs_to_ccs`, now takes any array type. The test `tests/unit/mat/test_compressed2D_memory_space.cpp` runs the inserter, both products, `symmetric_permute`, sparse LU and CG on a matrix in a counting host space.
+The sparse algorithms take the arrays through `auto&`, so they work on a `compressed2D` in any such space. The one helper that named `std::vector`, UMFPACK's `csr_to_csc`, now takes any array type. The test `tests/unit/mat/test_compressed2D_memory_space.cpp` runs the inserter, both products, `symmetric_permute`, sparse LU and CG on a matrix in a counting host space.
 
 `coordinate2D`, `ell_matrix` and `sparse_vector` keep their `std::vector`s for now. They are host build formats, and none is a dispatch target yet.
 

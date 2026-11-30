@@ -1053,17 +1053,17 @@ Expected: all 11 existing tests pass, updated `test_cg` passes with real converg
 
 ## Context
 
-Phases 1-3 delivered core types, eager arithmetic, and basic ITL solvers (CG, BiCGSTAB). Phase 4 adds `compressed2D` (CRS sparse matrix) with an inserter pattern, two more Krylov solvers (BiCG, GMRES), and three smoothers — enabling users to solve sparse `Ax = b` efficiently.
+Phases 1-3 delivered core types, eager arithmetic, and basic ITL solvers (CG, BiCGSTAB). Phase 4 adds `compressed2D` (CSR sparse matrix) with an inserter pattern, two more Krylov solvers (BiCG, GMRES), and three smoothers — enabling users to solve sparse `Ax = b` efficiently.
 
-**Design principle**: Eager operations only (no expression templates). Row-major CRS only for Phase 4.
+**Design principle**: Eager operations only (no expression templates). Row-major CSR only for Phase 4.
 
-**Out of scope**: coordinate2D, ell_matrix, sparse_vector, ilu_0, ic_0 (need triangular solvers), tfqmr/qmr/idr_s, expression templates, col_major CCS.
+**Out of scope**: coordinate2D, ell_matrix, sparse_vector, ilu_0, ic_0 (need triangular solvers), tfqmr/qmr/idr_s, expression templates, col_major CSC.
 
 ## Implementation Steps
 
-### Step 1: `mat/compressed2D.hpp` — CRS Sparse Matrix
+### Step 1: `mat/compressed2D.hpp` — CSR Sparse Matrix
 
-Fill the stub. Three-array CRS storage: `data_` (values), `indices_` (column indices), `starts_` (row pointers, length `nrows+1`).
+Fill the stub. Three-array CSR storage: `data_` (values), `indices_` (column indices), `starts_` (row pointers, length `nrows+1`).
 
 **Public API:**
 - Constructors: default, `(nrows, ncols)`, raw CSR `(nrows, ncols, nnz, starts*, indices*, data*)`
@@ -1087,7 +1087,7 @@ Fill the stub. Contains updater functors and the inserter class.
 - Constructor: allocates `slot_size` slots per row in flat working arrays
 - `operator[](row)` returns `row_proxy`; `row_proxy[col]` returns `col_proxy`; `col_proxy << val` inserts
 - `do_insert(r, c, val)`: binary search in row slot, update or insert; overflow to `std::map`
-- Destructor calls `finalize()`: merge slots + overflow → final sorted CRS arrays in matrix
+- Destructor calls `finalize()`: merge slots + overflow → final sorted CSR arrays in matrix
 
 **Convenience alias:** `template <Matrix, Updater> using inserter = compressed2D_inserter<...>;`
 
@@ -1115,9 +1115,9 @@ concept DenseMatrix = Matrix<T> && std::is_same_v<traits::category_t<T>, tag::de
 
 **File:** `mat/operators.hpp` — add two overloads after existing operators:
 
-**CRS matvec** (`compressed2D * dense_vector`): O(nnz) — iterate `starts[r]..starts[r+1]`, accumulate `data[k] * x(indices[k])`. Concrete template types (not concept-constrained) so they win over generic `Matrix * Vector`.
+**CSR matvec** (`compressed2D * dense_vector`): O(nnz) — iterate `starts[r]..starts[r+1]`, accumulate `data[k] * x(indices[k])`. Concrete template types (not concept-constrained) so they win over generic `Matrix * Vector`.
 
-**Transposed CRS matvec** (`transposed_view<compressed2D> * dense_vector`): O(nnz) — scatter pattern: `y(indices[k]) += data[k] * x(i)` using `At.base()` to access underlying CRS. Requires Step 4's `base()` accessor.
+**Transposed CSR matvec** (`transposed_view<compressed2D> * dense_vector`): O(nnz) — scatter pattern: `y(indices[k]) += data[k] * x(i)` using `At.base()` to access underlying CSR. Requires Step 4's `base()` accessor.
 
 ### Step 6: `operation/givens.hpp` — Givens Rotation Utility
 
@@ -1149,7 +1149,7 @@ Fill all three stubs in `itl/smoother/`.
 - `jacobi<M>`: same but allocates `x_new`, copies result at end (true Jacobi semantics)
 - `sor<M>`: relaxed GS with `omega` parameter, `x[i] = omega * GS_update + (1-omega) * x[i]`
 
-**`compressed2D` specialization** for each: uses CRS raw access (`ref_major/minor/data`) for O(nnz) sweeps. Precomputes `dia_pos_[i]` (offset of diagonal in CRS arrays).
+**`compressed2D` specialization** for each: uses CSR raw access (`ref_major/minor/data`) for O(nnz) sweeps. Precomputes `dia_pos_[i]` (offset of diagonal in CSR arrays).
 
 Constructor stores `const Matrix& A_`, `dia_inv_` vector, and `dia_pos_` for sparse version.
 API: `operator()(x, b)` — single sweep, returns `x&`.
@@ -1199,7 +1199,7 @@ API: `operator()(x, b)` — single sweep, returns `x&`.
 
 | File | Content |
 |------|---------|
-| `include/mtl/mat/compressed2D.hpp` | CRS sparse matrix |
+| `include/mtl/mat/compressed2D.hpp` | CSR sparse matrix |
 | `include/mtl/mat/inserter.hpp` | Updater functors + RAII inserter |
 | `include/mtl/operation/givens.hpp` | Givens rotation utilities |
 | `include/mtl/itl/krylov/bicg.hpp` | BiConjugate Gradient solver |
@@ -1233,7 +1233,7 @@ API: `operator()(x, b)` — single sweep, returns `x&`.
 - `ilu_0`, `ic_0` (need triangular solvers)
 - `tfqmr`, `qmr`, `idr_s` (less common solvers)
 - Expression templates
-- Col-major CCS support
+- Col-major CSC support
 
 ## Verification
 
@@ -1249,7 +1249,7 @@ Expected: all 12 existing tests pass + 4 new tests (test_compressed2D, test_bicg
 
 Stubs filled (9 files):
 
-  - mat/compressed2D.hpp — CRS sparse matrix with three-array storage, raw CSR constructor, binary search element access
+  - mat/compressed2D.hpp — CSR sparse matrix with three-array storage, raw CSR constructor, binary search element access
   - mat/inserter.hpp — RAII sparse builder with update_store/update_plus functors, slot-based insertion with overflow to std::map
   - operation/givens.hpp — Givens rotation utilities for GMRES
   - itl/krylov/bicg.hpp — BiConjugate Gradient solver with shadow residuals and trans(A) support

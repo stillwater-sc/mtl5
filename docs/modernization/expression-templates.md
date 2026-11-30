@@ -64,7 +64,7 @@ Change element-wise operators to return expression types:
 
 **Keep eager**:
 - `Matrix * Vector` → concrete `dense_vector` (stays eager)
-- `compressed2D * dense_vector` specialization (stays eager, optimized CRS)
+- `compressed2D * dense_vector` specialization (stays eager, optimized CSR)
 - `transposed_view<compressed2D> * dense_vector` specialization (stays eager)
 
 ### Step 6: Replace `vec/operators.hpp`

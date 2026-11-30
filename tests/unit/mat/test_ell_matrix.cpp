@@ -25,8 +25,8 @@ static mat::compressed2D<double> make_tridiag(std::size_t n) {
 }
 
 TEST_CASE("ell_matrix: construct from compressed2D", "[mat][ell_matrix]") {
-    auto crs = make_tridiag(5);
-    mat::ell_matrix<double> ell(crs);
+    auto csr = make_tridiag(5);
+    mat::ell_matrix<double> ell(csr);
 
     REQUIRE(ell.num_rows() == 5);
     REQUIRE(ell.num_cols() == 5);
@@ -34,17 +34,17 @@ TEST_CASE("ell_matrix: construct from compressed2D", "[mat][ell_matrix]") {
 }
 
 TEST_CASE("ell_matrix: element access matches CRS", "[mat][ell_matrix]") {
-    auto crs = make_tridiag(4);
-    mat::ell_matrix<double> ell(crs);
+    auto csr = make_tridiag(4);
+    mat::ell_matrix<double> ell(csr);
 
     for (std::size_t i = 0; i < 4; ++i)
         for (std::size_t j = 0; j < 4; ++j)
-            REQUIRE_THAT(ell(i, j), Catch::Matchers::WithinAbs(crs(i, j), 1e-10));
+            REQUIRE_THAT(ell(i, j), Catch::Matchers::WithinAbs(csr(i, j), 1e-10));
 }
 
 TEST_CASE("ell_matrix: absent elements return zero", "[mat][ell_matrix]") {
-    auto crs = make_tridiag(5);
-    mat::ell_matrix<double> ell(crs);
+    auto csr = make_tridiag(5);
+    mat::ell_matrix<double> ell(csr);
 
     REQUIRE_THAT(ell(0, 3), Catch::Matchers::WithinAbs(0.0, 1e-10));
     REQUIRE_THAT(ell(0, 4), Catch::Matchers::WithinAbs(0.0, 1e-10));

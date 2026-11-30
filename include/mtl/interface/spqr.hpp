@@ -151,7 +151,7 @@ private:
         common_.reset();   // cholmod_finish, then the struct
     }
 
-    /// CRS to CCS. compressed2D is row-major only (a static_assert in
+    /// CSR to CSC. compressed2D is row-major only (a static_assert in
     /// compressed2D.hpp), so ref_major() is the row pointers and the copy is
     /// A itself, not its transpose.
     template <typename Parameters>

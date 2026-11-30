@@ -89,7 +89,7 @@ void write_sparse(const std::string& filename,
 ```
 
 - `write_dense`: Writes rows of values separated by delimiter, one row per line.
-- `write_sparse`: Writes row col value triplets, one per line (0-based). Iterates CRS structure via `ref_major/ref_minor/ref_data`.
+- `write_sparse`: Writes row col value triplets, one per line (0-based). Iterates CSR structure via `ref_major/ref_minor/ref_data`.
 - Both set precision to 17 for full double reproducibility (matching matrix_market.hpp).
 
 Update `include/mtl/mtl.hpp` to include both after the existing matrix_market include.
@@ -123,7 +123,7 @@ void print_matlab(std::ostream& os, const M& m, const std::string& name = "A",
 ```
 
 - `print()`: Uses `os << std::setprecision(precision)`, otherwise same row-by-row / bracket format as existing `operator<<`. Requires `<iomanip>`.
-- `print_sparse()`: Iterates CRS structure, outputs `(i, j) = val` lines. Efficient — skips zeros.
+- `print_sparse()`: Iterates CSR structure, outputs `(i, j) = val` lines. Efficient — skips zeros.
 - `print_matlab()`: Outputs `name = [v1 v2 ...; v3 v4 ...; ...]` suitable for pasting into MATLAB/Octave.
 
 ## Files to Create (3 new headers)

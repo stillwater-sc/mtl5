@@ -208,7 +208,7 @@ private:
         }
         }
 
-        // Convert to CRS
+        // Convert to CSR
         l_starts_.resize(n_ + 1);
         l_starts_[0] = 0;
         size_type nnz = 0;

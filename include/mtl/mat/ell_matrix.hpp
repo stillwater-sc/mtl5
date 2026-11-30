@@ -62,11 +62,11 @@ public:
           data_(nrows * max_width, math::zero<Value>()) {}
 
     /// Construct from compressed2D (auto-detect max row width)
-    explicit ell_matrix(const compressed2D<Value, Parameters>& crs)
-        : nrows_(crs.num_rows()), ncols_(crs.num_cols()) {
-        const auto& starts = crs.ref_major();
-        const auto& col_idx = crs.ref_minor();
-        const auto& vals = crs.ref_data();
+    explicit ell_matrix(const compressed2D<Value, Parameters>& csr)
+        : nrows_(csr.num_rows()), ncols_(csr.num_cols()) {
+        const auto& starts = csr.ref_major();
+        const auto& col_idx = csr.ref_minor();
+        const auto& vals = csr.ref_data();
 
         // Find max row width
         width_ = 0;
@@ -76,7 +76,7 @@ public:
         indices_.assign(nrows_ * width_, invalid);
         data_.assign(nrows_ * width_, math::zero<Value>());
 
-        // Fill from CRS
+        // Fill from CSR
         for (size_type i = 0; i < nrows_; ++i) {
             size_type slot = 0;
             for (size_type k = starts[i]; k < starts[i + 1]; ++k, ++slot) {

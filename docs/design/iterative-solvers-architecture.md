@@ -91,7 +91,7 @@ template parameter, and the *only* operation performed on it is `apply_operator`
 `mtl::mult<Accumulator>`; anything else must support `A * x`. The consequences are
 the payoff of the whole abstraction:
 
-- **Sparsity is transparent.** A `compressed2D` operator routes `mult` to the CRS
+- **Sparsity is transparent.** A `compressed2D` operator routes `mult` to the CSR
   matvec (O(nnz)); a `dense2D` routes it to BLAS / native-fast. CG is identical for
   both — the [dispatch layer](operation-dispatch-architecture.md) picks the kernel,
   the solver is oblivious.

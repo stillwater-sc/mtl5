@@ -245,7 +245,7 @@ private:
         const auto& a_data    = A.ref_data();
 
         // Work with dense row copies for ILU(0) factorization
-        // Store result in separate L and U CRS structures
+        // Store result in separate L and U CSR structures
         // L: strictly lower triangular (unit diagonal implicit)
         // U: strictly upper triangular; the diagonal is held separately in
         //    u_diag_, so no consumer has to filter it out
@@ -258,8 +258,8 @@ private:
 
         if constexpr (!std::is_void_v<Accumulator>) {
             factorize_acc(A, l_rows, u_rows);
-            build_crs(l_rows, l_starts_, l_indices_, l_data_);
-            build_crs(u_rows, u_starts_, u_indices_, u_data_);
+            build_csr(l_rows, l_starts_, l_indices_, l_data_);
+            build_csr(u_rows, u_starts_, u_indices_, u_data_);
             return;
         }
 
@@ -329,12 +329,12 @@ private:
             }
         }
 
-        // Convert to CRS format
-        build_crs(l_rows, l_starts_, l_indices_, l_data_);
-        build_crs(u_rows, u_starts_, u_indices_, u_data_);
+        // Convert to CSR format
+        build_csr(l_rows, l_starts_, l_indices_, l_data_);
+        build_csr(u_rows, u_starts_, u_indices_, u_data_);
     }
 
-    void build_crs(const std::vector<std::vector<std::pair<size_type, value_type>>>& rows,
+    void build_csr(const std::vector<std::vector<std::pair<size_type, value_type>>>& rows,
                    std::vector<size_type>& starts,
                    std::vector<size_type>& indices,
                    std::vector<value_type>& data) {

@@ -36,11 +36,11 @@ TEST_CASE("coordinate2D: duplicate accumulation", "[mat][coordinate2D]") {
     coo.insert(0, 0, 2.0);  // duplicate
     coo.insert(1, 1, 5.0);
 
-    auto crs = coo.compress();
+    auto csr = coo.compress();
     // Duplicates should be summed
-    REQUIRE_THAT(crs(0, 0), Catch::Matchers::WithinAbs(3.0, 1e-10));
-    REQUIRE_THAT(crs(1, 1), Catch::Matchers::WithinAbs(5.0, 1e-10));
-    REQUIRE(crs.nnz() == 2);
+    REQUIRE_THAT(csr(0, 0), Catch::Matchers::WithinAbs(3.0, 1e-10));
+    REQUIRE_THAT(csr(1, 1), Catch::Matchers::WithinAbs(5.0, 1e-10));
+    REQUIRE(csr.nnz() == 2);
 }
 
 TEST_CASE("coordinate2D: compress to CRS", "[mat][coordinate2D]") {
@@ -51,16 +51,16 @@ TEST_CASE("coordinate2D: compress to CRS", "[mat][coordinate2D]") {
     coo.insert(1, 1, 2.0);
     coo.insert(0, 2, 0.5);
 
-    auto crs = coo.compress();
-    REQUIRE(crs.num_rows() == 3);
-    REQUIRE(crs.num_cols() == 3);
-    REQUIRE(crs.nnz() == 4);
+    auto csr = coo.compress();
+    REQUIRE(csr.num_rows() == 3);
+    REQUIRE(csr.num_cols() == 3);
+    REQUIRE(csr.nnz() == 4);
 
-    REQUIRE_THAT(crs(0, 0), Catch::Matchers::WithinAbs(1.0, 1e-10));
-    REQUIRE_THAT(crs(0, 2), Catch::Matchers::WithinAbs(0.5, 1e-10));
-    REQUIRE_THAT(crs(1, 1), Catch::Matchers::WithinAbs(2.0, 1e-10));
-    REQUIRE_THAT(crs(2, 2), Catch::Matchers::WithinAbs(3.0, 1e-10));
-    REQUIRE_THAT(crs(0, 1), Catch::Matchers::WithinAbs(0.0, 1e-10)); // absent
+    REQUIRE_THAT(csr(0, 0), Catch::Matchers::WithinAbs(1.0, 1e-10));
+    REQUIRE_THAT(csr(0, 2), Catch::Matchers::WithinAbs(0.5, 1e-10));
+    REQUIRE_THAT(csr(1, 1), Catch::Matchers::WithinAbs(2.0, 1e-10));
+    REQUIRE_THAT(csr(2, 2), Catch::Matchers::WithinAbs(3.0, 1e-10));
+    REQUIRE_THAT(csr(0, 1), Catch::Matchers::WithinAbs(0.0, 1e-10)); // absent
 }
 
 TEST_CASE("coordinate2D: sort", "[mat][coordinate2D]") {
@@ -86,9 +86,9 @@ TEST_CASE("coordinate2D: sparse matvec via compress", "[mat][coordinate2D]") {
     coo.insert(1, 1, 3.0);
     coo.insert(2, 2, 4.0);
 
-    auto crs = coo.compress();
+    auto csr = coo.compress();
     vec::dense_vector<double> x = {1.0, 2.0, 3.0};
-    auto y = crs * x;
+    auto y = csr * x;
 
     REQUIRE_THAT(y(0), Catch::Matchers::WithinAbs(2.0, 1e-10));
     REQUIRE_THAT(y(1), Catch::Matchers::WithinAbs(6.0, 1e-10));

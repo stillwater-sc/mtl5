@@ -114,7 +114,7 @@ public:
         // stype = 1: symmetric, upper triangle used; sorted, packed.
         A_ = cholmod_allocate_sparse(n_, n_, A.nnz(), 1, 1, 1, CHOLMOD_REAL, common_.get());
         if (!A_) throw_status("failed to allocate the sparse matrix");
-        copy_ccs(A, /*refill=*/false);
+        copy_csc(A, /*refill=*/false);
 
         detail::nested_suitesparse_cap<cholmod_common> cap(*common_);
         L_ = cholmod_analyze(A_, common_.get());
@@ -146,7 +146,7 @@ public:
         require_analyzed("factorize");
         if (A.num_rows() != n_ || A.num_cols() != n_ || A.nnz() != nnz_)
             throw std::invalid_argument("cholmod_solver::factorize: pattern differs from analyze()");
-        copy_ccs(A, /*refill=*/true);
+        copy_csc(A, /*refill=*/true);
         factorize();
     }
 
@@ -234,14 +234,14 @@ private:
                                  std::to_string(c.status) + ")");
     }
 
-    /// CRS to CCS (compressed2D is row-major only, a static_assert in
+    /// CSR to CSC (compressed2D is row-major only, a static_assert in
     /// compressed2D.hpp, so ref_major() is the row pointers). Row r's entries scatter into column c in increasing r, so
     /// every column comes out sorted, as the allocation promised CHOLMOD.
     /// With refill, A_ already holds the analyzed pattern: A's pattern is
     /// checked against it in full before any value is replaced, so a
     /// mismatch leaves the stored matrix as it was.
     template <typename Parameters>
-    void copy_ccs(const mat::compressed2D<double, Parameters>& A, bool refill) {
+    void copy_csc(const mat::compressed2D<double, Parameters>& A, bool refill) {
         const std::size_t nnz = A.nnz();
         auto* col_ptr = static_cast<int*>(A_->p);
         auto* row_ind = static_cast<int*>(A_->i);

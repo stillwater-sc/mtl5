@@ -22,7 +22,7 @@ namespace {
 using csr = mat::compressed2D<double>;
 
 // Unsymmetric: A = [4 1 0; 2 5 1; 0 3 6], x = [1 2 3] gives b = [6 15 24].
-// A transposed CRS-to-CCS conversion solves A^T x = b instead, a different x.
+// A transposed CSR-to-CSC conversion solves A^T x = b instead, a different x.
 csr unsymmetric3() {
     csr A(3, 3);
     {
@@ -166,6 +166,34 @@ TEST_CASE("umfpack_solver on 0x0 and 1x1 matrices", "[interface][umfpack][850]")
     interface::umfpack_solve(A, x, b);
     REQUIRE(x(0) == 0.5);
 }
+
+// interface::crs_to_ccs was renamed csr_to_csc in #1006 and stays as a
+// deprecated forwarder: it must still compile and give the same arrays.
+#if defined(_MSC_VER) && !defined(__clang__)
+#  pragma warning(push)
+#  pragma warning(disable : 4996)
+#else
+#  pragma GCC diagnostic push
+#  pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+TEST_CASE("UMFPACK: the deprecated crs_to_ccs forwards to csr_to_csc (#1006)", "[umfpack][1006]") {
+    const csr A = unsymmetric3();
+    std::vector<int> p1, i1, p2, i2;
+    std::vector<double> x1, x2;
+    interface::csr_to_csc(A.num_rows(), A.num_cols(), A.ref_major(), A.ref_minor(), A.ref_data(),
+                          p1, i1, x1);
+    interface::crs_to_ccs(A.num_rows(), A.num_cols(), A.ref_major(), A.ref_minor(), A.ref_data(),
+                          p2, i2, x2);
+    REQUIRE(p1 == p2);
+    REQUIRE(i1 == i2);
+    REQUIRE(x1 == x2);
+    REQUIRE(p1 == std::vector<int>{0, 2, 5, 7});
+}
+#if defined(_MSC_VER) && !defined(__clang__)
+#  pragma warning(pop)
+#else
+#  pragma GCC diagnostic pop
+#endif
 
 #else // !MTL5_HAS_UMFPACK
 

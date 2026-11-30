@@ -255,7 +255,7 @@ qr_numeric<Value> sparse_qr_numeric(
 
     // Column-permute A and convert to CSC
     auto AQ = util::column_permute(A, sym.col_perm);
-    auto C = util::crs_to_csc(AQ);
+    auto C = util::csr_to_csc(AQ);
 
     // Dense workspace
     std::vector<Value> w(m, Value{0});

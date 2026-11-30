@@ -36,7 +36,7 @@ formed triangle of the old `C` is read, so an asymmetric `C` loses the other
 triangle's `β C` terms and the result is not `α A B + β C`.
 
 `B` can be a dense matrix, `trans()` of one, or `trans()` of a
-`compressed2D`. For a transposed CRS matrix `R`, entry `(i,j)` sums over the
+`compressed2D`. For a transposed CSR matrix `R`, entry `(i,j)` sums over the
 stored entries of row `j` of `R`, so its cost is that row's number of
 non-zeros rather than `k`.
 
@@ -55,7 +55,7 @@ that rounds at every step. With an explicit `Accumulator`, each entry is
 summed in that type and rounded once to `C`'s element type before the
 `α`/`β` combine, as `mult<Acc>` and `syrk<Acc>` do.
 
-For a transposed CRS `B`, the sum leaves out the terms whose `B` entry is not
+For a transposed CSR `B`, the sum leaves out the terms whose `B` entry is not
 stored. Adding an exact zero product does not change a finite sum, so the
 result agrees with the dense one bit for bit whenever `A` is finite.
 
@@ -134,8 +134,8 @@ This is the shape of every covariance update in a Kalman filter:
 
 `A` may be a `compressed2D`. The Jacobians `F`, `G` and `H` are mostly
 identity blocks and strips, and both products then walk only the stored
-entries: the first through `mult`'s CRS × dense kernel (#550), the second
-through `gemmt` with a transposed CRS `B`. A dense and a CRS `A` with the same
+entries: the first through `mult`'s CSR × dense kernel (#550), the second
+through `gemmt` with a transposed CSR `B`. A dense and a CSR `A` with the same
 entries give the same bits.
 
 The vector overload, `congruence(α, K, r, β, C)`, computes `α K diag(r) Kᵀ + β C`
@@ -162,7 +162,7 @@ symmetric `d × d` covariance and everything is row-major `double`. The arms are
 - **copy:** the same, with `trans(A)` first copied into a dense matrix, so that
   the second product is a plain `mult` that BLAS can take.
 - **congruence:** `congruence(A, P, C)` with a dense `A`.
-- **CRS:** `congruence(A, P, C)` with `A` a `compressed2D`.
+- **CSR:** `congruence(A, P, C)` with `A` a `compressed2D`.
 
 The times are in microseconds per call, the minimum over 15 rounds. They were
 measured on one core of an i7-12700K, pinned, with `MTL5_NUM_THREADS=1` and
@@ -172,7 +172,7 @@ neither BLAS nor `MTL5_NATIVE_FAST_GEMM`; the BLAS build links OpenBLAS with
 #744, where the second product takes the blocked path. The earlier `dgemmt`
 times were 61.5, 224 and 446.
 
-| d | nnz(A) | two_step | copy | congruence | CRS | two_step, BLAS | copy, BLAS | congruence, BLAS | CRS, BLAS |
+| d | nnz(A) | two_step | copy | congruence | CSR | two_step, BLAS | copy, BLAS | congruence, BLAS | CSR, BLAS |
 |---|---|---|---|---|---|---|---|---|---|
 | 15 | 225 | 1.44 | 1.44 | 1.15 | 1.56 | 1.02 | 0.64 | 0.78 | 1.47 |
 | 30 | 240 | 9.05 | 8.39 | 6.26 | 4.06 | 6.42 | 2.84 | 2.80 | 4.00 |
@@ -193,7 +193,7 @@ times were 61.5, 224 and 446.
   the second product takes the blocked path from `d = 100` up, at 0.87–0.94×.
   The gain over two_step comes from avoiding `trans(A)`, which `mult` cannot
   hand to BLAS.
-- **CRS `A`:** both products walk only the stored entries, so the time follows
+- **CSR `A`:** both products walk only the stored entries, so the time follows
   `nnz(A)` rather than `d²`. At `d = 200` it is 30 times faster than the
   generic dense arm and 7 times faster than the BLAS one. When `A` is fully
   dense (`d = 15`), the indirection makes it the slowest arm.
@@ -226,7 +226,7 @@ triangle's n³ flops, half of `gemm`'s 2n³, so equal GFLOP/s means half the tim
 - Only `float` and `double` dispatch to BLAS; `?gemmt` for complex types is
   not wrapped.
 - `A` as a `compressed2D` is read through `A(i,k)` on the generic path of
-  `gemmt` itself. The CRS-aware path is for the transposed `B`, which is where
+  `gemmt` itself. The CSR-aware path is for the transposed `B`, which is where
   `congruence` puts it.
 - Every entry of `T = A P` is formed, as `mult` forms it. A congruence that
   also exploited `P`'s symmetry would be `symm` followed by `gemmt`, which

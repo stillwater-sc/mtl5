@@ -79,7 +79,7 @@ mat::dense2D<T> random(std::size_t r, std::size_t c, std::mt19937& g, double zer
 
 /// The CRS form of a dense matrix (its nonzeros, row by row, ascending column).
 template <typename T>
-mat::compressed2D<T> crs_of(const mat::dense2D<T>& d) {
+mat::compressed2D<T> csr_of(const mat::dense2D<T>& d) {
     std::vector<std::size_t> starts(d.num_rows() + 1, 0), cols;
     std::vector<T> vals;
     for (std::size_t i = 0; i < d.num_rows(); ++i) {
@@ -162,14 +162,14 @@ TEST_CASE("generic GEMM: a non-row-major operand still takes the dot-product pat
     REQUIRE(same_bits(C, ijk(A, B)));
 }
 
-TEST_CASE("CRS x dense matrix product equals the dense product, bit for bit", "[mult][crs][550]") {
+TEST_CASE("CRS x dense matrix product equals the dense product, bit for bit", "[mult][csr][550]") {
     std::mt19937 g(550);
     const std::size_t shapes[][3] = {{1, 1, 1}, {5, 5, 5}, {81, 81, 81}, {87, 81, 81}, {81, 81, 15}, {30, 1, 4}};
     for (const double zeros : {0.0, 0.5, 0.95, 1.0}) {
         for (const auto& s : shapes) {
             INFO(s[0] << "x" << s[1] << " * " << s[1] << "x" << s[2] << ", zero fraction " << zeros);
             const auto Ad = random<double>(s[0], s[1], g, zeros), B = random<double>(s[1], s[2], g);
-            const auto A = crs_of(Ad);
+            const auto A = csr_of(Ad);
             mat::dense2D<double> C(s[0], s[2]);
             mult(A, B, C);
             // The dense product's order with A's zero terms (exact zeros) left out.
@@ -189,11 +189,11 @@ TEST_CASE("CRS x dense matrix product equals the dense product, bit for bit", "[
     }
 }
 
-TEST_CASE("CRS x dense matrix product overwrites C", "[mult][crs][550]") {
+TEST_CASE("CRS x dense matrix product overwrites C", "[mult][csr][550]") {
     mat::dense2D<double> Ad{{0.0, 2.0}, {0.0, 0.0}};
     mat::dense2D<double> B{{1.0, 1.0}, {3.0, 4.0}};
     mat::dense2D<double> C{{9.0, 9.0}, {9.0, 9.0}};
-    mult(crs_of(Ad), B, C);
+    mult(csr_of(Ad), B, C);
     REQUIRE(C(0, 0) == 6.0);
     REQUIRE(C(0, 1) == 8.0);
     REQUIRE(C(1, 0) == 0.0);  // an empty row is zero, not left over
@@ -299,7 +299,7 @@ TEST_CASE("mult at a zero inner dimension sets the output to zero", "[mult][edge
         REQUIRE(all_equal(yf, 0.0f));
     }
     SECTION("CRS x dense (#550) and CRS x vector with no columns") {
-        const auto A = crs_of(mat::dense2D<double>(3, 0));
+        const auto A = csr_of(mat::dense2D<double>(3, 0));
         mat::dense2D<double> B(0, 4);
         auto C = filled<mat::dense2D<double>>(3, 4, 7.0);
         mult(A, B, C);

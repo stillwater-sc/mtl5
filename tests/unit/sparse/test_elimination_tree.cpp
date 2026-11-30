@@ -27,7 +27,7 @@ TEST_CASE("Elimination tree of tridiagonal matrix", "[sparse][etree]") {
         }
     }
 
-    auto csc = util::crs_to_csc(A);
+    auto csc = util::csr_to_csc(A);
     auto parent = analysis::elimination_tree(csc);
 
     REQUIRE(parent.size() == 4);
@@ -71,7 +71,7 @@ TEST_CASE("Elimination tree of arrow matrix", "[sparse][etree]") {
         ins[3][0] << 1.0;  ins[3][3] << 4.0;
     }
 
-    auto csc = util::crs_to_csc(A);
+    auto csc = util::csr_to_csc(A);
     auto parent = analysis::elimination_tree(csc);
 
     REQUIRE(parent.size() == 4);
@@ -95,7 +95,7 @@ TEST_CASE("Elimination tree of diagonal matrix", "[sparse][etree]") {
         ins[2][2] << 3.0;
     }
 
-    auto csc = util::crs_to_csc(A);
+    auto csc = util::csr_to_csc(A);
     auto parent = analysis::elimination_tree(csc);
 
     REQUIRE(parent[0] == analysis::no_parent);
@@ -133,7 +133,7 @@ TEST_CASE("Column counts for tridiagonal matrix", "[sparse][etree][colcounts]") 
         }
     }
 
-    auto csc = util::crs_to_csc(A);
+    auto csc = util::csr_to_csc(A);
     auto parent = analysis::elimination_tree(csc);
     auto counts = analysis::column_counts(csc, parent);
 

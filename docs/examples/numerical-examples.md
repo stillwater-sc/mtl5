@@ -18,7 +18,7 @@ All examples will be standalone `.cpp` files in `examples/`, each printing resul
 | `examples/phase5b_solve_three_ways.cpp` | 5 | Solving Ax=b — LU vs Cholesky vs QR |
 | `examples/phase6a_vibrating_string.cpp` | 6 | Vibrating String — Eigenvalues + Kronecker |
 | `examples/phase6b_pca_svd.cpp` | 6 | PCA via SVD — Data dimensionality reduction |
-| `examples/phase7a_sparse_formats.cpp` | 7 | Sparse Format Shootout — COO vs CRS vs ELL |
+| `examples/phase7a_sparse_formats.cpp` | 7 | Sparse Format Shootout — COO vs CSR vs ELL |
 | `examples/phase7b_structured_views.cpp` | 7 | Structured Matrix Views — Hermitian/Banded/Map |
 | `examples/CMakeLists.txt` | — | Register all 11 executables |
 
@@ -143,18 +143,18 @@ All examples will be standalone `.cpp` files in `examples/`, each printing resul
 **Key APIs**: `svd` (both forms), `eigenvalue_symmetric`, `trans`, matrix multiply, `two_norm`
 
 ### Example 7A: `phase7a_sparse_formats.cpp`
-**Goal**: Build same matrix in COO/CRS/ELL, compare storage, round-trip via Matrix Market.
+**Goal**: Build same matrix in COO/CSR/ELL, compare storage, round-trip via Matrix Market.
 
 **Content**:
 1. Build 5-point 2D Laplacian (10×10 grid = 100 unknowns)
-2. **COO assembly**: `coordinate2D` with `insert()`, then `sort()`, `compress()` → CRS
-3. **CRS assembly**: `compressed2D` with `inserter`
-4. **ELL conversion**: `ell_matrix` from CRS
+2. **COO assembly**: `coordinate2D` with `insert()`, then `sort()`, `compress()` → CSR
+3. **CSR assembly**: `compressed2D` with `inserter`
+4. **ELL conversion**: `ell_matrix` from CSR
 5. Verify all three give identical element access results
-6. Print storage comparison: COO (3 arrays × nnz), CRS (2 arrays × nnz + starts), ELL (2 arrays × nrows × width)
+6. Print storage comparison: COO (3 arrays × nnz), CSR (2 arrays × nnz + starts), ELL (2 arrays × nrows × width)
 7. **Matrix Market round-trip**: `io::mm_write_sparse` → `io::mm_read` → verify
 8. `io::mm_write` dense version → `io::mm_read_dense` → verify
-9. Commentary: when to use each format (assembly → COO, computation → CRS, GPU → ELL)
+9. Commentary: when to use each format (assembly → COO, computation → CSR, GPU → ELL)
 
 **Key APIs**: `mat::coordinate2D`, `mat::compressed2D`, `mat::ell_matrix`, `mat::inserter`, `io::mm_write_sparse`, `io::mm_write`, `io::mm_read`, `io::mm_read_dense`
 
@@ -271,7 +271,7 @@ Each example should compile cleanly (no warnings) and produce readable education
 | phase6a_vibrating_string.cpp     | 6     | 1D/2D eigenvalues match analytical to ~1e-16         | Kronecker product, complex eigenvalues, SVD        |
 |                                  |       |                                                      | connection                                         |
 | phase6b_pca_svd.cpp              | 6     | 97.2% variance in PC1, 99.9% with 2 components       | SVD-based PCA, covariance eigenvalue verification  |
-| phase7a_sparse_formats.cpp       | 7     | COO→CRS→ELL verified identical, MM round-trip PASS   | Storage comparison, Matrix Market I/O              |
+| phase7a_sparse_formats.cpp       | 7     | COO→CSR→ELL verified identical, MM round-trip PASS   | Storage comparison, Matrix Market I/O              |
 | phase7b_structured_views.cpp     | 7     | All views PASS, CG on hermitian view converges in 6  | Hermitian/banded/map views, identity matrix        |
 |                                  |       | iters                                                |                                                    |
 

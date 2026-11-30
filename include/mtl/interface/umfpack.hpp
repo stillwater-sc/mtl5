@@ -37,18 +37,18 @@ void umfpack_di_free_numeric(void** Numeric);
 
 namespace mtl::interface {
 
-/// Convert a CRS (compressed row storage) matrix to CCS (compressed column storage)
+/// Convert a CSR (compressed sparse row) matrix to CSC (compressed sparse column)
 /// needed by UMFPACK. Produces column pointers (Cp), row indices (Ci), values (Cx).
-/// The CRS arrays are compressed2D's ref_major(), ref_minor() and ref_data():
+/// The CSR arrays are compressed2D's ref_major(), ref_minor() and ref_data():
 /// std::vector in host memory, or a vector in another host memory space (#223).
 template <typename RowPtr, typename ColIdx, typename Vals>
-void crs_to_ccs(std::size_t nrows, std::size_t ncols,
-                       const RowPtr& row_ptr,
-                       const ColIdx& col_idx,
-                       const Vals& vals,
-                       std::vector<int>& Cp,
-                       std::vector<int>& Ci,
-                       std::vector<double>& Cx) {
+void csr_to_csc(std::size_t nrows, std::size_t ncols,
+                const RowPtr& row_ptr,
+                const ColIdx& col_idx,
+                const Vals& vals,
+                std::vector<int>& Cp,
+                std::vector<int>& Ci,
+                std::vector<double>& Cx) {
     std::size_t nnz = vals.size();
 
     // Count entries per column
@@ -71,6 +71,15 @@ void crs_to_ccs(std::size_t nrows, std::size_t ncols,
             Cx[dest] = vals[k];
         }
     }
+}
+
+/// Deprecated name of csr_to_csc (#1006: MTL5 writes CSR and CSC, not CRS and CCS).
+template <typename RowPtr, typename ColIdx, typename Vals>
+[[deprecated("renamed to csr_to_csc (#1006)")]]
+void crs_to_ccs(std::size_t nrows, std::size_t ncols,
+                const RowPtr& row_ptr, const ColIdx& col_idx, const Vals& vals,
+                std::vector<int>& Cp, std::vector<int>& Ci, std::vector<double>& Cx) {
+    csr_to_csc(nrows, ncols, row_ptr, col_idx, vals, Cp, Ci, Cx);
 }
 
 /// RAII wrapper for UMFPACK symbolic + numeric factorization.
@@ -98,8 +107,8 @@ public:
         n_ = static_cast<int>(A.num_rows());
         if (n_ == 0) return;   // UMFPACK rejects n = 0; there is nothing to factor
 
-        // Convert CRS to CCS for UMFPACK
-        crs_to_ccs(A.num_rows(), A.num_cols(),
+        // Convert CSR to CSC for UMFPACK
+        csr_to_csc(A.num_rows(), A.num_cols(),
                     A.ref_major(), A.ref_minor(), A.ref_data(),
                     Cp_, Ci_, Cx_);
 

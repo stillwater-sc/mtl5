@@ -77,7 +77,7 @@ MTL5 features demonstrated:
 
   - compressed2D assembled with an inserter and update_plus, so repeated stamps add up
   - a second inserter amending the finished matrix
-  - the CRS arrays behind it: ref_major(), ref_minor(), ref_data()
+  - the CSR arrays behind it: ref_major(), ref_minor(), ref_data()
   - sparse against dense storage as the network grows to a 64 × 64 mesh
 
 Program: `examples/phase01_core_types/kirchhoff_network.cpp`
@@ -187,7 +187,7 @@ Program: `examples/phase03_iterative_solvers/convection_diffusion.cpp`
   sparse, banded SPD system. Assembly via the inserter pattern demonstrates real-world sparse matrix construction.
 
   The 2D Laplacian is the canonical sparse systems benchmark (Saad, "Iterative Methods for Sparse Linear Systems"). Students see how the
-  inserter builds CRS row-by-row, why sparse storage matters (a 100x100 grid = 10,000 unknowns but only ~50,000 nonzeros vs 10^8 dense entries), and how
+  inserter builds CSR row-by-row, why sparse storage matters (a 100x100 grid = 10,000 unknowns but only ~50,000 nonzeros vs 10^8 dense entries), and how
   GMRES handles this.
 
   MTL5 features demonstrated:
@@ -326,19 +326,19 @@ Program: `examples/phase06_eigenvalue_svd/pca_svd.cpp`
 
 ## Phase 7: Sparse Formats, Views & I/O
 
-### Example 7A: Sparse Format Shootout: CRS vs COO vs ELL
+### Example 7A: Sparse Format Shootout: CSR vs COO vs ELL
 
 Numerical goal: Build the same sparse matrix (2D Laplacian) in three formats:
 
   - coordinate (COO for assembly), 
-  - compressed (CRS for computation), and 
+  - compressed (CSR for computation), and 
   - ELLPACK (ELL for GPU-like access patterns). 
 
 Compare storage costs and access patterns. Then write/read the matrix via Matrix Market format.
 
 Saad Chapter 3 "Sparse Matrix Computations" — understanding sparse formats is a 
 prerequisite to efficient large-scale computing. We see that format choice depends on the 
-operation (assembly → COO, matvec → CRS/ELL, I/O → Matrix Market).
+operation (assembly → COO, matvec → CSR/ELL, I/O → Matrix Market).
 
 MTL5 features demonstrated:
 

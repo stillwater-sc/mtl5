@@ -143,6 +143,13 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
   - **Flags that fix the vector length** (`-msve-vector-bits=N` in `MTL5_NATIVE_ARCH_FLAGS`) keep SVE and are left alone.
   - Docs: `MTL5_NATIVE_SCALABLE_SVE` in `docs/getting-started/build-options.md`; R4 in `docs/performance/arm64-simd-neon-sve.md`.
 
+### Changed
+
+- **CSR and CSC, not CRS and CCS** (issue 1006). The headers and docs named each compressed sparse format two ways. They now use the CSR/CSC names throughout, as SciPy, MKL, cuSPARSE and SuiteSparse do.
+  - **Public functions renamed:** `sparse::util::crs_to_csc` to `csr_to_csc`, `sparse::util::csc_to_crs` to `csc_to_csr`, and UMFPACK's `interface::crs_to_ccs` to `interface::csr_to_csc`. The old names remain as `[[deprecated]]` forwarders.
+  - **Internal names renamed:** `detail::mult_sparse_crs*`, `detail::is_transposed_crs_v`, and private helpers in `ilut`, KLU and CHOLMOD.
+  - **Unchanged:** the benchmark kernel name `crs_dense` and its recorded data, the page slug `performance/ikj-gemm-and-crs-dense`, the example trace keys, and the session logs.
+
 ## [5.26.0] - 2026-11-28
 
 Features since 5.25.0, so it is a minor release. Among them is `randsym_indefinite` (#970), which mtl5-python needs. MAJOR stays at 5.

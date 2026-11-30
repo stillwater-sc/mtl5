@@ -32,7 +32,7 @@ must add.
 ### Strengths — broad, layered coverage
 
 - **Data types.** Dense (`mat::dense2D`, configurable orientation, fixed or
-  dynamic size), sparse CRS (`compressed2D`), COO (`coordinate2D`), ELLPACK
+  dynamic size), sparse CSR (`compressed2D`), COO (`coordinate2D`), ELLPACK
   (`ell_matrix`), structured dense (identity, block-diagonal, permutation), plus
   N-D `array::ndarray` (NumPy-style) and a compile-time `tensor::tensor`. Rich
   view and expression-template layers (`mat/view/`, `mat/expr/`, `vec/expr/`).
@@ -63,7 +63,7 @@ must add.
 
 ### Gaps (functional)
 
-- **Sparse formats:** CRS is the only first-class sparse *matrix* (CSC exists only
+- **Sparse formats:** CSR is the only first-class sparse *matrix* (CSC exists only
   as a conversion utility); no BSR/block-sparse, DIA, or hybrid formats.
 - **Eigen:** no generalized problem `A x = λ B x`; no public Schur decomposition;
   symmetric path is QR-iteration only (no divide-and-conquer / MRRR); the Krylov

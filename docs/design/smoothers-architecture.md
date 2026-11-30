@@ -109,7 +109,7 @@ Each smoother has two implementations, chosen by the matrix type:
 
 - The **generic** template computes the row sum with `A(i, j)` over all `j` —
   O(n²) per sweep, correct for any matrix but touching every (mostly-zero) entry.
-- A **`compressed2D` specialization** walks the raw CRS arrays
+- A **`compressed2D` specialization** walks the raw CSR arrays
   (`starts`/`indices`/`data`), summing only stored nonzeros — **O(nnz)** per sweep —
   and (for Gauss-Seidel) caches each row's diagonal position so the split into
   diagonal and off-diagonal is a lookup, not a search.
@@ -117,7 +117,7 @@ Each smoother has two implementations, chosen by the matrix type:
 This is the same "specialize the sparse fast path over the generic floor" pattern
 the whole library uses. It matters especially here: smoothers earn their keep on
 the large sparse systems from PDE discretizations, where the O(n²) dense sweep would
-be unusable and the O(nnz) CRS sweep is the point.
+be unusable and the O(nnz) CSR sweep is the point.
 
 ---
 
@@ -180,13 +180,13 @@ them.
 
 | File | Role |
 |---|---|
-| [`itl/smoother/jacobi.hpp`](https://github.com/stillwater-sc/mtl5/blob/main/include/mtl/itl/smoother/jacobi.hpp) | Jacobi (simultaneous update; dense + CRS specializations) |
+| [`itl/smoother/jacobi.hpp`](https://github.com/stillwater-sc/mtl5/blob/main/include/mtl/itl/smoother/jacobi.hpp) | Jacobi (simultaneous update; dense + CSR specializations) |
 | [`itl/smoother/gauss_seidel.hpp`](https://github.com/stillwater-sc/mtl5/blob/main/include/mtl/itl/smoother/gauss_seidel.hpp) | Gauss-Seidel + `backward_` / `symmetric_` variants |
 | [`itl/smoother/sor.hpp`](https://github.com/stillwater-sc/mtl5/blob/main/include/mtl/itl/smoother/sor.hpp) | SOR (relaxed GS) + `backward_` / `symmetric_` variants |
 | [`itl/pc/ssor.hpp`](https://github.com/stillwater-sc/mtl5/blob/main/include/mtl/itl/pc/ssor.hpp) | adapts the symmetric sweep to the `Preconditioner` concept |
 
 For the driver that applies these sweeps across a grid hierarchy, see the
-[multigrid architecture](multigrid-architecture.md); for the CRS matrix they sweep
+[multigrid architecture](multigrid-architecture.md); for the CSR matrix they sweep
 over, the [compressed2D](../architecture/containers/compressed2d-architecture.md)
 doc; for the Krylov methods that precondition with them, the
 [iterative solvers](iterative-solvers-architecture.md) doc.

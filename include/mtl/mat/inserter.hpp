@@ -32,7 +32,7 @@ struct update_plus {
 
 /// RAII inserter for compressed2D. Allocates flat working arrays with
 /// `slot_size` slots per row. Overflow entries go into a std::map.
-/// Destructor merges everything into the final sorted CRS arrays.
+/// Destructor merges everything into the final sorted CSR arrays.
 ///
 /// The inserter AMENDS the matrix, as MTL4's does (#825): the entries already
 /// in `m` are loaded into the slots at construction, so inserting at an
@@ -127,7 +127,7 @@ private:
     }
 
     /// Put the matrix's current entries into the slots, the ones past a row's
-    /// `slot_size` into the overflow map. CRS rows are sorted and duplicate-free,
+    /// `slot_size` into the overflow map. CSR rows are sorted and duplicate-free,
     /// so the map keys arrive in increasing order and each emplace is O(1) at
     /// the end hint.
     void load_existing() {

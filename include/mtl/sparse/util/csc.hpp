@@ -1,7 +1,7 @@
 #pragma once
 // MTL5 -- Compressed Sparse Column (CSC) utilities for sparse direct solvers
 // Most sparse direct algorithms (CSparse, UMFPACK, etc.) work in CSC format.
-// This provides conversion from CRS (compressed2D) to CSC and a lightweight
+// This provides conversion from CSR (compressed2D) to CSC and a lightweight
 // CSC representation for internal use.
 
 #include <algorithm>
@@ -40,10 +40,10 @@ struct csc_matrix {
     }
 };
 
-/// Convert a CRS compressed2D matrix to CSC format.
+/// Convert a CSR compressed2D matrix to CSC format.
 template <typename Value, typename Parameters>
 csc_matrix<Value, typename mat::compressed2D<Value, Parameters>::size_type>
-crs_to_csc(const mat::compressed2D<Value, Parameters>& A) {
+csr_to_csc(const mat::compressed2D<Value, Parameters>& A) {
     using size_type = typename mat::compressed2D<Value, Parameters>::size_type;
 
     size_type nrows = A.num_rows();
@@ -83,9 +83,9 @@ crs_to_csc(const mat::compressed2D<Value, Parameters>& A) {
     return csc;
 }
 
-/// Convert a CSC matrix back to CRS compressed2D format.
+/// Convert a CSC matrix back to CSR compressed2D format.
 template <typename Value, typename SizeType>
-mat::compressed2D<Value> csc_to_crs(const csc_matrix<Value, SizeType>& csc) {
+mat::compressed2D<Value> csc_to_csr(const csc_matrix<Value, SizeType>& csc) {
     SizeType nrows = csc.nrows;
     SizeType ncols = csc.ncols;
     SizeType nnz   = csc.nnz();
@@ -117,13 +117,28 @@ mat::compressed2D<Value> csc_to_crs(const csc_matrix<Value, SizeType>& csc) {
         row_ptr.data(), col_idx.data(), data.data());
 }
 
+/// Deprecated name of csr_to_csc (#1006: MTL5 writes CSR and CSC, not CRS).
+template <typename Value, typename Parameters>
+[[deprecated("renamed to csr_to_csc (#1006)")]]
+csc_matrix<Value, typename mat::compressed2D<Value, Parameters>::size_type>
+crs_to_csc(const mat::compressed2D<Value, Parameters>& A) {
+    return csr_to_csc(A);
+}
+
+/// Deprecated name of csc_to_csr (#1006).
+template <typename Value, typename SizeType>
+[[deprecated("renamed to csc_to_csr (#1006)")]]
+mat::compressed2D<Value> csc_to_crs(const csc_matrix<Value, SizeType>& csc) {
+    return csc_to_csr(csc);
+}
+
 /// Compute the transpose of a CSC matrix (returns CSC).
-/// Transpose of CSC is equivalent to interpreting CRS data as CSC.
+/// Transpose of CSC is equivalent to interpreting CSR data as CSC.
 template <typename Value, typename SizeType>
 csc_matrix<Value, SizeType> transpose_csc(const csc_matrix<Value, SizeType>& A) {
     // Transpose of CSC(m,n) is CSC(n,m):
     // The row indices become column indices and vice versa.
-    // This is equivalent to a CRS-to-CSC conversion of the original data.
+    // This is equivalent to a CSR-to-CSC conversion of the original data.
     SizeType m = A.nrows;
     SizeType n = A.ncols;
     SizeType nnz = A.nnz();

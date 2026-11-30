@@ -66,13 +66,13 @@ std::vector<std::size_t> elimination_tree(
     return parent;
 }
 
-/// Overload: compute elimination tree from a CRS compressed2D matrix.
+/// Overload: compute elimination tree from a CSR compressed2D matrix.
 /// Converts to CSC internally (symmetric matrices are their own transpose).
 template <typename Value, typename Parameters>
 std::vector<std::size_t> elimination_tree(
     const mat::compressed2D<Value, Parameters>& A)
 {
-    auto csc = util::crs_to_csc(A);
+    auto csc = util::csr_to_csc(A);
     return elimination_tree(csc);
 }
 

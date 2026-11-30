@@ -9,7 +9,7 @@ see `include/mtl/io/png.hpp`).
 ## API
 
 All three live in `namespace mtl::io` (`#include <mtl/io/spy.hpp>`) and take any
-matrix type — `compressed2D` (CRS), `coordinate2D` (COO), `ell_matrix` (ELLPACK),
+matrix type — `compressed2D` (CSR), `coordinate2D` (COO), `ell_matrix` (ELLPACK),
 or `dense2D`:
 
 ```cpp

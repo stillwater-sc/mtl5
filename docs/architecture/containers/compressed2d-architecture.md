@@ -20,8 +20,8 @@ The implementation is ~150 lines in
 
 ## The three arrays
 
-CSR (Compressed Row Storage, a.k.a. CRS) represents a sparse matrix as three
-parallel arrays:
+CSR (Compressed Sparse Row) represents a sparse matrix as three parallel
+arrays:
 
 ```text
 compressed2D<Value, Parameters = parameters<>>
@@ -41,6 +41,14 @@ host memory, the default, they are `std::vector<size_type>` and
 `ref_data()` return them. For another host-accessible space with an allocator
 they are `std::vector`s whose allocator draws on that space. The
 [memory spaces](../memory-spaces.md) page has the details.
+
+**CRS and CCS are older names for the same formats.** *Compressed Row
+Storage* and *Compressed Column Storage* come from the Netlib *Templates* book
+(Barrett et al., 1994) and MTL4. MTL5 uses CSR and CSC throughout, as SciPy,
+MKL, cuSPARSE and SuiteSparse do (#1006). The functions that used the old
+names, `sparse::util::crs_to_csc`, `sparse::util::csc_to_crs` and
+`interface::crs_to_ccs`, are now `csr_to_csc`, `csc_to_csr` and
+`interface::csr_to_csc`, and the old names remain as deprecated forwarders.
 
 Three invariants make the reads fast and must be preserved by whoever builds the
 matrix:

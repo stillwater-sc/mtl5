@@ -63,12 +63,12 @@ inline std::vector<std::size_t> column_elimination_tree(
     return parent;
 }
 
-/// CRS overload: convert to CSC and compute the column elimination tree.
+/// CSR overload: convert to CSC and compute the column elimination tree.
 template <typename Value, typename Parameters>
 inline std::vector<std::size_t> column_elimination_tree(
     const mat::compressed2D<Value, Parameters>& A)
 {
-    return column_elimination_tree(util::crs_to_csc(A));
+    return column_elimination_tree(util::csr_to_csc(A));
 }
 
 namespace detail {
@@ -247,14 +247,14 @@ inline lu_symbolic_analysis analyze_unsymmetric(
     r.n = A.num_cols();
 
     // 1. Column etree + postorder of the matrix as given.
-    auto parent0 = column_elimination_tree(util::crs_to_csc(A));
+    auto parent0 = column_elimination_tree(util::csr_to_csc(A));
     r.col_perm = tree_postorder(parent0);
 
     // 2. Reorder columns into that postorder so a supernode's columns are
     //    contiguous, then recompute the (relabeled) column etree and counts in
     //    that space. Postordering does not change the fill counts, only labels.
     auto Apost = util::column_permute(A, r.col_perm);
-    auto C = util::crs_to_csc(Apost);
+    auto C = util::csr_to_csc(Apost);
     r.col_parent = column_elimination_tree(C);
     r.col_post = tree_postorder(r.col_parent);
     r.col_counts = column_counts_ata(C, r.col_parent, r.col_post);

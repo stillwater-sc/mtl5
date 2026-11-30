@@ -232,7 +232,7 @@ private:
         }
         }
 
-        // Build CRS for strictly lower triangular L (exclude diagonal)
+        // Build CSR for strictly lower triangular L (exclude diagonal)
         l_starts_.resize(n_ + 1);
         l_starts_[0] = 0;
         size_type nnz = 0;

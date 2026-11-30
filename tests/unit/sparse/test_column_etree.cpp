@@ -75,13 +75,13 @@ TEST_CASE("Column etree matches symmetric etree of A^T A", "[sparse][col_etree]"
     for (auto& A : mats) {
         auto S = ata_pattern(A);
         auto oracle_parent = analysis::elimination_tree(S);             // #178 symmetric
-        auto parent = analysis::column_elimination_tree(util::crs_to_csc(A));
+        auto parent = analysis::column_elimination_tree(util::csr_to_csc(A));
         REQUIRE(parent == oracle_parent);
 
         // Column counts: same etree -> same counts as symmetric chol(A^T A).
         auto post = analysis::tree_postorder(parent);
         auto oracle_counts = analysis::column_counts(S, oracle_parent);
-        auto counts = analysis::column_counts_ata(util::crs_to_csc(A), parent, post);
+        auto counts = analysis::column_counts_ata(util::csr_to_csc(A), parent, post);
         REQUIRE(counts == oracle_counts);
     }
 }
@@ -91,7 +91,7 @@ TEST_CASE("Column etree: hand-checked small cases", "[sparse][col_etree]") {
         mat::compressed2D<double> A(4, 4);
         { mat::inserter<mat::compressed2D<double>> ins(A);
           for (std::size_t i = 0; i < 4; ++i) ins[i][i] << 2.0; }
-        auto parent = analysis::column_elimination_tree(util::crs_to_csc(A));
+        auto parent = analysis::column_elimination_tree(util::csr_to_csc(A));
         for (std::size_t j = 0; j < 4; ++j) REQUIRE(parent[j] == no_parent);
     }
     SECTION("lower bidiagonal -> A^T A tridiagonal -> path etree") {
@@ -104,7 +104,7 @@ TEST_CASE("Column etree: hand-checked small cases", "[sparse][col_etree]") {
               ins[i][i] << 1.0;
               if (i + 1 < n) ins[i + 1][i] << 1.0;
           } }
-        auto parent = analysis::column_elimination_tree(util::crs_to_csc(A));
+        auto parent = analysis::column_elimination_tree(util::csr_to_csc(A));
         for (std::size_t j = 0; j + 1 < n; ++j) REQUIRE(parent[j] == j + 1);
         REQUIRE(parent[n - 1] == no_parent);
     }

@@ -17,7 +17,7 @@ MTL5 is approximately **32% complete** relative to MTL4's full scope. The founda
 | Component | File | Status |
 |-----------|------|--------|
 | Dense matrix | `mat/dense2D.hpp` | Full implementation (row/col-major, fixed/dynamic) |
-| Sparse matrix (CRS) | `mat/compressed2D.hpp` | Full implementation (three-array CRS) |
+| Sparse matrix (CSR) | `mat/compressed2D.hpp` | Full implementation (three-array CSR) |
 | Sparse inserter | `mat/inserter.hpp` | Full implementation (slot + overflow, RAII) |
 | Dense vector | `vec/dense_vector.hpp` | Full implementation (fixed/dynamic) |
 | Transposed view | `mat/view/transposed_view.hpp` | Full implementation with `base()` accessor |

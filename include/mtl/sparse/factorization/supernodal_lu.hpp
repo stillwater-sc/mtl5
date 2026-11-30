@@ -272,7 +272,7 @@ supernodal_lu_factor<Value> supernodal_lu_numeric(
     if (panel < 1 || panel > 64)
         throw std::invalid_argument("supernodal_lu_numeric: panel must be in [1, 64]");
 
-    auto C = util::crs_to_csc(util::column_permute(A, sym.col_perm));
+    auto C = util::csr_to_csc(util::column_permute(A, sym.col_perm));
 
     // Optional row equilibration: factor R*A with r[row] = 1/max|A(row,:)|.
     // Improves pivot stability (notably for low-precision factorization); the
@@ -815,7 +815,7 @@ void supernodal_lu_refactor_in_place(
             "supernodal_lu_refactor: prior factorization has no factor installed");
 
     using std::abs;
-    auto C = util::crs_to_csc(util::column_permute(A, fac.symbolic.col_perm));
+    auto C = util::csr_to_csc(util::column_permute(A, fac.symbolic.col_perm));
     const auto& pinv = fac.row_pinv;         // original row -> pivot position (fixed)
 
     // If the prior factorization was row-equilibrated, re-equilibrate the new

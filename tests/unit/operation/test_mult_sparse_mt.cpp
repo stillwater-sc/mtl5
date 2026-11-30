@@ -9,7 +9,7 @@
 // separate: bit-identity alone is satisfied by a kernel that quietly stayed
 // serial, which is the bug being fixed.
 //
-//   1. BIT-IDENTITY against the serial `detail::mult_sparse_crs`, asserted with
+//   1. BIT-IDENTITY against the serial `detail::mult_sparse_csr`, asserted with
 //      `==`. A row band owns y(r) outright and reads row r's CSR slice, so the
 //      partition cannot change a value or a summation order.
 //   2. THE ROWS ACTUALLY SPLIT -- the stand-in scalar's multiply records the
@@ -138,8 +138,8 @@ TEST_CASE("threaded sparse CRS matvec is bit-identical to the serial loop",
     const auto x = rhs(n);
     vec::dense_vector<emul> y(n), yref(n);
 
-    detail::mult_sparse_crs(A, x, yref);  // the serial reference loop
-    mult(A, x, y);                        // dispatch -> mult_sparse_crs_par
+    detail::mult_sparse_csr(A, x, yref);  // the serial reference loop
+    mult(A, x, y);                        // dispatch -> mult_sparse_csr_par
 
     for (std::size_t r = 0; r < n; ++r)
         REQUIRE(y(r).x == yref(r).x);
@@ -152,7 +152,7 @@ TEST_CASE("threaded sparse CRS matvec honors a custom accumulator, bit-identical
     const auto x = rhs(n);
     vec::dense_vector<emul> y(n), yref(n);
 
-    detail::mult_sparse_crs<double>(A, x, yref);
+    detail::mult_sparse_csr<double>(A, x, yref);
     mult<double>(A, x, y);
 
     for (std::size_t r = 0; r < n; ++r)
@@ -161,8 +161,8 @@ TEST_CASE("threaded sparse CRS matvec honors a custom accumulator, bit-identical
 
 TEST_CASE("the row-range kernel agrees with the duplicated serial loop",
           "[operation][mult][sparse][threading][mt][universal]") {
-    // `mult_sparse_crs` holds its own copy of the traversal rather than calling
-    // `mult_sparse_crs_rows` over the whole range: the delegating form measured
+    // `mult_sparse_csr` holds its own copy of the traversal rather than calling
+    // `mult_sparse_csr_rows` over the whole range: the delegating form measured
     // 6.5% slower on double SpMV at one thread, which is the Krylov inner loop.
     // Two bodies means they can drift, so pin them together -- covering both the
     // whole range in one call and a hand-made partition, since it is the banded
@@ -172,10 +172,10 @@ TEST_CASE("the row-range kernel agrees with the duplicated serial loop",
     const auto x = rhs(n);
     vec::dense_vector<emul> serial(n), whole(n), banded_(n);
 
-    detail::mult_sparse_crs(A, x, serial);
-    detail::mult_sparse_crs_rows(A, x, whole, std::size_t{0}, n);
+    detail::mult_sparse_csr(A, x, serial);
+    detail::mult_sparse_csr_rows(A, x, whole, std::size_t{0}, n);
     for (std::size_t b = 0; b < n; b += 97)
-        detail::mult_sparse_crs_rows(A, x, banded_, b, std::min(b + 97, n));
+        detail::mult_sparse_csr_rows(A, x, banded_, b, std::min(b + 97, n));
 
     for (std::size_t r = 0; r < n; ++r) {
         REQUIRE(whole(r).x   == serial(r).x);

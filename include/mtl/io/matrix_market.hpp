@@ -9,7 +9,7 @@
 // (configure with -DMTL5_WITH_ZLIB=ON, which defines MTL5_HAS_ZLIB). Without
 // zlib, opening a ".gz" path throws a clear error.
 //
-// The sparse coordinate reader assembles CRS directly from one triplet buffer
+// The sparse coordinate reader assembles CSR directly from one triplet buffer
 // (sized from the header nnz) and sorts in place, avoiding the extra full-size
 // copy that coordinate2D::compress() makes -- roughly halving transient peak
 // memory on very large matrices (e.g. circuit5M) while producing identical
@@ -312,7 +312,7 @@ inline mm_sizes read_mm_sizes(mm_reader& in, const mm_header& h, std::size_t max
     mm_sizes z;
     token_cursor cur(line);
     std::string_view tok;
-    // A dimension stays below max_index, so the CRS row pointers' nrows + 1
+    // A dimension stays below max_index, so the CSR row pointers' nrows + 1
     // cannot wrap: "18446744073709551615 0 0" holds no entries and passes
     // every other check.
     const bool ok = cur.next(tok) && parse_index(tok, z.nrows, max_index - 1) &&
@@ -432,8 +432,8 @@ mat::compressed2D<Value, Parameters> mm_read(const std::string& filename) {
     const size_type ncols = static_cast<size_type>(z.ncols);
 
     if (h.coordinate) {
-        // Direct CRS assembly: gather triplets into one buffer, sort in place,
-        // then merge duplicates into CRS. This matches coordinate2D::compress()
+        // Direct CSR assembly: gather triplets into one buffer, sort in place,
+        // then merge duplicates into CSR. This matches coordinate2D::compress()
         // output exactly but avoids its extra full-size copy -- the transient
         // peak-memory win for very large matrices. The buffer is sized from
         // the header nnz, capped by what the file's size can hold, so a header

@@ -1,5 +1,5 @@
 #pragma once
-// MTL5 -- CRS (Compressed Row Storage) sparse matrix
+// MTL5 -- CSR (Compressed Sparse Row) sparse matrix
 // Row-major ONLY, and now enforced -- see the static_assert below (#355).
 // Three-array storage: data_, indices_, starts_, in the memory space the
 // parameters name (#223): std::vector for host memory, the default.
@@ -21,7 +21,7 @@
 
 namespace mtl::mat {
 
-/// CRS sparse matrix: three arrays -- data (values), indices (column indices),
+/// CSR sparse matrix: three arrays -- data (values), indices (column indices),
 /// starts (row pointers of length nrows+1).
 template <typename Value, typename Parameters = parameters<>>
 class compressed2D {
@@ -114,7 +114,7 @@ public:
     size_type size()     const { return nrows_ * ncols_; }
     size_type nnz()      const { return data_.size(); }
 
-    // -- Raw CRS access --------------------------------------------------
+    // -- Raw CSR access --------------------------------------------------
 
     const array_type<size_type>& ref_major() const { return starts_; }
     array_type<size_type>&       ref_major()       { return starts_; }

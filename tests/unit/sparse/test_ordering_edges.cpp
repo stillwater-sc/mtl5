@@ -128,7 +128,7 @@ std::size_t ata_fill(const csr& A, const std::vector<std::size_t>& q) {
             for (std::size_t b = rp[r]; b < rp[r + 1]; ++b) s.insert({ci[a], ci[b]});
     entries e;
     for (const auto& [i, j] : s) e.emplace_back(i, j, 1.0);
-    const auto C = ut::crs_to_csc(ut::symmetric_permute(make(n, n, e), q));
+    const auto C = ut::csr_to_csc(ut::symmetric_permute(make(n, n, e), q));
     return an::total_nnz(an::column_counts(C, an::elimination_tree(C)));
 }
 
@@ -214,7 +214,7 @@ TEST_CASE("permutation utilities check sizes and indices in every build", "[spar
 TEST_CASE("elimination_tree and column_counts with a 32-bit SizeType", "[sparse][etree][865]") {
     for (unsigned seed : {1u, 2u, 3u}) {
         const csr A = random_symmetric(60, 80, seed);
-        const auto C64 = ut::crs_to_csc(A);
+        const auto C64 = ut::csr_to_csc(A);
         ut::csc_matrix<double, std::uint32_t> C32;
         C32.nrows = static_cast<std::uint32_t>(C64.nrows);
         C32.ncols = static_cast<std::uint32_t>(C64.ncols);
@@ -272,7 +272,7 @@ TEST_CASE("rcm: the same order as before, linear in the components", "[sparse][o
 TEST_CASE("column_counts agrees with symbolic_cholesky_pattern", "[sparse][analysis][865]") {
     for (unsigned seed : {1u, 2u, 3u, 4u, 5u}) {
         const csr A = random_symmetric(80, 120, seed);
-        const auto C = ut::crs_to_csc(A);
+        const auto C = ut::csr_to_csc(A);
         const auto parent = an::elimination_tree(C);
         const auto counts = an::column_counts(C, parent);
         std::vector<std::size_t> Lp, Li;
@@ -289,7 +289,7 @@ TEST_CASE("column_counts agrees with symbolic_cholesky_pattern", "[sparse][analy
 
 TEST_CASE("find_supernodes on known structures", "[sparse][analysis][supernodes][865]") {
     auto partition = [](const csr& A) {
-        const auto C = ut::crs_to_csc(A);
+        const auto C = ut::csr_to_csc(A);
         return an::find_supernodes(C, an::elimination_tree(C));
     };
     {   // dense 4x4: one supernode, rows 0..3
