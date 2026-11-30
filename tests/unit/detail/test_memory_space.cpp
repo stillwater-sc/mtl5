@@ -289,6 +289,28 @@ TEST_CASE("memory spaces: every element write needs host access (review of #1003
                                                                    vector_in<memory_space::device>>);
 }
 
+TEST_CASE("memory spaces: moves that copy nothing work without host access (review of #1003)",
+          "[detail][memory_space]") {
+    // An owning block with elements in a space without host access: moving an
+    // empty view into it leaves an empty owner, as on the host, and moving a
+    // view of its own buffer into it changes nothing. Neither copies elements,
+    // so neither may abort.
+    using DV = vector_in<allocating_device_space>;
+    DV owner(3);
+    DV empty_view;
+    owner = std::move(empty_view);
+    CHECK(owner.size() == 0);
+    CHECK(owner.owns_memory());
+
+    DV owner2(4);
+    double* const p = owner2.data();
+    DV self_view(4, p);
+    owner2 = std::move(self_view);
+    CHECK(owner2.data() == p);
+    CHECK(owner2.size() == 4);
+    CHECK(owner2.owns_memory());
+}
+
 TEST_CASE("memory spaces: unified views move-assign without an allocator (review of #1003)",
           "[detail][memory_space]") {
     // unified is host-accessible and has no allocator yet. Move assignment
