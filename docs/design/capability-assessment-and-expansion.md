@@ -282,12 +282,13 @@ distributed partitions (host memory owned per rank) *and* device buffers (GPU
 memory). It is the single highest-leverage architectural investment for either
 roadmap.
 
-**Status (issue #223):** dense storage has it. `mat::parameters` and
+**Status (issue #223):** dense and sparse storage have it. `mat::parameters` and
 `vec::parameters` take a memory space (`memory_space::host` by default, which
 changes nothing). `contiguous_memory_block` allocates through it. Element
 access needs a host-accessible space. The dispatch traits expose
-`memory_space_t`. See [Memory spaces](../architecture/memory-spaces.md).
-`compressed2D` follows in the second PR of #223.
+`memory_space_t`. `compressed2D`'s three arrays live in its parameters' space:
+`std::vector` in host memory, and a vector with an allocator over the space
+otherwise. See [Memory spaces](../architecture/memory-spaces.md).
 
 ---
 

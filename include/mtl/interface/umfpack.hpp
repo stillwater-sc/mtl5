@@ -39,10 +39,13 @@ namespace mtl::interface {
 
 /// Convert a CRS (compressed row storage) matrix to CCS (compressed column storage)
 /// needed by UMFPACK. Produces column pointers (Cp), row indices (Ci), values (Cx).
-inline void crs_to_ccs(std::size_t nrows, std::size_t ncols,
-                       const std::vector<std::size_t>& row_ptr,
-                       const std::vector<std::size_t>& col_idx,
-                       const std::vector<double>& vals,
+/// The CRS arrays are compressed2D's ref_major(), ref_minor() and ref_data():
+/// std::vector in host memory, or a vector in another host memory space (#223).
+template <typename RowPtr, typename ColIdx, typename Vals>
+void crs_to_ccs(std::size_t nrows, std::size_t ncols,
+                       const RowPtr& row_ptr,
+                       const ColIdx& col_idx,
+                       const Vals& vals,
                        std::vector<int>& Cp,
                        std::vector<int>& Ci,
                        std::vector<double>& Cx) {

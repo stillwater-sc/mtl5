@@ -1,7 +1,8 @@
 #pragma once
 // MTL5 -- CRS (Compressed Row Storage) sparse matrix
 // Row-major ONLY, and now enforced -- see the static_assert below (#355).
-// Three-array storage: data_, indices_, starts_.
+// Three-array storage: data_, indices_, starts_, in the memory space the
+// parameters name (#223): std::vector for host memory, the default.
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
@@ -15,6 +16,8 @@
 #include <mtl/traits/ashape.hpp>
 #include <mtl/mat/parameter.hpp>
 #include <mtl/math/identity.hpp>
+#include <mtl/memory/memory_space.hpp>
+#include <mtl/memory/space_allocator.hpp>
 
 namespace mtl::mat {
 
@@ -28,6 +31,13 @@ public:
     using size_type       = typename Parameters::size_type;
     using const_reference = const Value&;
     using reference       = Value&;
+    /// Where the three arrays live: Parameters::memory_space, or host memory
+    /// for a parameter bundle that names none (#223).
+    using memory_space    = ::mtl::detail::memory_space_of_t<Parameters>;
+    /// The array type of ref_major() / ref_minor() (size_type) and ref_data()
+    /// (Value): std::vector<T> in host memory, so host code is unchanged.
+    template <typename T>
+    using array_type      = ::mtl::detail::space_vector<T, memory_space>;
 
     // compressed2D is CSR, unconditionally: `starts_` is indexed by ROW
     // everywhere -- operator(), the array constructor's own assert, the
@@ -47,6 +57,20 @@ public:
         "would be byte-identical to CSR and would silently read CSC input as its "
         "transpose (#355). Convert CSC to CSR at the boundary, and use mtl::trans "
         "for a transposed sparse product.");
+
+    // Every member builds or reads the arrays on the host: the constructors,
+    // operator(), the inserter, and every kernel that walks ref_major(). So
+    // the arrays must be host-accessible, and must have an allocator to grow.
+    // A device-resident CSR (a view of device arrays) is the GPU backend's
+    // (#225), not a relabelled host matrix.
+    static_assert(::mtl::MemorySpace<memory_space>,
+        "compressed2D: Parameters::memory_space must be a memory space (#223)");
+    static_assert(::mtl::host_accessible_v<memory_space>,
+        "compressed2D builds and reads its arrays on the host, so its memory space "
+        "must be host-accessible; a device-resident CSR comes with the GPU backend (#225)");
+    static_assert(::mtl::AllocatingMemorySpace<memory_space, std::byte>,
+        "compressed2D owns growable arrays, so it needs a memory space with an "
+        "allocator (memory_space::unified gets one in #225)");
 
     // -- Constructors ----------------------------------------------------
 
@@ -92,14 +116,14 @@ public:
 
     // -- Raw CRS access --------------------------------------------------
 
-    const std::vector<size_type>& ref_major() const { return starts_; }
-    std::vector<size_type>&       ref_major()       { return starts_; }
+    const array_type<size_type>& ref_major() const { return starts_; }
+    array_type<size_type>&       ref_major()       { return starts_; }
 
-    const std::vector<size_type>& ref_minor() const { return indices_; }
-    std::vector<size_type>&       ref_minor()       { return indices_; }
+    const array_type<size_type>& ref_minor() const { return indices_; }
+    array_type<size_type>&       ref_minor()       { return indices_; }
 
-    const std::vector<Value>&     ref_data()  const { return data_; }
-    std::vector<Value>&           ref_data()        { return data_; }
+    const array_type<Value>&     ref_data()  const { return data_; }
+    array_type<Value>&           ref_data()        { return data_; }
 
     // -- Mutation --------------------------------------------------------
 
@@ -118,11 +142,11 @@ public:
     }
 
 private:
-    size_type              nrows_;
-    size_type              ncols_;
-    std::vector<size_type> starts_;   // length nrows_+1
-    std::vector<size_type> indices_;  // column indices
-    std::vector<Value>     data_;     // values
+    size_type             nrows_;
+    size_type             ncols_;
+    array_type<size_type> starts_;   // length nrows_+1
+    array_type<size_type> indices_;  // column indices
+    array_type<Value>     data_;     // values
 };
 
 } // namespace mtl::mat

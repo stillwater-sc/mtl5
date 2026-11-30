@@ -15,6 +15,12 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
   - **So does every member that writes elements on the host:** the filling constructors, an owning copy of a view, expression assignment, and `+=`, `-=`, `*=`, `/=`. Move assignment still compiles in every space.
   - **The dispatch key:** `interface::memory_space_t<M>`, `host_resident_v` and `in_memory_space_v`. The BLAS, SuiteSparse, SIMD and threading dispatch require host-resident data.
   - **Documented in** `docs/architecture/memory-spaces.md`.
+- **Memory spaces in `compressed2D`** (issue 223, second of two PRs).
+  - **The three CSR arrays live in the space `Parameters` names.** For host memory, the default, they are `std::vector` as before, so `compressed2D<double>` and the return types of `ref_major()`, `ref_minor()` and `ref_data()` are unchanged.
+  - **Another host-accessible space with an allocator** gets `std::vector`s with `detail::space_allocator`, a standard allocator that takes raw bytes from the space (`include/mtl/memory/space_allocator.hpp`). The inserter, the products, `symmetric_permute` and the solvers run on such a matrix.
+  - **`compressed2D::memory_space`**, so the dispatch traits key on where a sparse matrix lives.
+  - **A `compressed2D` in device memory, or in a space without an allocator, is a compile error.**
+  - **UMFPACK's `crs_to_ccs`** takes any array type, not only `std::vector`.
 - **`mtl::simd::exp` on `batch<float>` and `batch<double>` lanes, and over an array** (issue 654). This replaces a scalar `std::exp` per element in kernels such as softmax.
   - **One algorithm on both backends:** Cephes' range reduction and polynomial, with `2^k` built from the exponent bits. The scalar build, the Highway AVX2 build and a baseline x86-64 build give the same results, bit for bit, on 1,074,578 inputs. A target without hardware FMA differs in the last bit.
   - **Accuracy:** below 1.5 ULP for `float` (1.003 measured) and below 2 ULP for `double` (1.66 measured). `+inf`, `-inf`, NaN, overflow and underflow give defined results, and subnormal results are not flushed.
