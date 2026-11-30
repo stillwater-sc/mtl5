@@ -51,13 +51,7 @@ inline constexpr bool accumulator_allows_blas_v = std::is_void_v<Accumulator>;
 /// otherwise memory_space::host, as for expressions, views and user types,
 /// which all address host memory.
 template <typename M>
-struct memory_space_of { using type = memory_space::host; };
-template <typename M>
-    requires requires { typename M::memory_space; }
-struct memory_space_of<M> { using type = typename M::memory_space; };
-
-template <typename M>
-using memory_space_t = typename memory_space_of<std::remove_cvref_t<M>>::type;
+using memory_space_t = ::mtl::detail::memory_space_of_t<std::remove_cvref_t<M>>;
 
 /// Whether host code, and so every dispatch target in this header, may read
 /// M's elements.

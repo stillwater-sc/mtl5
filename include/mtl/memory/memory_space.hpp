@@ -84,6 +84,22 @@ concept AllocatingMemorySpace = MemorySpace<S> && requires(std::size_t n, T* p) 
     S::template deallocate<T>(p, n);
 };
 
+namespace detail {
+
+/// The memory space a type names (T::memory_space), or memory_space::host for
+/// a type that names none: a parameter bundle written before #223, an
+/// expression, a view or a user type, all of which address host memory.
+template <typename T>
+struct memory_space_of { using type = memory_space::host; };
+template <typename T>
+    requires requires { typename T::memory_space; }
+struct memory_space_of<T> { using type = typename T::memory_space; };
+
+template <typename T>
+using memory_space_of_t = typename memory_space_of<T>::type;
+
+} // namespace detail
+
 /// Whether host code may read and write elements in space S; false for a type
 /// that is not a MemorySpace. (`MemorySpace<S> && S::host_accessible` would
 /// still substitute S::host_accessible, a hard error for such a type.)

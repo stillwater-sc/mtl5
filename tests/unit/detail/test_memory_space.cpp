@@ -73,7 +73,40 @@ template <typename T> concept has_minus_eq    = requires(T& a, const T& b) { a -
 template <typename T> concept has_times_eq    = requires(T& a) { a *= 2.0; };
 template <typename T> concept has_divide_eq   = requires(T& a) { a /= 2.0; };
 
+/// A parameter bundle written before #223: the five aliases and no
+/// memory_space. It must keep working, as host memory.
+struct legacy_matrix_params {
+    using orientation     = tag::row_major;
+    using index_type      = detail::c_index;
+    using dimensions_type = mat::non_fixed::dimensions;
+    using storage         = tag::on_heap;
+    using size_type       = std::size_t;
+    static constexpr bool is_fixed = false;
+};
+struct legacy_vector_params {
+    using orientation     = tag::col_major;
+    using dimensions_type = vec::non_fixed::dimension;
+    using storage         = tag::on_heap;
+    using size_type       = std::size_t;
+    static constexpr bool is_fixed = false;
+};
+
 } // namespace
+
+TEST_CASE("memory spaces: a parameter bundle without memory_space is host (local review)",
+          "[detail][memory_space]") {
+    using LM = mat::dense2D<double, legacy_matrix_params>;
+    using LV = vec::dense_vector<double, legacy_vector_params>;
+    STATIC_REQUIRE(std::is_same_v<LM::memory_space, memory_space::host>);
+    STATIC_REQUIRE(std::is_same_v<LV::memory_space, memory_space::host>);
+    STATIC_REQUIRE(std::is_same_v<interface::memory_space_t<LM>, memory_space::host>);
+    LM A(2, 3);
+    A(1, 2) = 4.0;
+    CHECK(A(1, 2) == 4.0);
+    LV v(3, 1.5);
+    CHECK(v[2] == 1.5);
+    STATIC_REQUIRE(interface::BlasDenseMatrix<LM>);
+}
 
 TEST_CASE("memory spaces: the concepts", "[detail][memory_space]") {
     STATIC_REQUIRE(MemorySpace<memory_space::host>);

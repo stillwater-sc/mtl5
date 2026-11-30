@@ -48,7 +48,8 @@ public:
 
     using actual_storage = typename Parameters::storage;
     /// Where the elements live (#223). Element access needs host access.
-    using memory_space = typename Parameters::memory_space;
+    /// A parameter bundle without a memory_space (one written before #223) is host.
+    using memory_space = ::mtl::detail::memory_space_of_t<Parameters>;
     static constexpr bool host_access = memory_space::host_accessible;
     using memory_type = detail::contiguous_memory_block<Value, actual_storage, static_size, memory_space>;
 
@@ -482,7 +483,7 @@ template <typename Value, typename Parameters>
 auto const_view(const dense2D<Value, Parameters>& A) {
     using view_params = parameters<typename Parameters::orientation, typename Parameters::index_type,
                                    non_fixed::dimensions, tag::read_only, typename Parameters::size_type,
-                                   typename Parameters::memory_space>;
+                                   ::mtl::detail::memory_space_of_t<Parameters>>;
     return dense2D<Value, view_params>(
         static_cast<typename view_params::size_type>(A.num_rows()),
         static_cast<typename view_params::size_type>(A.num_cols()), A.data());

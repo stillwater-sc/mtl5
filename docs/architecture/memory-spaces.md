@@ -25,7 +25,7 @@ mat::parameters<Orientation, Index, Dimensions, Storage, SizeType, Space = memor
 vec::parameters<Orientation, Dimensions, Storage, SizeType, Space = memory_space::host>
 ```
 
-**`parameters<>` is the same type as before**, and so are `dense2D<double>` and `dense_vector<float>`. The containers pass the space to their `contiguous_memory_block<Value, Storage, StaticSize, Space>`.
+**`parameters<>` is the same type as before**, and so are `dense2D<double>` and `dense_vector<float>`. A parameter bundle of your own that names no `memory_space`, as every bundle written before #223 does, is host memory: `dense2D` and `dense_vector` read the space through `detail::memory_space_of_t`, which defaults to host. The containers pass the space to their `contiguous_memory_block<Value, Storage, StaticSize, Space>`.
 
 How the block uses the space:
 - **An owning block** allocates and frees through it. A space without an allocator is a compile error, not host memory relabelled.

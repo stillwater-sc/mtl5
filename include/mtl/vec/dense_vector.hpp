@@ -42,7 +42,8 @@ public:
     static constexpr std::size_t static_size = dim_type::value;
     using actual_storage = typename Parameters::storage;
     /// Where the elements live (#223). Element access needs host access.
-    using memory_space = typename Parameters::memory_space;
+    /// A parameter bundle without a memory_space (one written before #223) is host.
+    using memory_space = ::mtl::detail::memory_space_of_t<Parameters>;
     static constexpr bool host_access = memory_space::host_accessible;
     using memory_type = detail::contiguous_memory_block<Value, actual_storage, static_size, memory_space>;
 
@@ -361,7 +362,7 @@ template <typename Value, typename Parameters>
 auto const_view(const dense_vector<Value, Parameters>& v) {
     using view_params = parameters<typename Parameters::orientation, non_fixed::dimension,
                                    tag::read_only, typename Parameters::size_type,
-                                   typename Parameters::memory_space>;
+                                   ::mtl::detail::memory_space_of_t<Parameters>>;
     return dense_vector<Value, view_params>(
         static_cast<typename view_params::size_type>(v.size()), v.data());
 }
