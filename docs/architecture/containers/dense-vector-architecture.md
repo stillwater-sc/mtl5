@@ -19,14 +19,15 @@ The implementation is ~300 lines in
 ```text
 dense_vector<Value, Parameters = parameters<>>
    │
-   │  vec::parameters bundles FOUR compile-time policies (one fewer than a matrix):
+   │  vec::parameters bundles FIVE compile-time policies (one fewer than a matrix):
    │     orientation      col_major (column vector, default) | row_major (row vector)
    │     dimensions_type  fixed::dimension<N> | non_fixed::dimension
    │     storage          on_heap | on_stack
    │     size_type        std::size_t
+   │     memory_space     host (default) | device | unified | user-defined  (#223)
    │     (no index_type — vectors are 0-based, always)
    │
-   ├── memory_type mem_   contiguous_memory_block<Value, storage, static_size>
+   ├── memory_type mem_   contiguous_memory_block<Value, storage, static_size, memory_space>
    └── dim_type    dim_   [[no_unique_address]] — 0 bytes when fixed
 ```
 
@@ -181,12 +182,31 @@ inconsistent.
 
 ## A trimmed parameter bundle
 
-The vector `parameters<>` has **four** axes to the matrix's five: it drops
+The vector `parameters<>` has **five** axes to the matrix's six: it drops
 `index_type`. There is no `c_index`/`f_index` choice because MTL5 vectors are
 0-based, full stop — a 1-based vector was neither needed nor worth a policy. It
 keeps the axes that do matter for a vector: orientation (row/column), dimensions
-(fixed/dynamic), storage (stack/heap), and size type. The same invariant guard as
-the matrix bundle is present — stack storage requires a fixed size:
+(fixed/dynamic), storage (stack/heap), size type, and memory space:
+
+```cpp
+template <typename Orientation = tag::col_major,
+          typename Dimensions  = non_fixed::dimension,
+          typename Storage     = tag::on_heap,
+          typename SizeType    = std::size_t,
+          typename Space       = memory_space::host>   // #223: see memory-spaces.md
+struct parameters;
+```
+
+The memory space is last and defaults to host, so `parameters<>` and
+`dense_vector<double>` are the same types as before #223. It says where the
+elements live. Element access (`v(i)`, `v[i]`, the iterators) and every member
+that writes elements on the host require a host-accessible space. A vector in
+`memory_space::device` has `size()` and `data()` but no element access, so host
+code cannot read it by accident. [Memory spaces](../memory-spaces.md) covers the
+rules, and how vectors and matrices in different spaces combine.
+
+The same invariant guard as the matrix bundle is present — stack storage
+requires a fixed size:
 
 ```cpp
 static_assert(!std::is_same_v<Storage, tag::on_stack> || is_fixed,
@@ -205,7 +225,7 @@ Same foundation, vector-specific face:
 | Aspect | [`dense2D`](dense2d-architecture.md) | `dense_vector` |
 |---|---|---|
 | Dimensionality | 2-D (rows × cols) | 1-D (length) |
-| `Parameters` axes | 5 (incl. `index_type`) | 4 (no `index_type`) |
+| `Parameters` axes | 6 (incl. `index_type`) | 5 (no `index_type`) |
 | What orientation means | **memory layout** (row/col-major storage) | **shape** (row vs column vector) |
 | ashape | always `mat<Value>` | `cvec<Value>` or `rvec<Value>` by orientation |
 | Access | `A(r,c)` | `v(i)` and `v[i]` |
@@ -225,7 +245,7 @@ absorb.
 | File | Role |
 |---|---|
 | [`vec/dense_vector.hpp`](https://github.com/stillwater-sc/mtl5/blob/main/include/mtl/vec/dense_vector.hpp) | the vector class, free functions, `rvec`/`cvec` ashape specialization |
-| [`vec/parameter.hpp`](https://github.com/stillwater-sc/mtl5/blob/main/include/mtl/vec/parameter.hpp) | the 4-axis vector `parameters<>` bundle |
+| [`vec/parameter.hpp`](https://github.com/stillwater-sc/mtl5/blob/main/include/mtl/vec/parameter.hpp) | the 5-axis vector `parameters<>` bundle |
 | [`vec/dimension.hpp`](https://github.com/stillwater-sc/mtl5/blob/main/include/mtl/vec/dimension.hpp) | `fixed::dimension<N>` / `non_fixed::dimension` |
 | [`vec/strided_vector_ref.hpp`](https://github.com/stillwater-sc/mtl5/blob/main/include/mtl/vec/strided_vector_ref.hpp) | the non-unit-stride vector view |
 | [`traits/ashape.hpp`](https://github.com/stillwater-sc/mtl5/blob/main/include/mtl/traits/ashape.hpp) | the `scal`/`rvec`/`cvec`/`mat` shape taxonomy |

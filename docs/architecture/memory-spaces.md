@@ -98,7 +98,31 @@ The sparse algorithms take the arrays through `auto&`, so they work on a `compre
 
 `coordinate2D`, `ell_matrix` and `sparse_vector` keep their `std::vector`s for now. They are host build formats, and none is a dispatch target yet.
 
+## Mixing spaces
+
+Every operation in MTL5 runs on the host, so matrices and vectors combine across spaces when all operands are host-accessible:
+
+| Operation | Result |
+|---|---|
+| `A * x`, `A` host, `x` in `unified` (a view) | works; the result is a host `dense_vector` |
+| `mult(A, x, y)`, `y` in another host-accessible space | works: `y` receives the product in place |
+| `y = expr`, an expression into a container in another space | works |
+| `A * x`, `x` in `device` | compile error: no host element access, and no fast path takes non-host data |
+
+**Assignment between two containers in different spaces does not compile yet,** even when both are host-accessible. A container assigns from its own exact type or from an expression, and a container with other `Parameters` is neither:
+
+```cpp
+vec::dense_vector<double>                    h = A * x;   // host
+vec::dense_vector<double, unified_params>    y(n, ptr);   // a view of unified memory
+y = h;          // compile error
+y = A * x;      // compile error: A * x is a host vector
+mult(A, x, y);  // works
+```
+
+The same holds for `dense2D`. Issue #1012 tracks allowing it between host-accessible spaces. A device source or destination will stay a compile error until #225 defines the host–device transfer.
+
 ## What is not done yet
 
 - **Device and unified allocators**, host–device transfer, and device dispatch belong to #225.
+- **Assignment between containers in different host-accessible spaces** is #1012.
 - **Per-rank host buffers** belong to #224. They are host memory, so they may need nothing beyond `memory_space::host`.
