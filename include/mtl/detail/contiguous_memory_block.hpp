@@ -116,6 +116,7 @@ class contiguous_memory_block {
     /// cannot access, it aborts: move assignment is noexcept, and skipping the
     /// copy would leave the target with the wrong elements.
     static void move_elements(Value* src, std::size_t n, Value* dst, bool move) noexcept {
+        if (src == dst || n == 0) return;   // nothing to copy, in any space
         if constexpr (host_ok) {
             transfer(src, n, dst, move);
         } else {

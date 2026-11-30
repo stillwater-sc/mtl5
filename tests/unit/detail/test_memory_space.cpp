@@ -186,6 +186,11 @@ TEST_CASE("memory spaces: device storage is described, not touched", "[detail][m
     V e1, e2;
     e1 = std::move(e2);
     CHECK(e1.size() == 0);
+    // Two views of the same device buffer: the move copies nothing, so it
+    // does not abort (local review of #1003).
+    V same1(stand_in.size(), stand_in.data()), same2(stand_in.size(), stand_in.data());
+    same1 = std::move(same2);
+    CHECK(same1.data() == stand_in.data());
     STATIC_REQUIRE(std::is_move_assignable_v<V>);
 
     // Unified memory is host-accessible: element access works.
