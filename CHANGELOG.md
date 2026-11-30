@@ -115,6 +115,7 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Fixed
 
+- **CG and MINRES compile with an exact accumulator such as Universal's `quire`.** The test for a preconditioner that is not positive definite (#949, in 5.26.0) took the accumulator's rounding unit from `numeric_limits<Acc>::epsilon()`. A quire's `epsilon()` is itself a quire, which a posit does not convert from, so `cg<quire<...>>` stopped compiling. mp-iterative's `cg_precision` caught it. An accumulator whose limits say `is_exact` now rounds no worse than the value type, as the header's comment already said, and so does one whose `epsilon()` does not convert.
 - **Configure warns when a Highway build's x86 flags enable FMA but not Highway's AVX2 target.**
   - **The case:** `-march=x86-64-v3` has no AES or CLMUL, which Highway's SSE4 and AVX2 targets need, so `mtl::simd` compiled Highway's SSSE3 target with 4 float lanes instead of 8.
   - **The failure it caused:** GCC's FMA contraction fused some of that target's separate multiply-adds and not others, so `test_tail_body_agreement` (`axpy`) failed. Body and tail rounded differently.

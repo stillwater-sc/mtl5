@@ -210,6 +210,35 @@ TEST_CASE("cg: code 7 when ||r|| ||z|| overflows but rho does not (issue 949)", 
     CHECK(x(1) == 0.0);
 }
 
+// An exact accumulator in the way Universal's quire is one: its limits are
+// specialized and is_exact, and epsilon() returns the accumulator, which the
+// value type does not convert from. CG and MINRES with a quire accumulator
+// failed to compile in dot_rounding_unit (mp-iterative's cg_precision).
+namespace {
+struct exact_acc_like_quire {};
+struct exact_acc_wide_eps {};
+} // namespace
+template <> struct std::numeric_limits<exact_acc_like_quire> {
+    static constexpr bool is_specialized = true;
+    static constexpr bool is_exact = true;
+    static exact_acc_like_quire epsilon() { return {}; }
+};
+template <> struct std::numeric_limits<exact_acc_wide_eps> {
+    static constexpr bool is_specialized = true;
+    static constexpr bool is_exact = true;
+    static double epsilon() { return 1e-3; }   // ignored: the sum is exact
+};
+
+TEST_CASE("not_positive_definite: an exact accumulator such as a quire", "[itl][949]") {
+    namespace d = itl::detail;
+    const double u = std::numeric_limits<double>::epsilon();
+    CHECK(d::dot_rounding_unit<exact_acc_like_quire, double>() == u);
+    CHECK(d::dot_rounding_unit<exact_acc_wide_eps, double>() == u);
+    const auto norms = [] { return std::pair{std::sqrt(5.0), std::sqrt(3.0)}; };
+    CHECK(d::not_positive_definite<exact_acc_like_quire>(-1.0, 5, norms));
+    CHECK_FALSE(d::not_positive_definite<exact_acc_like_quire>(-1e-17, 5, norms));
+}
+
 TEST_CASE("not_positive_definite: the tolerance's rounding unit and range (issue 949)", "[itl][949]") {
     namespace d = itl::detail;
     // A dot product of 5 terms of order 1 that rounds to -2^-23: within a
