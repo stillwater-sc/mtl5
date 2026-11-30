@@ -47,7 +47,11 @@ public:
     }();
 
     using actual_storage = typename Parameters::storage;
-    using memory_type = detail::contiguous_memory_block<Value, actual_storage, static_size>;
+    /// Where the elements live (#223). Element access needs host access.
+    /// A parameter bundle without a memory_space (one written before #223) is host.
+    using memory_space = ::mtl::detail::memory_space_of_t<Parameters>;
+    static constexpr bool host_access = memory_space::host_accessible;
+    using memory_type = detail::contiguous_memory_block<Value, actual_storage, static_size, memory_space>;
 
     /// A read-only view (tag::read_only storage) over a caller's `const Value*`:
     /// only const access, so writing through it does not compile. It is still a
@@ -135,7 +139,7 @@ public:
     // -- Initializer list of initializer lists ---------------------------
     // Every row must have the first row's length (#824): a longer one wrote
     // past the buffer, a shorter one left zeros.
-    dense2D(std::initializer_list<std::initializer_list<Value>> il) requires (!read_only)
+    dense2D(std::initializer_list<std::initializer_list<Value>> il) requires (!read_only && host_access)
         : dense2D(il.size(), il.size() > 0 ? il.begin()->size() : 0)
     {
         for (const auto& row : il) {
@@ -165,8 +169,8 @@ public:
     /// parameter deep-copy without a word at the call site. Write
     /// dense2D<double>(view).
     template <typename P2>
-        requires (!read_only && !std::same_as<P2, Parameters>
-                  && dense2D<Value, P2>::read_only)
+        requires (!read_only && host_access && !std::same_as<P2, Parameters>
+                  && dense2D<Value, P2>::read_only && dense2D<Value, P2>::host_access)
     explicit dense2D(const dense2D<Value, P2>& view)
         : dense2D(static_cast<size_type>(view.num_rows()), static_cast<size_type>(view.num_cols()))
     {
@@ -226,7 +230,7 @@ public:
 
     // -- Expression template construction / assignment -------------------
     template <typename Expr>
-        requires (!read_only && Matrix<Expr> && traits::is_expression_v<Expr>
+        requires (!read_only && host_access && Matrix<Expr> && traits::is_expression_v<Expr>
                   && std::convertible_to<typename Expr::value_type, Value>)
     dense2D(const Expr& expr)
         : dense2D(static_cast<size_type>(expr.num_rows()),
@@ -243,7 +247,7 @@ public:
     }
 
     template <typename Expr>
-        requires (!read_only && Matrix<Expr> && traits::is_expression_v<Expr>
+        requires (!read_only && host_access && Matrix<Expr> && traits::is_expression_v<Expr>
                   && std::convertible_to<typename Expr::value_type, Value>)
     dense2D& operator=(const Expr& expr) {
         // A matrix over an external buffer is never re-pointed by assignment:
@@ -272,7 +276,7 @@ public:
     }
 
     template <typename Expr>
-        requires (!read_only && Matrix<Expr> && traits::is_expression_v<Expr>
+        requires (!read_only && host_access && Matrix<Expr> && traits::is_expression_v<Expr>
                   && std::convertible_to<typename Expr::value_type, Value>)
     dense2D& operator+=(const Expr& expr) {
         assert(num_rows() == expr.num_rows() && num_cols() == expr.num_cols());
@@ -292,7 +296,7 @@ public:
     }
 
     template <typename Expr>
-        requires (!read_only && Matrix<Expr> && traits::is_expression_v<Expr>
+        requires (!read_only && host_access && Matrix<Expr> && traits::is_expression_v<Expr>
                   && std::convertible_to<typename Expr::value_type, Value>)
     dense2D& operator-=(const Expr& expr) {
         assert(num_rows() == expr.num_rows() && num_cols() == expr.num_cols());
@@ -332,7 +336,7 @@ private:
 
 public:
     // -- Element access --------------------------------------------------
-    Value& operator()(size_type r, size_type c) requires (!read_only) {
+    Value& operator()(size_type r, size_type c) requires (!read_only && host_access) {
         auto ri = index_type::to_internal(r);
         auto ci = index_type::to_internal(c);
         if constexpr (bounds_checking) {
@@ -342,7 +346,7 @@ public:
         return mem_[compute_offset(ri, ci, ldim_)];
     }
 
-    const_reference operator()(size_type r, size_type c) const {
+    const_reference operator()(size_type r, size_type c) const requires host_access {
         auto ri = index_type::to_internal(r);
         auto ci = index_type::to_internal(c);
         if constexpr (bounds_checking) {
@@ -377,10 +381,10 @@ public:
     Value*        data()        requires (!read_only) { return mem_.data(); }
     const_pointer data() const { return mem_.data(); }
 
-    Value*        begin()       requires (!read_only) { return data(); }
-    const_pointer begin() const { return data(); }
-    Value*        end()         requires (!read_only) { return data() + size(); }
-    const_pointer end()   const { return data() + size(); }
+    Value*        begin()       requires (!read_only && host_access) { return data(); }
+    const_pointer begin() const requires host_access { return data(); }
+    Value*        end()         requires (!read_only && host_access) { return data() + size(); }
+    const_pointer end()   const requires host_access { return data() + size(); }
 
     // -- Dimension modification ------------------------------------------
     void change_dim(size_type r, size_type c) requires (!read_only) {
@@ -407,25 +411,25 @@ public:
     }
 
     // -- Compound assignment operators -----------------------------------
-    dense2D& operator+=(const dense2D& other) requires (!read_only) {
+    dense2D& operator+=(const dense2D& other) requires (!read_only && host_access) {
         assert(num_rows() == other.num_rows() && num_cols() == other.num_cols());
         for (size_type i = 0; i < size(); ++i) mem_[i] += other.mem_[i];
         return *this;
     }
 
-    dense2D& operator-=(const dense2D& other) requires (!read_only) {
+    dense2D& operator-=(const dense2D& other) requires (!read_only && host_access) {
         assert(num_rows() == other.num_rows() && num_cols() == other.num_cols());
         for (size_type i = 0; i < size(); ++i) mem_[i] -= other.mem_[i];
         return *this;
     }
 
-    template <typename S> requires (!read_only && Scalar<S>)
+    template <typename S> requires (!read_only && host_access && Scalar<S>)
     dense2D& operator*=(const S& alpha) {
         for (size_type i = 0; i < size(); ++i) mem_[i] *= alpha;
         return *this;
     }
 
-    template <typename S> requires (!read_only && Field<S>)
+    template <typename S> requires (!read_only && host_access && Field<S>)
     dense2D& operator/=(const S& alpha) {
         for (size_type i = 0; i < size(); ++i) mem_[i] /= alpha;
         return *this;
@@ -478,7 +482,8 @@ const_matrix_view<Value> const_view(std::size_t rows, std::size_t cols, const Va
 template <typename Value, typename Parameters>
 auto const_view(const dense2D<Value, Parameters>& A) {
     using view_params = parameters<typename Parameters::orientation, typename Parameters::index_type,
-                                   non_fixed::dimensions, tag::read_only, typename Parameters::size_type>;
+                                   non_fixed::dimensions, tag::read_only, typename Parameters::size_type,
+                                   ::mtl::detail::memory_space_of_t<Parameters>>;
     return dense2D<Value, view_params>(
         static_cast<typename view_params::size_type>(A.num_rows()),
         static_cast<typename view_params::size_type>(A.num_cols()), A.data());

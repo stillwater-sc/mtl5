@@ -24,7 +24,7 @@ namespace detail {
 // -- Matrix types --------------------------------------------------------
 namespace mat {
     template <typename Orientation, typename Index, typename Dimensions,
-              typename Storage, typename SizeType>
+              typename Storage, typename SizeType, typename Space>
     struct parameters;
 
     namespace non_fixed { struct dimensions; }
@@ -40,7 +40,7 @@ namespace mat {
 // -- Vector types --------------------------------------------------------
 namespace vec {
     template <typename Orientation, typename Dimensions,
-              typename Storage, typename SizeType>
+              typename Storage, typename SizeType, typename Space>
     struct parameters;
 
     namespace non_fixed { struct dimension; }

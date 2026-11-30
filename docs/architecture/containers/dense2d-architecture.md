@@ -20,14 +20,15 @@ would be.
 ```text
 dense2D<Value, Parameters = parameters<>>
    │
-   │  Parameters bundles five compile-time policies:
+   │  Parameters bundles six compile-time policies:
    │     orientation      row_major | col_major
    │     index_type       c_index (0-based) | f_index (1-based)
    │     dimensions_type  fixed::dimensions<R,C> | non_fixed::dimensions
    │     storage          on_heap | on_stack
    │     size_type        std::size_t (default)
+   │     memory_space     host (default) | device | unified | user-defined  (#223)
    │
-   ├── memory_type mem_    contiguous_memory_block<Value, storage, static_size>
+   ├── memory_type mem_    contiguous_memory_block<Value, storage, static_size, memory_space>
    │                       └─ the ONLY member that owns bytes
    ├── dim_type    dims_   [[no_unique_address]] — 0 bytes when fixed
    └── size_type   ldim_   leading dimension (fast-axis extent)
@@ -50,7 +51,8 @@ template <typename Orientation = tag::row_major,
           typename Index       = detail::c_index,
           typename Dimensions  = non_fixed::dimensions,
           typename Storage     = tag::on_heap,
-          typename SizeType    = std::size_t>
+          typename SizeType    = std::size_t,
+          typename Space       = memory_space::host>   // #223: see memory-spaces.md
 struct parameters { /* re-exports each as a named alias + is_fixed */ };
 ```
 

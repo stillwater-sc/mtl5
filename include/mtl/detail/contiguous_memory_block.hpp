@@ -11,6 +11,7 @@
 
 #include <mtl/detail/aligned_allocator.hpp>
 #include <mtl/detail/exceptions.hpp>
+#include <mtl/memory/memory_space.hpp>
 #include <mtl/tag/storage.hpp>
 
 namespace mtl::detail {
@@ -36,9 +37,37 @@ enum class memory_category { own, external, view };
 /// A fixed-size heap block (StaticSize > 0) always holds StaticSize elements:
 /// the default constructor allocates them, and a moved-from block gets fresh
 /// storage (move assignment swaps instead, so it does not allocate).
-template <typename Value, typename Storage, std::size_t StaticSize = 0>
+///
+/// Space is the memory space the heap storage lives in (#223), by default
+/// memory_space::host: over-aligned new and delete, as before. An owning block
+/// allocates and frees through Space, so it needs an AllocatingMemorySpace; a
+/// non-owning block (external or view) only records where the caller's memory
+/// lives. Copying or moving elements, and element access, are host operations
+/// and need a host-accessible space; they fail to compile otherwise. Stack
+/// storage is host memory.
+template <typename Value, typename Storage, std::size_t StaticSize = 0,
+          typename Space = memory_space::host>
 class contiguous_memory_block {
+    static_assert(MemorySpace<Space>, "contiguous_memory_block: Space must be a MemorySpace");
     static constexpr bool on_stack = std::is_same_v<Storage, tag::on_stack>;
+    // Fully qualified: the class declares its own memory_space alias below, and a
+    // name must not change meaning within a class ([basic.scope.class]).
+    static_assert(!on_stack || std::is_same_v<Space, ::mtl::memory_space::host>,
+                  "contiguous_memory_block: stack storage is host memory");
+    static constexpr bool host_ok = Space::host_accessible;
+
+    // The allocator: a space without one cannot own storage.
+    static Value* space_allocate(std::size_t n) {
+        static_assert(AllocatingMemorySpace<Space, Value>,
+                      "contiguous_memory_block: an owning block needs a memory space with an "
+                      "allocator; this one has none yet (device and unified arrive with #225)");
+        return Space::template allocate<Value>(n);
+    }
+    static void space_deallocate(Value* p, std::size_t n) noexcept {
+        if constexpr (AllocatingMemorySpace<Space, Value>) {
+            if (p != nullptr) Space::template deallocate<Value>(p, n);   // a space need not accept nullptr
+        }
+    }
 
     // Stack storage: fixed-size array, over-aligned to the SIMD/cache-line
     // boundary so fixed-size operands also support aligned SIMD loads.
@@ -60,7 +89,7 @@ class contiguous_memory_block {
     void allocate(std::size_t n) {
         assert(!on_stack);
         if constexpr (!on_stack) {
-            store_.data_ = allocate_aligned<Value>(n);   // value-initialized, nullptr if n==0
+            store_.data_ = n == 0 ? nullptr : space_allocate(n);   // value-initialized
             store_.size_ = n;
             store_.category_ = memory_category::own;
         }
@@ -69,6 +98,8 @@ class contiguous_memory_block {
     /// Copy or move n elements from src to dst, which may overlap: two
     /// non-owning blocks can wrap overlapping parts of one buffer.
     static void transfer(Value* src, std::size_t n, Value* dst, bool move) {
+        static_assert(host_ok, "contiguous_memory_block: copying elements is a host operation, and "
+                               "this memory space is not host-accessible");
         if (src == dst || n == 0) return;
         if (std::less<const Value*>{}(dst, src)) {   // forward is safe
             if (move) std::move(src, src + n, dst);
@@ -79,10 +110,26 @@ class contiguous_memory_block {
         }
     }
 
+    /// transfer() for move assignment, which must compile in every space: an
+    /// owning-to-owning move only exchanges pointers. Where a move would have
+    /// to copy elements (into or out of a non-owning block) in a space the host
+    /// cannot access, it aborts: move assignment is noexcept, and skipping the
+    /// copy would leave the target with the wrong elements.
+    static void move_elements(Value* src, std::size_t n, Value* dst, bool move) noexcept {
+        if (src == dst || n == 0) return;   // nothing to copy, in any space
+        if constexpr (host_ok) {
+            transfer(src, n, dst, move);
+        } else {
+            (void)src; (void)n; (void)dst; (void)move;
+            contract_abort("contiguous_memory_block: move assignment would copy elements in a "
+                           "memory space the host cannot access");
+        }
+    }
+
     void deallocate() {
         if constexpr (!on_stack) {
             if (store_.category_ == memory_category::own) {
-                deallocate_aligned<Value>(store_.data_, store_.size_);
+                space_deallocate(store_.data_, store_.size_);
             }
             store_.data_ = nullptr;
             store_.size_ = 0;
@@ -91,8 +138,9 @@ class contiguous_memory_block {
     }
 
 public:
-    using value_type = Value;
-    using size_type  = std::size_t;
+    using value_type   = Value;
+    using size_type    = std::size_t;
+    using memory_space = Space;
 
     static constexpr bool fixed_heap = !on_stack && StaticSize > 0;
 
@@ -135,6 +183,8 @@ public:
 
     // -- Copy constructor ------------------------------------------------
     contiguous_memory_block(const contiguous_memory_block& other) {
+        static_assert(host_ok, "contiguous_memory_block: copying elements is a host operation, and "
+                               "this memory space is not host-accessible");
         if constexpr (on_stack) {
             std::copy_n(other.store_.data_, StaticSize, store_.data_);
         } else {
@@ -154,7 +204,7 @@ public:
             // Allocate the source's replacement first: if it throws, nothing
             // has moved and nothing leaks.
             Value* fresh = nullptr;
-            if constexpr (fixed_heap) fresh = allocate_aligned<Value>(StaticSize);
+            if constexpr (fixed_heap) fresh = space_allocate(StaticSize);
             store_.data_     = other.store_.data_;
             store_.size_     = other.store_.size_;
             store_.category_ = other.store_.category_;
@@ -177,8 +227,17 @@ public:
                         "contiguous_memory_block: cannot assign a block of another size to a non-owning block"));
             } else if (store_.size_ != other.store_.size_) {
                 // Allocate first, so a failed allocation leaves *this unchanged.
-                contiguous_memory_block fresh(other.store_.size_);
-                swap(fresh);
+                // Only a space with an allocator can resize (review of #1003):
+                // the allocation is compiled only there, so same-size copy
+                // assignment still works in unified memory, which has none yet.
+                if constexpr (AllocatingMemorySpace<Space, Value>) {
+                    contiguous_memory_block fresh(other.store_.size_);
+                    swap(fresh);
+                } else {
+                    throw_or_abort(std::domain_error(
+                        "contiguous_memory_block: cannot resize a block in a memory space without "
+                        "an allocator"));
+                }
             }
             if (other.store_.data_ && store_.data_) {
                 transfer(other.store_.data_, store_.size_, store_.data_, /*move=*/false);
@@ -203,7 +262,7 @@ public:
                     contract_abort("contiguous_memory_block: move-assigning a block of another "
                                    "size to a non-owning block");
                 if (other.store_.data_ && store_.data_)
-                    transfer(other.store_.data_, store_.size_, store_.data_, /*move=*/true);
+                    move_elements(other.store_.data_, store_.size_, store_.data_, /*move=*/true);
                 return *this;
             }
             if (other.store_.category_ != memory_category::own) {
@@ -211,17 +270,43 @@ public:
                 // elements are copied, not its pointer taken, and the caller's
                 // buffer is left as it was. Taking it made own = std::move(view)
                 // a view. In a noexcept function, a failed allocation terminates.
-                if (store_.size_ != other.store_.size_) {
-                    contiguous_memory_block fresh(other.store_.size_);
-                    swap(fresh);   // fresh now holds the old storage, which the
-                                   // source may view: it lives until the copy is done
+                // That copy is a host operation; in a space the host cannot
+                // access it aborts, and the branch is not compiled there.
+                if constexpr (!host_ok) {
+                    // Moves that copy nothing, handled as the host path ends up:
+                    // an empty source leaves this an empty owner, and a view of
+                    // this block's own buffer changes nothing.
+                    if (other.store_.size_ == 0) {
+                        deallocate();   // stays owning
+                        return *this;
+                    }
+                    if (other.store_.data_ == store_.data_ && other.store_.size_ == store_.size_)
+                        return *this;
+                    contract_abort("contiguous_memory_block: move-assigning a non-owning block to an "
+                                   "owning one copies elements, which needs host access");
+                } else {
+                    if (store_.size_ != other.store_.size_) {
+                        // Another size needs fresh storage. A host-accessible space
+                        // without an allocator (unified, until #225) cannot give it,
+                        // so the allocation is compiled only where it can, and the
+                        // rest of move assignment (same size, views) still compiles.
+                        if constexpr (AllocatingMemorySpace<Space, Value>) {
+                            contiguous_memory_block fresh(other.store_.size_);
+                            swap(fresh);   // fresh now holds the old storage, which the
+                                           // source may view: it lives until the copy is done
+                            if (other.store_.data_ && store_.data_)
+                                move_elements(other.store_.data_, store_.size_, store_.data_, /*move=*/false);
+                            return *this;
+                        } else {
+                            contract_abort("contiguous_memory_block: move-assigning a block of another "
+                                           "size to an owning block needs an allocator, and this "
+                                           "memory space has none");
+                        }
+                    }
                     if (other.store_.data_ && store_.data_)
-                        std::copy_n(other.store_.data_, store_.size_, store_.data_);
+                        move_elements(other.store_.data_, store_.size_, store_.data_, /*move=*/false);
                     return *this;
                 }
-                if (other.store_.data_ && store_.data_)
-                    transfer(other.store_.data_, store_.size_, store_.data_, /*move=*/false);
-                return *this;
             }
             if constexpr (fixed_heap) {
                 // Both hold StaticSize elements: swap, so neither is left empty.
@@ -251,8 +336,8 @@ public:
     Value*       data()       { if constexpr (on_stack) return store_.data_; else return store_.data_; }
     const Value* data() const { if constexpr (on_stack) return store_.data_; else return store_.data_; }
 
-    Value&       operator[](std::size_t i)       { return data()[i]; }
-    const Value& operator[](std::size_t i) const { return data()[i]; }
+    Value&       operator[](std::size_t i)       requires host_ok { return data()[i]; }
+    const Value& operator[](std::size_t i) const requires host_ok { return data()[i]; }
 
     std::size_t size() const {
         if constexpr (on_stack) return StaticSize;
@@ -261,10 +346,10 @@ public:
 
     bool empty() const { return size() == 0; }
 
-    Value*       begin()       { return data(); }
-    const Value* begin() const { return data(); }
-    Value*       end()         { return data() + size(); }
-    const Value* end()   const { return data() + size(); }
+    Value*       begin()       requires host_ok { return data(); }
+    const Value* begin() const requires host_ok { return data(); }
+    Value*       end()         requires host_ok { return data() + size(); }
+    const Value* end()   const requires host_ok { return data() + size(); }
 
     // -- Ownership query (heap only) ------------------------------------
     memory_category category() const {
@@ -278,8 +363,16 @@ public:
             assert(n == StaticSize && "Cannot realloc stack block to different size");
         } else {
             if (n == store_.size_) return;
-            deallocate();
-            allocate(n);
+            // A space without an allocator cannot resize; say so before
+            // releasing anything (review of #1003).
+            if constexpr (AllocatingMemorySpace<Space, Value>) {
+                deallocate();
+                allocate(n);
+            } else {
+                throw_or_abort(std::domain_error(
+                    "contiguous_memory_block: cannot resize a block in a memory space without "
+                    "an allocator"));
+            }
         }
     }
 

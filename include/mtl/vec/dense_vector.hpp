@@ -41,7 +41,11 @@ public:
     // Derive static size: N for fixed, 0 for dynamic
     static constexpr std::size_t static_size = dim_type::value;
     using actual_storage = typename Parameters::storage;
-    using memory_type = detail::contiguous_memory_block<Value, actual_storage, static_size>;
+    /// Where the elements live (#223). Element access needs host access.
+    /// A parameter bundle without a memory_space (one written before #223) is host.
+    using memory_space = ::mtl::detail::memory_space_of_t<Parameters>;
+    static constexpr bool host_access = memory_space::host_accessible;
+    using memory_type = detail::contiguous_memory_block<Value, actual_storage, static_size, memory_space>;
 
     /// A read-only view (tag::read_only storage) over a caller's `const Value*`:
     /// only const access, so writing through it does not compile. It is still a
@@ -70,7 +74,7 @@ public:
     }
 
     // -- Size + fill value constructor -----------------------------------
-    dense_vector(size_type n, const Value& val) requires (!read_only) : dense_vector(n) {
+    dense_vector(size_type n, const Value& val) requires (!read_only && host_access) : dense_vector(n) {
         std::fill_n(mem_.data(), size(), val);
     }
 
@@ -102,12 +106,12 @@ public:
     }
 
     // -- Initializer list constructor ------------------------------------
-    dense_vector(std::initializer_list<Value> il) requires (!read_only) : dense_vector(il.size()) {
+    dense_vector(std::initializer_list<Value> il) requires (!read_only && host_access) : dense_vector(il.size()) {
         std::copy(il.begin(), il.end(), mem_.data());
     }
 
     // -- Construct from std::vector --------------------------------------
-    explicit dense_vector(const std::vector<Value>& v) requires (!read_only) : dense_vector(v.size()) {
+    explicit dense_vector(const std::vector<Value>& v) requires (!read_only && host_access) : dense_vector(v.size()) {
         std::copy(v.begin(), v.end(), mem_.data());
     }
 
@@ -121,8 +125,8 @@ public:
     /// let a view passed to a by-value dense_vector parameter deep-copy
     /// without a word at the call site. Write dense_vector<double>(view).
     template <typename P2>
-        requires (!read_only && !std::same_as<P2, Parameters>
-                  && dense_vector<Value, P2>::read_only)
+        requires (!read_only && host_access && !std::same_as<P2, Parameters>
+                  && dense_vector<Value, P2>::read_only && dense_vector<Value, P2>::host_access)
     explicit dense_vector(const dense_vector<Value, P2>& view)
         : dense_vector(static_cast<size_type>(view.size())) {
         std::copy(view.begin(), view.end(), mem_.data());
@@ -161,7 +165,7 @@ public:
 
     // -- Expression template construction / assignment -------------------
     template <typename Expr>
-        requires (!read_only && Vector<Expr> && traits::is_expression_v<Expr>
+        requires (!read_only && host_access && Vector<Expr> && traits::is_expression_v<Expr>
                   && std::convertible_to<typename Expr::value_type, Value>)
     dense_vector(const Expr& expr) : dense_vector(static_cast<size_type>(expr.size())) {
         // Element-wise sweep: each element is independent, so the contiguous
@@ -173,7 +177,7 @@ public:
     }
 
     template <typename Expr>
-        requires (!read_only && Vector<Expr> && traits::is_expression_v<Expr>
+        requires (!read_only && host_access && Vector<Expr> && traits::is_expression_v<Expr>
                   && std::convertible_to<typename Expr::value_type, Value>)
     dense_vector& operator=(const Expr& expr) {
         // A vector over an external buffer is never re-pointed by assignment;
@@ -189,7 +193,7 @@ public:
     }
 
     template <typename Expr>
-        requires (!read_only && Vector<Expr> && traits::is_expression_v<Expr>
+        requires (!read_only && host_access && Vector<Expr> && traits::is_expression_v<Expr>
                   && std::convertible_to<typename Expr::value_type, Value>)
     dense_vector& operator+=(const Expr& expr) {
         assert(size() == expr.size());
@@ -200,7 +204,7 @@ public:
     }
 
     template <typename Expr>
-        requires (!read_only && Vector<Expr> && traits::is_expression_v<Expr>
+        requires (!read_only && host_access && Vector<Expr> && traits::is_expression_v<Expr>
                   && std::convertible_to<typename Expr::value_type, Value>)
     dense_vector& operator-=(const Expr& expr) {
         assert(size() == expr.size());
@@ -211,22 +215,22 @@ public:
     }
 
     // -- Element access --------------------------------------------------
-    Value& operator()(size_type i) requires (!read_only) {
+    Value& operator()(size_type i) requires (!read_only && host_access) {
         if constexpr (bounds_checking) {
             if (i >= size()) ::mtl::detail::throw_or_abort(std::out_of_range("dense_vector: index out of range"));
         }
         return mem_[i];
     }
 
-    const_reference operator()(size_type i) const {
+    const_reference operator()(size_type i) const requires host_access {
         if constexpr (bounds_checking) {
             if (i >= size()) ::mtl::detail::throw_or_abort(std::out_of_range("dense_vector: index out of range"));
         }
         return mem_[i];
     }
 
-    Value& operator[](size_type i) requires (!read_only) { return operator()(i); }
-    const_reference operator[](size_type i) const { return operator()(i); }
+    Value& operator[](size_type i) requires (!read_only && host_access) { return operator()(i); }
+    const_reference operator[](size_type i) const requires host_access { return operator()(i); }
 
     // -- Size / shape ----------------------------------------------------
     size_type size() const {
@@ -260,10 +264,10 @@ public:
     Value*        data()        requires (!read_only) { return mem_.data(); }
     const_pointer data() const { return mem_.data(); }
 
-    Value*        begin()       requires (!read_only) { return data(); }
-    const_pointer begin() const { return data(); }
-    Value*        end()         requires (!read_only) { return data() + size(); }
-    const_pointer end()   const { return data() + size(); }
+    Value*        begin()       requires (!read_only && host_access) { return data(); }
+    const_pointer begin() const requires host_access { return data(); }
+    Value*        end()         requires (!read_only && host_access) { return data() + size(); }
+    const_pointer end()   const requires host_access { return data() + size(); }
 
     // -- Dimension modification ------------------------------------------
     void change_dim(size_type n) requires (!read_only) {
@@ -287,25 +291,25 @@ public:
     }
 
     // -- Compound assignment operators -----------------------------------
-    dense_vector& operator+=(const dense_vector& other) requires (!read_only) {
+    dense_vector& operator+=(const dense_vector& other) requires (!read_only && host_access) {
         assert(size() == other.size());
         for (size_type i = 0; i < size(); ++i) mem_[i] += other.mem_[i];
         return *this;
     }
 
-    dense_vector& operator-=(const dense_vector& other) requires (!read_only) {
+    dense_vector& operator-=(const dense_vector& other) requires (!read_only && host_access) {
         assert(size() == other.size());
         for (size_type i = 0; i < size(); ++i) mem_[i] -= other.mem_[i];
         return *this;
     }
 
-    template <typename S> requires (!read_only && Scalar<S>)
+    template <typename S> requires (!read_only && host_access && Scalar<S>)
     dense_vector& operator*=(const S& alpha) {
         for (size_type i = 0; i < size(); ++i) mem_[i] *= alpha;
         return *this;
     }
 
-    template <typename S> requires (!read_only && Field<S>)
+    template <typename S> requires (!read_only && host_access && Field<S>)
     dense_vector& operator/=(const S& alpha) {
         for (size_type i = 0; i < size(); ++i) mem_[i] /= alpha;
         return *this;
@@ -357,7 +361,8 @@ const_vector_view<Value> const_view(std::size_t n, const Value* ptr) {
 template <typename Value, typename Parameters>
 auto const_view(const dense_vector<Value, Parameters>& v) {
     using view_params = parameters<typename Parameters::orientation, non_fixed::dimension,
-                                   tag::read_only, typename Parameters::size_type>;
+                                   tag::read_only, typename Parameters::size_type,
+                                   ::mtl::detail::memory_space_of_t<Parameters>>;
     return dense_vector<Value, view_params>(
         static_cast<typename view_params::size_type>(v.size()), v.data());
 }
