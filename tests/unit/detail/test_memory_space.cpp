@@ -162,6 +162,14 @@ TEST_CASE("memory spaces: device storage is described, not touched", "[detail][m
     V w(std::move(v));
     CHECK(w.data() == stand_in.data());
 
+    // Move assignment compiles in a device space (local review of #223): an
+    // owning-to-owning move only exchanges pointers. A move that would copy
+    // elements there aborts instead (see death/ for the host cases' rules).
+    V e1, e2;
+    e1 = std::move(e2);
+    CHECK(e1.size() == 0);
+    STATIC_REQUIRE(std::is_move_assignable_v<V>);
+
     // Unified memory is host-accessible: element access works.
     using U = vector_in<memory_space::unified>;
     std::vector<double> ubuf{1.0, 2.0, 3.0};

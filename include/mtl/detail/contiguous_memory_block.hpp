@@ -110,6 +110,21 @@ class contiguous_memory_block {
         }
     }
 
+    /// transfer() for move assignment, which must compile in every space: an
+    /// owning-to-owning move only exchanges pointers. Where a move would have
+    /// to copy elements (into or out of a non-owning block) in a space the host
+    /// cannot access, it aborts: move assignment is noexcept, and skipping the
+    /// copy would leave the target with the wrong elements.
+    static void move_elements(Value* src, std::size_t n, Value* dst, bool move) noexcept {
+        if constexpr (host_ok) {
+            transfer(src, n, dst, move);
+        } else {
+            (void)src; (void)n; (void)dst; (void)move;
+            contract_abort("contiguous_memory_block: move assignment would copy elements in a "
+                           "memory space the host cannot access");
+        }
+    }
+
     void deallocate() {
         if constexpr (!on_stack) {
             if (store_.category_ == memory_category::own) {
@@ -237,7 +252,7 @@ public:
                     contract_abort("contiguous_memory_block: move-assigning a block of another "
                                    "size to a non-owning block");
                 if (other.store_.data_ && store_.data_)
-                    transfer(other.store_.data_, store_.size_, store_.data_, /*move=*/true);
+                    move_elements(other.store_.data_, store_.size_, store_.data_, /*move=*/true);
                 return *this;
             }
             if (other.store_.category_ != memory_category::own) {
@@ -245,17 +260,24 @@ public:
                 // elements are copied, not its pointer taken, and the caller's
                 // buffer is left as it was. Taking it made own = std::move(view)
                 // a view. In a noexcept function, a failed allocation terminates.
-                if (store_.size_ != other.store_.size_) {
-                    contiguous_memory_block fresh(other.store_.size_);
-                    swap(fresh);   // fresh now holds the old storage, which the
-                                   // source may view: it lives until the copy is done
+                // That copy is a host operation; in a space the host cannot
+                // access it aborts, and the branch is not compiled there.
+                if constexpr (!host_ok) {
+                    contract_abort("contiguous_memory_block: move-assigning a non-owning block to an "
+                                   "owning one copies elements, which needs host access");
+                } else {
+                    if (store_.size_ != other.store_.size_) {
+                        contiguous_memory_block fresh(other.store_.size_);
+                        swap(fresh);   // fresh now holds the old storage, which the
+                                       // source may view: it lives until the copy is done
+                        if (other.store_.data_ && store_.data_)
+                            move_elements(other.store_.data_, store_.size_, store_.data_, /*move=*/false);
+                        return *this;
+                    }
                     if (other.store_.data_ && store_.data_)
-                        transfer(other.store_.data_, store_.size_, store_.data_, /*move=*/false);
+                        move_elements(other.store_.data_, store_.size_, store_.data_, /*move=*/false);
                     return *this;
                 }
-                if (other.store_.data_ && store_.data_)
-                    transfer(other.store_.data_, store_.size_, store_.data_, /*move=*/false);
-                return *this;
             }
             if constexpr (fixed_heap) {
                 // Both hold StaticSize elements: swap, so neither is left empty.
