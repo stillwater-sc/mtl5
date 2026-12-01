@@ -322,7 +322,9 @@ GitHub's hosted runners have no GPUs (the macOS ARM64 runners might expose Metal
    - **Done:** the kinds as templates (`device<R>`, `shared<R>`, `pinned<R>`), `DeviceRuntime`, `runtime::none` and `runtime::preferred`, `copy`, `copy_to`, `to_host`, the dispatch predicates (`runtime_of_t`, `same_runtime_v`, `runtime_supports_v`), and their compile errors. The emulated runtimes live in `tests/unit/detail/emulated_runtime.hpp`.
    - **Done:** `handle_type` in `contiguous_memory_block`. A runtime declares `device_handle<T>` and `shared_handle<T>` (pinned memory keeps a pointer), with `offset(h, i)`, `address(h)` for shared memory, and `copy_bytes` overloads for each pair it copies between; `overlaps(a, b, bytes)` lets `copy` reject overlapping views in one device space. `detail::handle_traits<Space, T>` gives pointers and handles one interface, and `buffer_emulated` in the tests names its memory by a buffer object and a byte offset.
    - **Next:** the host execution-policy argument on the operations, and the placement rule once a backend gives it a device rung.
-2. **The first backend:** CUDA on the Jetson (#1018), which exercises `shared<R>` first, or Metal (#1021) if hosted macOS runners can test it. Either one validates the core against a real API before the others start.
+2. **The first backend: Metal (#1021).** Hosted macOS runners run Metal and MPS (a probe on `macos-15` and `macos-26` ran an MPS sgemm exactly), so it is tested in CI, and it exercises the non-pointer handles first.
+   - **Done:** `runtime::metal` (private and shared buffers), copies, and `mult` (matrix and vector products) through MPS; see [the Metal backend](../architecture/metal-backend.md).
+   - **Next:** LU and Cholesky through MPS. CUDA on the Jetson (#1018) follows.
 3. **Streams:** `stream<R>` and the stream overloads, once one backend shows where asynchrony pays.
 4. **The remaining backends** (#1019, #1020, #1022) and domain flow on the KPU (#251), independently.
 5. **mdspan interoperability,** host-accessible first.

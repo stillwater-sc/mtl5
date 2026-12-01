@@ -332,6 +332,40 @@ jobs:
           BLIS_NUM_THREADS: ${{ matrix.threads || '' }}
         run: ctest --test-dir build --output-on-failure
 
+  # -- Metal lane: Apple GPUs through Metal and MPS (#1021) ----------------
+  # Builds MTL5::metal (src/mtl5_metal.mm) and runs tests/unit/metal on the
+  # hosted runners' GPU. They expose a paravirtual Metal device that MPS
+  # supports; a probe for #1021 ran an MPS sgemm exactly on macos-15 and
+  # macos-26. MTL5_REQUIRE_METAL makes the tests fail rather than skip if a
+  # runner ever stops offering one. Only the Metal tests are built: the other
+  # targets do not link MTL5::metal, and the macOS build job covers them.
+  metal:
+    name: macOS ARM64 Metal (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Configure
+        run: >
+          cmake -B build
+          -DCMAKE_CXX_STANDARD=20
+          -DCMAKE_BUILD_TYPE=Release
+          -DMTL5_WITH_METAL=ON
+
+      - name: Build the Metal library and tests
+        run: cmake --build build --parallel 2 --target mtl5_metal metal_test_metal
+
+      - name: Test
+        env:
+          MTL5_REQUIRE_METAL: '1'
+        run: ctest --test-dir build --output-on-failure -R '^metal_'
+
   # -- Threaded lane: run the suite with the pool actually multithreaded ----
   # Same Release build as the default job, but ctest runs with
   # MTL5_NUM_THREADS=4 so detail::thread_pool sizes to a real team and the

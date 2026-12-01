@@ -48,6 +48,7 @@ option(MTL5_WITH_BLAS               "Link BLAS library for dense acceleration" O
 option(MTL5_WITH_LAPACK             "Link LAPACK library for factorizations"  OFF)
 option(MTL5_WITH_ZLIB               "Link zlib for transparent gzip (.mtx.gz) Matrix Market reading" OFF)
 option(MTL5_WITH_HIGHWAY            "Use Google Highway for SIMD-accelerated native kernels" OFF)
+option(MTL5_WITH_METAL              "Build MTL5::metal, the Metal/MPS backend for Apple GPUs (Apple only, #1021)" OFF)
 option(MTL5_NATIVE_ARCH            "Tune in-tree builds for the host CPU (-march=native; non-portable binaries)" OFF)
 set(MTL5_NATIVE_ARCH_FLAGS "-march=native" CACHE STRING
     "The flags MTL5_NATIVE_ARCH adds (space-separated). Replace -march=native where it under-detects the host, e.g. on the Ventuno Q (#806)")
@@ -669,6 +670,29 @@ if(MTL5_WITH_SUITESPARSE_SPQR)
     endif()
 endif()
 
+# ── The Metal backend (#1021) ──────────────────────────────────────────────
+# Apple GPUs through Metal and Metal Performance Shaders. Metal is an
+# Objective-C API, so this is MTL5's one compiled Objective-C++ file, built
+# into MTL5::metal; code that links it gets MTL5_HAS_METAL, and with it
+# runtime::metal and the MPS dispatch in include/mtl/interface/metal.hpp.
+# Header-only MTL5 is unchanged without it.
+if(MTL5_WITH_METAL)
+    if(NOT APPLE)
+        message(FATAL_ERROR "MTL5_WITH_METAL needs an Apple platform (Metal is macOS/iOS only)")
+    endif()
+    enable_language(OBJCXX)
+    add_library(mtl5_metal STATIC src/mtl5_metal.mm)
+    add_library(MTL5::metal ALIAS mtl5_metal)
+    target_link_libraries(mtl5_metal PUBLIC mtl5
+        "-framework Foundation" "-framework Metal" "-framework MetalPerformanceShaders")
+    target_compile_definitions(mtl5_metal PUBLIC MTL5_HAS_METAL)
+    target_compile_options(mtl5_metal PRIVATE -fobjc-arc)
+    set_target_properties(mtl5_metal PROPERTIES
+        EXPORT_NAME metal
+        OBJCXX_STANDARD 20
+        OBJCXX_STANDARD_REQUIRED ON)
+endif()
+
 # ── Subdirectories ───────────────────────────────────────────────────────
 if(MTL5_BUILD_TESTS)
     enable_testing()
@@ -716,6 +740,13 @@ if(MTL5_SHARED_POOL_LIBRARY)
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
         RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR}
+    )
+endif()
+
+if(MTL5_WITH_METAL)
+    install(TARGETS mtl5_metal
+        EXPORT MTL5Targets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     )
 endif()
 

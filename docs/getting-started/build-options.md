@@ -24,6 +24,7 @@ These options link optional external libraries for hardware-accelerated or speci
 | `MTL5_WITH_SUITESPARSE_KLU` | OFF | Link KLU sparse solver (SuiteSparse) |
 | `MTL5_WITH_SUITESPARSE_CHOLMOD` | OFF | Link CHOLMOD Cholesky (SuiteSparse) |
 | `MTL5_WITH_SUITESPARSE_SPQR` | OFF | Link SuiteSparseQR (SuiteSparse) |
+| `MTL5_WITH_METAL` | OFF | Build `MTL5::metal`, the Metal/MPS backend for Apple GPUs (Apple only; see [the Metal backend](../architecture/metal-backend.md)) |
 
 ### Vendor threads inside MTL5 regions
 
