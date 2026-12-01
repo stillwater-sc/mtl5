@@ -200,7 +200,7 @@ to place it is owning-vs-viewing against its unit-stride counterpart:
 | Owns storage | yes (`contiguous_memory_block`) | **no** (borrowed `Value*`) |
 | Stride | always 1 | any (`stride_`) |
 | Copies | deep-copy the data | alias the same data |
-| `Parameters` bundle | 4 axes | **none** (single `Value` param) |
+| `Parameters` bundle | 5 axes | **none** (single `Value` param) |
 | ashape | `cvec`/`rvec` by orientation | `cvec`, fixed |
 | Expression-assignable | yes (fused) | no (access handle) |
 | Bounds policy | `bounds_checking` + throw | `assert` |
