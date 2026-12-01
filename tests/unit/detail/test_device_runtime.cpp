@@ -317,3 +317,24 @@ TEST_CASE("device runtime: overlapping views (review of issue 1017)", "[detail][
         CHECK(buf == std::vector<double>{1.0, 2.0, 1.0, 2.0});
     }
 }
+
+TEST_CASE("device runtime: equal addresses in host and device memory are not the same buffer (review of issue 1017)",
+          "[detail][runtime][1017]") {
+    // With separate address spaces, a host pointer and a device pointer can
+    // hold the same number and name different storage. The emulated device
+    // memory here is the host buffer itself, which models exactly that: the
+    // copy must still go through the runtime.
+    emulated::reset();
+    std::vector<double> buf = {1.0, 2.0};
+    vec::dense_vector<double> h(2, buf.data());
+    vec_in<dev> d(2, buf.data());
+    mtl::copy(h, d);
+    CHECK(emulated::copies == 1);
+    mtl::copy(d, h);
+    CHECK(emulated::copies == 2);
+
+    // Within one address space the same buffer is still a no-op.
+    vec_in<dev> d2(2, buf.data());
+    mtl::copy(d, d2);
+    CHECK(emulated::copies == 2);
+}

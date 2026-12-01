@@ -57,21 +57,27 @@ void copy_between_spaces(const T* src, T* dst, std::size_t n) {
     static_assert(src_host || dst_host || std::is_same_v<R1, R2>,
         "mtl::copy: the source and target belong to different device runtimes, which share "
         "no transport; stage through host memory: copy(src, h); copy(h, dst)");
-    if (n == 0 || static_cast<const void*>(src) == static_cast<const void*>(dst)) return;
+    // Address ranges are comparable only where both sides share an address
+    // space: both host-accessible, or both of one runtime's memory. A host
+    // range and a device range may live in different address spaces, where
+    // equal numbers mean nothing, so neither the same-buffer shortcut nor the
+    // overlap check below applies to them.
+    constexpr bool both_host_accessible   = SrcSpace::host_accessible && DstSpace::host_accessible;
+    constexpr bool one_runtime_both_sides = !src_host && !dst_host;
+    constexpr bool one_address_space      = both_host_accessible || one_runtime_both_sides;
+    if (n == 0) return;
+    if constexpr (one_address_space) {
+        if (static_cast<const void*>(src) == static_cast<const void*>(dst)) return;   // the same buffer
+    }
     if constexpr (src_host && dst_host) {
         static_assert(SrcSpace::host_accessible && DstSpace::host_accessible,
             "mtl::copy: a space that names no runtime must be host-accessible to be copied");
         std::memmove(static_cast<void*>(dst), static_cast<const void*>(src), n * sizeof(T));
     } else {
         // A runtime's copy_bytes requires disjoint ranges, but two views can
-        // describe overlapping parts of one buffer. Ranges are compared only
-        // where they share an address space: both host-accessible (then the
-        // host copies, overlap and all), or both of one runtime's memory.
-        // A host range and a device range may live in different address
-        // spaces, where equal numbers mean nothing.
-        constexpr bool both_host_accessible = SrcSpace::host_accessible && DstSpace::host_accessible;
-        constexpr bool one_runtime_both_sides = !src_host && !dst_host;
-        if constexpr (both_host_accessible || one_runtime_both_sides) {
+        // describe overlapping parts of one buffer: host-accessible ones are
+        // copied on the host, overlap and all; device ones are rejected.
+        if constexpr (one_address_space) {
             const std::less<const T*> before;
             const bool overlap = before(src, dst + n) && before(dst, src + n);
             if (overlap) {
