@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <new>
 #include <type_traits>
 #include <vector>
 
@@ -610,3 +611,45 @@ TEST_CASE("memory spaces: partly overlapping views in two spaces (local review o
     M = mat::dense2D<double>(1, 3, m.data());
     CHECK(m == std::vector<double>{1.0, 1.0, 2.0, 3.0});
 }
+
+namespace {
+/// Host memory whose next allocation can be made to throw std::bad_alloc.
+struct failing_space {
+    static constexpr bool host_accessible   = true;
+    static constexpr bool device_accessible = false;
+    static constexpr const char* name = "failing";
+    static inline bool fail_next = false;
+    template <typename T>
+    [[nodiscard]] static T* allocate(std::size_t n) {
+        if (fail_next) { fail_next = false; throw std::bad_alloc{}; }
+        return memory_space::host::allocate<T>(n);
+    }
+    template <typename T>
+    static void deallocate(T* p, std::size_t n) noexcept { memory_space::host::deallocate<T>(p, n); }
+};
+} // namespace
+
+#if MTL5_HAS_EXCEPTIONS
+TEST_CASE("memory spaces: a failed resize keeps the old storage (review of #1014)",
+          "[detail][memory_space][1012]") {
+    // realloc freed the old storage before allocating the new one, so a
+    // failed allocation left a vector of size 3 over no storage at all.
+    vector_in<failing_space> v(3);
+    v[0] = 1.0; v[1] = 2.0; v[2] = 3.0;
+    const vec::dense_vector<double> five(5, 7.0);
+    failing_space::fail_next = true;
+    CHECK_THROWS_AS(v = five, std::bad_alloc);
+    REQUIRE(v.data() != nullptr);
+    REQUIRE(v.size() == 3);
+    CHECK(v[2] == 3.0);
+
+    matrix_in<failing_space> M(2, 2);
+    M(1, 1) = 4.0;
+    const mat::dense2D<double> big(3, 3);
+    failing_space::fail_next = true;
+    CHECK_THROWS_AS(M = big, std::bad_alloc);
+    REQUIRE(M.data() != nullptr);
+    REQUIRE(M.num_rows() == 2);
+    CHECK(M(1, 1) == 4.0);
+}
+#endif

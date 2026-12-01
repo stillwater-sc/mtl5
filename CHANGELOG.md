@@ -13,6 +13,10 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
   - **A space without host access**, as source or target, stays a compile error until #225.
   - **Documented in** `docs/architecture/memory-spaces.md`, "Mixing spaces".
 
+### Fixed
+
+- **A failed resize no longer leaves a container over freed storage** (review of #1014). `contiguous_memory_block::realloc` released the old buffer before allocating the new one. If the allocation threw, an owning `dense_vector` or `dense2D` kept its old dimensions over no storage, and a later assignment of that size wrote through a null pointer. It now allocates first, so a failed resize changes nothing.
+
 ## [5.27.0] - 2026-11-30
 
 Features since 5.26.0, so it is a minor release: the complex Schur form, `sqrtm`/`logm` and the Fréchet derivatives that finish issue 650, SIMD on scalable SVE (issue 427), `simd::exp` (issue 654), and memory spaces in the storage layer (issue 223). The CSR/CSC renaming (issue 1006) keeps the old names as deprecated forwarders: existing calls still compile, with a warning, except in builds that treat deprecation warnings as errors. The range also carries new BLAS sweep data for the i7-12700K (#1008). MAJOR stays at 5.
