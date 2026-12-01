@@ -127,5 +127,5 @@ vec::dense_vector<double, pinned_params>  p(h);    // an owning copy in a user-d
 
 ## What is not done yet
 
-- **Device and unified allocators**, host–device transfer, and device dispatch belong to #225.
+- **Device and unified allocators**, host–device transfer, and device dispatch belong to #225. Their proposed design is [Accelerator backends](../design/accelerator-backend-architecture.md) (#1017).
 - **Per-rank host buffers** belong to #224. They are host memory, so they may need nothing beyond `memory_space::host`.

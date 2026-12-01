@@ -139,6 +139,7 @@ const FILE_MAP = {
   'position-mixed-precision-acceleration.md':   'design/mixed-precision-acceleration.md',
   'design/expression-template-architecture.md': 'design/expression-template-architecture.md',
   'design/operation-dispatch-architecture.md':  'design/operation-dispatch-architecture.md',
+  'design/accelerator-backend-architecture.md': 'design/accelerator-backend-architecture.md',
   'design/iterative-solvers-architecture.md':   'design/iterative-solvers-architecture.md',
   'design/eigensolvers-architecture.md':        'design/eigensolvers-architecture.md',
   'design/smoothers-architecture.md':           'design/smoothers-architecture.md',
