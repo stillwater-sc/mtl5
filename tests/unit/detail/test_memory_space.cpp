@@ -534,3 +534,79 @@ TEST_CASE("memory spaces: no copy across a change of shape or into a space witho
     STATIC_REQUIRE_FALSE(std::is_constructible_v<HM, const DM&>);
     STATIC_REQUIRE_FALSE(std::is_assignable_v<vector_in<memory_space::device>&, const HV&>);
 }
+
+namespace {
+/// Host memory that overwrites what it frees, so a read of freed storage sees
+/// -999 instead of the old values by luck (local review of #1012).
+struct scribbling_space {
+    static constexpr bool host_accessible   = true;
+    static constexpr bool device_accessible = false;
+    static constexpr const char* name = "scribbling";
+    template <typename T>
+    [[nodiscard]] static T* allocate(std::size_t n) { return memory_space::host::allocate<T>(n); }
+    template <typename T>
+    static void deallocate(T* p, std::size_t n) noexcept {
+        if constexpr (std::is_arithmetic_v<T>)
+            for (std::size_t i = 0; i < n; ++i) p[i] = T(-999);
+        memory_space::host::deallocate<T>(p, n);
+    }
+};
+} // namespace
+
+TEST_CASE("memory spaces: a source in another space that aliases the target (local review of #1012)",
+          "[detail][memory_space][1012]") {
+    // A host view of the first half of an owning vector in another space: the
+    // resize frees the buffer the view reads, so the view is copied out first.
+    using SV = vector_in<scribbling_space>;
+    SV s(6);
+    for (std::size_t i = 0; i < 6; ++i) s[i] = double(i + 1);
+    const vec::dense_vector<double> half(3, s.data());
+    s = half;
+    REQUIRE(s.size() == 3);
+    CHECK(s[0] == 1.0);
+    CHECK(s[1] == 2.0);
+    CHECK(s[2] == 3.0);
+
+    using SM = matrix_in<scribbling_space>;
+    SM S(2, 3);
+    for (std::size_t r = 0; r < 2; ++r)
+        for (std::size_t c = 0; c < 3; ++c) S(r, c) = double(3 * r + c + 1);
+    const mat::dense2D<double> row0(1, 3, S.data());
+    S = row0;
+    REQUIRE(S.num_rows() == 1);
+    CHECK(S(0, 0) == 1.0);
+    CHECK(S(0, 1) == 2.0);
+    CHECK(S(0, 2) == 3.0);
+
+    // The same buffer in another shape, same element count: the shape changes,
+    // the elements do not.
+    std::vector<double> buf{1.0, 2.0, 3.0, 4.0, 5.0, 6.0};
+    matrix_in<memory_space::unified> U(2, 3, buf.data());
+    const mat::dense2D<double> tall(3, 2, buf.data());
+    U = tall;
+    CHECK(U.num_rows() == 3);
+    CHECK(U(2, 1) == 6.0);
+    CHECK(buf == std::vector<double>{1.0, 2.0, 3.0, 4.0, 5.0, 6.0});
+}
+
+TEST_CASE("memory spaces: partly overlapping views in two spaces (local review of #1012)",
+          "[detail][memory_space][1012]") {
+    using U = vector_in<memory_space::unified>;
+    // Target after source, and target before source: each as if copied
+    // through a temporary.
+    std::vector<double> a{1.0, 2.0, 3.0, 4.0};
+    U ahead(3, a.data() + 1);
+    ahead = vec::dense_vector<double>(3, a.data());
+    CHECK(a == std::vector<double>{1.0, 1.0, 2.0, 3.0});
+
+    std::vector<double> b{1.0, 2.0, 3.0, 4.0};
+    U behind(3, b.data());
+    behind = vec::dense_vector<double>(3, b.data() + 1);
+    CHECK(b == std::vector<double>{2.0, 3.0, 4.0, 4.0});
+
+    using UM = matrix_in<memory_space::unified>;
+    std::vector<double> m{1.0, 2.0, 3.0, 4.0};
+    UM M(1, 3, m.data() + 1);
+    M = mat::dense2D<double>(1, 3, m.data());
+    CHECK(m == std::vector<double>{1.0, 1.0, 2.0, 3.0});
+}

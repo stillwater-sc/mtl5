@@ -23,6 +23,7 @@
 #include <mtl/traits/is_expression.hpp>
 #include <mtl/detail/contiguous_memory_block.hpp>
 #include <mtl/detail/ewise.hpp>
+#include <mtl/detail/same_object.hpp>
 #include <mtl/vec/dimension.hpp>
 #include <mtl/vec/parameter.hpp>
 
@@ -167,7 +168,9 @@ public:
     /// (#1012), with the rules of expression assignment: a vector over an
     /// external buffer keeps it and receives the elements, and a source of
     /// another size throws. So y = A * x works for y in unified memory, where
-    /// A * x is a host vector. Two views of one buffer copy nothing.
+    /// A * x is a host vector. Two views of one buffer copy nothing. A source
+    /// that overlaps this vector's storage otherwise (a view of part of it, or
+    /// of the buffer a resize would free) is copied out first.
     template <typename P2>
         requires (!read_only && host_access && dense_vector<Value, P2>::host_access
                   && detail::vec_params_differ_only_in_space_v<Parameters, P2>)
@@ -178,6 +181,12 @@ public:
                 std::domain_error("dense_vector: cannot assign a vector of another size to an external-pointer vector"));
         if (n == size() && static_cast<const void*>(src.data()) == static_cast<const void*>(data()))
             return *this;
+        if (detail::storage_overlaps(*this, src)) {
+            const std::vector<Value> tmp(src.begin(), src.end());
+            change_dim(n);
+            std::copy(tmp.begin(), tmp.end(), data());
+            return *this;
+        }
         change_dim(n);
         std::copy(src.begin(), src.end(), data());
         return *this;

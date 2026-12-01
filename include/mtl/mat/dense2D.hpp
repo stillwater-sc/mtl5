@@ -8,6 +8,7 @@
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include <mtl/config.hpp>
 #include <mtl/detail/exceptions.hpp>
@@ -21,6 +22,7 @@
 #include <mtl/traits/is_expression.hpp>
 #include <mtl/detail/contiguous_memory_block.hpp>
 #include <mtl/detail/ewise.hpp>
+#include <mtl/detail/same_object.hpp>
 #include <mtl/mat/expr/expr_alias.hpp>
 #include <mtl/detail/index.hpp>
 #include <mtl/mat/dimension.hpp>
@@ -220,7 +222,9 @@ public:
     /// (#1012), with the rules of expression assignment: a matrix over an
     /// external buffer keeps it and receives the elements in the source's
     /// shape, and a source with another element count throws. Two views of
-    /// one buffer in the same shape copy nothing.
+    /// one buffer in the same shape copy nothing. A source that overlaps this
+    /// matrix's storage otherwise (part of it, the same buffer in another
+    /// shape, or the buffer a resize would free) is copied out first.
     template <typename P2>
         requires (!read_only && host_access && dense2D<Value, P2>::host_access
                   && detail::mat_params_differ_only_in_space_v<Parameters, P2>)
@@ -233,6 +237,13 @@ public:
         if (r == num_rows() && c == num_cols()
             && static_cast<const void*>(src.data()) == static_cast<const void*>(data()))
             return *this;
+        if (detail::storage_overlaps(*this, src)) {
+            const Value* first = src.data();
+            const std::vector<Value> tmp(first, first + std::size_t(r) * std::size_t(c));
+            change_dim(r, c);
+            std::copy(tmp.begin(), tmp.end(), mem_.data());
+            return *this;
+        }
         change_dim(r, c);
         copy_from_space(src);
         return *this;
