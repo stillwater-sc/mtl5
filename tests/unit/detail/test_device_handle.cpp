@@ -303,9 +303,10 @@ struct token_runtime {
     template <typename T> static constexpr bool supports = true;
     struct token { unsigned char* bytes; };
     template <typename T> using device_handle = token*;
+    template <typename T> using shared_handle = token*;
     static inline std::size_t void_calls = 0, token_calls = 0;
-    template <typename T>
-    static token* offset(token* h, std::size_t) { return h; }
+    static token* offset(token* h, std::size_t) { return h; }   // views by offset are not needed here
+    static double* address(token* h) { return h == nullptr ? nullptr : reinterpret_cast<double*>(h->bytes); }
     static void copy_bytes(void* d, const void* s, std::size_t n) { ++void_calls; std::memcpy(d, s, n); }
     static void copy_bytes(token* d, const void* s, std::size_t n) { ++token_calls; std::memcpy(d->bytes, s, n); }
     static void copy_bytes(void* d, token* s, std::size_t n) { ++token_calls; std::memcpy(d, s->bytes, n); }
@@ -326,4 +327,42 @@ TEST_CASE("handle: a pointer-to-token handle is not erased to void* (review of i
     CHECK(token_runtime::token_calls == 2);
     CHECK(token_runtime::void_calls == 0);
     CHECK(back(1) == 2.0);
+}
+
+TEST_CASE("handle: a pointer-to-token handle in views, wrappers and alias checks (review of issue 1017)",
+          "[detail][handle][1017]") {
+    using tdev = memory_space::device<token_runtime>;
+    using tshrd = memory_space::shared<token_runtime>;
+    using T = detail::handle_traits<tshrd, double>;
+    double storage[4] = {1.0, 2.0, 3.0, 4.0};
+    // Two tokens for the same buffer, far enough apart that ranges measured
+    // in token storage (the bug) cannot overlap by accident.
+    token_runtime::token tokens[16] = {};
+    for (auto& t : tokens) t.bytes = reinterpret_cast<unsigned char*>(storage);
+    token_runtime::token& t1 = tokens[0];
+    token_runtime::token& t2 = tokens[15];
+
+    SECTION("the space's wrappers reach the runtime") {
+        CHECK(T::offset(&t1, 0) == &t1);
+        CHECK(T::address(&t1) == storage);
+    }
+    SECTION("read-only views keep the token") {
+        vec_in<tdev> d(4, &t1);
+        const auto cv = vec::const_view(d);
+        CHECK(cv.data() == &t1);
+        mat_in<tdev> A(2, 2, &t1);
+        const auto cA = mat::const_view(A);
+        const auto cA2 = cA;
+        CHECK(cA2.data() == &t1);
+    }
+    SECTION("storage is compared by element address, not by token") {
+        mat_in<tshrd> A(2, 2, &t1);
+        mat_in<tshrd> B(2, 2, &t2);
+        CHECK(detail::storage_overlaps(A, B));
+        A = B * B;   // B is A's storage: needs a temporary
+        CHECK(storage[0] == 7.0);
+        CHECK(storage[1] == 10.0);
+        CHECK(storage[2] == 15.0);
+        CHECK(storage[3] == 22.0);
+    }
 }

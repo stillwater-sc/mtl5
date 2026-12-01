@@ -554,8 +554,8 @@ private:
     /// as it is.
     template <typename H>
     static handle_type block_handle(H h) {
-        if constexpr (std::is_pointer_v<H>) return const_cast<Value*>(h);
-        else return h;
+        if constexpr (std::is_same_v<H, Value*> || std::is_same_v<H, const Value*>) return const_cast<Value*>(h);
+        else return h;   // any other handle, a pointer to an opaque token included
     }
     [[no_unique_address]] dim_type dims_;
     size_type ldim_;

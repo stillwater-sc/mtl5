@@ -125,9 +125,11 @@ struct device {
               && requires(handle_type<T> h, std::size_t n) { R::template deallocate_device<T>(h, n); }
     static void deallocate(handle_type<T> h, std::size_t n) noexcept { R::template deallocate_device<T>(h, n); }
 
-    /// The handle of element i, for a handle that is not a pointer.
+    /// The handle of element i, for a handle that is not an element pointer
+    /// (handle_traits steps a T* itself). A pointer to an opaque token is such
+    /// a handle, so the constraint is only that R provides offset.
     template <typename H>
-        requires (!std::is_pointer_v<H>) && requires(H h, std::size_t i) { { R::offset(h, i) } -> std::same_as<H>; }
+        requires requires(H h, std::size_t i) { { R::offset(h, i) } -> std::same_as<H>; }
     [[nodiscard]] static H offset(H h, std::size_t i) { return R::offset(h, i); }
 };
 
@@ -163,15 +165,17 @@ struct shared {
               && requires(handle_type<T> h, std::size_t n) { R::template deallocate_shared<T>(h, n); }
     static void deallocate(handle_type<T> h, std::size_t n) noexcept { R::template deallocate_shared<T>(h, n); }
 
-    /// The handle of element i, for a handle that is not a pointer.
+    /// The handle of element i, for a handle that is not an element pointer
+    /// (handle_traits steps a T* itself). A pointer to an opaque token is such
+    /// a handle, so the constraint is only that R provides offset.
     template <typename H>
-        requires (!std::is_pointer_v<H>) && requires(H h, std::size_t i) { { R::offset(h, i) } -> std::same_as<H>; }
+        requires requires(H h, std::size_t i) { { R::offset(h, i) } -> std::same_as<H>; }
     [[nodiscard]] static H offset(H h, std::size_t i) { return R::offset(h, i); }
 
     /// The host address of a handle's first element, for a handle that is not
-    /// a pointer: shared memory is host-accessible.
+    /// an element pointer: shared memory is host-accessible.
     template <typename H>
-        requires (!std::is_pointer_v<H>) && requires(H h) { { R::address(h) } -> std::convertible_to<const volatile void*>; }
+        requires requires(H h) { { R::address(h) } -> std::convertible_to<const volatile void*>; }
     [[nodiscard]] static auto address(H h) { return R::address(h); }
 };
 
