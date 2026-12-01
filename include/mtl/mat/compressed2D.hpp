@@ -70,7 +70,7 @@ public:
         "must be host-accessible; a device-resident CSR comes with the GPU backend (#225)");
     static_assert(::mtl::AllocatingMemorySpace<memory_space, std::byte>,
         "compressed2D owns growable arrays, so it needs a memory space with an "
-        "allocator (memory_space::unified gets one in #225)");
+        "allocator (memory_space::shared<R> has one where runtime R provides it, #1017)");
 
     // -- Constructors ----------------------------------------------------
 

@@ -11,10 +11,21 @@ A **memory space** is the missing axis. It is a small policy type that says wher
 | space | `host_accessible` | `device_accessible` | allocator |
 |---|---|---|---|
 | `memory_space::host` | yes | no | over-aligned `new` and `delete` (`detail::allocate_aligned`), as before |
-| `memory_space::device` | no | yes | none yet: #225 |
-| `memory_space::unified` | yes | yes | none yet: #225 |
+| `memory_space::device<R>` | no | yes | runtime `R`'s device memory, where `R` provides it |
+| `memory_space::shared<R>` | yes | yes | runtime `R`'s shared (managed) memory, where `R` provides it |
+| `memory_space::pinned<R>` | yes | DMA only | runtime `R`'s page-locked host memory, where `R` provides it |
 
 A type satisfies **`MemorySpace`** if it has `host_accessible`, `device_accessible` and `name`. An **`AllocatingMemorySpace`** also has `allocate<T>(n)`, which returns `n` value-initialized, SIMD-aligned elements (or `nullptr` for `n == 0`), and `deallocate<T>(p, n)`. A user-defined space needs nothing else. The tests use a host space that counts its allocations.
+
+## Device memory kinds and runtimes (#1017)
+
+The device kinds name how memory behaves, never a vendor. Each takes a **runtime** `R`, the programming model that allocated the memory (`runtime::cuda`, `hip`, `sycl`, `metal`, `opencl`, `vulkan`, `domain_flow`, each defined by its backend), so dispatch can never hand one model's memory to another's library. `include/mtl/memory/runtime.hpp` defines the **`DeviceRuntime`** concept: a `name`, a blocking `copy_bytes(dst, src, bytes)`, and `supports<T>` (false for `double` on a device without FP64). A runtime may also provide `allocate_device`/`deallocate_device`, `allocate_shared`/`deallocate_shared` and `allocate_pinned`/`deallocate_pinned`; each kind allocates exactly where its runtime provides that pair, and is otherwise a describe-only space for memory the caller owns.
+
+- **`R` defaults to `runtime::preferred`,** the build's runtime, so application code can write `memory_space::device<>`. A build with an accelerator defines `MTL5_PREFERRED_RUNTIME`; without one, `preferred` is `runtime::none`, which is not a `DeviceRuntime`, so `device<>` there does not compile.
+- **`shared` is addressable from both sides, not concurrently.** The host touches shared memory only while no device work writing it is in flight.
+- **No backend exists yet.** The tests run every rule against host-backed test runtimes (`tests/unit/detail/emulated_runtime.hpp`).
+
+The full design, with its comparison to Kokkos and `std::linalg`, is [Accelerator backends](../design/accelerator-backend-architecture.md).
 
 ## Where the space is chosen
 
@@ -39,7 +50,7 @@ How the block uses the space:
 
 ```cpp
 using device_params = vec::parameters<tag::col_major, vec::non_fixed::dimension,
-                                      tag::on_heap, std::size_t, memory_space::device>;
+                                      tag::on_heap, std::size_t, memory_space::device<R>>;
 vec::dense_vector<double, device_params> v(n, device_ptr);   // a view of the caller's device buffer
 v.size();   // fine
 v.data();   // fine: hand it to a device kernel
@@ -52,13 +63,13 @@ v[0];       // compile error: the constraint host_access is not satisfied
 - expression construction and assignment;
 - the compound operators `+=`, `-=`, `*=`, `/=`.
 
-A space with an allocator but no host access, as `device` will be once #225 gives it one, can therefore own storage but not fill it from the host.
+A space with an allocator but no host access, such as `device<R>` for a runtime that allocates device memory, can therefore own storage but not fill it from the host: its elements arrive through `mtl::copy`.
 
-`data()` stays available, since it is how a device kernel gets the buffer. Unified memory is host-accessible, so element access works there. `const_view` keeps the space of the container it views.
+`data()` stays available, since it is how a device kernel gets the buffer. Shared and pinned memory are host-accessible, so element access works there. `const_view` keeps the space of the container it views.
 
 **Move assignment compiles in every space:**
 - **An owning-to-owning move** exchanges pointers.
-- **A same-size move into a view** copies in place, which needs only host access, so it works between `unified` views.
+- **A same-size move into a view** copies in place, which needs only host access, so it works between `shared` views.
 - **A move that would copy elements without host access**, or allocate in a space without an allocator, aborts. Move assignment is `noexcept`.
 
 ## The dispatch key
@@ -75,7 +86,7 @@ Every fast path in that header hands `data()` to host code: BLAS and LAPACK, Sui
 - `SimdDenseMatrix`;
 - `suitesparse_solve_dispatches_v`, for both vectors.
 
-For host storage, which is every container today, they say exactly what they said before. A device backend adds its own concepts keyed on `memory_space::device`.
+For host storage, which is every container today, they say exactly what they said before. A device backend adds its own concepts keyed on its runtime: `interface::runtime_of_t<M>` is the runtime of `M`'s space (`runtime::none` for host memory), `interface::same_runtime_v<Ms...>` holds when every operand belongs to one runtime, and `interface::runtime_supports_v<R, T>` asks whether `R`'s devices compute in `T`.
 
 ## Sparse storage: `compressed2D`
 
@@ -90,7 +101,7 @@ detail::space_vector<T, Space>                // is std::vector<T, detail::space
 
 **`compressed2D::memory_space`** is `Parameters::memory_space`, or host for a bundle that names none, so `interface::memory_space_t`, `host_resident_v` and `in_memory_space_v` answer for sparse matrices as they do for dense ones.
 
-**The space must be host-accessible and must allocate.** Every member of `compressed2D` builds or reads the arrays on the host, and so does every sparse kernel that walks `ref_major()`. A `compressed2D` in `memory_space::device` is a compile error, and so is one in `memory_space::unified` until #225 gives it an allocator. A device-resident CSR, as a view of device arrays, belongs to the GPU backend.
+**The space must be host-accessible and must allocate.** Every member of `compressed2D` builds or reads the arrays on the host, and so does every sparse kernel that walks `ref_major()`. A `compressed2D` in `memory_space::device<R>` is a compile error, and so is one in `memory_space::shared<R>` unless runtime `R` allocates shared memory. A device-resident CSR, as a view of device arrays, belongs to the GPU backend.
 
 **`space_allocator` asks the space for bytes.** A space's `allocate<T>(n)` returns live, value-initialized elements, and its `deallocate` destroys them. A standard allocator hands out raw storage, which the vector constructs into and destroys element by element. So `space_allocator<T>::allocate(n)` takes `allocate<std::byte>(n * sizeof(T))` from the space, where there are no lifetimes to manage, and `construct` and `destroy` are the standard ones. They have to be: a container may construct through its allocator into storage the allocator never gave it, as MSVC's `vector::insert` does for its temporary. `allocate` checks the block against `alignof(T)` and throws `std::bad_alloc` if a space aligns less.
 
@@ -104,17 +115,17 @@ Every operation in MTL5 runs on the host, so matrices and vectors combine across
 
 | Operation | Result |
 |---|---|
-| `A * x`, `A` host, `x` in `unified` (a view) | works; the result is a host `dense_vector` |
+| `A * x`, `A` host, `x` in `shared<R>` (a view) | works; the result is a host `dense_vector` |
 | `mult(A, x, y)`, `y` in another host-accessible space | works: `y` receives the product in place |
 | `y = expr`, an expression into a container in another space | works |
 | `y = h`, a container from another host-accessible space | works (#1012) |
-| `A * x`, `x` in `device` | compile error: no host element access, and no fast path takes non-host data |
+| `A * x`, `x` in `device<R>` | compile error: no host element access, and no fast path takes non-host data |
 
 **Containers convert between host-accessible spaces** (#1012). A `dense_vector` or `dense2D` can be built from, and assigned, one in another space whose parameter bundle agrees in every other axis:
 
 ```cpp
 vec::dense_vector<double>                    h = A * x;   // host
-vec::dense_vector<double, unified_params>    y(n, ptr);   // a view of unified memory
+vec::dense_vector<double, shared_params>     y(n, ptr);   // a view of shared memory
 y = h;          // copies into ptr
 y = A * x;      // the same: A * x is a host vector
 vec::dense_vector<double, pinned_params>  p(h);    // an owning copy in a user-defined host space
@@ -122,10 +133,29 @@ vec::dense_vector<double, pinned_params>  p(h);    // an owning copy in a user-d
 
 - **Every other axis must match:** orientation, dimensions, storage and size type, and for `dense2D` also the index base. A row vector into a column vector is a change of shape, and a row-major into a column-major matrix a change of layout, so neither converts.
 - **Assignment follows the rules of expression assignment.** A target over an external buffer keeps it and receives the elements; a source of another size (another element count, for `dense2D`) throws. Two views of one buffer copy nothing.
-- **The constructor is explicit,** as the copy of a read-only view is (#855). A container passed to a by-value parameter in another space does not deep-copy without a word at the call site. It also needs a space that allocates, so it does not exist for an owning `unified` container until #225.
-- **Both spaces must be host-accessible.** A device source or target is a compile error until #225 defines the host–device transfer.
+- **The constructor is explicit,** as the copy of a read-only view is (#855). A container passed to a by-value parameter in another space does not deep-copy without a word at the call site. It also needs a space that allocates, so it does not exist for an owning `shared<R>` container unless `R` allocates shared memory.
+- **Both spaces must be host-accessible.** A device source or target is a compile error: data moves to and from device memory only through an explicit transfer (next section).
+
+## Moving data between spaces (#1017)
+
+`include/mtl/memory/copy.hpp` is the only way data moves to or from device memory:
+
+```cpp
+mtl::copy(h, d);                                  // d receives h's elements; blocking
+auto d2 = mtl::copy_to<memory_space::device<R>>(h);   // a new owning container in the device space
+auto h2 = mtl::to_host(d2);                       // a new host container: always a copy
+```
+
+- **Source first,** as `std::linalg::copy(x, y)`.
+- **A transfer is not a conversion.** Value type and orientation (and, for `dense2D`, the index base) must match at compile time; dimensions must match at run time, or `copy` throws `std::length_error`. A target that is a view of the caller's buffer is written through.
+- **A transfer moves bytes,** so the value type must be trivially copyable. A posit or LNS value reaches a device unchanged; quantization is an operation, not a transfer.
+- **Overlapping views** of one buffer copy correctly when both are host-accessible. Two overlapping views in one device space throw `std::invalid_argument`, since a runtime's copy needs disjoint ranges. Addresses are compared only within one address space: host and device memory, or two kinds of one runtime, need not share one.
+- **The device side's runtime moves the bytes.** Between two host spaces it is a host copy. Two different runtimes share no transport, so a copy between them does not compile: stage through host memory.
+- **`copy_to` rebinds only the space.** The result keeps orientation, dimensions, index base and size type; stack storage, which is host memory, becomes heap storage in another space, and a read-only view's copy is a writable owner.
+- **`to_host` always copies,** even from shared memory. There is no aliasing "mirror": shared and pinned containers are already host-accessible, and device memory reaches the host only as a copy.
 
 ## What is not done yet
 
-- **Device and unified allocators**, host–device transfer, and device dispatch belong to #225. Their proposed design is [Accelerator backends](../design/accelerator-backend-architecture.md) (#1017).
+- **Device backends:** each runtime's allocators, `copy_bytes` and dispatch concepts belong to its backend issue under #225.
+- **Streams** (`stream<R>`, ordered asynchronous work), **non-pointer handles** (`handle_type`, for Metal, OpenCL and Vulkan buffers), and **the host execution-policy argument** (`mult(std::execution::par, A, x, y)`) are the next parts of #1017; see the [design](../design/accelerator-backend-architecture.md).
 - **Per-rank host buffers** belong to #224. They are host memory, so they may need nothing beyond `memory_space::host`.

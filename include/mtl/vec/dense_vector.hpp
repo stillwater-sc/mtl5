@@ -167,7 +167,7 @@ public:
     /// Assignment from a vector in another host-accessible memory space
     /// (#1012), with the rules of expression assignment: a vector over an
     /// external buffer keeps it and receives the elements, and a source of
-    /// another size throws. So y = A * x works for y in unified memory, where
+    /// another size throws. So y = A * x works for y in shared memory, where
     /// A * x is a host vector. Two views of one buffer copy nothing. A source
     /// that overlaps this vector's storage otherwise (a view of part of it, or
     /// of the buffer a resize would free) is copied out first.

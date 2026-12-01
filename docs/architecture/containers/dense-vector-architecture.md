@@ -24,7 +24,7 @@ dense_vector<Value, Parameters = parameters<>>
    │     dimensions_type  fixed::dimension<N> | non_fixed::dimension
    │     storage          on_heap | on_stack
    │     size_type        std::size_t
-   │     memory_space     host (default) | device | unified | user-defined  (#223)
+   │     memory_space     host (default) | device<R> | shared<R> | pinned<R> | user-defined  (#223, #1017)
    │     (no index_type — vectors are 0-based, always)
    │
    ├── memory_type mem_   contiguous_memory_block<Value, storage, static_size, memory_space>
@@ -201,7 +201,7 @@ The memory space is last and defaults to host, so `parameters<>` and
 `dense_vector<double>` are the same types as before #223. It says where the
 elements live. Element access (`v(i)`, `v[i]`, the iterators) and every member
 that writes elements on the host require a host-accessible space. A vector in
-`memory_space::device` has `size()` and `data()` but no element access, so host
+`memory_space::device<R>` (device memory of runtime `R`) has `size()` and `data()` but no element access, so host
 code cannot read it by accident. [Memory spaces](../memory-spaces.md) covers the
 rules, and how vectors and matrices in different spaces combine.
 

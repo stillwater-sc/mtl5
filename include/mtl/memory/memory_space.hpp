@@ -28,12 +28,21 @@
 // A container that owns its storage needs an allocating space. A space without
 // an allocator can still describe a view of memory the caller owns.
 //
-// device and unified are declared, so that types and dispatch can name them,
-// but have no allocator yet: the GPU backend (#225) supplies one.
+// The device memory kinds (#1017) take the runtime that allocates them, the
+// programming model, as an argument, so no space carries a vendor's name:
+//   - device<R>:  memory only R's devices can touch;
+//   - shared<R>:  memory the host and R's devices can both address, under R's
+//                 ordering rules (managed, shared or integrated memory);
+//   - pinned<R>:  host memory page-locked by R, for fast transfers.
+// R defaults to runtime::preferred, the build's runtime. Each kind allocates
+// through R where R provides that kind, and is a describe-only space (a view
+// of the caller's memory, no owning storage) where it does not. Moving data
+// between spaces is explicit: mtl::copy (include/mtl/memory/copy.hpp).
 #include <concepts>
 #include <cstddef>
 
 #include <mtl/detail/aligned_allocator.hpp>
+#include <mtl/memory/runtime.hpp>
 
 namespace mtl::memory_space {
 
@@ -50,19 +59,68 @@ struct host {
     static void deallocate(T* p, std::size_t n) noexcept { detail::deallocate_aligned<T>(p, n); }
 };
 
-/// Device memory, which host code cannot touch. No allocator until #225.
+/// Device memory of runtime R, which host code cannot touch.
+template <typename R = runtime::preferred>
 struct device {
+    static_assert(DeviceRuntime<R>,
+        "memory_space::device<R>: R must be a DeviceRuntime. In a build without an "
+        "accelerator runtime::preferred is runtime::none, so device<> names no runtime");
+    using runtime = R;
     static constexpr bool host_accessible   = false;
     static constexpr bool device_accessible = true;
     static constexpr const char* name = "device";
+
+    template <typename T>
+        requires requires(std::size_t n) { { R::template allocate_device<T>(n) } -> std::same_as<T*>; }
+    [[nodiscard]] static T* allocate(std::size_t n) { return R::template allocate_device<T>(n); }
+
+    template <typename T>
+        requires requires(T* p, std::size_t n) { R::template deallocate_device<T>(p, n); }
+    static void deallocate(T* p, std::size_t n) noexcept { R::template deallocate_device<T>(p, n); }
 };
 
-/// Memory that both the host and a device can touch (CUDA managed memory, or
-/// the host on an integrated part). No allocator until #225.
-struct unified {
+/// Memory the host and R's devices can both address (CUDA or HIP managed
+/// memory, SYCL USM shared, Metal shared storage, an integrated GPU's memory).
+/// Both may address it, but not at the same instant: the host touches it only
+/// while no device work writing it is in flight.
+template <typename R = runtime::preferred>
+struct shared {
+    static_assert(DeviceRuntime<R>,
+        "memory_space::shared<R>: R must be a DeviceRuntime. In a build without an "
+        "accelerator runtime::preferred is runtime::none, so shared<> names no runtime");
+    using runtime = R;
     static constexpr bool host_accessible   = true;
     static constexpr bool device_accessible = true;
-    static constexpr const char* name = "unified";
+    static constexpr const char* name = "shared";
+
+    template <typename T>
+        requires requires(std::size_t n) { { R::template allocate_shared<T>(n) } -> std::same_as<T*>; }
+    [[nodiscard]] static T* allocate(std::size_t n) { return R::template allocate_shared<T>(n); }
+
+    template <typename T>
+        requires requires(T* p, std::size_t n) { R::template deallocate_shared<T>(p, n); }
+    static void deallocate(T* p, std::size_t n) noexcept { R::template deallocate_shared<T>(p, n); }
+};
+
+/// Host memory page-locked by R, so transfers to and from R's devices can be
+/// DMA'd. The host touches it like any host memory; kernels do not.
+template <typename R = runtime::preferred>
+struct pinned {
+    static_assert(DeviceRuntime<R>,
+        "memory_space::pinned<R>: R must be a DeviceRuntime. In a build without an "
+        "accelerator runtime::preferred is runtime::none, so pinned<> names no runtime");
+    using runtime = R;
+    static constexpr bool host_accessible   = true;
+    static constexpr bool device_accessible = false;
+    static constexpr const char* name = "pinned";
+
+    template <typename T>
+        requires requires(std::size_t n) { { R::template allocate_pinned<T>(n) } -> std::same_as<T*>; }
+    [[nodiscard]] static T* allocate(std::size_t n) { return R::template allocate_pinned<T>(n); }
+
+    template <typename T>
+        requires requires(T* p, std::size_t n) { R::template deallocate_pinned<T>(p, n); }
+    static void deallocate(T* p, std::size_t n) noexcept { R::template deallocate_pinned<T>(p, n); }
 };
 
 } // namespace mtl::memory_space
@@ -97,6 +155,17 @@ struct memory_space_of<T> { using type = typename T::memory_space; };
 
 template <typename T>
 using memory_space_of_t = typename memory_space_of<T>::type;
+
+/// The runtime a memory space belongs to: S::runtime for a device memory kind,
+/// runtime::none for host memory and for a space that names no runtime.
+template <typename S>
+struct runtime_of_space { using type = runtime::none; };
+template <typename S>
+    requires requires { typename S::runtime; }
+struct runtime_of_space<S> { using type = typename S::runtime; };
+
+template <typename S>
+using runtime_of_space_t = typename runtime_of_space<S>::type;
 
 } // namespace detail
 

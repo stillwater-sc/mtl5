@@ -60,7 +60,8 @@ class contiguous_memory_block {
     static Value* space_allocate(std::size_t n) {
         static_assert(AllocatingMemorySpace<Space, Value>,
                       "contiguous_memory_block: an owning block needs a memory space with an "
-                      "allocator; this one has none yet (device and unified arrive with #225)");
+                      "allocator; this one has none (a device memory kind allocates only where its "
+                      "runtime provides that kind, #1017)");
         return Space::template allocate<Value>(n);
     }
     static void space_deallocate(Value* p, std::size_t n) noexcept {
@@ -229,7 +230,7 @@ public:
                 // Allocate first, so a failed allocation leaves *this unchanged.
                 // Only a space with an allocator can resize (review of #1003):
                 // the allocation is compiled only there, so same-size copy
-                // assignment still works in unified memory, which has none yet.
+                // assignment still works in a shared space whose runtime does not allocate.
                 if constexpr (AllocatingMemorySpace<Space, Value>) {
                     contiguous_memory_block fresh(other.store_.size_);
                     swap(fresh);
@@ -287,7 +288,7 @@ public:
                 } else {
                     if (store_.size_ != other.store_.size_) {
                         // Another size needs fresh storage. A host-accessible space
-                        // without an allocator (unified, until #225) cannot give it,
+                        // without an allocator (a kind its runtime does not allocate) cannot give it,
                         // so the allocation is compiled only where it can, and the
                         // rest of move assignment (same size, views) still compiles.
                         if constexpr (AllocatingMemorySpace<Space, Value>) {

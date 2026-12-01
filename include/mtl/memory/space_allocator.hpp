@@ -47,7 +47,7 @@ class space_allocator {
     static_assert(MemorySpace<Space>, "space_allocator: Space must be a memory space");
     static_assert(AllocatingMemorySpace<Space, std::byte>,
         "space_allocator: owning storage needs a memory space with an allocator "
-        "(memory_space::device and memory_space::unified get one in #225)");
+        "(a device memory kind has one only where its runtime provides that kind, #1017)");
     static_assert(host_accessible_v<Space>,
         "space_allocator: a growable array constructs its elements on the host, "
         "so its memory space must be host-accessible");

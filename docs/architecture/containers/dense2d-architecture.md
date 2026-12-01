@@ -26,7 +26,7 @@ dense2D<Value, Parameters = parameters<>>
    │     dimensions_type  fixed::dimensions<R,C> | non_fixed::dimensions
    │     storage          on_heap | on_stack
    │     size_type        std::size_t (default)
-   │     memory_space     host (default) | device | unified | user-defined  (#223)
+   │     memory_space     host (default) | device<R> | shared<R> | pinned<R> | user-defined  (#223, #1017)
    │
    ├── memory_type mem_    contiguous_memory_block<Value, storage, static_size, memory_space>
    │                       └─ the ONLY member that owns bytes
