@@ -135,6 +135,7 @@ export default defineConfig({
                 { slug: 'design/mixed-precision-acceleration' },
                 { slug: 'design/expression-template-architecture' },
                 { slug: 'design/operation-dispatch-architecture' },
+                { slug: 'design/accelerator-backend-architecture' },
                 { slug: 'design/iterative-solvers-architecture' },
                 { slug: 'design/eigensolvers-architecture' },
                 { slug: 'design/smoothers-architecture' },
