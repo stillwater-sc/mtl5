@@ -37,7 +37,8 @@
 // dereferenceable. A space with a handle that is not a pointer also provides
 //   - static handle offset(handle h, std::size_t i): the handle of element i;
 //   - static T* address(handle h): the host address of the first element, when
-//     the space is host-accessible;
+//     the space is host-accessible (never called with a handle that names no
+//     storage);
 // and a value-initialized handle names no storage. detail::handle_traits
 // gives every space this interface, pointers included.
 //

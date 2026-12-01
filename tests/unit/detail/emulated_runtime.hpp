@@ -117,13 +117,16 @@ struct buffer_emulated {
 
     static inline std::size_t live = 0, allocs = 0;
     static inline std::size_t to_device = 0, to_host = 0, on_device = 0, host_to_host = 0;
-    static void reset() { allocs = to_device = to_host = on_device = host_to_host = 0; }
+    static inline std::size_t null_address_calls = 0;   // address() of a handle naming no storage
+    static void reset() { allocs = to_device = to_host = on_device = host_to_host = null_address_calls = 0; }
 
     template <typename T>
     static handle<T> offset(handle<T> h, std::size_t i) { return {h.buf, h.offset + i * sizeof(T)}; }
     template <typename T>
     static T* address(handle<T> h) {
-        return h.buf == nullptr ? nullptr : std::launder(reinterpret_cast<T*>(h.buf->bytes + h.offset));
+        // MTL5 must not ask: a real runtime may dereference the buffer object.
+        if (h.buf == nullptr) { ++null_address_calls; return nullptr; }
+        return std::launder(reinterpret_cast<T*>(h.buf->bytes + h.offset));
     }
     template <typename T>
     static bool overlaps(handle<T> a, handle<T> b, std::size_t bytes) {

@@ -378,8 +378,17 @@ public:
     const_handle_type data() const { if constexpr (on_stack) return store_.data_; else return store_.data_; }
 
     /// The host address of the elements, in a host-accessible space.
-    Value*       host_data()       requires host_ok { return host_address(data()); }
-    const Value* host_data() const requires host_ok { return host_address(data()); }
+    /// An empty block's is nullptr: a handle that names no storage never
+    /// reaches the space's address(), which need not accept one (review of
+    /// issue 1017).
+    Value*       host_data()       requires host_ok {
+        if constexpr (!on_stack && !traits::is_pointer) { if (store_.size_ == 0) return nullptr; }
+        return host_address(data());
+    }
+    const Value* host_data() const requires host_ok {
+        if constexpr (!on_stack && !traits::is_pointer) { if (store_.size_ == 0) return nullptr; }
+        return host_address(data());
+    }
 
     Value&       operator[](std::size_t i)       requires host_ok { return host_data()[i]; }
     const Value& operator[](std::size_t i) const requires host_ok { return host_data()[i]; }

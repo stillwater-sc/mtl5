@@ -224,3 +224,19 @@ TEST_CASE("handle: shared buffers are host-accessible through their address", "[
         CHECK(v[2] == 2.0);
     }
 }
+
+TEST_CASE("handle: an empty container never asks the runtime for a null handle's address (review of issue 1017)",
+          "[detail][handle][1017]") {
+    buffer_emulated::reset();
+    vec_in<bshrd> v;                      // default-constructed: no buffer
+    CHECK(v.begin() == nullptr);
+    CHECK(v.begin() == v.end());
+    vec_in<bshrd> w(3);
+    vec_in<bshrd> taken(std::move(w));    // w is left empty
+    CHECK(w.begin() == w.end());
+    mat_in<bshrd> A;
+    CHECK(A.begin() == A.end());
+    const vec::dense_vector<double> h(v); // a host loop over nothing
+    CHECK(h.size() == 0);
+    CHECK(buffer_emulated::null_address_calls == 0);
+}
