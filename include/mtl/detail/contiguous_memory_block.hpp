@@ -366,8 +366,14 @@ public:
             // A space without an allocator cannot resize; say so before
             // releasing anything (review of #1003).
             if constexpr (AllocatingMemorySpace<Space, Value>) {
+                // Allocate first: if it throws, the block keeps its storage
+                // and size, which the container's dimensions still describe
+                // (review of #1014).
+                Value* fresh = n == 0 ? nullptr : space_allocate(n);
                 deallocate();
-                allocate(n);
+                store_.data_     = fresh;
+                store_.size_     = n;
+                store_.category_ = memory_category::own;
             } else {
                 throw_or_abort(std::domain_error(
                     "contiguous_memory_block: cannot resize a block in a memory space without "

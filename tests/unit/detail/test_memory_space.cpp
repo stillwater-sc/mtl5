@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <new>
 #include <type_traits>
 #include <vector>
 
@@ -389,3 +390,266 @@ TEST_CASE("memory spaces: unified views copy-assign and reshape without an alloc
     CHECK_THROWS_AS(owning_m.change_dim(2, 2), std::domain_error);
 #endif
 }
+
+// -- Issue 1012: construction and assignment across host-accessible spaces ----
+
+namespace {
+template <typename Space>
+using f_matrix_in = mat::dense2D<double, mat::parameters<tag::col_major, detail::f_index,
+                                                         mat::non_fixed::dimensions, tag::on_heap,
+                                                         std::size_t, Space>>;
+using row_vector = vec::dense_vector<double, vec::parameters<tag::row_major>>;
+} // namespace
+
+TEST_CASE("memory spaces: vectors copy across host-accessible spaces (issue 1012)",
+          "[detail][memory_space][1012]") {
+    using HV = vec::dense_vector<double>;
+    using CV = vector_in<counting_space>;
+    // An explicit copy in each direction, through each space's allocator.
+    counting_space::reset();
+    const HV h{1.0, 2.0, 3.0};
+    CV c(h);
+    CHECK(counting_space::allocations == 1);
+    CHECK(c.size() == 3);
+    CHECK(c[0] == 1.0);
+    CHECK(c[2] == 3.0);
+    c[1] = 20.0;
+    HV back(c);
+    CHECK(back[1] == 20.0);
+    CHECK(h[1] == 2.0);                    // a copy, not a view
+
+    // Assignment in each direction, resizing an owning target.
+    CV c2;
+    c2 = h;
+    CHECK(c2.size() == 3);
+    CHECK(c2[2] == 3.0);
+    HV h2(5, 0.0);
+    h2 = c;
+    CHECK(h2.size() == 3);
+    CHECK(h2[1] == 20.0);
+
+    // Explicit, as the view copy (#855): no silent deep copy into a by-value
+    // parameter of another space.
+    STATIC_REQUIRE(std::is_constructible_v<CV, const HV&>);
+    STATIC_REQUIRE_FALSE(std::is_convertible_v<const HV&, CV>);
+    STATIC_REQUIRE(std::is_assignable_v<CV&, const HV&>);
+    STATIC_REQUIRE(std::is_assignable_v<HV&, const CV&>);
+
+    // A bundle written before #223 is host, so it pairs with any other host-accessible space.
+    using LV = vec::dense_vector<double, legacy_vector_params>;
+    LV l(3);
+    l = c;
+    CHECK(l[1] == 20.0);
+    STATIC_REQUIRE(std::is_assignable_v<CV&, const LV&>);
+}
+
+TEST_CASE("memory spaces: y = A * x into a unified view (issue 1012)", "[detail][memory_space][1012]") {
+    using U = vector_in<memory_space::unified>;
+    mat::dense2D<double> A = {{2.0, 0.0}, {0.0, 3.0}};
+    std::vector<double> xbuf{1.0, 1.0}, ybuf(2, -1.0);
+    U x(xbuf.size(), xbuf.data()), y(ybuf.size(), ybuf.data());
+    y = A * x;                             // A * x is a host vector
+    CHECK(y.data() == ybuf.data());        // the view writes through
+    CHECK(ybuf == std::vector<double>{2.0, 3.0});
+
+    // A view of another size is not re-pointed: it throws, as for an expression.
+    vec::dense_vector<double> three{1.0, 2.0, 3.0};
+#if MTL5_HAS_EXCEPTIONS
+    CHECK_THROWS_AS(y = three, std::domain_error);
+    // An owning unified vector cannot grow: unified has no allocator yet, so
+    // it throws as same-type copy assignment does, and the converting
+    // constructor, which must allocate, does not exist.
+    U owning;
+    CHECK_THROWS_AS(owning = three, std::domain_error);
+#endif
+    STATIC_REQUIRE_FALSE(std::is_constructible_v<U, const vec::dense_vector<double>&>);
+    CHECK(ybuf == std::vector<double>{2.0, 3.0});
+
+    // Two views of one buffer copy nothing.
+    vec::dense_vector<double> host_view(ybuf.size(), ybuf.data());
+    y = host_view;
+    CHECK(ybuf == std::vector<double>{2.0, 3.0});
+}
+
+TEST_CASE("memory spaces: matrices copy across host-accessible spaces (issue 1012)",
+          "[detail][memory_space][1012]") {
+    using HM = mat::dense2D<double>;
+    using CM = matrix_in<counting_space>;
+    const HM H = {{1.0, 2.0, 3.0}, {4.0, 5.0, 6.0}};
+    counting_space::reset();
+    CM C(H);
+    CHECK(counting_space::allocations == 1);
+    CHECK(C.num_rows() == 2);
+    CHECK(C(1, 2) == 6.0);
+    C(0, 1) = 20.0;
+    HM back(C);
+    CHECK(back(0, 1) == 20.0);
+    CM C2;
+    C2 = H;
+    CHECK(C2(1, 0) == 4.0);
+    STATIC_REQUIRE_FALSE(std::is_convertible_v<const HM&, CM>);
+
+    // A unified view takes the source's shape and keeps its buffer.
+    using UM = matrix_in<memory_space::unified>;
+    std::vector<double> buf(6, 0.0);
+    UM U(3, 2, buf.data());
+    U = H;
+    CHECK(U.num_rows() == 2);
+    CHECK(U.num_cols() == 3);
+    CHECK(U.data() == buf.data());
+    CHECK(buf == std::vector<double>{1.0, 2.0, 3.0, 4.0, 5.0, 6.0});
+#if MTL5_HAS_EXCEPTIONS
+    const HM small = {{1.0, 2.0}, {3.0, 4.0}};
+    CHECK_THROWS_AS(U = small, std::domain_error);
+#endif
+
+    // A 1-based, column-major pair: the storage is copied as it lies.
+    f_matrix_in<memory_space::host> F(2, 2);
+    F(1, 1) = 1.0; F(2, 1) = 2.0; F(1, 2) = 3.0; F(2, 2) = 4.0;
+    f_matrix_in<counting_space> G(F);
+    CHECK(G(2, 1) == 2.0);
+    CHECK(G(1, 2) == 3.0);
+    F(2, 2) = 0.0;
+    F = G;
+    CHECK(F(2, 2) == 4.0);
+}
+
+TEST_CASE("memory spaces: no copy across a change of shape or into a space without host access (issue 1012)",
+          "[detail][memory_space][1012]") {
+    using HV = vec::dense_vector<double>;
+    using HM = mat::dense2D<double>;
+    // A row vector is another shape, not another space.
+    STATIC_REQUIRE_FALSE(std::is_assignable_v<HV&, const row_vector&>);
+    STATIC_REQUIRE_FALSE(std::is_constructible_v<HV, const row_vector&>);
+    // Another orientation or index base is another layout.
+    STATIC_REQUIRE_FALSE(std::is_assignable_v<matrix_in<counting_space>&, const f_matrix_in<memory_space::host>&>);
+    // A space without host access, as source or target, until #225 defines the transfer.
+    using DV = vector_in<allocating_device_space>;
+    using DM = matrix_in<allocating_device_space>;
+    STATIC_REQUIRE_FALSE(std::is_assignable_v<HV&, const DV&>);
+    STATIC_REQUIRE_FALSE(std::is_assignable_v<DV&, const HV&>);
+    STATIC_REQUIRE_FALSE(std::is_constructible_v<HV, const DV&>);
+    STATIC_REQUIRE_FALSE(std::is_constructible_v<DV, const HV&>);
+    STATIC_REQUIRE_FALSE(std::is_assignable_v<HM&, const DM&>);
+    STATIC_REQUIRE_FALSE(std::is_assignable_v<DM&, const HM&>);
+    STATIC_REQUIRE_FALSE(std::is_constructible_v<HM, const DM&>);
+    STATIC_REQUIRE_FALSE(std::is_assignable_v<vector_in<memory_space::device>&, const HV&>);
+}
+
+namespace {
+/// Host memory that overwrites what it frees, so a read of freed storage sees
+/// -999 instead of the old values by luck (local review of #1012).
+struct scribbling_space {
+    static constexpr bool host_accessible   = true;
+    static constexpr bool device_accessible = false;
+    static constexpr const char* name = "scribbling";
+    template <typename T>
+    [[nodiscard]] static T* allocate(std::size_t n) { return memory_space::host::allocate<T>(n); }
+    template <typename T>
+    static void deallocate(T* p, std::size_t n) noexcept {
+        if constexpr (std::is_arithmetic_v<T>)
+            for (std::size_t i = 0; i < n; ++i) p[i] = T(-999);
+        memory_space::host::deallocate<T>(p, n);
+    }
+};
+} // namespace
+
+TEST_CASE("memory spaces: a source in another space that aliases the target (local review of #1012)",
+          "[detail][memory_space][1012]") {
+    // A host view of the first half of an owning vector in another space: the
+    // resize frees the buffer the view reads, so the view is copied out first.
+    using SV = vector_in<scribbling_space>;
+    SV s(6);
+    for (std::size_t i = 0; i < 6; ++i) s[i] = double(i + 1);
+    const vec::dense_vector<double> half(3, s.data());
+    s = half;
+    REQUIRE(s.size() == 3);
+    CHECK(s[0] == 1.0);
+    CHECK(s[1] == 2.0);
+    CHECK(s[2] == 3.0);
+
+    using SM = matrix_in<scribbling_space>;
+    SM S(2, 3);
+    for (std::size_t r = 0; r < 2; ++r)
+        for (std::size_t c = 0; c < 3; ++c) S(r, c) = double(3 * r + c + 1);
+    const mat::dense2D<double> row0(1, 3, S.data());
+    S = row0;
+    REQUIRE(S.num_rows() == 1);
+    CHECK(S(0, 0) == 1.0);
+    CHECK(S(0, 1) == 2.0);
+    CHECK(S(0, 2) == 3.0);
+
+    // The same buffer in another shape, same element count: the shape changes,
+    // the elements do not.
+    std::vector<double> buf{1.0, 2.0, 3.0, 4.0, 5.0, 6.0};
+    matrix_in<memory_space::unified> U(2, 3, buf.data());
+    const mat::dense2D<double> tall(3, 2, buf.data());
+    U = tall;
+    CHECK(U.num_rows() == 3);
+    CHECK(U(2, 1) == 6.0);
+    CHECK(buf == std::vector<double>{1.0, 2.0, 3.0, 4.0, 5.0, 6.0});
+}
+
+TEST_CASE("memory spaces: partly overlapping views in two spaces (local review of #1012)",
+          "[detail][memory_space][1012]") {
+    using U = vector_in<memory_space::unified>;
+    // Target after source, and target before source: each as if copied
+    // through a temporary.
+    std::vector<double> a{1.0, 2.0, 3.0, 4.0};
+    U ahead(3, a.data() + 1);
+    ahead = vec::dense_vector<double>(3, a.data());
+    CHECK(a == std::vector<double>{1.0, 1.0, 2.0, 3.0});
+
+    std::vector<double> b{1.0, 2.0, 3.0, 4.0};
+    U behind(3, b.data());
+    behind = vec::dense_vector<double>(3, b.data() + 1);
+    CHECK(b == std::vector<double>{2.0, 3.0, 4.0, 4.0});
+
+    using UM = matrix_in<memory_space::unified>;
+    std::vector<double> m{1.0, 2.0, 3.0, 4.0};
+    UM M(1, 3, m.data() + 1);
+    M = mat::dense2D<double>(1, 3, m.data());
+    CHECK(m == std::vector<double>{1.0, 1.0, 2.0, 3.0});
+}
+
+namespace {
+/// Host memory whose next allocation can be made to throw std::bad_alloc.
+struct failing_space {
+    static constexpr bool host_accessible   = true;
+    static constexpr bool device_accessible = false;
+    static constexpr const char* name = "failing";
+    static inline bool fail_next = false;
+    template <typename T>
+    [[nodiscard]] static T* allocate(std::size_t n) {
+        if (fail_next) { fail_next = false; throw std::bad_alloc{}; }
+        return memory_space::host::allocate<T>(n);
+    }
+    template <typename T>
+    static void deallocate(T* p, std::size_t n) noexcept { memory_space::host::deallocate<T>(p, n); }
+};
+} // namespace
+
+#if MTL5_HAS_EXCEPTIONS
+TEST_CASE("memory spaces: a failed resize keeps the old storage (review of #1014)",
+          "[detail][memory_space][1012]") {
+    // realloc freed the old storage before allocating the new one, so a
+    // failed allocation left a vector of size 3 over no storage at all.
+    vector_in<failing_space> v(3);
+    v[0] = 1.0; v[1] = 2.0; v[2] = 3.0;
+    const vec::dense_vector<double> five(5, 7.0);
+    failing_space::fail_next = true;
+    CHECK_THROWS_AS(v = five, std::bad_alloc);
+    REQUIRE(v.data() != nullptr);
+    REQUIRE(v.size() == 3);
+    CHECK(v[2] == 3.0);
+
+    matrix_in<failing_space> M(2, 2);
+    M(1, 1) = 4.0;
+    const mat::dense2D<double> big(3, 3);
+    failing_space::fail_next = true;
+    CHECK_THROWS_AS(M = big, std::bad_alloc);
+    REQUIRE(M.data() != nullptr);
+    REQUIRE(M.num_rows() == 2);
+    CHECK(M(1, 1) == 4.0);
+}
+#endif
