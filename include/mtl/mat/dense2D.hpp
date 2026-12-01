@@ -26,6 +26,23 @@
 #include <mtl/mat/dimension.hpp>
 #include <mtl/mat/parameter.hpp>
 
+namespace mtl::detail {
+
+/// True when two matrix parameter bundles agree in every axis but the memory
+/// space (#1012): a dense2D of one may be built from, and assigned, a dense2D
+/// of the other. A change of orientation, index base, dimensions, storage or
+/// size type is a change of layout or kind, not of where the elements live.
+template <typename P1, typename P2>
+inline constexpr bool mat_params_differ_only_in_space_v =
+    std::is_same_v<typename P1::orientation, typename P2::orientation>
+    && std::is_same_v<typename P1::index_type, typename P2::index_type>
+    && std::is_same_v<typename P1::dimensions_type, typename P2::dimensions_type>
+    && std::is_same_v<typename P1::storage, typename P2::storage>
+    && std::is_same_v<typename P1::size_type, typename P2::size_type>
+    && !std::is_same_v<memory_space_of_t<P1>, memory_space_of_t<P2>>;
+
+} // namespace mtl::detail
+
 namespace mtl::mat {
 
 /// Dense row/column-major matrix with configurable dimensions and storage.
@@ -185,6 +202,42 @@ public:
             }
     }
 
+    /// A copy of a matrix in another memory space (#1012): the bundles agree
+    /// in every axis but the space, so the layouts match, and both spaces are
+    /// host-accessible, so the copy is a host loop. This matrix owns its copy,
+    /// so its space must allocate. Explicit, as the view copy above (#855).
+    template <typename P2>
+        requires (!read_only && host_access && AllocatingMemorySpace<memory_space, Value>
+                  && dense2D<Value, P2>::host_access
+                  && detail::mat_params_differ_only_in_space_v<Parameters, P2>)
+    explicit dense2D(const dense2D<Value, P2>& src)
+        : dense2D(static_cast<size_type>(src.num_rows()), static_cast<size_type>(src.num_cols()))
+    {
+        copy_from_space(src);
+    }
+
+    /// Assignment from a matrix in another host-accessible memory space
+    /// (#1012), with the rules of expression assignment: a matrix over an
+    /// external buffer keeps it and receives the elements in the source's
+    /// shape, and a source with another element count throws. Two views of
+    /// one buffer in the same shape copy nothing.
+    template <typename P2>
+        requires (!read_only && host_access && dense2D<Value, P2>::host_access
+                  && detail::mat_params_differ_only_in_space_v<Parameters, P2>)
+    dense2D& operator=(const dense2D<Value, P2>& src) {
+        const auto r = static_cast<size_type>(src.num_rows());
+        const auto c = static_cast<size_type>(src.num_cols());
+        if (!owns_memory() && r * c != size())
+            ::mtl::detail::throw_or_abort(
+                std::domain_error("dense2D: cannot assign a matrix of another size to an external-pointer matrix"));
+        if (r == num_rows() && c == num_cols()
+            && static_cast<const void*>(src.data()) == static_cast<const void*>(data()))
+            return *this;
+        change_dim(r, c);
+        copy_from_space(src);
+        return *this;
+    }
+
     /// Copying a read-only view gives another view of the same buffer, not a
     /// copy of its elements: like the view itself, the copy is valid only while
     /// the caller's buffer is (#855). For an owning copy, construct a
@@ -322,6 +375,16 @@ private:
         const auto* lo = reinterpret_cast<const unsigned char*>(mem_.data());
         const detail::alias_target t{this, lo, lo + size() * sizeof(Value)};
         return detail::alias_reads_target_elsewhere(expr, t);
+    }
+
+    /// Copy the elements of src, a matrix of this shape and layout in another
+    /// host-accessible space (#1012), in place. The bundles agree in
+    /// orientation and index base and both leading dimensions are tight, so
+    /// the storage is copied as it lies, whatever the index base.
+    template <typename P2>
+    void copy_from_space(const dense2D<Value, P2>& src) {
+        const Value* first = src.data();
+        std::copy(first, first + size(), mem_.data());
     }
 
     /// Copy src's elements into this matrix, of the same shape, in place:

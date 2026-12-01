@@ -107,22 +107,25 @@ Every operation in MTL5 runs on the host, so matrices and vectors combine across
 | `A * x`, `A` host, `x` in `unified` (a view) | works; the result is a host `dense_vector` |
 | `mult(A, x, y)`, `y` in another host-accessible space | works: `y` receives the product in place |
 | `y = expr`, an expression into a container in another space | works |
+| `y = h`, a container from another host-accessible space | works (#1012) |
 | `A * x`, `x` in `device` | compile error: no host element access, and no fast path takes non-host data |
 
-**Assignment between two containers in different spaces does not compile yet,** even when both are host-accessible. A container assigns from its own exact type or from an expression, and a container with other `Parameters` is neither:
+**Containers convert between host-accessible spaces** (#1012). A `dense_vector` or `dense2D` can be built from, and assigned, one in another space whose parameter bundle agrees in every other axis:
 
 ```cpp
 vec::dense_vector<double>                    h = A * x;   // host
 vec::dense_vector<double, unified_params>    y(n, ptr);   // a view of unified memory
-y = h;          // compile error
-y = A * x;      // compile error: A * x is a host vector
-mult(A, x, y);  // works
+y = h;          // copies into ptr
+y = A * x;      // the same: A * x is a host vector
+vec::dense_vector<double, pinned_params>  p(h);    // an owning copy in a user-defined host space
 ```
 
-The same holds for `dense2D`. Issue #1012 tracks allowing it between host-accessible spaces. A device source or destination will stay a compile error until #225 defines the host–device transfer.
+- **Every other axis must match:** orientation, dimensions, storage and size type, and for `dense2D` also the index base. A row vector into a column vector is a change of shape, and a row-major into a column-major matrix a change of layout, so neither converts.
+- **Assignment follows the rules of expression assignment.** A target over an external buffer keeps it and receives the elements; a source of another size (another element count, for `dense2D`) throws. Two views of one buffer copy nothing.
+- **The constructor is explicit,** as the copy of a read-only view is (#855). A container passed to a by-value parameter in another space does not deep-copy without a word at the call site. It also needs a space that allocates, so it does not exist for an owning `unified` container until #225.
+- **Both spaces must be host-accessible.** A device source or target is a compile error until #225 defines the host–device transfer.
 
 ## What is not done yet
 
 - **Device and unified allocators**, host–device transfer, and device dispatch belong to #225.
-- **Assignment between containers in different host-accessible spaces** is #1012.
 - **Per-rank host buffers** belong to #224. They are host memory, so they may need nothing beyond `memory_space::host`.

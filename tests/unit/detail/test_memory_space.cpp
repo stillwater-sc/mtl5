@@ -389,3 +389,148 @@ TEST_CASE("memory spaces: unified views copy-assign and reshape without an alloc
     CHECK_THROWS_AS(owning_m.change_dim(2, 2), std::domain_error);
 #endif
 }
+
+// -- Issue 1012: construction and assignment across host-accessible spaces ----
+
+namespace {
+template <typename Space>
+using f_matrix_in = mat::dense2D<double, mat::parameters<tag::col_major, detail::f_index,
+                                                         mat::non_fixed::dimensions, tag::on_heap,
+                                                         std::size_t, Space>>;
+using row_vector = vec::dense_vector<double, vec::parameters<tag::row_major>>;
+} // namespace
+
+TEST_CASE("memory spaces: vectors copy across host-accessible spaces (issue 1012)",
+          "[detail][memory_space][1012]") {
+    using HV = vec::dense_vector<double>;
+    using CV = vector_in<counting_space>;
+    // An explicit copy in each direction, through each space's allocator.
+    counting_space::reset();
+    const HV h{1.0, 2.0, 3.0};
+    CV c(h);
+    CHECK(counting_space::allocations == 1);
+    CHECK(c.size() == 3);
+    CHECK(c[0] == 1.0);
+    CHECK(c[2] == 3.0);
+    c[1] = 20.0;
+    HV back(c);
+    CHECK(back[1] == 20.0);
+    CHECK(h[1] == 2.0);                    // a copy, not a view
+
+    // Assignment in each direction, resizing an owning target.
+    CV c2;
+    c2 = h;
+    CHECK(c2.size() == 3);
+    CHECK(c2[2] == 3.0);
+    HV h2(5, 0.0);
+    h2 = c;
+    CHECK(h2.size() == 3);
+    CHECK(h2[1] == 20.0);
+
+    // Explicit, as the view copy (#855): no silent deep copy into a by-value
+    // parameter of another space.
+    STATIC_REQUIRE(std::is_constructible_v<CV, const HV&>);
+    STATIC_REQUIRE_FALSE(std::is_convertible_v<const HV&, CV>);
+    STATIC_REQUIRE(std::is_assignable_v<CV&, const HV&>);
+    STATIC_REQUIRE(std::is_assignable_v<HV&, const CV&>);
+
+    // A bundle written before #223 is host, so it pairs with any other host-accessible space.
+    using LV = vec::dense_vector<double, legacy_vector_params>;
+    LV l(3);
+    l = c;
+    CHECK(l[1] == 20.0);
+    STATIC_REQUIRE(std::is_assignable_v<CV&, const LV&>);
+}
+
+TEST_CASE("memory spaces: y = A * x into a unified view (issue 1012)", "[detail][memory_space][1012]") {
+    using U = vector_in<memory_space::unified>;
+    mat::dense2D<double> A = {{2.0, 0.0}, {0.0, 3.0}};
+    std::vector<double> xbuf{1.0, 1.0}, ybuf(2, -1.0);
+    U x(xbuf.size(), xbuf.data()), y(ybuf.size(), ybuf.data());
+    y = A * x;                             // A * x is a host vector
+    CHECK(y.data() == ybuf.data());        // the view writes through
+    CHECK(ybuf == std::vector<double>{2.0, 3.0});
+
+    // A view of another size is not re-pointed: it throws, as for an expression.
+    vec::dense_vector<double> three{1.0, 2.0, 3.0};
+#if MTL5_HAS_EXCEPTIONS
+    CHECK_THROWS_AS(y = three, std::domain_error);
+    // An owning unified vector cannot grow: unified has no allocator yet, so
+    // it throws as same-type copy assignment does, and the converting
+    // constructor, which must allocate, does not exist.
+    U owning;
+    CHECK_THROWS_AS(owning = three, std::domain_error);
+#endif
+    STATIC_REQUIRE_FALSE(std::is_constructible_v<U, const vec::dense_vector<double>&>);
+    CHECK(ybuf == std::vector<double>{2.0, 3.0});
+
+    // Two views of one buffer copy nothing.
+    vec::dense_vector<double> host_view(ybuf.size(), ybuf.data());
+    y = host_view;
+    CHECK(ybuf == std::vector<double>{2.0, 3.0});
+}
+
+TEST_CASE("memory spaces: matrices copy across host-accessible spaces (issue 1012)",
+          "[detail][memory_space][1012]") {
+    using HM = mat::dense2D<double>;
+    using CM = matrix_in<counting_space>;
+    const HM H = {{1.0, 2.0, 3.0}, {4.0, 5.0, 6.0}};
+    counting_space::reset();
+    CM C(H);
+    CHECK(counting_space::allocations == 1);
+    CHECK(C.num_rows() == 2);
+    CHECK(C(1, 2) == 6.0);
+    C(0, 1) = 20.0;
+    HM back(C);
+    CHECK(back(0, 1) == 20.0);
+    CM C2;
+    C2 = H;
+    CHECK(C2(1, 0) == 4.0);
+    STATIC_REQUIRE_FALSE(std::is_convertible_v<const HM&, CM>);
+
+    // A unified view takes the source's shape and keeps its buffer.
+    using UM = matrix_in<memory_space::unified>;
+    std::vector<double> buf(6, 0.0);
+    UM U(3, 2, buf.data());
+    U = H;
+    CHECK(U.num_rows() == 2);
+    CHECK(U.num_cols() == 3);
+    CHECK(U.data() == buf.data());
+    CHECK(buf == std::vector<double>{1.0, 2.0, 3.0, 4.0, 5.0, 6.0});
+#if MTL5_HAS_EXCEPTIONS
+    const HM small = {{1.0, 2.0}, {3.0, 4.0}};
+    CHECK_THROWS_AS(U = small, std::domain_error);
+#endif
+
+    // A 1-based, column-major pair: the storage is copied as it lies.
+    f_matrix_in<memory_space::host> F(2, 2);
+    F(1, 1) = 1.0; F(2, 1) = 2.0; F(1, 2) = 3.0; F(2, 2) = 4.0;
+    f_matrix_in<counting_space> G(F);
+    CHECK(G(2, 1) == 2.0);
+    CHECK(G(1, 2) == 3.0);
+    F(2, 2) = 0.0;
+    F = G;
+    CHECK(F(2, 2) == 4.0);
+}
+
+TEST_CASE("memory spaces: no copy across a change of shape or into a space without host access (issue 1012)",
+          "[detail][memory_space][1012]") {
+    using HV = vec::dense_vector<double>;
+    using HM = mat::dense2D<double>;
+    // A row vector is another shape, not another space.
+    STATIC_REQUIRE_FALSE(std::is_assignable_v<HV&, const row_vector&>);
+    STATIC_REQUIRE_FALSE(std::is_constructible_v<HV, const row_vector&>);
+    // Another orientation or index base is another layout.
+    STATIC_REQUIRE_FALSE(std::is_assignable_v<matrix_in<counting_space>&, const f_matrix_in<memory_space::host>&>);
+    // A space without host access, as source or target, until #225 defines the transfer.
+    using DV = vector_in<allocating_device_space>;
+    using DM = matrix_in<allocating_device_space>;
+    STATIC_REQUIRE_FALSE(std::is_assignable_v<HV&, const DV&>);
+    STATIC_REQUIRE_FALSE(std::is_assignable_v<DV&, const HV&>);
+    STATIC_REQUIRE_FALSE(std::is_constructible_v<HV, const DV&>);
+    STATIC_REQUIRE_FALSE(std::is_constructible_v<DV, const HV&>);
+    STATIC_REQUIRE_FALSE(std::is_assignable_v<HM&, const DM&>);
+    STATIC_REQUIRE_FALSE(std::is_assignable_v<DM&, const HM&>);
+    STATIC_REQUIRE_FALSE(std::is_constructible_v<HM, const DM&>);
+    STATIC_REQUIRE_FALSE(std::is_assignable_v<vector_in<memory_space::device>&, const HV&>);
+}

@@ -5,6 +5,14 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **`dense_vector` and `dense2D` convert between host-accessible memory spaces** (issue 1012). Before, `y = A * x` did not compile for `y` in unified memory, because `A * x` is a host vector and a container assigned only from its own type or an expression.
+  - **An explicit converting constructor and an `operator=`** from a container whose parameter bundle differs only in the memory space. Orientation, dimensions, storage, size type and (for `dense2D`) index base must match.
+  - **Assignment follows expression assignment:** a target over an external buffer receives the elements, a source of another size throws, and two views of one buffer copy nothing. The constructor needs a space that allocates.
+  - **A space without host access**, as source or target, stays a compile error until #225.
+  - **Documented in** `docs/architecture/memory-spaces.md`, "Mixing spaces".
+
 ## [5.27.0] - 2026-11-30
 
 Features since 5.26.0, so it is a minor release: the complex Schur form, `sqrtm`/`logm` and the Fréchet derivatives that finish issue 650, SIMD on scalable SVE (issue 427), `simd::exp` (issue 654), and memory spaces in the storage layer (issue 223). The CSR/CSC renaming (issue 1006) keeps the old names as deprecated forwarders: existing calls still compile, with a warning, except in builds that treat deprecation warnings as errors. The range also carries new BLAS sweep data for the i7-12700K (#1008). MAJOR stays at 5.

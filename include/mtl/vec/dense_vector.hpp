@@ -26,6 +26,22 @@
 #include <mtl/vec/dimension.hpp>
 #include <mtl/vec/parameter.hpp>
 
+namespace mtl::detail {
+
+/// True when two vector parameter bundles agree in every axis but the memory
+/// space (#1012): a dense_vector of one may be built from, and assigned, a
+/// dense_vector of the other. A change of orientation, dimensions, storage or
+/// size type is a change of shape or kind, not of where the elements live.
+template <typename P1, typename P2>
+inline constexpr bool vec_params_differ_only_in_space_v =
+    std::is_same_v<typename P1::orientation, typename P2::orientation>
+    && std::is_same_v<typename P1::dimensions_type, typename P2::dimensions_type>
+    && std::is_same_v<typename P1::storage, typename P2::storage>
+    && std::is_same_v<typename P1::size_type, typename P2::size_type>
+    && !std::is_same_v<memory_space_of_t<P1>, memory_space_of_t<P2>>;
+
+} // namespace mtl::detail
+
 namespace mtl::vec {
 
 /// Dense vector with configurable orientation, storage, and dimensions.
@@ -130,6 +146,41 @@ public:
     explicit dense_vector(const dense_vector<Value, P2>& view)
         : dense_vector(static_cast<size_type>(view.size())) {
         std::copy(view.begin(), view.end(), mem_.data());
+    }
+
+    /// A copy of a vector in another memory space (#1012): the bundles agree
+    /// in every axis but the space, and both spaces are host-accessible, so
+    /// the copy is a host loop. This vector owns its copy, so its space must
+    /// allocate. Explicit, as the view copy above (#855): a vector passed to a
+    /// by-value parameter of another space does not deep-copy without a word
+    /// at the call site.
+    template <typename P2>
+        requires (!read_only && host_access && AllocatingMemorySpace<memory_space, Value>
+                  && dense_vector<Value, P2>::host_access
+                  && detail::vec_params_differ_only_in_space_v<Parameters, P2>)
+    explicit dense_vector(const dense_vector<Value, P2>& src)
+        : dense_vector(static_cast<size_type>(src.size())) {
+        std::copy(src.begin(), src.end(), mem_.data());
+    }
+
+    /// Assignment from a vector in another host-accessible memory space
+    /// (#1012), with the rules of expression assignment: a vector over an
+    /// external buffer keeps it and receives the elements, and a source of
+    /// another size throws. So y = A * x works for y in unified memory, where
+    /// A * x is a host vector. Two views of one buffer copy nothing.
+    template <typename P2>
+        requires (!read_only && host_access && dense_vector<Value, P2>::host_access
+                  && detail::vec_params_differ_only_in_space_v<Parameters, P2>)
+    dense_vector& operator=(const dense_vector<Value, P2>& src) {
+        const auto n = static_cast<size_type>(src.size());
+        if (!owns_memory() && n != size())
+            ::mtl::detail::throw_or_abort(
+                std::domain_error("dense_vector: cannot assign a vector of another size to an external-pointer vector"));
+        if (n == size() && static_cast<const void*>(src.data()) == static_cast<const void*>(data()))
+            return *this;
+        change_dim(n);
+        std::copy(src.begin(), src.end(), data());
+        return *this;
     }
 
     /// Copying a read-only view gives another view of the same buffer, not a
