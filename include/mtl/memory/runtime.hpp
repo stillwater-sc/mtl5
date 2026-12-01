@@ -47,6 +47,10 @@ namespace mtl {
 ///   - copy_bytes(dst, src, bytes): copies `bytes` bytes and returns when the
 ///     copy is complete. Either side may be host memory or any memory of this
 ///     runtime. Source and target do not overlap.
+///   - Address spaces: all memory of one kind of one runtime (all of its
+///     device<R> memory, say) is one address space, so ranges in it can be
+///     compared; memory of different kinds, or host and device memory, need
+///     not be, and mtl::copy never compares their addresses.
 ///   - supports<T>: whether the runtime's devices can compute in T (a device
 ///     without FP64 says false for double).
 ///

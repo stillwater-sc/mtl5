@@ -58,13 +58,13 @@ void copy_between_spaces(const T* src, T* dst, std::size_t n) {
         "mtl::copy: the source and target belong to different device runtimes, which share "
         "no transport; stage through host memory: copy(src, h); copy(h, dst)");
     // Address ranges are comparable only where both sides share an address
-    // space: both host-accessible, or both of one runtime's memory. A host
-    // range and a device range may live in different address spaces, where
-    // equal numbers mean nothing, so neither the same-buffer shortcut nor the
-    // overlap check below applies to them.
-    constexpr bool both_host_accessible   = SrcSpace::host_accessible && DstSpace::host_accessible;
-    constexpr bool one_runtime_both_sides = !src_host && !dst_host;
-    constexpr bool one_address_space      = both_host_accessible || one_runtime_both_sides;
+    // space: both host-accessible, or both in the same memory space (one kind
+    // of one runtime, as DeviceRuntime specifies). A host range and a device
+    // range, or two kinds of one runtime, may live in different address
+    // spaces, where equal numbers mean nothing, so neither the same-buffer
+    // shortcut nor the overlap check below applies to them.
+    constexpr bool both_host_accessible = SrcSpace::host_accessible && DstSpace::host_accessible;
+    constexpr bool one_address_space    = both_host_accessible || std::is_same_v<SrcSpace, DstSpace>;
     if (n == 0) return;
     if constexpr (one_address_space) {
         if (static_cast<const void*>(src) == static_cast<const void*>(dst)) return;   // the same buffer

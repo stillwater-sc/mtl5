@@ -333,8 +333,13 @@ TEST_CASE("device runtime: equal addresses in host and device memory are not the
     mtl::copy(d, h);
     CHECK(emulated::copies == 2);
 
+    // Two kinds of one runtime need not share an address space either.
+    vec_in<pin> p(2, buf.data());
+    mtl::copy(p, d);
+    CHECK(emulated::copies == 3);
+
     // Within one address space the same buffer is still a no-op.
     vec_in<dev> d2(2, buf.data());
     mtl::copy(d, d2);
-    CHECK(emulated::copies == 2);
+    CHECK(emulated::copies == 3);
 }
