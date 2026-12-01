@@ -120,9 +120,11 @@ public:
     // Over a const buffer (or a mutable one, viewed read-only). The pointer is
     // stored without const only because the memory block is shared with the
     // mutable vectors; no member of a read-only vector writes through it.
+    // In a space whose handle is not a pointer (#1017), it takes that handle.
     template <typename Ptr>
-        requires (read_only && (std::same_as<Ptr, const Value*> || std::same_as<Ptr, Value*>))
-    dense_vector(size_type n, Ptr ptr) : mem_(const_cast<Value*>(ptr), n, true), dim_{} {
+        requires (read_only && (std::same_as<Ptr, const Value*> || std::same_as<Ptr, Value*>
+                                || std::same_as<Ptr, handle_type>))
+    dense_vector(size_type n, Ptr ptr) : mem_(block_handle(ptr), n, true), dim_{} {
         if constexpr (!dim_type::is_fixed) {
             dim_.set_size(n);
         } else {
@@ -205,7 +207,7 @@ public:
     /// the caller's buffer is (#855). For an owning copy, construct a
     /// dense_vector<Value> from it.
     dense_vector(const dense_vector& other) requires read_only
-        : mem_(const_cast<Value*>(other.data()), other.size(), true), dim_(other.dim_) {}
+        : mem_(block_handle(other.data()), other.size(), true), dim_(other.dim_) {}
     dense_vector& operator=(const dense_vector&) requires read_only = delete;
 
     dense_vector(dense_vector&& other) noexcept(std::is_nothrow_move_constructible_v<memory_type>)
@@ -402,6 +404,15 @@ public:
 
 private:
     memory_type mem_;
+
+    /// The handle a read-only view's block stores: a pointer without const
+    /// (no member of a read-only vector writes through it), any other handle
+    /// as it is.
+    template <typename H>
+    static handle_type block_handle(H h) {
+        if constexpr (std::is_pointer_v<H>) return const_cast<Value*>(h);
+        else return h;
+    }
     [[no_unique_address]] dim_type dim_;
 };
 

@@ -7,6 +7,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cstddef>
+#include <cstring>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -239,4 +240,90 @@ TEST_CASE("handle: an empty container never asks the runtime for a null handle's
     const vec::dense_vector<double> h(v); // a host loop over nothing
     CHECK(h.size() == 0);
     CHECK(buffer_emulated::null_address_calls == 0);
+}
+
+TEST_CASE("handle: read-only views keep the handle (review of issue 1017)", "[detail][handle][1017]") {
+    buffer_emulated::reset();
+    SECTION("device vector and matrix") {
+        vec_in<bdev> v(3);
+        const auto cv = vec::const_view(v);
+        STATIC_REQUIRE(std::remove_cvref_t<decltype(cv)>::read_only);
+        STATIC_REQUIRE(std::is_same_v<typename std::remove_cvref_t<decltype(cv)>::memory_space, bdev>);
+        CHECK(cv.data() == v.data());
+        const auto cv2 = cv;                 // a shallow copy: the same buffer
+        CHECK(cv2.data() == v.data());
+
+        mat_in<bdev> A(2, 3);
+        const auto cA = mat::const_view(A);
+        CHECK(cA.data() == A.data());
+        const auto cA2 = cA;
+        CHECK(cA2.data() == A.data());
+        CHECK(buffer_emulated::allocs == 2);  // no view allocated
+    }
+    SECTION("shared: read through the view") {
+        vec_in<bshrd> v(2);
+        v[1] = 7.0;
+        const auto cv = vec::const_view(v);
+        CHECK(cv[1] == 7.0);
+    }
+}
+
+TEST_CASE("handle: an expression that reads its target, in shared memory (review of issue 1017)",
+          "[detail][handle][1017]") {
+    // The alias check reads each leaf's storage range; a leaf whose data() is
+    // a handle is read through its host address.
+    mat_in<bshrd> A(2, 2);
+    A(0, 0) = 1.0; A(0, 1) = 2.0;
+    A(1, 0) = 3.0; A(1, 1) = 4.0;
+    A = A * A;
+    CHECK(A(0, 0) == 7.0);
+    CHECK(A(0, 1) == 10.0);
+    CHECK(A(1, 0) == 15.0);
+    CHECK(A(1, 1) == 22.0);
+}
+
+TEST_CASE("handle: pointer spaces still deduce T in deallocate (review of issue 1017)", "[detail][handle][1017]") {
+    using dev = memory_space::device<mtl_test::emulated>;
+    using shrd = memory_space::shared<mtl_test::emulated>;
+    mtl_test::emulated::reset();
+    auto* p = dev::allocate<double>(4);
+    dev::deallocate(p, 4);
+    auto* q = shrd::allocate<double>(4);
+    shrd::deallocate(q, 4);
+    const auto h = bdev::allocate<double>(4);
+    bdev::deallocate<double>(h, 4);
+    CHECK(mtl_test::emulated::frees == 2);
+}
+
+namespace {
+// A runtime whose handle is a pointer to an opaque token, not to an element:
+// it must reach copy_bytes as the token, never erased to a host address.
+struct token_runtime {
+    static constexpr const char* name = "token";
+    template <typename T> static constexpr bool supports = true;
+    struct token { unsigned char* bytes; };
+    template <typename T> using device_handle = token*;
+    static inline std::size_t void_calls = 0, token_calls = 0;
+    template <typename T>
+    static token* offset(token* h, std::size_t) { return h; }
+    static void copy_bytes(void* d, const void* s, std::size_t n) { ++void_calls; std::memcpy(d, s, n); }
+    static void copy_bytes(token* d, const void* s, std::size_t n) { ++token_calls; std::memcpy(d->bytes, s, n); }
+    static void copy_bytes(void* d, token* s, std::size_t n) { ++token_calls; std::memcpy(d, s->bytes, n); }
+};
+} // namespace
+
+TEST_CASE("handle: a pointer-to-token handle is not erased to void* (review of issue 1017)",
+          "[detail][handle][1017]") {
+    using tdev = memory_space::device<token_runtime>;
+    STATIC_REQUIRE(!detail::handle_traits<tdev, double>::is_pointer);
+    double storage[2] = {};
+    token_runtime::token tok{reinterpret_cast<unsigned char*>(storage)};
+    vec_in<tdev> d(2, &tok);
+    const vec::dense_vector<double> h = {1.0, 2.0};
+    mtl::copy(h, d);
+    vec::dense_vector<double> back(2);
+    mtl::copy(d, back);
+    CHECK(token_runtime::token_calls == 2);
+    CHECK(token_runtime::void_calls == 0);
+    CHECK(back(1) == 2.0);
 }

@@ -114,8 +114,15 @@ struct device {
         requires requires(std::size_t n) { { R::template allocate_device<T>(n) } -> std::same_as<handle_type<T>>; }
     [[nodiscard]] static handle_type<T> allocate(std::size_t n) { return R::template allocate_device<T>(n); }
 
+    // Two overloads, so a pointer space still deduces T from its argument
+    // (deallocate(p, n)), while a handle space takes it explicitly.
     template <typename T>
-        requires requires(handle_type<T> h, std::size_t n) { R::template deallocate_device<T>(h, n); }
+        requires std::is_same_v<handle_type<T>, T*>
+              && requires(T* p, std::size_t n) { R::template deallocate_device<T>(p, n); }
+    static void deallocate(T* p, std::size_t n) noexcept { R::template deallocate_device<T>(p, n); }
+    template <typename T>
+        requires (!std::is_same_v<handle_type<T>, T*>)
+              && requires(handle_type<T> h, std::size_t n) { R::template deallocate_device<T>(h, n); }
     static void deallocate(handle_type<T> h, std::size_t n) noexcept { R::template deallocate_device<T>(h, n); }
 
     /// The handle of element i, for a handle that is not a pointer.
@@ -148,7 +155,12 @@ struct shared {
     [[nodiscard]] static handle_type<T> allocate(std::size_t n) { return R::template allocate_shared<T>(n); }
 
     template <typename T>
-        requires requires(handle_type<T> h, std::size_t n) { R::template deallocate_shared<T>(h, n); }
+        requires std::is_same_v<handle_type<T>, T*>
+              && requires(T* p, std::size_t n) { R::template deallocate_shared<T>(p, n); }
+    static void deallocate(T* p, std::size_t n) noexcept { R::template deallocate_shared<T>(p, n); }
+    template <typename T>
+        requires (!std::is_same_v<handle_type<T>, T*>)
+              && requires(handle_type<T> h, std::size_t n) { R::template deallocate_shared<T>(h, n); }
     static void deallocate(handle_type<T> h, std::size_t n) noexcept { R::template deallocate_shared<T>(h, n); }
 
     /// The handle of element i, for a handle that is not a pointer.

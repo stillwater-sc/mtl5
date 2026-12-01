@@ -45,16 +45,18 @@
 
 namespace mtl::detail {
 
-/// A handle as a runtime's copy_bytes receives it: a pointer as void*, any
-/// other handle as itself (#1017).
-template <typename H>
+/// A handle as a runtime's copy_bytes receives it: a T* as void*, any other
+/// handle as itself (#1017). Only T* is erased: a handle that is a pointer to
+/// something else (an opaque buffer token) is not a host address, and must not
+/// reach a copy_bytes(void*, const void*, ...) overload as one.
+template <typename T, typename H>
 auto transport_target(H h) {
-    if constexpr (std::is_pointer_v<H>) return static_cast<void*>(h);
+    if constexpr (std::is_same_v<H, T*>) return static_cast<void*>(h);
     else return h;
 }
-template <typename H>
+template <typename T, typename H>
 auto transport_source(H h) {
-    if constexpr (std::is_pointer_v<H>) return static_cast<const void*>(h);
+    if constexpr (std::is_same_v<H, T*> || std::is_same_v<H, const T*>) return static_cast<const void*>(h);
     else return h;
 }
 
@@ -129,12 +131,12 @@ void copy_between_spaces(typename handle_traits<SrcSpace, T>::const_handle_type 
             }
         }
         constexpr bool transportable =
-            requires { R::copy_bytes(transport_target(dst), transport_source(src), bytes); };
+            requires { R::copy_bytes(transport_target<T>(dst), transport_source<T>(src), bytes); };
         static_assert(transportable,
             "mtl::copy: the runtime's copy_bytes does not accept these handles; a runtime whose "
             "handles are not pointers provides copy_bytes for each pair it can copy between");
         if constexpr (transportable)
-            R::copy_bytes(transport_target(dst), transport_source(src), bytes);
+            R::copy_bytes(transport_target<T>(dst), transport_source<T>(src), bytes);
     }
 }
 

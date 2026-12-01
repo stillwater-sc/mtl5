@@ -96,13 +96,23 @@ bool alias_storage_overlaps(const T& m, const alias_target& t) {
 /// dimension is dense2D, whose leading dimension is always its column count
 /// (row-major) or row count (column-major), with no padding, so there is no
 /// tail beyond rows * cols for an overlap to hide in (#857).
+///
+/// A leaf in a memory space whose handle is not a pointer (#1017) is read
+/// through its host address, begin(); one without a host address may hold the
+/// target, so the answer is yes and the assignment goes through a temporary.
 template <typename T>
 bool alias_overlaps(const T& m, const alias_target& t) {
-    using elem = std::remove_cvref_t<decltype(*m.data())>;
-    const auto* lo = reinterpret_cast<const unsigned char*>(m.data());
-    const auto n = static_cast<std::size_t>(m.num_rows()) * static_cast<std::size_t>(m.num_cols());
-    const auto* hi = lo + n * sizeof(elem);
-    return lo != nullptr && lo < t.hi && t.lo < hi;
+    if constexpr (contiguous_storage<T>) {
+        using elem = std::remove_cvref_t<decltype(*first_element_address(m))>;
+        const auto* lo = reinterpret_cast<const unsigned char*>(first_element_address(m));
+        const auto n = static_cast<std::size_t>(m.num_rows()) * static_cast<std::size_t>(m.num_cols());
+        const auto* hi = lo + n * sizeof(elem);
+        return lo != nullptr && lo < t.hi && t.lo < hi;
+    } else {
+        static_cast<void>(m);
+        static_cast<void>(t);
+        return true;
+    }
 }
 
 /// Whether evaluating e reads the target's storage at all.

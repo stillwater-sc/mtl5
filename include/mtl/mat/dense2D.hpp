@@ -152,7 +152,17 @@ public:
     // only because the memory block is shared with the mutable matrices; no
     // member of a read-only matrix writes through it.
     dense2D(size_type rows, size_type cols, const Value* ptr) requires read_only
-        : mem_(const_cast<Value*>(ptr), rows * cols, true), dims_{}, ldim_{0}
+        : dense2D(rows, cols, const_cast<Value*>(ptr), read_only_view_tag{}) {}
+
+    // In a space whose handle is not a pointer (#1017), it takes that handle.
+    dense2D(size_type rows, size_type cols, handle_type h)
+        requires (read_only && !std::is_same_v<handle_type, Value*>)
+        : dense2D(rows, cols, h, read_only_view_tag{}) {}
+
+private:
+    struct read_only_view_tag {};
+    dense2D(size_type rows, size_type cols, handle_type h, read_only_view_tag)
+        : mem_(h, rows * cols, true), dims_{}, ldim_{0}
     {
         if constexpr (!is_fixed) {
             dims_.set_dimensions(rows, cols);
@@ -163,6 +173,7 @@ public:
         set_ldim();
     }
 
+public:
     // -- Initializer list of initializer lists ---------------------------
     // Every row must have the first row's length (#824): a longer one wrote
     // past the buffer, a shorter one left zeros.
@@ -262,7 +273,7 @@ public:
     /// the caller's buffer is (#855). For an owning copy, construct a
     /// dense2D<Value> from it.
     dense2D(const dense2D& other) requires read_only
-        : mem_(const_cast<Value*>(other.data()), other.mem_.size(), true),
+        : mem_(block_handle(other.data()), other.mem_.size(), true),
           dims_(other.dims_), ldim_(other.ldim_) {}
     dense2D& operator=(const dense2D&) requires read_only = delete;
 
@@ -537,6 +548,15 @@ public:
 
 private:
     memory_type mem_;
+
+    /// The handle a read-only view's block stores: a pointer without const
+    /// (no member of a read-only matrix writes through it), any other handle
+    /// as it is.
+    template <typename H>
+    static handle_type block_handle(H h) {
+        if constexpr (std::is_pointer_v<H>) return const_cast<Value*>(h);
+        else return h;
+    }
     [[no_unique_address]] dim_type dims_;
     size_type ldim_;
 };
