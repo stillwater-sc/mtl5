@@ -149,6 +149,7 @@ auto h2 = mtl::to_host(d2);                       // a new host container: alway
 - **Source first,** as `std::linalg::copy(x, y)`.
 - **A transfer is not a conversion.** Value type and orientation (and, for `dense2D`, the index base) must match at compile time; dimensions must match at run time, or `copy` throws `std::length_error`. A target that is a view of the caller's buffer is written through.
 - **A transfer moves bytes,** so the value type must be trivially copyable. A posit or LNS value reaches a device unchanged; quantization is an operation, not a transfer.
+- **Overlapping views** of one buffer copy correctly when both are host-accessible. In device memory, where a runtime's copy needs disjoint ranges, they throw `std::invalid_argument`.
 - **The device side's runtime moves the bytes.** Between two host spaces it is a host copy. Two different runtimes share no transport, so a copy between them does not compile: stage through host memory.
 - **`copy_to` rebinds only the space.** The result keeps orientation, dimensions, index base and size type; stack storage, which is host memory, becomes heap storage in another space, and a read-only view's copy is a writable owner.
 - **`to_host` always copies,** even from shared memory. There is no aliasing "mirror": shared and pinned containers are already host-accessible, and device memory reaches the host only as a copy.

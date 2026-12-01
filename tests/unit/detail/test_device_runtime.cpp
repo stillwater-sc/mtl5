@@ -287,3 +287,33 @@ TEST_CASE("device runtime: compressed2D lives in shared memory its runtime alloc
     }
     CHECK(emulated::frees == emulated::shared_allocs);
 }
+
+TEST_CASE("device runtime: overlapping views (review of issue 1017)", "[detail][runtime][1017]") {
+    SECTION("host-accessible: copied correctly, without the runtime's disjoint-range copy") {
+        emulated::reset();
+        std::vector<double> buf = {1.0, 2.0, 3.0, 4.0};
+        vec_in<shrd> src(3, buf.data());       // buf[0..3)
+        vec_in<shrd> dst(3, buf.data() + 1);   // buf[1..4)
+        mtl::copy(src, dst);
+        CHECK(emulated::overlapping_copies == 0);
+        CHECK(buf == std::vector<double>{1.0, 1.0, 2.0, 3.0});
+    }
+    SECTION("device memory of one runtime: rejected") {
+        emulated::reset();
+        std::vector<double> buf = {1.0, 2.0, 3.0, 4.0};
+        vec_in<dev> src(3, buf.data());
+        vec_in<dev> dst(3, buf.data() + 1);
+        CHECK_THROWS_AS(mtl::copy(src, dst), std::invalid_argument);
+        CHECK(emulated::copies == 0);
+    }
+    SECTION("disjoint device ranges still use the runtime") {
+        emulated::reset();
+        std::vector<double> buf = {1.0, 2.0, 3.0, 4.0};
+        vec_in<dev> src(2, buf.data());
+        vec_in<dev> dst(2, buf.data() + 2);
+        mtl::copy(src, dst);
+        CHECK(emulated::copies == 1);
+        CHECK(emulated::overlapping_copies == 0);
+        CHECK(buf == std::vector<double>{1.0, 2.0, 1.0, 2.0});
+    }
+}

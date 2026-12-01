@@ -16,7 +16,9 @@
 // quantization is an operation, not a transfer. Shapes must match as for
 // std::linalg::copy: the same value type and orientation (and, for a matrix,
 // index base), and the same dimensions at run time, or copy throws. A target
-// over the caller's buffer (a view) is written through.
+// over the caller's buffer (a view) is written through. Overlapping views of
+// one buffer copy correctly when both are host-accessible; in device memory,
+// where the runtime's copy needs disjoint ranges, they throw.
 //
 // The runtime that moves the bytes is the one the device side belongs to.
 // Between two host spaces it is a host copy. Two different runtimes have no
@@ -28,6 +30,7 @@
 // docs/design/accelerator-backend-architecture.md).
 #include <cstddef>
 #include <cstring>
+#include <functional>
 #include <stdexcept>
 #include <type_traits>
 
@@ -60,6 +63,27 @@ void copy_between_spaces(const T* src, T* dst, std::size_t n) {
             "mtl::copy: a space that names no runtime must be host-accessible to be copied");
         std::memmove(static_cast<void*>(dst), static_cast<const void*>(src), n * sizeof(T));
     } else {
+        // A runtime's copy_bytes requires disjoint ranges, but two views can
+        // describe overlapping parts of one buffer. Ranges are compared only
+        // where they share an address space: both host-accessible (then the
+        // host copies, overlap and all), or both of one runtime's memory.
+        // A host range and a device range may live in different address
+        // spaces, where equal numbers mean nothing.
+        constexpr bool both_host_accessible = SrcSpace::host_accessible && DstSpace::host_accessible;
+        constexpr bool one_runtime_both_sides = !src_host && !dst_host;
+        if constexpr (both_host_accessible || one_runtime_both_sides) {
+            const std::less<const T*> before;
+            const bool overlap = before(src, dst + n) && before(dst, src + n);
+            if (overlap) {
+                if constexpr (both_host_accessible) {
+                    std::memmove(static_cast<void*>(dst), static_cast<const void*>(src), n * sizeof(T));
+                    return;
+                } else {
+                    throw_or_abort(std::invalid_argument(
+                        "mtl::copy: the source and target overlap in device memory"));
+                }
+            }
+        }
         using R = std::conditional_t<src_host, R2, R1>;
         R::copy_bytes(static_cast<void*>(dst), static_cast<const void*>(src), n * sizeof(T));
     }

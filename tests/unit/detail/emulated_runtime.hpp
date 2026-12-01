@@ -7,6 +7,8 @@
 // tests read it back only through mtl::copy.
 #include <cstddef>
 #include <cstring>
+#include <functional>
+#include <type_traits>
 
 #include <mtl/memory/memory_space.hpp>
 
@@ -17,13 +19,26 @@ struct emulated {
     static constexpr const char* name = "emulated";
     template <typename T> static constexpr bool supports = true;
 
-    static inline std::size_t copies = 0, bytes_copied = 0;
+    static inline std::size_t copies = 0, bytes_copied = 0, overlapping_copies = 0;
     static inline std::size_t device_allocs = 0, shared_allocs = 0, pinned_allocs = 0, frees = 0;
-    static void reset() { copies = bytes_copied = device_allocs = shared_allocs = pinned_allocs = frees = 0; }
+    static void reset() {
+        copies = bytes_copied = overlapping_copies = 0;
+        device_allocs = shared_allocs = pinned_allocs = frees = 0;
+    }
 
+    /// Requires disjoint ranges, as DeviceRuntime says; counts a call that
+    /// breaks the contract, and then copies forward element by element, as a
+    /// conforming runtime may, so the damage is visible.
     static void copy_bytes(void* dst, const void* src, std::size_t bytes) {
         ++copies;
         bytes_copied += bytes;
+        auto* d = static_cast<unsigned char*>(dst);
+        const auto* s = static_cast<const unsigned char*>(src);
+        if (std::less<const unsigned char*>{}(s, d + bytes) && std::less<const unsigned char*>{}(d, s + bytes)) {
+            ++overlapping_copies;
+            for (std::size_t i = 0; i < bytes; ++i) d[i] = s[i];
+            return;
+        }
         std::memcpy(dst, src, bytes);
     }
 
