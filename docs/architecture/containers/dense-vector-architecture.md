@@ -201,7 +201,7 @@ The memory space is last and defaults to host, so `parameters<>` and
 `dense_vector<double>` are the same types as before #223. It says where the
 elements live. Element access (`v(i)`, `v[i]`, the iterators) and every member
 that writes elements on the host require a host-accessible space. A vector in
-`memory_space::device` has `size()` and `data()` but no element access, so host
+`memory_space::device<R>` (device memory of runtime `R`) has `size()` and `data()` but no element access, so host
 code cannot read it by accident. [Memory spaces](../memory-spaces.md) covers the
 rules, and how vectors and matrices in different spaces combine.
 

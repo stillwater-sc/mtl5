@@ -164,6 +164,33 @@ TEST_CASE("device runtime: copy moves a matrix, in either orientation and index 
     }
 }
 
+TEST_CASE("device runtime: copy at the matrix boundaries: 1x1 and empty (review of #1024)",
+          "[detail][runtime][1017]") {
+    SECTION("a 1x1 matrix round-trips through device memory") {
+        mat::dense2D<double> h(1, 1);
+        h(0, 0) = 42.0;
+        auto d = mtl::copy_to<dev>(h);
+        CHECK(mtl::to_host(d)(0, 0) == 42.0);
+    }
+    SECTION("0x3 into 3x0: the same (zero) element count, other dimensions, so it throws") {
+        emulated::reset();
+        mat::dense2D<double> h(0, 3);
+        mat_in<dev> d(3, 0);
+        CHECK_THROWS_AS(mtl::copy(h, d), std::length_error);
+        CHECK(emulated::copies == 0);
+    }
+    SECTION("0x3 into 0x3 copies nothing, and calls no runtime") {
+        emulated::reset();
+        mat::dense2D<double> h(0, 3);
+        mat_in<dev> d(0, 3);
+        mtl::copy(h, d);
+        auto back = mtl::to_host(d);
+        CHECK(back.num_rows() == 0);
+        CHECK(back.num_cols() == 3);
+        CHECK(emulated::copies == 0);
+    }
+}
+
 TEST_CASE("device runtime: copy between host spaces needs no runtime", "[detail][runtime][1017]") {
     emulated::reset();
     vec::dense_vector<double> a = {1.0, 2.0, 3.0};
