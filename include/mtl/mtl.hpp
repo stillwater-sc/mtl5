@@ -78,6 +78,12 @@
 #include <mtl/mat/permutation_matrix.hpp>
 #include <mtl/mat/block_diagonal2D.hpp>
 #include <mtl/mat/block_matrix_view.hpp>
+
+// Memory spaces, device runtimes and explicit transfers (#223, #1017)
+#include <mtl/memory/memory_space.hpp>
+#include <mtl/memory/runtime.hpp>
+#include <mtl/memory/copy.hpp>
+
 #include <mtl/mat/mx_schemes.hpp>
 #include <mtl/mat/shifted_inserter.hpp>
 #include <mtl/vec/unit_vector.hpp>

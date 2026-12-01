@@ -7,11 +7,22 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Added
 
-- **`dense_vector` and `dense2D` convert between host-accessible memory spaces** (issue 1012). Before, `y = A * x` did not compile for `y` in unified memory, because `A * x` is a host vector and a container assigned only from its own type or an expression.
+- **The accelerator core: device memory kinds, runtimes and explicit transfers** (issue 1017, first part). The shared foundation of the backends tracked in #225; the design is `docs/design/accelerator-backend-architecture.md`.
+  - **Memory kinds over a runtime, with no vendor names:** `memory_space::device<R>`, `shared<R>` and `pinned<R>`, where `R` is the programming model that allocates the memory. Each kind allocates where its runtime provides that kind, and only describes the caller's memory where it does not.
+  - **`include/mtl/memory/runtime.hpp`:** the `DeviceRuntime` concept (`name`, a blocking `copy_bytes`, `supports<T>`), `runtime::none`, and `runtime::preferred`, the build's runtime and the kinds' default argument (`none` without an accelerator, so `device<>` does not compile there).
+  - **`include/mtl/memory/copy.hpp`:** `copy(src, dst)`, `copy_to<Space>(x)` and `to_host(x)` for `dense_vector` and `dense2D`. Value type, orientation and index base must match at compile time and dimensions at run time (`std::length_error`); the value type must be trivially copyable; two different runtimes do not compile.
+  - **Dispatch predicates** in `dispatch_traits.hpp`: `runtime_of_t`, `same_runtime_v`, `runtime_supports_v`.
+  - **Tested on the host** against emulated runtimes (`tests/unit/detail/emulated_runtime.hpp`), with compile-fail tests for each rejected case.
+  - **Still to come under #1017:** non-pointer handles (`handle_type`) and the host execution-policy argument.
+- **`dense_vector` and `dense2D` convert between host-accessible memory spaces** (issue 1012). Before, `y = A * x` did not compile for `y` in unified (now shared) memory, because `A * x` is a host vector and a container assigned only from its own type or an expression.
   - **An explicit converting constructor and an `operator=`** from a container whose parameter bundle differs only in the memory space. Orientation, dimensions, storage, size type and (for `dense2D`) index base must match.
   - **Assignment follows expression assignment:** a target over an external buffer receives the elements, a source of another size throws, and two views of one buffer copy nothing. The constructor needs a space that allocates.
-  - **A space without host access**, as source or target, stays a compile error until #225.
+  - **A space without host access**, as source or target, stays a compile error; device data moves through `mtl::copy` (issue 1017).
   - **Documented in** `docs/architecture/memory-spaces.md`, "Mixing spaces".
+
+### Changed
+
+- **Breaking: `memory_space::device` and `memory_space::unified` are replaced by `memory_space::device<R>` and `memory_space::shared<R>`** (issue 1017). They had no allocator, so no stored data is affected. Code that named them as views of caller-owned memory names a runtime: `device<R>` or `shared<R>`. `unified` is renamed `shared`, the word SYCL, Kokkos, Metal and OpenCL use.
 
 ### Fixed
 

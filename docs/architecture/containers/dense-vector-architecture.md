@@ -24,7 +24,7 @@ dense_vector<Value, Parameters = parameters<>>
    │     dimensions_type  fixed::dimension<N> | non_fixed::dimension
    │     storage          on_heap | on_stack
    │     size_type        std::size_t
-   │     memory_space     host (default) | device | unified | user-defined  (#223)
+   │     memory_space     host (default) | device<R> | shared<R> | pinned<R> | user-defined  (#223, #1017)
    │     (no index_type — vectors are 0-based, always)
    │
    ├── memory_type mem_   contiguous_memory_block<Value, storage, static_size, memory_space>

@@ -44,8 +44,9 @@ inline constexpr bool accumulator_allows_blas_v = std::is_void_v<Accumulator>;
 // #223 every container's storage was host memory, so "has data()" implied
 // "the host may read data()". A container now carries a memory space
 // (Parameters::memory_space), and the dispatch ladders can key on it: the
-// host-path concepts below require host-resident data, and a later device
-// backend (#225) adds its own concepts keyed on memory_space::device.
+// host-path concepts below require host-resident data, and each device
+// backend (#225) adds its own concepts keyed on the runtime its operands
+// belong to (#1017).
 
 /// The memory space of a container type: M::memory_space where M names one,
 /// otherwise memory_space::host, as for expressions, views and user types,
@@ -61,6 +62,29 @@ inline constexpr bool host_resident_v = memory_space_t<M>::host_accessible;
 /// Whether M's elements live in memory space Space.
 template <typename M, typename Space>
 inline constexpr bool in_memory_space_v = std::is_same_v<memory_space_t<M>, Space>;
+
+/// The device runtime M's elements belong to (#1017): R for a container in
+/// memory_space::device<R>, shared<R> or pinned<R>; runtime::none for host
+/// memory, expressions, views and user types.
+template <typename M>
+using runtime_of_t = ::mtl::detail::runtime_of_space_t<memory_space_t<M>>;
+
+/// Whether every operand belongs to one device runtime (#1017). Host operands
+/// (runtime::none) do not count as a runtime: a device backend's concept
+/// requires this, and device accessibility, so an operand of one runtime never
+/// reaches another runtime's library.
+template <typename M, typename... Ms>
+inline constexpr bool same_runtime_v =
+    !std::is_same_v<runtime_of_t<M>, ::mtl::runtime::none>
+    && (std::is_same_v<runtime_of_t<M>, runtime_of_t<Ms>> && ...);
+
+/// Whether runtime R's devices can compute in T (#1017): false for double on a
+/// device without FP64. False for runtime::none, which has no devices.
+template <typename R, typename T>
+inline constexpr bool runtime_supports_v = [] {
+    if constexpr (::mtl::DeviceRuntime<R>) return static_cast<bool>(R::template supports<T>);
+    else return false;
+}();
 
 /// Concept satisfied by dense matrix types eligible for BLAS/LAPACK dispatch.
 /// Requires: float/double value_type, host-resident contiguous data() pointer,

@@ -318,7 +318,10 @@ GitHub's hosted runners have no GPUs (the macOS ARM64 runners might expose Metal
 
 ## Phasing
 
-1. **The core (#1017):** the kinds as templates, `DeviceRuntime`, `runtime::emulated`, `handle_type` in the block, `copy`, `copy_to`, `to_host`, the placement rule, the host execution-policy argument, and their compile errors, synchronous only. All tested on the host.
+1. **The core (#1017),** synchronous only and tested on the host, in three parts:
+   - **Done:** the kinds as templates (`device<R>`, `shared<R>`, `pinned<R>`), `DeviceRuntime`, `runtime::none` and `runtime::preferred`, `copy`, `copy_to`, `to_host`, the dispatch predicates (`runtime_of_t`, `same_runtime_v`, `runtime_supports_v`), and their compile errors. The emulated runtimes live in `tests/unit/detail/emulated_runtime.hpp`.
+   - **Next:** `handle_type` in `contiguous_memory_block`.
+   - **Next:** the host execution-policy argument on the operations, and the placement rule once a backend gives it a device rung.
 2. **The first backend:** CUDA on the Jetson (#1018), which exercises `shared<R>` first, or Metal (#1021) if hosted macOS runners can test it. Either one validates the core against a real API before the others start.
 3. **Streams:** `stream<R>` and the stream overloads, once one backend shows where asynchrony pays.
 4. **The remaining backends** (#1019, #1020, #1022) and domain flow on the KPU (#251), independently.

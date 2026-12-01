@@ -1,0 +1,67 @@
+#pragma once
+// MTL5 -- device runtimes: the programming model that owns device memory (#1017)
+//
+// A memory space says how memory behaves (who may touch it, how it is
+// allocated); a runtime says which programming model allocated it, and so
+// which libraries and kernels may receive it. A CUDA allocation is not a HIP,
+// SYCL, Metal, OpenCL or domain-flow allocation, so the device memory kinds
+// (memory_space::device<R>, shared<R>, pinned<R>) take the runtime as an
+// argument, and dispatch keys on it. The design, and the names, are in
+// docs/design/accelerator-backend-architecture.md.
+//
+// A runtime tag is an empty type. Each backend defines its own in this
+// namespace (runtime::cuda, hip, sycl, metal, opencl, vulkan, domain_flow),
+// guarded by its MTL5_WITH_* option; this header defines only the ones the
+// core needs: none, and preferred.
+#include <concepts>
+#include <cstddef>
+
+namespace mtl::runtime {
+
+/// No device runtime: host memory, and runtime::preferred in a build that
+/// enables no accelerator. It is not a DeviceRuntime, so a device memory kind
+/// over it does not compile.
+struct none {
+    static constexpr const char* name = "none";
+};
+
+/// The runtime the build selected, and the default argument of every device
+/// memory kind, so application code can write memory_space::device<> and name
+/// no programming model. A build with an accelerator defines
+/// MTL5_PREFERRED_RUNTIME as that runtime's tag (which must be declared before
+/// this header is included); without one it is runtime::none.
+#if defined(MTL5_PREFERRED_RUNTIME)
+using preferred = MTL5_PREFERRED_RUNTIME;
+#else
+using preferred = none;
+#endif
+
+} // namespace mtl::runtime
+
+namespace mtl {
+
+/// A device runtime: the programming model behind a device memory kind.
+///
+/// Required:
+///   - name: for diagnostics and benchmark provenance.
+///   - copy_bytes(dst, src, bytes): copies `bytes` bytes and returns when the
+///     copy is complete. Either side may be host memory or any memory of this
+///     runtime. Source and target do not overlap.
+///   - supports<T>: whether the runtime's devices can compute in T (a device
+///     without FP64 says false for double).
+///
+/// Optional, one pair per memory kind the runtime can allocate:
+///   allocate_device<T>(n) / deallocate_device<T>(p, n)
+///   allocate_shared<T>(n) / deallocate_shared<T>(p, n)
+///   allocate_pinned<T>(n) / deallocate_pinned<T>(p, n)
+/// with the contract of AllocatingMemorySpace: n value-initialized elements,
+/// nullptr for n == 0, aligned for SIMD loads. A kind without its pair cannot
+/// own storage, so an owning container in it fails to compile.
+template <typename R>
+concept DeviceRuntime = requires(void* dst, const void* src, std::size_t bytes) {
+    { R::name } -> std::convertible_to<const char*>;
+    R::copy_bytes(dst, src, bytes);
+    { R::template supports<double> } -> std::convertible_to<bool>;
+};
+
+} // namespace mtl
