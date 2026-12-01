@@ -61,6 +61,19 @@ namespace mtl {
 /// with the contract of AllocatingMemorySpace: n value-initialized elements,
 /// nullptr for n == 0, aligned for SIMD loads. A kind without its pair cannot
 /// own storage, so an owning container in it fails to compile.
+///
+/// Optional, for a runtime whose memory is not addressed by a pointer (a
+/// Metal buffer, an OpenCL cl_mem, a Vulkan VkBuffer):
+///   - device_handle<T>, shared_handle<T>: the handle that names device or
+///     shared memory, T* when absent. Pinned memory is host memory, named by
+///     a pointer. A handle follows std::mdspan's data_handle_type contract
+///     (copyable, nothrow movable), and a value-initialized one names no
+///     storage; the allocation pair for that kind takes and returns it.
+///   - offset(h, i): the handle of element i.
+///   - address(h): the host address, for a shared_handle.
+///   - copy_bytes overloads for each pair of handle and pointer it copies
+///     between; overlaps(a, b, bytes), with == on the handle, to copy within
+///     one device space.
 template <typename R>
 concept DeviceRuntime = requires(void* dst, const void* src, std::size_t bytes) {
     { R::name } -> std::convertible_to<const char*>;

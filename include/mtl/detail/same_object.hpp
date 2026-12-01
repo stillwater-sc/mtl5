@@ -1,6 +1,7 @@
 #pragma once
 // MTL5 -- same_object and storage_overlaps: the address tests behind mult's
 // aliasing guards
+#include <concepts>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -18,19 +19,50 @@ constexpr bool same_object(const T& a, const U& b) noexcept {
     return static_cast<const void*>(std::addressof(a)) == static_cast<const void*>(std::addressof(b));
 }
 
-/// A collection whose elements are laid out from data(): dense vectors and
-/// matrices, strided references, and views over a caller's buffer.
+/// Whether t.data() is the address of t's elements. A container that names
+/// its storage by a memory space's handle (#1017) says so with handle_type:
+/// its data() is an element address only when the handle is a pointer to its
+/// value_type, not when it is an object or a pointer to an opaque token.
+/// Any other pointer-returning data() is taken as the elements' address.
+template <typename T>
+inline constexpr bool data_is_element_address = [] {
+    using D = decltype(std::declval<const T&>().data());
+    if constexpr (!std::is_pointer_v<D>) {
+        return false;
+    } else if constexpr (requires { typename T::handle_type; typename T::value_type; }) {
+        return std::is_same_v<std::remove_cv_t<std::remove_pointer_t<D>>,
+                              std::remove_cv_t<typename T::value_type>>;
+    } else {
+        return true;
+    }
+}();
+
+/// The host address of a collection's first element: data() where that is
+/// the elements' address, and otherwise begin(), for a container in a
+/// host-accessible space whose handle is not an element pointer (#1017).
+template <typename T>
+auto first_element_address(const T& t) {
+    if constexpr (data_is_element_address<T>) return t.data();
+    else return t.begin();
+}
+
+/// A collection whose elements are laid out from a host address: dense vectors
+/// and matrices, strided references, and views over a caller's buffer. A
+/// container whose handle is not an element pointer qualifies only where the
+/// host can address it; elsewhere its handles mean nothing to the host, and
+/// the alias checks assume the worst.
 template <typename T>
 concept contiguous_storage = requires(const T& t) {
     t.data();
     t.size();
-};
+} && (data_is_element_address<T>
+      || requires(const T& t) { { t.begin() } -> std::convertible_to<const volatile void*>; });
 
 /// The bytes from t's first element to its last.
 template <contiguous_storage T>
 std::pair<const unsigned char*, const unsigned char*> storage_bytes(const T& t) {
-    using elem = std::remove_cvref_t<decltype(*t.data())>;
-    const auto* lo = reinterpret_cast<const unsigned char*>(t.data());
+    using elem = std::remove_cvref_t<decltype(*first_element_address(t))>;
+    const auto* lo = reinterpret_cast<const unsigned char*>(first_element_address(t));
     const auto n = static_cast<std::size_t>(t.size());
     if (lo == nullptr || n == 0) return {nullptr, nullptr};
     std::size_t span = n;                                  // elements from the first to past the last

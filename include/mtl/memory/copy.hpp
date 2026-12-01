@@ -28,6 +28,7 @@
 // Phase 1 is synchronous: copy returns when the bytes are in place. Ordered,
 // asynchronous copies on a stream<R> come later (see the design doc,
 // docs/design/accelerator-backend-architecture.md).
+#include <concepts>
 #include <cstddef>
 #include <cstring>
 #include <functional>
@@ -44,12 +45,32 @@
 
 namespace mtl::detail {
 
+/// A handle as a runtime's copy_bytes receives it: a T* as void*, any other
+/// handle as itself (#1017). Only T* is erased: a handle that is a pointer to
+/// something else (an opaque buffer token) is not a host address, and must not
+/// reach a copy_bytes(void*, const void*, ...) overload as one.
+template <typename T, typename H>
+auto transport_target(H h) {
+    if constexpr (std::is_same_v<H, T*>) return static_cast<void*>(h);
+    else return h;
+}
+template <typename T, typename H>
+auto transport_source(H h) {
+    if constexpr (std::is_same_v<H, T*> || std::is_same_v<H, const T*>) return static_cast<const void*>(h);
+    else return h;
+}
+
 /// Copy n elements of trivially copyable T between two memory spaces, through
-/// the runtime that owns the device side (see the header comment).
+/// the runtime that owns the device side (see the header comment). Each side
+/// is named by its space's handle (#1017): a pointer, or an object such as a
+/// Metal buffer and offset, which the runtime's copy_bytes accepts as it is.
 template <typename SrcSpace, typename DstSpace, typename T>
-void copy_between_spaces(const T* src, T* dst, std::size_t n) {
+void copy_between_spaces(typename handle_traits<SrcSpace, T>::const_handle_type src,
+                         typename handle_traits<DstSpace, T>::handle_type dst, std::size_t n) {
     static_assert(std::is_trivially_copyable_v<T>,
         "mtl::copy: a transfer moves bytes, so the value type must be trivially copyable");
+    using ST = handle_traits<SrcSpace, T>;
+    using DT = handle_traits<DstSpace, T>;
     using R1 = runtime_of_space_t<SrcSpace>;
     using R2 = runtime_of_space_t<DstSpace>;
     constexpr bool src_host = std::is_same_v<R1, runtime::none>;
@@ -64,34 +85,58 @@ void copy_between_spaces(const T* src, T* dst, std::size_t n) {
     // spaces, where equal numbers mean nothing, so neither the same-buffer
     // shortcut nor the overlap check below applies to them.
     constexpr bool both_host_accessible = SrcSpace::host_accessible && DstSpace::host_accessible;
-    constexpr bool one_address_space    = both_host_accessible || std::is_same_v<SrcSpace, DstSpace>;
+    constexpr bool same_space           = std::is_same_v<SrcSpace, DstSpace>;
     if (n == 0) return;
-    if constexpr (one_address_space) {
-        if (static_cast<const void*>(src) == static_cast<const void*>(dst)) return;   // the same buffer
-    }
+    const std::size_t bytes = n * sizeof(T);
     if constexpr (src_host && dst_host) {
-        static_assert(SrcSpace::host_accessible && DstSpace::host_accessible,
+        static_assert(both_host_accessible,
             "mtl::copy: a space that names no runtime must be host-accessible to be copied");
-        std::memmove(static_cast<void*>(dst), static_cast<const void*>(src), n * sizeof(T));
+        const T* s = ST::address(src);
+        T* d = DT::address(dst);
+        if (s != d) std::memmove(static_cast<void*>(d), static_cast<const void*>(s), bytes);
+        return;
     } else {
+        using R = std::conditional_t<src_host, R2, R1>;
         // A runtime's copy_bytes requires disjoint ranges, but two views can
         // describe overlapping parts of one buffer: host-accessible ones are
         // copied on the host, overlap and all; device ones are rejected.
-        if constexpr (one_address_space) {
+        if constexpr (both_host_accessible) {
+            const T* s = ST::address(src);
+            T* d = DT::address(dst);
+            if (s == d) return;   // the same buffer
             const std::less<const T*> before;
-            const bool overlap = before(src, dst + n) && before(dst, src + n);
-            if (overlap) {
-                if constexpr (both_host_accessible) {
-                    std::memmove(static_cast<void*>(dst), static_cast<const void*>(src), n * sizeof(T));
-                    return;
-                } else {
+            if (before(s, d + n) && before(d, s + n)) {
+                std::memmove(static_cast<void*>(d), static_cast<const void*>(s), bytes);
+                return;
+            }
+        } else if constexpr (same_space && ST::is_pointer) {
+            if (src == dst) return;   // the same buffer
+            const std::less<const T*> before;
+            if (before(src, dst + n) && before(dst, src + n))
+                throw_or_abort(std::invalid_argument(
+                    "mtl::copy: the source and target overlap in device memory"));
+        } else if constexpr (same_space) {
+            // Handles that are not pointers: only the runtime can tell whether
+            // two of them name overlapping storage.
+            constexpr bool comparable = std::equality_comparable<typename ST::handle_type>
+                && requires { { R::overlaps(dst, src, bytes) } -> std::convertible_to<bool>; };
+            static_assert(comparable,
+                "mtl::copy: copying within one device space whose handle is not a pointer needs "
+                "handles with == and the runtime's overlaps(dst, src, bytes)");
+            if constexpr (comparable) {
+                if (src == dst) return;   // the same buffer
+                if (R::overlaps(dst, src, bytes))
                     throw_or_abort(std::invalid_argument(
                         "mtl::copy: the source and target overlap in device memory"));
-                }
             }
         }
-        using R = std::conditional_t<src_host, R2, R1>;
-        R::copy_bytes(static_cast<void*>(dst), static_cast<const void*>(src), n * sizeof(T));
+        constexpr bool transportable =
+            requires { R::copy_bytes(transport_target<T>(dst), transport_source<T>(src), bytes); };
+        static_assert(transportable,
+            "mtl::copy: the runtime's copy_bytes does not accept these handles; a runtime whose "
+            "handles are not pointers provides copy_bytes for each pair it can copy between");
+        if constexpr (transportable)
+            R::copy_bytes(transport_target<T>(dst), transport_source<T>(src), bytes);
     }
 }
 
@@ -136,7 +181,7 @@ void copy(const vec::dense_vector<V, P1>& src, vec::dense_vector<V, P2>& dst) {
     if (static_cast<std::size_t>(src.size()) != static_cast<std::size_t>(dst.size()))
         detail::throw_or_abort(std::length_error("mtl::copy: the vectors have different lengths"));
     detail::copy_between_spaces<typename vec::dense_vector<V, P1>::memory_space,
-                                typename vec::dense_vector<V, P2>::memory_space>(
+                                typename vec::dense_vector<V, P2>::memory_space, V>(
         src.data(), dst.data(), static_cast<std::size_t>(src.size()));
 }
 
@@ -160,7 +205,7 @@ void copy(const mat::dense2D<V, P1>& src, mat::dense2D<V, P2>& dst) {
         || static_cast<std::size_t>(src.num_cols()) != static_cast<std::size_t>(dst.num_cols()))
         detail::throw_or_abort(std::length_error("mtl::copy: the matrices have different dimensions"));
     detail::copy_between_spaces<typename mat::dense2D<V, P1>::memory_space,
-                                typename mat::dense2D<V, P2>::memory_space>(
+                                typename mat::dense2D<V, P2>::memory_space, V>(
         src.data(), dst.data(), static_cast<std::size_t>(src.size()));
 }
 

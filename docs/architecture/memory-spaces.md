@@ -154,8 +154,17 @@ auto h2 = mtl::to_host(d2);                       // a new host container: alway
 - **`copy_to` rebinds only the space.** The result keeps orientation, dimensions, index base and size type; stack storage, which is host memory, becomes heap storage in another space, and a read-only view's copy is a writable owner.
 - **`to_host` always copies,** even from shared memory. There is no aliasing "mirror": shared and pinned containers are already host-accessible, and device memory reaches the host only as a copy.
 
+## Handles that are not pointers (#1017)
+
+A space names its storage by `handle_type<T>`, which is `T*` for host and pinned memory and for every runtime that declares nothing else. A runtime whose memory is an object addressed by an offset (a Metal buffer, an OpenCL `cl_mem`, a Vulkan `VkBuffer`) declares `device_handle<T>` and `shared_handle<T>`, following `std::mdspan`'s `data_handle_type` contract: copyable and nothrow movable, not necessarily dereferenceable.
+
+- **`data()` returns the handle.** For a pointer space it is the `Value*` it always was, and the block's layout is unchanged.
+- **`begin()` and element access use the host address,** which a host-accessible space gives through `address(h)`; a shared Metal buffer's is its contents pointer.
+- **Views are built from handles:** `dense_vector(n, h)` and `dense2D(r, c, h)` take a handle in such a space, and `detail::handle_traits<Space, T>::offset(h, i)` steps through a buffer.
+- **`mtl::copy` passes handles to the runtime's `copy_bytes`,** which has an overload for each pair it copies between. Within one device space it asks the runtime's `overlaps(a, b, bytes)`, since only the runtime can tell whether two of its handles overlap.
+
 ## What is not done yet
 
 - **Device backends:** each runtime's allocators, `copy_bytes` and dispatch concepts belong to its backend issue under #225.
-- **Streams** (`stream<R>`, ordered asynchronous work), **non-pointer handles** (`handle_type`, for Metal, OpenCL and Vulkan buffers), and **the host execution-policy argument** (`mult(std::execution::par, A, x, y)`) are the next parts of #1017; see the [design](../design/accelerator-backend-architecture.md).
+- **Streams** (`stream<R>`, ordered asynchronous work) and **the host execution-policy argument** (`mult(std::execution::par, A, x, y)`) are the next parts of #1017; see the [design](../design/accelerator-backend-architecture.md).
 - **Per-rank host buffers** belong to #224. They are host memory, so they may need nothing beyond `memory_space::host`.

@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstring>
 #include <functional>
+#include <new>
 #include <type_traits>
 
 #include <mtl/memory/memory_space.hpp>
@@ -88,6 +89,84 @@ struct no_fp64 {
     static constexpr const char* name = "no fp64";
     template <typename T> static constexpr bool supports = !std::is_same_v<T, double>;
     static void copy_bytes(void* dst, const void* src, std::size_t bytes) { std::memcpy(dst, src, bytes); }
+};
+
+/// A runtime whose memory is named by a buffer object and a byte offset, not a
+/// pointer, as a Metal buffer, an OpenCL cl_mem or a Vulkan VkBuffer is
+/// (#1017). It exercises the handle path before any such backend exists.
+/// Device memory has no host address; shared memory gives one through
+/// address(h), as a shared Metal buffer's contents pointer does.
+struct buffer_emulated {
+    static constexpr const char* name = "buffer emulated";
+    template <typename T> static constexpr bool supports = true;
+
+    /// The buffer object: the runtime's, never dereferenced by MTL5.
+    struct buffer {
+        unsigned char* bytes;
+        std::size_t    size;
+    };
+
+    template <typename T>
+    struct handle {
+        buffer*     buf    = nullptr;
+        std::size_t offset = 0;   // in bytes
+        friend bool operator==(const handle&, const handle&) = default;
+    };
+    template <typename T> using device_handle = handle<T>;
+    template <typename T> using shared_handle = handle<T>;
+
+    static inline std::size_t live = 0, allocs = 0;
+    static inline std::size_t to_device = 0, to_host = 0, on_device = 0, host_to_host = 0;
+    static inline std::size_t null_address_calls = 0;   // address() of a handle naming no storage
+    static void reset() { allocs = to_device = to_host = on_device = host_to_host = null_address_calls = 0; }
+
+    template <typename T>
+    static handle<T> offset(handle<T> h, std::size_t i) { return {h.buf, h.offset + i * sizeof(T)}; }
+    template <typename T>
+    static T* address(handle<T> h) {
+        // MTL5 must not ask: a real runtime may dereference the buffer object.
+        if (h.buf == nullptr) { ++null_address_calls; return nullptr; }
+        return std::launder(reinterpret_cast<T*>(h.buf->bytes + h.offset));
+    }
+    template <typename T>
+    static bool overlaps(handle<T> a, handle<T> b, std::size_t bytes) {
+        return a.buf == b.buf && a.offset < b.offset + bytes && b.offset < a.offset + bytes;
+    }
+
+    template <typename T>
+    static handle<T> allocate(std::size_t n) {
+        if (n == 0) return {};
+        ++live; ++allocs;
+        return {new buffer{reinterpret_cast<unsigned char*>(mtl::memory_space::host::allocate<T>(n)),
+                           n * sizeof(T)}, 0};
+    }
+    template <typename T>
+    static void deallocate(handle<T> h, std::size_t n) noexcept {
+        --live;
+        mtl::memory_space::host::deallocate<T>(reinterpret_cast<T*>(h.buf->bytes), n);
+        delete h.buf;
+    }
+    template <typename T> static handle<T> allocate_device(std::size_t n) { return allocate<T>(n); }
+    template <typename T> static void deallocate_device(handle<T> h, std::size_t n) noexcept { deallocate(h, n); }
+    template <typename T> static handle<T> allocate_shared(std::size_t n) { return allocate<T>(n); }
+    template <typename T> static void deallocate_shared(handle<T> h, std::size_t n) noexcept { deallocate(h, n); }
+
+    // copy_bytes for each pair it can copy between.
+    static void copy_bytes(void* dst, const void* src, std::size_t bytes) {
+        ++host_to_host; std::memcpy(dst, src, bytes);
+    }
+    template <typename T>
+    static void copy_bytes(handle<T> dst, const void* src, std::size_t bytes) {
+        ++to_device; std::memcpy(dst.buf->bytes + dst.offset, src, bytes);
+    }
+    template <typename T>
+    static void copy_bytes(void* dst, handle<T> src, std::size_t bytes) {
+        ++to_host; std::memcpy(dst, src.buf->bytes + src.offset, bytes);
+    }
+    template <typename T>
+    static void copy_bytes(handle<T> dst, handle<T> src, std::size_t bytes) {
+        ++on_device; std::memcpy(dst.buf->bytes + dst.offset, src.buf->bytes + src.offset, bytes);
+    }
 };
 
 } // namespace mtl_test

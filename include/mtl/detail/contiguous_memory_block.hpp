@@ -45,6 +45,13 @@ enum class memory_category { own, external, view };
 /// lives. Copying or moving elements, and element access, are host operations
 /// and need a host-accessible space; they fail to compile otherwise. Stack
 /// storage is host memory.
+///
+/// The heap storage is named by Space's handle (#1017): a Value* for every
+/// space whose handle is a pointer, which keeps the layout and code of host
+/// blocks unchanged, and an object with an offset for a space whose storage is
+/// not addressed by a pointer (a Metal buffer, an OpenCL cl_mem). data()
+/// returns the handle; element access goes through the space's host address
+/// for it (detail::handle_traits).
 template <typename Value, typename Storage, std::size_t StaticSize = 0,
           typename Space = memory_space::host>
 class contiguous_memory_block {
@@ -56,19 +63,37 @@ class contiguous_memory_block {
                   "contiguous_memory_block: stack storage is host memory");
     static constexpr bool host_ok = Space::host_accessible;
 
+    using traits = handle_traits<Space, Value>;
+    using handle = typename traits::handle_type;
+    using const_handle = typename traits::const_handle_type;
+
     // The allocator: a space without one cannot own storage.
-    static Value* space_allocate(std::size_t n) {
+    static handle space_allocate(std::size_t n) {
         static_assert(AllocatingMemorySpace<Space, Value>,
                       "contiguous_memory_block: an owning block needs a memory space with an "
                       "allocator; this one has none (a device memory kind allocates only where its "
                       "runtime provides that kind, #1017)");
         return Space::template allocate<Value>(n);
     }
-    static void space_deallocate(Value* p, std::size_t n) noexcept {
+    static void space_deallocate(handle p, std::size_t n) noexcept {
         if constexpr (AllocatingMemorySpace<Space, Value>) {
-            if (p != nullptr) Space::template deallocate<Value>(p, n);   // a space need not accept nullptr
+            // A space need not accept a null handle. An owning block holds one
+            // exactly when it holds no elements, which is how a handle without
+            // == is told apart.
+            if constexpr (traits::is_pointer) {
+                if (p != nullptr) Space::template deallocate<Value>(p, n);
+            } else {
+                if (n != 0) Space::template deallocate<Value>(p, n);
+            }
         }
     }
+
+    /// The host address of a handle's elements.
+    static Value*       host_address(handle h)       requires host_ok { return traits::address(h); }
+    // A separate overload only where const_handle differs from handle: for a
+    // block of const Value both are const Value*.
+    static const Value* host_address(const_handle h)
+        requires (host_ok && traits::is_pointer && !std::is_same_v<handle, const_handle>) { return h; }
 
     // Stack storage: fixed-size array, over-aligned to the SIMD/cache-line
     // boundary so fixed-size operands also support aligned SIMD loads.
@@ -78,7 +103,7 @@ class contiguous_memory_block {
 
     // Heap storage: pointer + size + ownership
     struct heap_data {
-        Value*          data_     = nullptr;
+        handle          data_     = handle{};
         std::size_t     size_     = 0;
         memory_category category_ = memory_category::own;
     };
@@ -90,7 +115,7 @@ class contiguous_memory_block {
     void allocate(std::size_t n) {
         assert(!on_stack);
         if constexpr (!on_stack) {
-            store_.data_ = n == 0 ? nullptr : space_allocate(n);   // value-initialized
+            store_.data_ = n == 0 ? handle{} : space_allocate(n);   // value-initialized
             store_.size_ = n;
             store_.category_ = memory_category::own;
         }
@@ -98,10 +123,13 @@ class contiguous_memory_block {
 
     /// Copy or move n elements from src to dst, which may overlap: two
     /// non-owning blocks can wrap overlapping parts of one buffer.
-    static void transfer(Value* src, std::size_t n, Value* dst, bool move) {
+    static void transfer(handle src_h, std::size_t n, handle dst_h, bool move) {
         static_assert(host_ok, "contiguous_memory_block: copying elements is a host operation, and "
                                "this memory space is not host-accessible");
-        if (src == dst || n == 0) return;
+        if (n == 0) return;
+        Value* src = host_address(src_h);
+        Value* dst = host_address(dst_h);
+        if (src == dst) return;
         if (std::less<const Value*>{}(dst, src)) {   // forward is safe
             if (move) std::move(src, src + n, dst);
             else      std::copy(src, src + n, dst);
@@ -116,8 +144,8 @@ class contiguous_memory_block {
     /// to copy elements (into or out of a non-owning block) in a space the host
     /// cannot access, it aborts: move assignment is noexcept, and skipping the
     /// copy would leave the target with the wrong elements.
-    static void move_elements(Value* src, std::size_t n, Value* dst, bool move) noexcept {
-        if (src == dst || n == 0) return;   // nothing to copy, in any space
+    static void move_elements(handle src, std::size_t n, handle dst, bool move) noexcept {
+        if (n == 0 || traits::same(src, dst)) return;   // nothing to copy, in any space
         if constexpr (host_ok) {
             transfer(src, n, dst, move);
         } else {
@@ -132,16 +160,27 @@ class contiguous_memory_block {
             if (store_.category_ == memory_category::own) {
                 space_deallocate(store_.data_, store_.size_);
             }
-            store_.data_ = nullptr;
+            store_.data_ = handle{};
             store_.size_ = 0;
             store_.category_ = memory_category::own;
         }
+    }
+
+    /// Whether both blocks hold elements to copy between (heap only): neither
+    /// is empty nor null.
+    bool has_elements(const contiguous_memory_block& other) const noexcept {
+        return store_.size_ != 0 && other.store_.size_ != 0
+            && !traits::is_null(store_.data_) && !traits::is_null(other.store_.data_);
     }
 
 public:
     using value_type   = Value;
     using size_type    = std::size_t;
     using memory_space = Space;
+    /// How Space names the storage: Value* for host memory and for every space
+    /// whose handle is a pointer (#1017).
+    using handle_type       = handle;
+    using const_handle_type = const_handle;
 
     static constexpr bool fixed_heap = !on_stack && StaticSize > 0;
 
@@ -173,7 +212,7 @@ public:
     }
 
     // -- External / view constructor (heap only) -------------------------
-    contiguous_memory_block(Value* ptr, std::size_t n, bool is_view) {
+    contiguous_memory_block(handle ptr, std::size_t n, bool is_view) {
         static_assert(!on_stack, "External/view construction requires heap storage");
         if constexpr (!on_stack) {
             store_.data_ = ptr;
@@ -190,8 +229,8 @@ public:
             std::copy_n(other.store_.data_, StaticSize, store_.data_);
         } else {
             allocate(other.store_.size_);
-            if (other.store_.data_ && store_.data_) {
-                std::copy_n(other.store_.data_, store_.size_, store_.data_);
+            if (store_.size_ != 0 && !traits::is_null(other.store_.data_)) {
+                std::copy_n(host_address(other.store_.data_), store_.size_, host_address(store_.data_));
             }
         }
     }
@@ -204,7 +243,7 @@ public:
         } else {
             // Allocate the source's replacement first: if it throws, nothing
             // has moved and nothing leaks.
-            Value* fresh = nullptr;
+            handle fresh{};
             if constexpr (fixed_heap) fresh = space_allocate(StaticSize);
             store_.data_     = other.store_.data_;
             store_.size_     = other.store_.size_;
@@ -240,7 +279,7 @@ public:
                         "an allocator"));
                 }
             }
-            if (other.store_.data_ && store_.data_) {
+            if (has_elements(other)) {
                 transfer(other.store_.data_, store_.size_, store_.data_, /*move=*/false);
             }
         }
@@ -262,7 +301,7 @@ public:
                 if (store_.size_ != other.store_.size_)
                     contract_abort("contiguous_memory_block: move-assigning a block of another "
                                    "size to a non-owning block");
-                if (other.store_.data_ && store_.data_)
+                if (has_elements(other))
                     move_elements(other.store_.data_, store_.size_, store_.data_, /*move=*/true);
                 return *this;
             }
@@ -281,7 +320,7 @@ public:
                         deallocate();   // stays owning
                         return *this;
                     }
-                    if (other.store_.data_ == store_.data_ && other.store_.size_ == store_.size_)
+                    if (traits::same(other.store_.data_, store_.data_) && other.store_.size_ == store_.size_)
                         return *this;
                     contract_abort("contiguous_memory_block: move-assigning a non-owning block to an "
                                    "owning one copies elements, which needs host access");
@@ -295,7 +334,7 @@ public:
                             contiguous_memory_block fresh(other.store_.size_);
                             swap(fresh);   // fresh now holds the old storage, which the
                                            // source may view: it lives until the copy is done
-                            if (other.store_.data_ && store_.data_)
+                            if (has_elements(other))
                                 move_elements(other.store_.data_, store_.size_, store_.data_, /*move=*/false);
                             return *this;
                         } else {
@@ -304,7 +343,7 @@ public:
                                            "memory space has none");
                         }
                     }
-                    if (other.store_.data_ && store_.data_)
+                    if (has_elements(other))
                         move_elements(other.store_.data_, store_.size_, store_.data_, /*move=*/false);
                     return *this;
                 }
@@ -318,7 +357,7 @@ public:
             store_.data_     = other.store_.data_;
             store_.size_     = other.store_.size_;
             store_.category_ = other.store_.category_;
-            other.store_.data_     = nullptr;
+            other.store_.data_     = handle{};
             other.store_.size_     = 0;
             other.store_.category_ = memory_category::own;
         }
@@ -334,11 +373,25 @@ public:
 
     // -- Access ----------------------------------------------------------
 
-    Value*       data()       { if constexpr (on_stack) return store_.data_; else return store_.data_; }
-    const Value* data() const { if constexpr (on_stack) return store_.data_; else return store_.data_; }
+    /// The handle of the storage: a pointer in every space whose handle is one.
+    handle_type       data()       { if constexpr (on_stack) return store_.data_; else return store_.data_; }
+    const_handle_type data() const { if constexpr (on_stack) return store_.data_; else return store_.data_; }
 
-    Value&       operator[](std::size_t i)       requires host_ok { return data()[i]; }
-    const Value& operator[](std::size_t i) const requires host_ok { return data()[i]; }
+    /// The host address of the elements, in a host-accessible space.
+    /// An empty block's is nullptr: a handle that names no storage never
+    /// reaches the space's address(), which need not accept one (review of
+    /// issue 1017).
+    Value*       host_data()       requires host_ok {
+        if constexpr (!on_stack && !traits::is_pointer) { if (store_.size_ == 0) return nullptr; }
+        return host_address(data());
+    }
+    const Value* host_data() const requires host_ok {
+        if constexpr (!on_stack && !traits::is_pointer) { if (store_.size_ == 0) return nullptr; }
+        return host_address(data());
+    }
+
+    Value&       operator[](std::size_t i)       requires host_ok { return host_data()[i]; }
+    const Value& operator[](std::size_t i) const requires host_ok { return host_data()[i]; }
 
     std::size_t size() const {
         if constexpr (on_stack) return StaticSize;
@@ -347,10 +400,10 @@ public:
 
     bool empty() const { return size() == 0; }
 
-    Value*       begin()       requires host_ok { return data(); }
-    const Value* begin() const requires host_ok { return data(); }
-    Value*       end()         requires host_ok { return data() + size(); }
-    const Value* end()   const requires host_ok { return data() + size(); }
+    Value*       begin()       requires host_ok { return host_data(); }
+    const Value* begin() const requires host_ok { return host_data(); }
+    Value*       end()         requires host_ok { return host_data() + size(); }
+    const Value* end()   const requires host_ok { return host_data() + size(); }
 
     // -- Ownership query (heap only) ------------------------------------
     memory_category category() const {
@@ -370,7 +423,7 @@ public:
                 // Allocate first: if it throws, the block keeps its storage
                 // and size, which the container's dimensions still describe
                 // (review of #1014).
-                Value* fresh = n == 0 ? nullptr : space_allocate(n);
+                handle fresh = n == 0 ? handle{} : space_allocate(n);
                 deallocate();
                 store_.data_     = fresh;
                 store_.size_     = n;
