@@ -1,6 +1,6 @@
 # Accelerator backends: memory, transfers, execution and dispatch
 
-**Status: proposed.** This is the design note that #1017 asks for before any accelerator backend's code lands. It is the shared core of the backends tracked in #225: CUDA (#1018), AMD (#1019), Intel (#1020), Apple (#1021), Qualcomm (#1022) and domain flow on the KPU (#251). `shared`, `stream` and `domain_flow` are decided (2026-12-01); [Open questions](#open-questions) lists the names still to settle.
+**Status: accepted (names decided 2026-12-01).** This is the design note that #1017 asks for before any accelerator backend's code lands. It is the shared core of the backends tracked in #225: CUDA (#1018), AMD (#1019), Intel (#1020), Apple (#1021), Qualcomm (#1022) and domain flow on the KPU (#251). The names were settled with the maintainer; [Decided names](#decided-names) records each choice and the alternatives it beat.
 
 MTL5 already knows *where* a container's elements live. [Memory spaces](../architecture/memory-spaces.md) (#223) made the space a template argument of every dense container and of `compressed2D`. They are the storage layer. Every accelerator backend needs four more things on top of it, and if each backend invents its own, they will not agree:
 
@@ -38,7 +38,7 @@ The names matter because they end up in every user's type aliases. Four rules sh
 | `stream<R>` | An in-order sequence of work on one device of runtime `R` | new |
 | `copy(src, dst)` / `copy(s, src, dst)` | Element-exact transfer between any two spaces, blocking or ordered on a stream | new |
 | `copy_to<Space>(x)`, `to_host(x)` | A new owning container holding `x`'s elements in `Space` (or host memory) | new |
-| `host_view(x)` | A host-addressable view of `x`; compiles only for a host-accessible space | new |
+| `std::execution::seq`, `par` as a first argument | Run an operation on the host, overriding placement | new use of standard names |
 | `handle_type<T>` | What a space stores to name its storage: `T*` by default | new |
 | `runtime_of_t<M>`, `same_runtime_v<Ms...>`, `runtime_supports_v<R, T>` | Dispatch predicates | extends `memory_space_t`, `in_memory_space_v` |
 
@@ -148,12 +148,10 @@ auto h2 = to_host(d);                          // copy_to<memory_space::host>(d)
 - **A transfer is element-exact.** It moves bytes, so `T` must be trivially copyable. That is what lets domain flow carry posits, LNS or fixed-point values to the KPU: `copy` never interprets them. Quantization, the input and output types of #251's four-precision API, is an operation, not a transfer.
 - **A non-owning target is written through,** and a size mismatch throws, as in #1012's assignment and the zero-copy overlay policy (#829).
 
-**No silent alias.** Kokkos's `create_mirror_view` returns a new host allocation, *or the original view* when the host can already reach the data. Code that needs an independent copy then mutates the original on shared memory. MTL5 splits that into two names:
+**No silent alias.** Kokkos's `create_mirror_view` returns a new host allocation, *or the original view* when the host can already reach the data. Code that needs an independent copy then mutates the original on shared memory. MTL5 has no such function:
 
 - **`to_host(x)`** always copies.
-- **`host_view(x)`** never copies, and does not compile when `x`'s space is not host-accessible.
-
-The caller states which one they mean, and the type system enforces the second.
+- **No copy is needed for host access to `shared<R>` or `pinned<R>` memory:** those containers are host-accessible, so element access works on them directly. A `device<R>` container has no host access at all, and `to_host` is the only way to bring its elements to the CPU.
 
 ## Execution
 
@@ -167,7 +165,22 @@ MTL5 has no separate execution-space parameter. **The operands' spaces decide wh
 
 Rule 1 is tried before rule 2. So `shared<R>` operands go to `R`'s library when it has the routine, and to the host kernels when it does not, which gives integrated GPUs every operation from day one.
 
-**Why no execution space.** Kokkos separates memory spaces from execution spaces and asks `SpaceAccessibility<Exec, Mem>` whether they can meet, because its users write kernels and choose where each runs. MTL5's users call operations, and the library chooses. The operands already say where the data is, and a second parameter would only add combinations to reject. A user who wants the host to run an operation on shared data can pass `host_view`s.
+**Why no execution space.** Kokkos separates memory spaces from execution spaces and asks `SpaceAccessibility<Exec, Mem>` whether they can meet, because its users write kernels and choose where each runs. MTL5's users call operations, and the library chooses. The operands already say where the data is, and a second parameter would only add combinations to reject. A user who wants a different placement says so with a first argument, below.
+
+### Overriding placement: a first argument
+
+An operation takes an optional first argument that states where it runs, as `std::linalg` takes an execution policy:
+
+```cpp
+mult(A, x, y);                         // the placement rule decides
+mult(s, A, x, y);                      // ordered on stream s, on its device
+mult(std::execution::par, A, x, y);    // on the host, threaded
+mult(std::execution::seq, A, x, y);    // on the host, sequential
+```
+
+- **A standard execution policy means the host.** `seq` runs the host rungs single-threaded, `par` lets them use MTL5's thread pool. Every operand must be host-accessible; a `device<R>` operand is a compile error. Reusing the standard's policy objects adds no MTL5 name, and gives MTL5's existing host threading a standard spelling.
+- **A stream means its device.** Every operand must be device-accessible to the stream's runtime.
+- **No argument means the placement rule.** This is the common case, and today's code is unchanged by it.
 
 ### Ordering and synchronization
 
@@ -233,7 +246,7 @@ Many devices have no FP64: Apple GPUs, most Adreno parts, Intel Arc A-series. Th
 
 **Domain flow is the backend built for them.** Its dispatch gate is not "a BLAS scalar"; it is "the operands are `runtime::domain_flow` memory and the precision tuple (input, arithmetic, accumulation, output) is realizable on the fabric" (#251). Two requirements on this core follow from that:
 - **Nothing in the core assumes an IEEE value type.** Spaces, handles, `copy` and streams are all value-type agnostic.
-- **The four-precision policy belongs to the operation,** not to the memory space or the transfer, so the same `device<runtime::domain_flow>` buffer can serve calls with different arithmetic and accumulation types.
+- **The four-precision policy, `precision_policy<Input, Arithmetic, Accumulate, Output>`, belongs to the operation,** not to the memory space or the transfer, so the same `device<runtime::domain_flow>` buffer can serve calls with different arithmetic and accumulation types.
 
 ## Domain flow and the KPU
 
@@ -260,7 +273,7 @@ Naming the programming model rather than the chip has three consequences:
 
 GitHub's hosted runners have no GPUs (the macOS ARM64 runners might expose Metal; #1021 will find out). So the core is tested on the host:
 
-- **`runtime::emulated`,** in the tests, allocates host memory but declares `device<emulated>` not host-accessible. Its `copy_bytes` is `memcpy`, and its stream records the order of submitted work. Every rule on this page — placement, the compile errors for mixed runtimes and for host access, `copy`'s shape checks, `host_view`'s constraint, handles with offsets — runs against it on every CI lane.
+- **`runtime::emulated`,** in the tests, allocates host memory but declares `device<emulated>` not host-accessible. Its `copy_bytes` is `memcpy`, and its stream records the order of submitted work. Every rule on this page — placement, the compile errors for mixed runtimes and for host access, `copy`'s shape checks, the placement argument's constraints, handles with offsets — runs against it on every CI lane.
 - **Compile-fail tests,** as in `tests/unit/compile_fail/`, pin each rejected combination.
 - **A second emulated runtime** with a non-pointer handle exercises the handle path before Metal or OpenCL exist.
 - **Each backend issue** owns its self-hosted runner, or a documented manual run, plus a compile-only lane in hosted CI.
@@ -271,10 +284,10 @@ GitHub's hosted runners have no GPUs (the macOS ARM64 runners might expose Metal
 |---|---|---|---|
 | Where data lives | `View<T, Layout, MemorySpace>`; one space per vendor kind (`CudaSpace`, `CudaUVMSpace`, `HIPSpace`, `HIPManagedSpace`, `SYCLDeviceUSMSpace`, `SYCLSharedUSMSpace`, …) | Not modelled. An mdspan's accessor decides how a handle is dereferenced | Container parameter: a kind applied to a runtime, `device<R>`, `shared<R>`, `pinned<R>`, `host` |
 | Vendor-neutral "shared memory" | `Kokkos::SharedSpace`, an alias to the backend's shared space | — | `shared<>` with `runtime::preferred` |
-| Where code runs | Execution spaces, separate from memory spaces; `SpaceAccessibility<Exec, Mem>` | An execution policy argument | Derived from the operands' spaces; no separate parameter |
+| Where code runs | Execution spaces, separate from memory spaces; `SpaceAccessibility<Exec, Mem>` | An execution policy argument | Derived from the operands' spaces; an optional first argument (a stream, or a standard execution policy for the host) overrides it |
 | Non-pointer handles | Views hold pointers | `data_handle_type`, need not be a pointer | `handle_type<T>`, mdspan's contract |
 | Transfers | `deep_copy(dst, src)`, optionally on an execution-space instance | `copy(x, y)` copies `x` into `y`; no notion of spaces | `copy(src, dst)`, optionally on a `stream<R>`; shapes must match |
-| Host mirror | `create_mirror_view` (aliases when host-accessible), `create_mirror` (always copies) | — | `host_view` (never copies; compile error if impossible), `to_host` (always copies) |
+| Host mirror | `create_mirror_view` (aliases when host-accessible), `create_mirror` (always copies) | — | `to_host` (always copies); shared and pinned memory need no mirror |
 | Asynchrony | Execution-space instances; ordered per instance | Execution policies | Synchronous in phase 1; then `stream<R>` overloads, in order per stream |
 | Vendor libraries | Kokkos Kernels: native kernels, or cuBLAS/rocBLAS/oneMKL TPLs per routine | Implementation's choice (NVIDIA: cuBLAS) | `interface/` backends per runtime, in the compile-time ladder |
 | Custom number types | Templates over `T`; no special support | Templates over the element type; no special support | Generic host path; domain flow on the KPU for device execution (#251) |
@@ -293,7 +306,7 @@ GitHub's hosted runners have no GPUs (the macOS ARM64 runners might expose Metal
 
 - **No vendor names in spaces.** Kokkos names each space after its backend (`CudaSpace`). MTL5 names the kind and passes the runtime as an argument, so the kinds and rules are written once.
 - **No execution spaces.** Kokkos users write kernels; MTL5 users call operations. The operands' spaces carry enough information to place them.
-- **No aliasing mirror.** `create_mirror_view`'s alias-or-copy is replaced by two functions with one behaviour each.
+- **No aliasing mirror.** `create_mirror_view`'s alias-or-copy is replaced by `to_host`, which always copies; host-accessible memory needs no mirror.
 - **Mismatches fail at compile time.** MTL5's dispatch is compile-time throughout (see the [dispatch layer](operation-dispatch-architecture.md)), so a CUDA operand reaching rocBLAS is a type error, not a run-time check.
 - **Custom number types are a design goal,** which neither reference has. That is why the core is value-type agnostic and the four-precision policy lives on the operation.
 
@@ -305,25 +318,28 @@ GitHub's hosted runners have no GPUs (the macOS ARM64 runners might expose Metal
 
 ## Phasing
 
-1. **The core (#1017):** the kinds as templates, `DeviceRuntime`, `runtime::emulated`, `handle_type` in the block, `copy`, `copy_to`, `to_host`, `host_view`, the placement rule and its compile errors, synchronous only. All tested on the host.
+1. **The core (#1017):** the kinds as templates, `DeviceRuntime`, `runtime::emulated`, `handle_type` in the block, `copy`, `copy_to`, `to_host`, the placement rule, the host execution-policy argument, and their compile errors, synchronous only. All tested on the host.
 2. **The first backend:** CUDA on the Jetson (#1018), which exercises `shared<R>` first, or Metal (#1021) if hosted macOS runners can test it. Either one validates the core against a real API before the others start.
 3. **Streams:** `stream<R>` and the stream overloads, once one backend shows where asynchrony pays.
 4. **The remaining backends** (#1019, #1020, #1022) and domain flow on the KPU (#251), independently.
 5. **mdspan interoperability,** host-accessible first.
 
-## Open questions
+## Decided names
 
-Decided on 2026-12-01: **`shared`** for host–device shared memory (not `unified` or `managed`), **`stream`** for the ordering object (not `queue`), and **`domain_flow`** for the KPU's runtime tag (not `kpu`). The reasons are in the sections above.
+Settled with the maintainer on 2026-12-01:
 
-Still to settle before #1017's code starts:
-
-| Question | Proposal | Alternatives |
+| Question | Decided | Alternatives considered |
 |---|---|---|
-| The runtime axis's name | `runtime` (`runtime::cuda`, `DeviceRuntime`) | `platform` (OpenCL's and SYCL's word for a vendor's implementation), `device_api`, `backend` (already used for BLAS/LAPACK in MTL5's docs) |
-| Page-locked host memory | `pinned` | `host_pinned` (Kokkos `CudaHostPinnedSpace`), `staging` |
+| Memory spaces | kinds over a runtime: `host`, `pinned<R>`, `device<R>`, `shared<R>` | one space per vendor (`cuda_device`, `hip_device`, …), as Kokkos does |
+| Shared host–device memory | `shared` | `unified` (today's name; confuses hardware with programming model), `managed` (implies page migration) |
+| The ordering object | `stream<R>`, in order | `queue<R>` (SYCL and Vulkan queues are not in order), `executor<R>` |
+| The KPU's runtime tag | `runtime::domain_flow`: the programming model, not the engine | `runtime::kpu` |
+| The runtime axis | `runtime`, with the concept `DeviceRuntime` | `platform` (OpenCL's and SYCL's word), `device_api`, `backend` (already used for BLAS/LAPACK) |
+| Page-locked host memory | `pinned<R>` | `host_pinned` (Kokkos `CudaHostPinnedSpace`), `staging` |
 | The build's chosen runtime | `runtime::preferred` | `runtime::default_device`, `runtime::accelerator` |
-| Where the runtime tags live | `mtl::runtime`, each defined by its backend header | `mtl::interface::<api>::runtime`, keeping every API name inside `interface/` |
-| A non-owning view of a host-accessible container | `host_view(x)` | `as_host(x)`, `host_access(x)` |
+| Where the runtime tags live | `mtl::runtime`, each defined by its backend header | `mtl::interface::<api>::runtime` |
+| Running on the host on purpose | a standard execution policy as the first argument | `host_view(x)`, a re-typed view of each operand (dropped) |
+| The four-precision policy (#251) | `precision_policy<Input, Arithmetic, Accumulate, Output>` | `kpu_precision` (names the hardware) |
 
 ## References
 
