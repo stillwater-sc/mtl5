@@ -1,6 +1,7 @@
 #pragma once
 // MTL5 -- same_object and storage_overlaps: the address tests behind mult's
 // aliasing guards
+#include <concepts>
 #include <cstddef>
 #include <functional>
 #include <memory>
@@ -18,19 +19,31 @@ constexpr bool same_object(const T& a, const U& b) noexcept {
     return static_cast<const void*>(std::addressof(a)) == static_cast<const void*>(std::addressof(b));
 }
 
-/// A collection whose elements are laid out from data(): dense vectors and
-/// matrices, strided references, and views over a caller's buffer.
+/// The host address of a collection's first element: data() where it is a
+/// pointer, and otherwise begin(), for a container in a host-accessible space
+/// whose handle is not a pointer (#1017).
+template <typename T>
+auto first_element_address(const T& t) {
+    if constexpr (std::is_pointer_v<decltype(t.data())>) return t.data();
+    else return t.begin();
+}
+
+/// A collection whose elements are laid out from a host address: dense vectors
+/// and matrices, strided references, and views over a caller's buffer. A
+/// container whose handle is not a pointer qualifies only where the host can
+/// address it; elsewhere its addresses mean nothing to the host.
 template <typename T>
 concept contiguous_storage = requires(const T& t) {
     t.data();
     t.size();
-};
+} && (std::is_pointer_v<decltype(std::declval<const T&>().data())>
+      || requires(const T& t) { { t.begin() } -> std::convertible_to<const volatile void*>; });
 
 /// The bytes from t's first element to its last.
 template <contiguous_storage T>
 std::pair<const unsigned char*, const unsigned char*> storage_bytes(const T& t) {
-    using elem = std::remove_cvref_t<decltype(*t.data())>;
-    const auto* lo = reinterpret_cast<const unsigned char*>(t.data());
+    using elem = std::remove_cvref_t<decltype(*first_element_address(t))>;
+    const auto* lo = reinterpret_cast<const unsigned char*>(first_element_address(t));
     const auto n = static_cast<std::size_t>(t.size());
     if (lo == nullptr || n == 0) return {nullptr, nullptr};
     std::size_t span = n;                                  // elements from the first to past the last

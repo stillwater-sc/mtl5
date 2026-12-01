@@ -102,7 +102,7 @@ A runtime tag is an empty type, defined by its backend's header in `include/mtl/
 |---|---|
 | `name` | Diagnostics and benchmark provenance |
 | `allocate<Kind, T>(n)`, `deallocate<Kind, T>(h, n)` | Allocation for each kind the runtime supports; a kind it lacks is a compile error |
-| `handle_type<Kind, T>`, `offset(h, i)` | How the runtime names storage (next section) |
+| `device_handle<T>`, `shared_handle<T>`, `offset(h, i)`, `address(h)`, `overlaps(a, b, bytes)` | How the runtime names storage, when not by a pointer (next section) |
 | `copy_bytes(q, src, dst, bytes)` | The transfer primitive `copy` is built on |
 | `stream_type`, `default_stream()`, `wait(s)` | Ordering and completion |
 | `supports<T>` | Whether the runtime's devices can compute in `T` (see [Precision](#precision-and-the-host-fallback)) |
@@ -313,14 +313,14 @@ GitHub's hosted runners have no GPUs (the macOS ARM64 runners might expose Metal
 ## Migration from today
 
 - **`memory_space::device` becomes a template, and `memory_space::unified` becomes `memory_space::shared`.** Today both are plain structs without allocators, used only to describe memory and in tests (`tests/unit/detail/test_memory_space.cpp` and four compile-fail tests). They become `device<R>` and `shared<R>`. Code that names them changes to `device<>` or `device<runtime::emulated>`. Since nothing could allocate in them, no stored data is affected. It is a breaking change, so it ships in a MINOR release.
-- **`contiguous_memory_block` stores a `handle_type`.** For every space whose handle is `T*`, which is every space today, the layout and code are the same.
+- **`contiguous_memory_block` stores a `handle_type`.** For every space whose handle is `T*`, which is every space a real runtime provides today, the layout and code are the same.
 - **`interface::in_memory_space_v` and `host_resident_v` are unchanged.** The new predicates sit beside them.
 
 ## Phasing
 
 1. **The core (#1017),** synchronous only and tested on the host, in three parts:
    - **Done:** the kinds as templates (`device<R>`, `shared<R>`, `pinned<R>`), `DeviceRuntime`, `runtime::none` and `runtime::preferred`, `copy`, `copy_to`, `to_host`, the dispatch predicates (`runtime_of_t`, `same_runtime_v`, `runtime_supports_v`), and their compile errors. The emulated runtimes live in `tests/unit/detail/emulated_runtime.hpp`.
-   - **Next:** `handle_type` in `contiguous_memory_block`.
+   - **Done:** `handle_type` in `contiguous_memory_block`. A runtime declares `device_handle<T>` and `shared_handle<T>` (pinned memory keeps a pointer), with `offset(h, i)`, `address(h)` for shared memory, and `copy_bytes` overloads for each pair it copies between; `overlaps(a, b, bytes)` lets `copy` reject overlapping views in one device space. `detail::handle_traits<Space, T>` gives pointers and handles one interface, and `buffer_emulated` in the tests names its memory by a buffer object and a byte offset.
    - **Next:** the host execution-policy argument on the operations, and the placement rule once a backend gives it a device rung.
 2. **The first backend:** CUDA on the Jetson (#1018), which exercises `shared<R>` first, or Metal (#1021) if hosted macOS runners can test it. Either one validates the core against a real API before the others start.
 3. **Streams:** `stream<R>` and the stream overloads, once one backend shows where asynchrony pays.

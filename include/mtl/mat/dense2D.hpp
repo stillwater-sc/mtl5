@@ -85,6 +85,13 @@ public:
     using const_reference = const Value&;
     using pointer         = std::conditional_t<read_only, const Value*, Value*>;
     using const_pointer   = const Value*;
+    /// What data() returns: how the memory space names the storage (#1017).
+    /// Value* and const Value* in every space whose handle is a pointer, host
+    /// memory included; an object with an offset in a space whose storage is
+    /// not addressed by a pointer, whose host address begin() gives where the
+    /// space is host-accessible.
+    using handle_type       = typename memory_type::handle_type;
+    using const_handle_type = typename memory_type::const_handle_type;
 
     // -- Offset computation ----------------------------------------------
 private:
@@ -129,7 +136,8 @@ public:
     }
 
     // -- External pointer constructor ------------------------------------
-    dense2D(size_type rows, size_type cols, Value* ptr) requires (!read_only)
+    // In a space whose handle is not a pointer (#1017), it takes that handle.
+    dense2D(size_type rows, size_type cols, handle_type ptr) requires (!read_only)
         : mem_(ptr, rows * cols, false), dims_{}, ldim_{0}
     {
         if constexpr (!is_fixed) {
@@ -194,7 +202,7 @@ public:
         : dense2D(static_cast<size_type>(view.num_rows()), static_cast<size_type>(view.num_cols()))
     {
         using view_orientation = typename P2::orientation;
-        const auto* src = view.data();
+        const Value* src = view.begin();
         const std::size_t ld = view.get_ldim();
         for (size_type r = 0; r < num_rows(); ++r)
             for (size_type c = 0; c < num_cols(); ++c) {
@@ -235,13 +243,13 @@ public:
             ::mtl::detail::throw_or_abort(
                 std::domain_error("dense2D: cannot assign a matrix of another size to an external-pointer matrix"));
         if (r == num_rows() && c == num_cols()
-            && static_cast<const void*>(src.data()) == static_cast<const void*>(data()))
+            && static_cast<const void*>(src.begin()) == static_cast<const void*>(begin()))
             return *this;
         if (detail::storage_overlaps(*this, src)) {
-            const Value* first = src.data();
+            const Value* first = src.begin();
             const std::vector<Value> tmp(first, first + std::size_t(r) * std::size_t(c));
             change_dim(r, c);
-            std::copy(tmp.begin(), tmp.end(), mem_.data());
+            std::copy(tmp.begin(), tmp.end(), mem_.begin());
             return *this;
         }
         change_dim(r, c);
@@ -383,7 +391,7 @@ private:
     /// Whether expr reads this matrix anywhere but at the element it writes.
     template <typename Expr>
     bool reads_this_elsewhere(const Expr& expr) const {
-        const auto* lo = reinterpret_cast<const unsigned char*>(mem_.data());
+        const auto* lo = reinterpret_cast<const unsigned char*>(mem_.begin());
         const detail::alias_target t{this, lo, lo + size() * sizeof(Value)};
         return detail::alias_reads_target_elsewhere(expr, t);
     }
@@ -394,8 +402,8 @@ private:
     /// the storage is copied as it lies, whatever the index base.
     template <typename P2>
     void copy_from_space(const dense2D<Value, P2>& src) {
-        const Value* first = src.data();
-        std::copy(first, first + size(), mem_.data());
+        const Value* first = src.begin();
+        std::copy(first, first + size(), mem_.begin());
     }
 
     /// Copy src's elements into this matrix, of the same shape, in place:
@@ -452,13 +460,13 @@ public:
         return mem_.category() == ::mtl::detail::memory_category::own;
     }
 
-    Value*        data()        requires (!read_only) { return mem_.data(); }
-    const_pointer data() const { return mem_.data(); }
+    handle_type       data()       requires (!read_only) { return mem_.data(); }
+    const_handle_type data() const { return mem_.data(); }
 
-    Value*        begin()       requires (!read_only && host_access) { return data(); }
-    const_pointer begin() const requires host_access { return data(); }
-    Value*        end()         requires (!read_only && host_access) { return data() + size(); }
-    const_pointer end()   const requires host_access { return data() + size(); }
+    Value*        begin()       requires (!read_only && host_access) { return mem_.begin(); }
+    const_pointer begin() const requires host_access { return mem_.begin(); }
+    Value*        end()         requires (!read_only && host_access) { return mem_.end(); }
+    const_pointer end()   const requires host_access { return mem_.end(); }
 
     // -- Dimension modification ------------------------------------------
     void change_dim(size_type r, size_type c) requires (!read_only) {

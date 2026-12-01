@@ -77,6 +77,13 @@ public:
     using const_reference = const Value&;
     using pointer         = std::conditional_t<read_only, const Value*, Value*>;
     using const_pointer   = const Value*;
+    /// What data() returns: how the memory space names the storage (#1017).
+    /// Value* and const Value* in every space whose handle is a pointer, host
+    /// memory included; an object with an offset in a space whose storage is
+    /// not addressed by a pointer, whose host address begin() gives where the
+    /// space is host-accessible.
+    using handle_type       = typename memory_type::handle_type;
+    using const_handle_type = typename memory_type::const_handle_type;
 
     // -- Default constructor ---------------------------------------------
     dense_vector() : mem_{}, dim_{} {}
@@ -92,16 +99,17 @@ public:
 
     // -- Size + fill value constructor -----------------------------------
     dense_vector(size_type n, const Value& val) requires (!read_only && host_access) : dense_vector(n) {
-        std::fill_n(mem_.data(), size(), val);
+        std::fill_n(mem_.begin(), size(), val);
     }
 
     // -- External pointer constructor ------------------------------------
     // A template on the exact pointer type, so a literal 0 in
     // dense_vector(n, 0) is the fill value, not a null pointer (#829).
     // Assignment writes the caller's buffer and never re-points it; see
-    // detail::contiguous_memory_block.
+    // detail::contiguous_memory_block. In a space whose handle is not a
+    // pointer (#1017), it takes that handle.
     template <typename Ptr>
-        requires (!read_only && std::same_as<Ptr, Value*>)
+        requires (!read_only && std::same_as<Ptr, handle_type>)
     dense_vector(size_type n, Ptr ptr) : mem_(ptr, n, false), dim_{} {
         if constexpr (!dim_type::is_fixed) {
             dim_.set_size(n);
@@ -124,12 +132,12 @@ public:
 
     // -- Initializer list constructor ------------------------------------
     dense_vector(std::initializer_list<Value> il) requires (!read_only && host_access) : dense_vector(il.size()) {
-        std::copy(il.begin(), il.end(), mem_.data());
+        std::copy(il.begin(), il.end(), mem_.begin());
     }
 
     // -- Construct from std::vector --------------------------------------
     explicit dense_vector(const std::vector<Value>& v) requires (!read_only && host_access) : dense_vector(v.size()) {
-        std::copy(v.begin(), v.end(), mem_.data());
+        std::copy(v.begin(), v.end(), mem_.begin());
     }
 
     // -- Copy / Move -----------------------------------------------------
@@ -146,7 +154,7 @@ public:
                   && dense_vector<Value, P2>::read_only && dense_vector<Value, P2>::host_access)
     explicit dense_vector(const dense_vector<Value, P2>& view)
         : dense_vector(static_cast<size_type>(view.size())) {
-        std::copy(view.begin(), view.end(), mem_.data());
+        std::copy(view.begin(), view.end(), mem_.begin());
     }
 
     /// A copy of a vector in another memory space (#1012): the bundles agree
@@ -161,7 +169,7 @@ public:
                   && detail::vec_params_differ_only_in_space_v<Parameters, P2>)
     explicit dense_vector(const dense_vector<Value, P2>& src)
         : dense_vector(static_cast<size_type>(src.size())) {
-        std::copy(src.begin(), src.end(), mem_.data());
+        std::copy(src.begin(), src.end(), mem_.begin());
     }
 
     /// Assignment from a vector in another host-accessible memory space
@@ -179,16 +187,16 @@ public:
         if (!owns_memory() && n != size())
             ::mtl::detail::throw_or_abort(
                 std::domain_error("dense_vector: cannot assign a vector of another size to an external-pointer vector"));
-        if (n == size() && static_cast<const void*>(src.data()) == static_cast<const void*>(data()))
+        if (n == size() && static_cast<const void*>(src.begin()) == static_cast<const void*>(begin()))
             return *this;
         if (detail::storage_overlaps(*this, src)) {
             const std::vector<Value> tmp(src.begin(), src.end());
             change_dim(n);
-            std::copy(tmp.begin(), tmp.end(), data());
+            std::copy(tmp.begin(), tmp.end(), begin());
             return *this;
         }
         change_dim(n);
-        std::copy(src.begin(), src.end(), data());
+        std::copy(src.begin(), src.end(), begin());
         return *this;
     }
 
@@ -321,13 +329,13 @@ public:
         return mem_.category() == ::mtl::detail::memory_category::own;
     }
 
-    Value*        data()        requires (!read_only) { return mem_.data(); }
-    const_pointer data() const { return mem_.data(); }
+    handle_type       data()       requires (!read_only) { return mem_.data(); }
+    const_handle_type data() const { return mem_.data(); }
 
-    Value*        begin()       requires (!read_only && host_access) { return data(); }
-    const_pointer begin() const requires host_access { return data(); }
-    Value*        end()         requires (!read_only && host_access) { return data() + size(); }
-    const_pointer end()   const requires host_access { return data() + size(); }
+    Value*        begin()       requires (!read_only && host_access) { return mem_.begin(); }
+    const_pointer begin() const requires host_access { return mem_.begin(); }
+    Value*        end()         requires (!read_only && host_access) { return mem_.end(); }
+    const_pointer end()   const requires host_access { return mem_.end(); }
 
     // -- Dimension modification ------------------------------------------
     void change_dim(size_type n) requires (!read_only) {
