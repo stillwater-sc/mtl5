@@ -51,7 +51,7 @@ auto C = mtl::to_host(dC);               // back
 | `cholesky_factor(A)` | `dense2D<float>` in Metal memory | the host's LAPACK `spotrf` when LAPACK is linked, else `MPSMatrixDecompositionCholesky` (see below) |
 | `cholesky_solve(L, x, b)` | the factor, and `dense_vector<float>`s, all in Metal memory | `MPSMatrixSolveCholesky` |
 
-- **Placement follows the operands.** Every operand in Metal memory (device or shared, mixed) runs on the GPU. The dispatch trace counts these as `gemm_metal`, `gemv_metal`, `getrf_metal`, `getrs_metal`, `potrf_metal` and `potrs_metal`, and a Cholesky factorization handed to the host as `potrf_metal_host` as well.
+- **Placement follows the operands.** A call whose operands are all in Metal memory (device or shared, mixed) runs on the GPU, with one exception: with LAPACK linked, `cholesky_factor` runs on the CPU (see Factorizations). The dispatch trace counts these calls as `gemm_metal`, `gemv_metal`, `getrf_metal`, `getrs_metal`, `potrf_metal` and `potrs_metal`. A Cholesky factorization handed to the host counts as `potrf_metal_host` as well as `potrf_metal`.
 - **Orientation is free.** MPS reads row-major matrices; a column-major operand is its stored transpose, and the backend passes MPS the transpose flags that give the right product.
 - **Aliasing.** A result that shares a buffer with an operand is computed through a temporary, as the host kernels do.
 - **Synchronous.** Each call waits for its command buffer, as phase 1 of the design promises. Streams come later.
