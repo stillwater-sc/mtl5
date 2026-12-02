@@ -50,23 +50,22 @@ def find_runs(data):
     A run is a dict: machine (display name), machine_dir, label, session, threads,
     sidecar, and results {(kernel, dtype, n, space): cell}, where a cell is
     {"gflops": float} or {"fail": True} or {"skipped": reason}."""
-    best = {}
+    candidates = {}
     for json_path in sorted(Path(data).glob("*/mtl5_bench/*/*.json")):
         m = RUN_RE.match(json_path.name)
         if not m or m["label"] not in DEVICE_LABELS:
             continue
-        machine_dir = json_path.parents[2].name
-        session = json_path.parent.name
-        key = (machine_dir, m["label"])
-        cand = (session, int(m["t"]))
-        if key in best and best[key][0] >= cand:
-            continue
-        best[key] = (cand, json_path)
+        key = (json_path.parents[2].name, m["label"])
+        candidates.setdefault(key, []).append(((json_path.parent.name, int(m["t"])), json_path))
+    # The newest run that has accel results: a newer file without any (a run
+    # made outside platform.sh) does not hide an older one that has them.
     runs = {}
-    for key, (_, json_path) in best.items():
-        run = load_run(json_path)
-        if run is not None:
-            runs[key] = run
+    for key, cands in candidates.items():
+        for _, json_path in sorted(cands, reverse=True):
+            run = load_run(json_path)
+            if run is not None:
+                runs[key] = run
+                break
     return runs
 
 

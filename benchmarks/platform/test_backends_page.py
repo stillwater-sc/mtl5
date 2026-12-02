@@ -73,6 +73,14 @@ class BackendsPage(unittest.TestCase):
         self.assertNotIn("222", page)
         self.assertNotIn("111", page)
 
+    def test_newer_run_without_accel_does_not_hide_older(self):
+        write_run(self.data, "m1", "20260101T000000Z", "cuda-t6", gemm([1, 1], [444, 444], [1, 1]))
+        # A newer cuda run with no accel entries (built outside platform.sh).
+        write_run(self.data, "m1", "20260201T000000Z", "cuda-t6", {})
+        runs = backends_page.find_runs(self.data)
+        self.assertEqual(runs[("m1", "cuda")]["session"], "20260101T000000Z")
+        self.assertIn("444", self.page())
+
     def test_table_rows_bold_and_machine_slug(self):
         write_run(self.data, "jetson-orin", "20260101T000000Z", "cuda-t6", gemm([50, 60], [40, 170], [10, 90]))
         page = self.page()
