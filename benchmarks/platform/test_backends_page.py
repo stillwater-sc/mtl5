@@ -52,7 +52,10 @@ class BackendsPage(unittest.TestCase):
         self.tmp.cleanup()
 
     def page(self):
-        return backends_page.render(backends_page.find_runs(self.data))
+        return backends_page.render(backends_page.find_runs(self.data))[0]
+
+    def charts(self):
+        return backends_page.render(backends_page.find_runs(self.data))[1]
 
     def test_no_sessions(self):
         self.assertIn("No device sessions are published yet.", self.page())
@@ -166,6 +169,63 @@ class BackendsPage(unittest.TestCase):
         page = self.page()
         self.assertIn("`0123456789ab`", page)
         self.assertIn(f"]({backends_page.REPO_TREE}/m1/mtl5_bench/20260101T000000Z)", page)
+
+    def test_chart_per_table_linked_from_the_page(self):
+        write_run(self.data, "jetson-orin", "20260101T000000Z", "cuda-t6", gemm([50, 60], [40, 170], [10, 90]))
+        write_run(self.data, "mac", "20260101T000000Z", "metal-t8", gemm([500, 600], [100, 900], [20, 300]))
+        charts = self.charts()
+        self.assertEqual(list(charts), ["gemm-f32.svg"])
+        self.assertIn("](../img/benchmarks/backends/gemm-f32.svg)", self.page())
+        svg = charts["gemm-f32.svg"]
+        self.assertTrue(svg.startswith("<svg "))
+        # One colour per machine, in a fixed order; every line labelled.
+        self.assertIn(backends_page.CHART_COLORS[0], svg)
+        self.assertIn(backends_page.CHART_COLORS[1], svg)
+        for label in ("jetson-orin · host", "jetson-orin · device", "jetson-orin · copy", "mac · device"):
+            self.assertIn(label, svg)
+        self.assertIn("<title>jetson-orin, device, n = 1024: 170 GFLOP/s</title>", svg)
+
+    def test_chart_leaves_out_shared_and_breaks_at_a_missing_rate(self):
+        rates = gemm([50, 60, 70], [60, 70, 80], [1, 1, 1], sizes=(128, 256, 512))
+        rates[("gemm.n256@shared", "f32")] = 75.0
+        rates[("gemm.n256@device", "f32")] = None   # passed, no rate
+        write_run(self.data, "m1", "20260101T000000Z", "cuda-t6", rates)
+        svg = self.charts()["gemm-f32.svg"]
+        self.assertNotIn("m1 · shared", svg)
+        self.assertNotIn("n = 256: 75", svg)
+        # The device line is broken at 256: its two markers stand alone, and no
+        # dashed polyline joins 128 to 512 across the gap.
+        self.assertNotIn("m1, device, n = 256", svg)
+        self.assertIn("m1, device, n = 128", svg)
+        self.assertIn("m1, device, n = 512", svg)
+        polylines = [ln for ln in svg.splitlines() if ln.startswith("<polyline")]
+        self.assertEqual(len(polylines), 2)                       # host and copy
+        self.assertFalse(any('stroke-dasharray="8 5"' in ln for ln in polylines))
+
+    def test_no_chart_when_nothing_has_a_rate(self):
+        rates = {("gemm.n256@host", "f32"): None}
+        write_run(self.data, "m1", "20260101T000000Z", "cuda-t6", rates)
+        self.assertEqual(self.charts(), {})
+        self.assertNotIn("img/benchmarks/backends", self.page())
+
+    def test_check_mode_covers_the_charts(self):
+        out = Path(self.tmp.name) / "docs" / "benchmarks" / "backends.md"
+        out.parent.mkdir(parents=True)
+        write_run(self.data, "m1", "20260101T000000Z", "cuda-t6", gemm([1, 1], [2, 2], [1, 1]))
+        args = ["--data", str(self.data), "--out", str(out)]
+        chart = out.parent.parent / "img" / "benchmarks" / "backends" / "gemm-f32.svg"
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(backends_page.main(args), 0)
+            self.assertTrue(chart.is_file())
+            self.assertEqual(backends_page.main(args + ["--check"]), 0)
+            chart.write_text("edited", encoding="utf-8")           # a chart edited by hand
+            self.assertEqual(backends_page.main(args + ["--check"]), 1)
+            self.assertEqual(backends_page.main(args), 0)
+            extra = chart.with_name("old-f32.svg")                 # a chart no table wants
+            extra.write_text("<svg/>", encoding="utf-8")
+            self.assertEqual(backends_page.main(args + ["--check"]), 1)
+            self.assertEqual(backends_page.main(args), 0)
+            self.assertFalse(extra.exists())
 
     def test_check_mode(self):
         out = Path(self.tmp.name) / "backends.md"

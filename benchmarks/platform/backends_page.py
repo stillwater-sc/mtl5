@@ -7,6 +7,8 @@ at several sizes in four memory spaces: host, device, shared and copy. For every
 machine and device variant this script takes the newest session, and in it the
 run at the most threads, and writes one table per operation and element type:
 rows are machine, runtime and memory space, columns are sizes, cells are GFLOP/s.
+Above each table is a chart of the same numbers (an SVG in
+docs/img/benchmarks/backends/), GFLOP/s against n on log scales.
 
     python3 benchmarks/platform/backends_page.py            # rewrite the page
     python3 benchmarks/platform/backends_page.py --check    # exit 1 if it is stale
@@ -23,6 +25,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DATA = ROOT / "benchmarks" / "data"
 DEFAULT_OUT = ROOT / "docs" / "benchmarks" / "backends.md"
+# The charts live beside the other benchmark figures; the page links them as
+# ../img/benchmarks/backends/<kernel>-<dtype>.svg, which the docs site rewrites.
+CHART_DIR = "img/benchmarks/backends"
 REPO_TREE = "https://github.com/stillwater-sc/mtl5/tree/main/benchmarks/data"
 
 DEVICE_LABELS = ("cuda", "metal", "hip")
@@ -216,6 +221,146 @@ def table(runs, kernel, dtype):
     return out
 
 
+# -- charts --------------------------------------------------------------------
+#
+# One SVG line chart per table: GFLOP/s against n, both axes logarithmic, so a
+# GPU's climb with n and the host's plateau read as slopes. Colour names the
+# machine and stays with it (the first three slots of the reference
+# categorical palette, which stay distinguishable under colour-vision
+# deficiency); line style names the memory space. Shared memory is left out:
+# it tracks device memory within a few percent on both machines, and the table
+# keeps it. Every line is labelled at its right end and in the legend, so
+# identity never rests on colour alone, and the table is the chart's data view.
+# The SVG carries a white surface, so it reads the same in the site's light and
+# dark themes. Output is deterministic, so --check can compare it.
+
+CHART_COLORS = ("#257de0", "#f47230", "#00b894")   # blue, orange, aqua
+CHART_SPACES = (("host", "", "CPU (host memory)"),
+                ("device", "8 5", "GPU, device memory"),
+                ("copy", "2 4", "GPU, with the copies"))
+INK, INK2, GRID, SURFACE = "#191919", "#666666", "#e6e6e6", "#ffffff"
+
+
+def esc(t):
+    return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
+
+
+def chart_name(kernel, dtype):
+    return f"{kernel}-{dtype}.svg"
+
+
+def chart(runs, kernel, dtype, title):
+    """The SVG for one table, or None when nothing in it has a rate."""
+    keys = [k for k in sorted(runs) if any(kk[0] == kernel and kk[1] == dtype for kk in runs[k]["results"])]
+    sizes = sorted({kk[2] for k in keys for kk in runs[k]["results"] if kk[0] == kernel and kk[1] == dtype})
+    colors = {k: CHART_COLORS[i % len(CHART_COLORS)] for i, k in enumerate(sorted(runs))}
+    series = []   # (key, space, dash, label, [(n, gflops) or None per size])
+    for k in keys:
+        res = runs[k]["results"]
+        for space, dash, _ in CHART_SPACES:
+            pts = [res.get((kernel, dtype, n, space), {}).get("gflops") for n in sizes]
+            if any(v is not None for v in pts):
+                series.append((k, space, dash, pts))
+    if not series:
+        return None
+    rates = [v for *_, pts in series for v in pts if v is not None]
+    lo, hi = math.floor(math.log10(min(rates))), math.ceil(math.log10(max(rates)))
+    if hi == lo:
+        hi += 1
+    W, H = 760, 430
+    L, R, T, B = 70, 190, 48, 104         # room for direct labels right, a two-row legend below
+    pw, ph = W - L - R, H - T - B
+
+    def x(i):
+        return L + (pw * i / (len(sizes) - 1) if len(sizes) > 1 else pw / 2)
+
+    def y(v):
+        return T + ph * (hi - math.log10(v)) / (hi - lo)
+
+    o = [f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {W} {H}" width="{W}" height="{H}" '
+         f'font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" role="img" '
+         f'aria-label="{esc(title)}: GFLOP/s against n, log scales">',
+         f'<rect width="{W}" height="{H}" fill="{SURFACE}"/>',
+         f'<text x="{L}" y="26" font-size="15" font-weight="600" fill="{INK}">{esc(title)}</text>']
+    # y grid: decades labelled, 2 and 5 as lighter lines labelled when the range is short
+    for d in range(lo, hi + 1):
+        for m in (1, 2, 5):
+            v = m * 10 ** d
+            if not (10 ** lo <= v <= 10 ** hi) or (m != 1 and hi - lo > 3):
+                continue
+            yy = y(v)
+            o.append(f'<line x1="{L}" y1="{yy:.1f}" x2="{L + pw}" y2="{yy:.1f}" stroke="{GRID}" stroke-width="1"/>')
+            lab = f"{v:g}" if v < 1 else f"{int(v)}"
+            o.append(f'<text x="{L - 8}" y="{yy + 4:.1f}" font-size="11" text-anchor="end" fill="{INK2}">{lab}</text>')
+    for i, n in enumerate(sizes):
+        o.append(f'<line x1="{x(i):.1f}" y1="{T}" x2="{x(i):.1f}" y2="{T + ph}" stroke="{GRID}" stroke-width="1"/>')
+        o.append(f'<text x="{x(i):.1f}" y="{T + ph + 18}" font-size="11" text-anchor="middle" fill="{INK2}">{n}</text>')
+    o.append(f'<line x1="{L}" y1="{T + ph}" x2="{L + pw}" y2="{T + ph}" stroke="{INK2}" stroke-width="1"/>')
+    o.append(f'<text x="{L + pw / 2:.1f}" y="{T + ph + 38}" font-size="12" text-anchor="middle" fill="{INK2}">'
+             f'matrix order n</text>')
+    o.append(f'<text transform="translate(18 {T + ph / 2:.1f}) rotate(-90)" font-size="12" text-anchor="middle" '
+             f'fill="{INK2}">GFLOP/s (log scale)</text>')
+    # lines, broken at a size with no rate, and markers with a hover title
+    ends = []
+    for k, space, dash, pts in series:
+        run, c = runs[k], colors[k]
+        segs, cur = [], []
+        for i, v in enumerate(pts):
+            if v is None:
+                if cur:
+                    segs.append(cur)
+                cur = []
+            else:
+                cur.append((x(i), y(v)))
+        if cur:
+            segs.append(cur)
+        da = f' stroke-dasharray="{dash}"' if dash else ""
+        for seg in segs:
+            if len(seg) > 1:
+                path = " ".join(f"{px:.1f},{py:.1f}" for px, py in seg)
+                o.append(f'<polyline points="{path}" fill="none" stroke="{c}" stroke-width="2"{da} '
+                         f'stroke-linejoin="round" stroke-linecap="round"/>')
+        for i, v in enumerate(pts):
+            if v is not None:
+                o.append(f'<circle cx="{x(i):.1f}" cy="{y(v):.1f}" r="4" fill="{c}" stroke="{SURFACE}" stroke-width="2">'
+                         f'<title>{esc(run["machine"])}, {space}, n = {sizes[i]}: {fmt(v)} GFLOP/s</title></circle>')
+        last = max(i for i, v in enumerate(pts) if v is not None)
+        ends.append([y(pts[last]), x(last), c, dash, f'{run["machine"]} · {space}'])
+    # direct labels at the right edge, nudged apart so none overlap
+    ends.sort(key=lambda e: e[0])
+    gap = 15
+    for i in range(1, len(ends)):
+        ends[i][0] = max(ends[i][0], ends[i - 1][0] + gap)
+    over = ends[-1][0] - (T + ph) if ends else 0
+    if over > 0:
+        for e in ends:
+            e[0] -= over
+        for i in range(len(ends) - 2, -1, -1):
+            ends[i][0] = min(ends[i][0], ends[i + 1][0] - gap)
+    for ly, lx, c, dash, text in ends:
+        da = f' stroke-dasharray="{dash}"' if dash else ""
+        o.append(f'<line x1="{L + pw + 10}" y1="{ly:.1f}" x2="{L + pw + 30}" y2="{ly:.1f}" stroke="{c}" '
+                 f'stroke-width="2"{da}/>')
+        o.append(f'<text x="{L + pw + 36}" y="{ly + 4:.1f}" font-size="11" fill="{INK}">{esc(text)}</text>')
+    # legend: machines by colour, spaces by line style
+    ly, lx = H - 44, L
+    for k in keys:
+        o.append(f'<rect x="{lx}" y="{ly - 9}" width="12" height="12" rx="2" fill="{colors[k]}"/>')
+        label = f'{runs[k]["machine"]} ({runs[k]["label"]})'
+        o.append(f'<text x="{lx + 18}" y="{ly + 1}" font-size="12" fill="{INK}">{esc(label)}</text>')
+        lx += 26 + 7 * len(label)
+    ly, lx = H - 20, L
+    for space, dash, label in CHART_SPACES:
+        if not any(sp == space for _, sp, _, _ in series):
+            continue
+        da = f' stroke-dasharray="{dash}"' if dash else ""
+        o.append(f'<line x1="{lx}" y1="{ly - 3}" x2="{lx + 26}" y2="{ly - 3}" stroke="{INK2}" stroke-width="2"{da}/>')
+        o.append(f'<text x="{lx + 32}" y="{ly + 1}" font-size="12" fill="{INK}">{esc(label)}</text>')
+        lx += 44 + 6.5 * len(label)
+    o.append("</svg>")
+    return "\n".join(o) + "\n"
+
+
 def provenance(runs):
     lines = ["| machine | runtime | device | toolkit | host library | threads | class | commit | session |",
              "|---|---|---|---|---|---:|---|---|---|"]
@@ -244,6 +389,13 @@ its CPU. Every number comes from an `mtl5_bench` session of a device build
 every result was checked against a long-double reference. The fastest memory
 space at each size is in bold.
 
+Above each table, a chart shows the same numbers: GFLOP/s against the matrix
+order n, both on log scales. Colour names the machine; the line style names
+where the operation runs: solid for the CPU, dashed for the GPU on device
+memory, dotted for the GPU including the copies to and from it. Shared memory
+is in the tables only: it tracks device memory closely. Hovering a point in a
+chart opened on its own shows its value.
+
 | space | operands | what is timed |
 |---|---|---|
 | host | host memory | the host path in the same binary: the system BLAS/LAPACK where the build found one, else MTL5's generic code |
@@ -266,36 +418,59 @@ To add a machine, run a device variant there and publish the session
 
 
 def render(runs):
+    """The page, and the charts it links as {file name: SVG text}."""
     out = [HEADER]
+    charts = {}
     if not runs:
         out.append("No device sessions are published yet.\n")
-        return "\n".join(out)
+        return "\n".join(out), charts
     out += ["## Sessions", ""] + provenance(runs)
     for kernel, title in KERNELS:
         for dtype in DTYPES:
             t = table(runs, kernel, dtype)
-            if t:
-                out += [f"## {title}, {dtype}", ""] + t
-    return "\n".join(out).rstrip() + "\n"
+            if not t:
+                continue
+            out += [f"## {title}, {dtype}", ""]
+            svg = chart(runs, kernel, dtype, f"{title.split(' (')[0]}, {dtype}")
+            if svg:
+                name = chart_name(kernel, dtype)
+                charts[name] = svg
+                out += [f"![{title}, {dtype}: GFLOP/s against n on each machine's CPU and GPU, log scales]"
+                        f"(../{CHART_DIR}/{name})", ""]
+            out += t
+    return "\n".join(out).rstrip() + "\n", charts
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--data", default=str(DEFAULT_DATA), help="benchmarks/data (default: the repository's)")
     ap.add_argument("--out", default=str(DEFAULT_OUT), help="the page (default: docs/benchmarks/backends.md)")
-    ap.add_argument("--check", action="store_true", help="exit 1 if the page differs from what the data gives")
+    ap.add_argument("--check", action="store_true",
+                    help="exit 1 if the page or its charts differ from what the data gives")
     args = ap.parse_args(argv)
-    text = render(find_runs(args.data))
+    runs = find_runs(args.data)
+    text, charts = render(runs)
     out = Path(args.out)
+    # The charts go to docs/img/benchmarks/backends/, relative to the page's
+    # docs/ root (its parent's parent: docs/benchmarks/backends.md).
+    chart_dir = out.parent.parent / CHART_DIR
+    wanted = {out: text} | {chart_dir / name: svg for name, svg in charts.items()}
+    stale_charts = sorted(p for p in chart_dir.glob("*.svg") if p not in wanted) if chart_dir.is_dir() else []
     if args.check:
-        current = out.read_text(encoding="utf-8") if out.is_file() else ""
-        if current != text:
-            print(f"{out} is stale: run python3 benchmarks/platform/backends_page.py", file=sys.stderr)
+        stale = [p for p, t in wanted.items() if (p.read_text(encoding="utf-8") if p.is_file() else None) != t]
+        stale += stale_charts
+        if stale:
+            for p in stale:
+                print(f"{p} is stale: run python3 benchmarks/platform/backends_page.py", file=sys.stderr)
             return 1
-        print(f"{out} is up to date")
+        print(f"{out} and its {len(charts)} chart(s) are up to date")
         return 0
-    out.write_text(text, encoding="utf-8")
-    print(f"wrote {out} ({len(find_runs(args.data))} device run(s))")
+    chart_dir.mkdir(parents=True, exist_ok=True)
+    for p, t in wanted.items():
+        p.write_text(t, encoding="utf-8")
+    for p in stale_charts:
+        p.unlink()
+    print(f"wrote {out} and {len(charts)} chart(s) ({len(runs)} device run(s))")
     return 0
 
 

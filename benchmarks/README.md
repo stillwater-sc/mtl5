@@ -406,7 +406,7 @@ cmake -DRESULTS=<results dir> -DMACHINE=<machine> -DDATA_ONLY=ON -P benchmarks/p
 python3 benchmarks/platform/backends_page.py
 ```
 
-[`docs/benchmarks/backends.md`](../docs/benchmarks/backends.md) is generated from every machine's newest device session, at its highest thread count. It has one table per operation and type (machine, runtime and space down; size across) and the size from which the GPU beats the host. The `bench-data` workflow fails if the committed page differs from what the data gives (`backends_page.py --check`). `track.sh` skips device-only sessions when it picks the previous session to compare with.
+[`docs/benchmarks/backends.md`](../docs/benchmarks/backends.md) is generated from every machine's newest device session, at its highest thread count. It has one table per operation and type (machine, runtime and space down; size across), the size from which the GPU beats the host, and above each table a chart of the same numbers, written as an SVG to `docs/img/benchmarks/backends/` (log-log, colour per machine, line style per memory space). The `bench-data` workflow fails if the committed page or a chart differs from what the data gives (`backends_page.py --check`). `track.sh` skips device-only sessions when it picks the previous session to compare with.
 
 ### What one run does
 

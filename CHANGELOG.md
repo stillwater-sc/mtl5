@@ -7,6 +7,7 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Added
 
+- **Charts on the device backends page** (issue 1034). `backends_page.py` now draws a log-log chart above each table of `docs/benchmarks/backends.md`: GFLOP/s against n, one colour per machine, solid for the CPU, dashed for the GPU on device memory, dotted for the GPU with the copies, every line labelled. The charts are SVGs in `docs/img/benchmarks/backends/`, written with the standard library alone, and `--check` (the `bench-data` workflow) covers them as it covers the page.
 - **The accelerator core: device memory kinds, runtimes and explicit transfers** (issue 1017, first part). The shared foundation of the backends tracked in #225; the design is `docs/design/accelerator-backend-architecture.md`.
   - **Memory kinds over a runtime, with no vendor names:** `memory_space::device<R>`, `shared<R>` and `pinned<R>`, where `R` is the programming model that allocates the memory. Each kind allocates where its runtime provides that kind, and only describes the caller's memory where it does not.
   - **`include/mtl/memory/runtime.hpp`:** the `DeviceRuntime` concept (`name`, a blocking `copy_bytes`, `supports<T>`), `runtime::none`, and `runtime::preferred`, the build's runtime and the kinds' default argument (`none` without an accelerator, so `device<>` does not compile there).
