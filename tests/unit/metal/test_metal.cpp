@@ -509,6 +509,14 @@ TEST_CASE("metal: factorization edges", "[metal][1021]") {
         const auto y = to_host(yb);
         for (std::size_t i = 0; i < n; ++i) CHECK(std::abs(y(i) - ref_x(i)) < 1e-4f);
     }
+    SECTION("mismatched product operands are rejected in every build (review of #1032)") {
+        // Called on the backend directly: mult's assert would stop a debug
+        // build first. Without the check the library reads past B and x.
+        mat_in<dev> A(3, 4), B(2, 5), C(3, 5);
+        CHECK_THROWS_AS(interface::metal::gemm(A, B, C), std::invalid_argument);
+        vec_in<dev> x(2), y(3);
+        CHECK_THROWS_AS(interface::metal::gemv(A, x, y), std::invalid_argument);
+    }
     SECTION("a non-square matrix is rejected") {
         mat_in<dev> A(2, 3);
         std::vector<std::size_t> piv;

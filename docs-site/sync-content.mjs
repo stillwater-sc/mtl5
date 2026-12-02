@@ -62,6 +62,7 @@ const FILE_MAP = {
   'architecture/memory-spaces.md':                              'architecture/memory-spaces.md',
   'architecture/metal-backend.md':                              'architecture/metal-backend.md',
   'architecture/cuda-backend.md':                               'architecture/cuda-backend.md',
+  'architecture/hip-backend.md':                                'architecture/hip-backend.md',
   'architecture/containers/dense2d-architecture.md':            'architecture/containers/dense2d-architecture.md',
   'architecture/containers/compressed2d-architecture.md':       'architecture/containers/compressed2d-architecture.md',
   'architecture/containers/coordinate2d-architecture.md':       'architecture/containers/coordinate2d-architecture.md',

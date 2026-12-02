@@ -403,6 +403,46 @@ jobs:
       - name: Run (each test skips without a device)
         run: ctest --test-dir build --output-on-failure -R '^cuda_'
 
+  # -- HIP lane: the HIP backend compiles, links and loads (#1019) -----------
+  # GitHub's hosted runners have no AMD GPU, so this lane installs HIP, rocBLAS
+  # and rocSOLVER from AMD's apt repository (about 1.6 GB), builds the HIP
+  # tests with the host compiler, and runs them: without a device each test
+  # skips itself. A GPU machine runs them in full with MTL5_REQUIRE_HIP=1
+  # (docs/architecture/hip-backend.md).
+  hip:
+    name: Linux x64 HIP (compile and load)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install ROCm (HIP, rocBLAS, rocSOLVER)
+        run: |
+          sudo mkdir -p /etc/apt/keyrings
+          wget -qO - https://repo.radeon.com/rocm/rocm.gpg.key | gpg --dearmor | sudo tee /etc/apt/keyrings/rocm.gpg > /dev/null
+          echo "deb [arch=amd64 signed-by=/etc/apt/keyrings/rocm.gpg] https://repo.radeon.com/rocm/apt/7.2.4 noble main" \
+            | sudo tee /etc/apt/sources.list.d/rocm.list
+          printf 'Package: *\nPin: release o=repo.radeon.com\nPin-Priority: 600\n' | sudo tee /etc/apt/preferences.d/rocm-pin-600
+          sudo apt-get update -q
+          # rocm-device-libs: hip's package configuration needs AMDDeviceLibs, which
+          # no dependency of the three pulls in.
+          sudo apt-get install -y -q --no-install-recommends hip-dev rocblas-dev rocsolver-dev rocm-device-libs
+
+      - name: Configure
+        run: >
+          cmake -B build
+          -DCMAKE_CXX_STANDARD=20
+          -DCMAKE_BUILD_TYPE=Release
+          -DMTL5_WITH_HIP=ON
+          -DCMAKE_PREFIX_PATH=/opt/rocm
+
+      - name: Build the HIP tests
+        run: cmake --build build --parallel 4 --target hip_test_hip
+
+      - name: Run (each test skips without a device)
+        run: ctest --test-dir build --output-on-failure -R '^hip_'
+
   # -- Threaded lane: run the suite with the pool actually multithreaded ----
   # Same Release build as the default job, but ctest runs with
   # MTL5_NUM_THREADS=4 so detail::thread_pool sizes to a real team and the

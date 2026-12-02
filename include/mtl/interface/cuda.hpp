@@ -304,6 +304,10 @@ inline constexpr bool solve_dispatches_v = [] {
 /// through a temporary, as the host kernels do.
 template <typename MA, typename MB, typename MC>
 void gemm(const MA& A, const MB& B, MC& C) {
+    // Checked in every build: the library takes its sizes and leading
+    // dimensions from these, and a mismatch would reach past an allocation.
+    if (B.num_rows() != A.num_cols() || A.num_rows() != C.num_rows() || B.num_cols() != C.num_cols())
+        throw std::invalid_argument("mult: the operands' dimensions do not agree");
     using T = typename MC::value_type;
     if (detail::shares_storage(C, A) || detail::shares_storage(C, B)) {
         MC t(C.num_rows(), C.num_cols());
@@ -345,6 +349,8 @@ void gemm(const MA& A, const MB& B, MC& C) {
 /// temporary.
 template <typename M, typename VIn, typename VOut>
 void gemv(const M& A, const VIn& x, VOut& y) {
+    if (x.size() != A.num_cols() || y.size() != A.num_rows())
+        throw std::invalid_argument("mult: the operands' dimensions do not agree");
     using T = typename VOut::value_type;
     if (detail::shares_storage(y, A) || detail::shares_storage(y, x)) {
         VOut t(y.size());

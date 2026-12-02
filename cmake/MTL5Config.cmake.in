@@ -1,9 +1,15 @@
 @PACKAGE_INIT@
 
-# MTL5::cuda links the CUDA toolkit's targets, which the consumer finds too.
+# MTL5::cuda and MTL5::hip link their toolkits' targets, which the consumer
+# finds too.
+include(CMakeFindDependencyMacro)
 if(@MTL5_WITH_CUDA@)
-    include(CMakeFindDependencyMacro)
     find_dependency(CUDAToolkit)
+endif()
+if(@MTL5_WITH_HIP@)
+    find_dependency(hip CONFIG)
+    find_dependency(rocblas CONFIG)
+    find_dependency(rocsolver CONFIG)
 endif()
 
 include("${CMAKE_CURRENT_LIST_DIR}/MTL5Targets.cmake")

@@ -22,6 +22,11 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
   - **No FP64:** `double` never reaches MPS; in shared memory it takes the host kernels.
   - **Tested on the GPU in CI:** a `macOS ARM64 Metal` lane on `macos-15` and `macos-26`. Documented in `docs/architecture/metal-backend.md`.
   - **LU and Cholesky on MPS** (second part): `lu_factor`, `lu_solve`, `cholesky_factor` and `cholesky_solve` for a `dense2D<float>` (and `dense_vector<float>`s) in Metal memory, in either orientation. Pivots follow the host's convention. When MPS reports a failure or a pivot the host would reject, the host routine factors a saved copy, so the return code and the factor are the host's.
+- **The HIP backend: AMD GPUs through rocBLAS and rocSOLVER** (issue 1019, first part). The third backend on the accelerator core, mirroring the CUDA backend.
+  - **`-DMTL5_WITH_HIP=ON`** defines `MTL5::hip`, an interface target over ROCm's `hip::host`, `roc::rocblas` and `roc::rocsolver`; linking it defines `MTL5_HAS_HIP`. Header-only, built by the host compiler: hipcc is not needed.
+  - **`runtime::hip`** in `include/mtl/interface/hip_runtime.hpp`: `device<runtime::hip>` (`hipMalloc`), `shared<runtime::hip>` (`hipMallocManaged`, the APU space) and `pinned<runtime::hip>` (`hipHostMalloc`).
+  - **`mult`, `lu_factor`, `lu_solve`, `cholesky_factor` and `cholesky_solve` on the GPU** for `float` and `double`, through `interface/device_dispatch.hpp` with the shared host fallback.
+  - **CI compiles, links and loads the tests** in a `Linux x64 HIP` lane; hosted runners have no AMD GPU, so the tests skip there. Documented in `docs/architecture/hip-backend.md`.
 - **The CUDA backend: NVIDIA GPUs through cuBLAS and cuSOLVER** (issue 1018, first part). The second backend on the accelerator core.
   - **`-DMTL5_WITH_CUDA=ON`** defines `MTL5::cuda`, an interface target over the CUDA toolkit; linking it defines `MTL5_HAS_CUDA`. The backend is header-only C++ over the C APIs, so the host compiler builds it and nvcc is not needed.
   - **`runtime::cuda`** in `include/mtl/interface/cuda_runtime.hpp`: `device<runtime::cuda>` (`cudaMalloc`), `shared<runtime::cuda>` (`cudaMallocManaged`) and `pinned<runtime::cuda>` (`cudaMallocHost`), zero-filled, copied by `cudaMemcpy`.

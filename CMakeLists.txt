@@ -50,6 +50,7 @@ option(MTL5_WITH_ZLIB               "Link zlib for transparent gzip (.mtx.gz) Ma
 option(MTL5_WITH_HIGHWAY            "Use Google Highway for SIMD-accelerated native kernels" OFF)
 option(MTL5_WITH_METAL              "Build MTL5::metal, the Metal/MPS backend for Apple GPUs (Apple only, #1021)" OFF)
 option(MTL5_WITH_CUDA               "Define MTL5::cuda, the CUDA backend over cuBLAS and cuSOLVER for NVIDIA GPUs (#1018)" OFF)
+option(MTL5_WITH_HIP                "Define MTL5::hip, the HIP backend over rocBLAS and rocSOLVER for AMD GPUs (#1019)" OFF)
 option(MTL5_NATIVE_ARCH            "Tune in-tree builds for the host CPU (-march=native; non-portable binaries)" OFF)
 set(MTL5_NATIVE_ARCH_FLAGS "-march=native" CACHE STRING
     "The flags MTL5_NATIVE_ARCH adds (space-separated). Replace -march=native where it under-detects the host, e.g. on the Ventuno Q (#806)")
@@ -711,6 +712,25 @@ if(MTL5_WITH_CUDA)
     message(STATUS "CUDA backend: CUDA toolkit ${CUDAToolkit_VERSION} at ${CUDAToolkit_LIBRARY_DIR}")
 endif()
 
+# ── The HIP backend (#1019) ────────────────────────────────────────────────
+# AMD GPUs through ROCm: rocBLAS and rocSOLVER. Like the CUDA backend it is
+# header-only C++ over C APIs, so the host compiler builds it and no hipcc is
+# needed: MTL5::hip is an interface target over ROCm's hip::host (which
+# defines __HIP_PLATFORM_AMD__), roc::rocblas and roc::rocsolver, and defines
+# MTL5_HAS_HIP. Header-only MTL5 is unchanged without it. ROCm is found under
+# CMAKE_PREFIX_PATH (typically /opt/rocm).
+if(MTL5_WITH_HIP)
+    find_package(hip REQUIRED CONFIG)
+    find_package(rocblas REQUIRED CONFIG)
+    find_package(rocsolver REQUIRED CONFIG)
+    add_library(mtl5_hip INTERFACE)
+    add_library(MTL5::hip ALIAS mtl5_hip)
+    target_link_libraries(mtl5_hip INTERFACE mtl5 hip::host roc::rocblas roc::rocsolver)
+    target_compile_definitions(mtl5_hip INTERFACE MTL5_HAS_HIP)
+    set_target_properties(mtl5_hip PROPERTIES EXPORT_NAME hip)
+    message(STATUS "HIP backend: HIP ${hip_VERSION}, rocBLAS ${rocblas_VERSION}, rocSOLVER ${rocsolver_VERSION}")
+endif()
+
 # ── Subdirectories ───────────────────────────────────────────────────────
 if(MTL5_BUILD_TESTS)
     enable_testing()
@@ -770,6 +790,10 @@ endif()
 
 if(MTL5_WITH_CUDA)
     install(TARGETS mtl5_cuda EXPORT MTL5Targets)
+endif()
+
+if(MTL5_WITH_HIP)
+    install(TARGETS mtl5_hip EXPORT MTL5Targets)
 endif()
 
 install(DIRECTORY include/mtl

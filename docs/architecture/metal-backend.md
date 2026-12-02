@@ -23,7 +23,7 @@ target_link_libraries(my_app PRIVATE MTL5::metal)
 | `memory_space::device<runtime::metal>` | `MTLStorageModePrivate` | none: only the GPU touches it |
 | `memory_space::shared<runtime::metal>` | `MTLStorageModeShared` | yes, through the buffer's contents pointer |
 
-Apple silicon has one physical memory, so shared storage is ordinary memory that both the CPU and the GPU address. Private storage is still device-only to the program: the host has no address for it, and element access does not compile. There is no `pinned<runtime::metal>`, since shared storage already lets the GPU read host memory in place. Both kinds allocate zero-filled buffers.
+Apple silicon has one physical memory, so shared storage is ordinary memory that both the CPU and the GPU address. Private storage is still device-only to the program: the host has no address for it, and element access does not compile. There is no `pinned<runtime::metal>`, since shared storage already lets the GPU read host memory in place. Both kinds allocate zero-filled buffers. Since device memory cannot run a constructor, it holds only element types whose value is all-zero bytes: arithmetic types, enumerations, pointers and floating-point `std::complex`. A program opts another such type in by specializing `mtl::zero_fill_is_value_init` (`include/mtl/memory/zero_fill.hpp`).
 
 ```cpp
 #include <mtl/mtl.hpp>
