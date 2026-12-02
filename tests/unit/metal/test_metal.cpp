@@ -282,6 +282,8 @@ TEST_CASE("metal: byte copies at unaligned offsets keep their neighbours (review
     CHECK(to_host(one)(0) == 0);
 }
 
+// Only without MTL5_PREFERRED_RUNTIME, which names another runtime on purpose.
+#if !defined(MTL5_PREFERRED_RUNTIME)
 TEST_CASE("metal: device<> names Metal in a Metal build (review of #1028)", "[metal][1021]") {
     STATIC_REQUIRE(std::is_same_v<runtime::preferred, metal>);
     STATIC_REQUIRE(std::is_same_v<memory_space::device<>, dev>);
@@ -290,6 +292,7 @@ TEST_CASE("metal: device<> names Metal in a Metal build (review of #1028)", "[me
     vec_in<memory_space::device<>> d(2);
     CHECK(to_host(d)(1) == 0.0f);
 }
+#endif
 
 TEST_CASE("metal: a pinned operand stays on the host path (review of #1028)", "[metal][1021]") {
     // pinned<metal> is host memory named by a pointer, which MPS cannot read
