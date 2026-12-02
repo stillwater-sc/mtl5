@@ -174,6 +174,7 @@ def table(runs, kernel, dtype):
              "|---|---|---|" + "---:|" * len(sizes)]
     notes = []
     for k in keys:
+        unmeasured = {}   # reason -> spaces whose every size was skipped
         run = runs[k]
         res = run["results"]
         # Bold the fastest space at each size, per machine.
@@ -188,13 +189,14 @@ def table(runs, kernel, dtype):
             if all(c is None for c in row):
                 continue
             if all(c is None or "skipped" in c for c in row):
-                reason = next(c["skipped"] for c in row if c is not None)
-                lines.append(f"| {run['machine']} | {run['label']} | {s} | "
-                             + " | ".join("n/a" if c else "" for c in row) + " |")
-                notes.append(f"{run['machine']}, {s}: not measured ({reason}).")
+                # A space with nothing measured is a note, not a row of n/a.
+                unmeasured.setdefault(next(c["skipped"] for c in row if c is not None), []).append(s)
                 continue
             cells = [cell_text(c, fastest.get(n) == s) for c, n in zip(row, sizes)]
             lines.append(f"| {run['machine']} | {run['label']} | {s} | " + " | ".join(cells) + " |")
+        for reason, spaces in unmeasured.items():
+            names = spaces[0] if len(spaces) == 1 else ", ".join(spaces[:-1]) + " and " + spaces[-1]
+            notes.append(f"**{run['machine']}, {run['label']}:** {names} not measured ({reason}).")
         parts = []
         for s, what in (("device", "in device memory"), ("copy", "with the copies")):
             if not any("gflops" in res.get((kernel, dtype, n, s), {}) for n in sizes):
@@ -221,7 +223,9 @@ def provenance(runs):
     for k in sorted(runs):
         r = runs[k]
         sc = r["sidecar"]
-        host_lib = sc.get("blas_vendor") or "MTL5 generic"
+        # accel_host_library names the library even where MTL5 cannot name the
+        # vendor (Accelerate); older sidecars have only blas_vendor.
+        host_lib = sc.get("accel_host_library") or sc.get("blas_vendor") or "MTL5 generic"
         url = f"{REPO_TREE}/{r['machine_dir']}/mtl5_bench/{r['session']}"
         lines.append("| " + " | ".join([
             r["machine"], r["label"], sc.get("accel_device", "?"), sc.get("accel_toolkit", "?"), host_lib,
@@ -253,8 +257,8 @@ space at each size is in bold.
 - **A factorization's GPU time includes MTL5's checks:** the copy of the input
   it keeps, and reading the diagonal back to decide whether the host must
   finish it (see the backend pages under Architecture).
-- **n/a** marks a type the runtime does not compute in (Metal has no `f64`);
-  **FAIL** a result that failed its check; **—** a result that passed its
+- **n/a** marks a size the runtime was not run at (a space with no size run,
+  such as Metal's `f64`, is a note under its table); **FAIL** a result that failed its check; **—** a result that passed its
   check but has no rate. A size with any of these settles no crossover.
 
 To add a machine, run a device variant there and publish the session

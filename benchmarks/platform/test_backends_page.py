@@ -135,9 +135,23 @@ class BackendsPage(unittest.TestCase):
                   failed={("gemm.n256@device", "f32")}, sidecar={"blas_vendor": ""})
         page = self.page()
         self.assertIn("| mac | metal | device | FAIL |", page)
-        self.assertIn("| mac | metal | device | n/a |", page)
-        self.assertIn("mac, device: not measured (metal does not compute in f64).", page)
+        # A space with nothing measured is one note, not a row of n/a.
+        self.assertIn("**mac, metal:** device not measured (metal does not compute in f64).", page)
+        self.assertEqual(page.count("| mac | metal | device |"), 1)
         self.assertIn("| MTL5 generic |", page)   # no BLAS vendor in the sidecar
+
+    def test_skipped_spaces_collapse_into_one_note(self):
+        rates = {("gemm.n256@host", "f64"): 9.0}
+        why = "metal does not compute in f64"
+        write_run(self.data, "mac", "20260101T000000Z", "metal-t8", rates,
+                  skipped=[("gemm.n256@device", "f64", why), ("gemm.n256@shared", "f64", why),
+                           ("gemm.n256@copy", "f64", why)])
+        self.assertIn(f"**mac, metal:** device, shared and copy not measured ({why}).", self.page())
+
+    def test_host_library_named_when_vendor_is_not(self):
+        write_run(self.data, "mac", "20260101T000000Z", "metal-t8", gemm([1, 1], [2, 2], [1, 1]),
+                  sidecar={"blas_vendor": "", "accel_host_library": "Accelerate"})
+        self.assertIn("| Accelerate |", self.page())
 
     def test_provenance_links_session(self):
         write_run(self.data, "m1", "20260101T000000Z", "hip-t4", gemm([1, 1], [2, 2], [1, 1]))

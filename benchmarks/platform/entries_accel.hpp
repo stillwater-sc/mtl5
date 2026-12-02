@@ -36,6 +36,7 @@
 #include <vector>
 
 #include <mtl/mtl.hpp>
+#include <mtl/interface/vendor_threads.hpp>
 #include <mtl/memory/copy.hpp>
 
 #include <benchmarks/platform/common.hpp>
@@ -69,6 +70,22 @@ inline std::string toolkit() {
     if constexpr (std::is_same_v<rt, runtime::hip>) return MTL5_BENCH_TOOLKIT_HIP;
 #endif
     return {};
+}
+
+/// What the host rows run on: the BLAS vendor MTL5 identifies, else the
+/// linked BLAS library's name (Accelerate, which blas_vendor() leaves ""),
+/// else MTL5's generic code.
+inline std::string host_library() {
+#if defined(MTL5_HAS_BLAS)
+    if (const char* v = interface::blas_vendor(); v && *v) return v;
+#if defined(MTL5_BENCH_BLAS_LIBRARY)
+    return MTL5_BENCH_BLAS_LIBRARY;
+#else
+    return "system BLAS";
+#endif
+#else
+    return "MTL5 generic";
+#endif
 }
 
 /// The device's name, or "" without one.

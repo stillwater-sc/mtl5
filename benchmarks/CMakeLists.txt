@@ -32,6 +32,14 @@ endif()
 # links it, which registers the `accel` entries (platform/entries_accel.hpp) and
 # labels the run by its runtime. Each backend's toolkit version is defined
 # under its own name; the sidecar records the one runtime::preferred selects.
+# The host rows' library, by its file name: blas_vendor() names only the
+# vendors whose thread count MTL5 caps, so Accelerate, say, reads as "".
+if(MTL5_WITH_BLAS AND BLAS_LIBRARIES)
+    list(GET BLAS_LIBRARIES 0 _mtl5_bench_blas)
+    get_filename_component(_mtl5_bench_blas "${_mtl5_bench_blas}" NAME_WE)
+    string(REGEX REPLACE "^lib" "" _mtl5_bench_blas "${_mtl5_bench_blas}")
+    target_compile_definitions(mtl5_bench PRIVATE "MTL5_BENCH_BLAS_LIBRARY=\"${_mtl5_bench_blas}\"")
+endif()
 if(TARGET mtl5_metal)
     target_link_libraries(mtl5_bench PRIVATE MTL5::metal)
     target_compile_definitions(mtl5_bench PRIVATE "MTL5_BENCH_TOOLKIT_METAL=\"Metal, Darwin ${CMAKE_SYSTEM_VERSION}\"")

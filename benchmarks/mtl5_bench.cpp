@@ -325,6 +325,7 @@ bool write_sidecar(const std::string& path, const std::string& label, const std:
        << "accel_runtime=" << bp::accel::runtime_name() << "\n"
        << "accel_device=" << bp::accel::device_name() << "\n"
        << "accel_toolkit=" << bp::accel::toolkit() << "\n"
+       << "accel_host_library=" << bp::accel::host_library() << "\n"
 #endif
        ;
     si.flush();
