@@ -55,7 +55,7 @@ auto C = mtl::to_host(dC);               // back
 - **Orientation is free.** MPS reads row-major matrices; a column-major operand is its stored transpose, and the backend passes MPS the transpose flags that give the right product.
 - **Aliasing.** A result that shares a buffer with an operand is computed through a temporary, as the host kernels do.
 - **Synchronous.** Each call waits for its command buffer, as phase 1 of the design promises. Streams come later.
-- **The default accumulator only.** A call with a non-void `Accumulator` (mixed-precision reductions, #585) takes the host routine, which forms each entry as one reduction; MPS does not.
+- **The default accumulator only.** MPS does not form each entry as one reduction, so a call with a non-void `Accumulator` (mixed-precision reductions, #585) does not reach it. On operands in shared memory it takes the host routine. Operands in device memory have no such overload, so the call does not compile: copy them to host-accessible memory first.
 
 ## Factorizations
 
@@ -66,7 +66,7 @@ auto C = mtl::to_host(dC);               // back
 - **Orientation.** MPS reads row-major storage. A column-major LU is transposed into row-major scratch for MPS and its factor back (`MPSMatrixCopy`), and each solve transposes the factor the same way. A column-major Cholesky needs no transpose: `A` is symmetric, and the upper factor of its stored transpose is `L^T`, which lies exactly where `L` lies in `A`.
 - **The other triangle.** The host Cholesky leaves the strictly upper triangle as it was. MPS does not document what it does there; the tests compare only the lower triangle, and `cholesky_solve` reads only it.
 - **Aliasing.** A solve whose `x` shares a buffer with `b` or the factor goes through a temporary.
-- **Size.** MPS numbers pivots with 32 bits, so a larger LU throws `std::length_error`. A non-square matrix throws `std::invalid_argument`.
+- **Size.** MPS numbers pivots with 32 bits, so a larger LU throws `std::length_error`. A non-square matrix in device memory throws `std::invalid_argument`. One in shared memory first meets the host routine's assertion, as a host matrix does, so an assertion-enabled build aborts.
 
 ## Precision: no FP64
 
