@@ -52,7 +52,8 @@ bool close(const M1& X, const M2& Y, float tol = 1e-4f) {
     if (X.num_rows() != Y.num_rows() || X.num_cols() != Y.num_cols()) return false;
     for (std::size_t i = 0; i < X.num_rows(); ++i)
         for (std::size_t j = 0; j < X.num_cols(); ++j)
-            if (std::abs(float(X(i, j)) - float(Y(i, j))) > tol) return false;
+            // Written so that a NaN fails: it compares false with everything.
+            if (!(std::abs(float(X(i, j)) - float(Y(i, j))) <= tol)) return false;
     return true;
 }
 
@@ -240,4 +241,43 @@ TEST_CASE("metal: shared and device operands both reach MPS, not the host loop",
     mat_in<dev> dC(3, 3);
     mult(dA, dA, dC);
     CHECK(dt::count(dt::path::gemm_metal) == 1);
+}
+
+TEST_CASE("metal: byte copies at unaligned offsets keep their neighbours (review of #1021)", "[metal][1021]") {
+    // On macOS a blit needs four-byte offsets and sizes; a transfer that is
+    // not aligned goes through a staging window and must not touch the bytes
+    // around it.
+    require_metal();
+    using bvec = vec_in<dev, unsigned char>;
+    vec::dense_vector<unsigned char> h(7);
+    for (std::size_t i = 0; i < 7; ++i) h(i) = static_cast<unsigned char>(10 + i);
+
+    bvec d(7);                                   // a 7-byte private buffer
+    copy(h, d);
+    CHECK(to_host(d)(6) == 16);
+
+    // An unaligned view written from the host: bytes 1..3.
+    bvec mid(3, metal::offset(d.data(), 1));
+    copy(vec::dense_vector<unsigned char>{1, 2, 3}, mid);
+    auto back = to_host(d);
+    CHECK(back(0) == 10);
+    CHECK(back(1) == 1);
+    CHECK(back(3) == 3);
+    CHECK(back(4) == 14);
+
+    // Device to device, unaligned on both sides: bytes 1..3 to bytes 4..6.
+    bvec tail(3, metal::offset(d.data(), 4));
+    copy(mid, tail);
+    back = to_host(d);
+    CHECK(back(3) == 3);
+    CHECK(back(4) == 1);
+    CHECK(back(6) == 3);
+
+    // And read back through an unaligned view.
+    const auto part = to_host(mid);
+    CHECK(part(0) == 1);
+    CHECK(part(2) == 3);
+
+    bvec one(1);                                 // a one-byte allocation
+    CHECK(to_host(one)(0) == 0);
 }

@@ -69,6 +69,48 @@ int blit_copy(id<MTLBuffer> src, std::size_t src_off, id<MTLBuffer> dst, std::si
 
 bool host_visible(id<MTLBuffer> b) { return b.storageMode != MTLStorageModePrivate; }
 
+// On macOS a blit's offsets and size, and a fill's range, must be multiples of
+// four bytes. Allocations are rounded up to four bytes (mtl5_metal_alloc), so
+// the four-byte window around any range of a buffer lies inside it; an
+// unaligned transfer moves that window through a shared staging buffer and
+// leaves the bytes around the range as they were.
+constexpr std::size_t blit_align = 4;
+std::size_t align_down(std::size_t x) { return x & ~(blit_align - 1); }
+std::size_t align_up(std::size_t x) { return (x + blit_align - 1) & ~(blit_align - 1); }
+bool aligned(std::size_t x) { return x % blit_align == 0; }
+
+/// Copy `bytes` bytes at `off` in buffer b to host memory dst.
+int read_bytes(id<MTLBuffer> b, std::size_t off, void* dst, std::size_t bytes, const char* what) {
+    if (host_visible(b)) {
+        std::memcpy(dst, static_cast<const unsigned char*>(b.contents) + off, bytes);
+        return 0;
+    }
+    const std::size_t lo = align_down(off), hi = align_up(off + bytes);
+    id<MTLBuffer> staging = [ctx().device newBufferWithLength:hi - lo options:MTLResourceStorageModeShared];
+    if (staging == nil) return fail(2, what);
+    const int rc = blit_copy(b, lo, staging, 0, hi - lo, what);
+    if (rc != 0) return rc;
+    std::memcpy(dst, static_cast<const unsigned char*>(staging.contents) + (off - lo), bytes);
+    return 0;
+}
+
+/// Copy `bytes` bytes from host memory src to `off` in buffer b.
+int write_bytes(id<MTLBuffer> b, std::size_t off, const void* src, std::size_t bytes, const char* what) {
+    if (host_visible(b)) {
+        std::memcpy(static_cast<unsigned char*>(b.contents) + off, src, bytes);
+        return 0;
+    }
+    const std::size_t lo = align_down(off), hi = align_up(off + bytes);
+    id<MTLBuffer> staging = [ctx().device newBufferWithLength:hi - lo options:MTLResourceStorageModeShared];
+    if (staging == nil) return fail(2, what);
+    if (lo != off || hi != off + bytes) {   // keep the bytes around the range
+        const int rc = blit_copy(b, lo, staging, 0, hi - lo, what);
+        if (rc != 0) return rc;
+    }
+    std::memcpy(static_cast<unsigned char*>(staging.contents) + (off - lo), src, bytes);
+    return blit_copy(staging, 0, b, lo, hi - lo, what);
+}
+
 MPSMatrix* matrix(const void* buf, std::size_t off, std::size_t rows, std::size_t cols) {
     MPSMatrixDescriptor* d = [MPSMatrixDescriptor matrixDescriptorWithRows:rows
                                                                    columns:cols
@@ -86,33 +128,49 @@ MPSVector* vector(const void* buf, std::size_t off, std::size_t n) {
 
 extern "C" {
 
+// Every exported function drains its own autorelease pool: a C++ caller has
+// none, and Metal's temporary objects would otherwise accumulate on its thread.
+
 const char* mtl5_metal_last_error() { return last_error.c_str(); }
 
 int mtl5_metal_available() {
-    return ctx().device != nil && ctx().queue != nil && MPSSupportsMTLDevice(ctx().device) ? 1 : 0;
+    @autoreleasepool {
+        return ctx().device != nil && ctx().queue != nil && MPSSupportsMTLDevice(ctx().device) ? 1 : 0;
+    }
 }
 
 const char* mtl5_metal_device_name() {
-    return ctx().device != nil ? ctx().device.name.UTF8String : "";
+    // The name outlives the pool: it is copied once into a static string.
+    static const std::string name = [] {
+        @autoreleasepool {
+            return std::string(ctx().device != nil ? ctx().device.name.UTF8String : "");
+        }
+    }();
+    return name.c_str();
 }
 
-/// A zero-filled buffer of `bytes` bytes: private storage (device memory) when
-/// shared is 0, shared storage when it is 1. nullptr on failure.
+/// A zero-filled buffer of at least `bytes` bytes (rounded up to four, see
+/// blit_align): private storage (device memory) when shared is 0, shared
+/// storage when it is 1. nullptr on failure.
 void* mtl5_metal_alloc(std::size_t bytes, int shared) {
-    if (!mtl5_metal_available()) { fail(1, "mtl5_metal_alloc: no Metal device with MPS support"); return nullptr; }
-    const MTLResourceOptions mode = shared ? MTLResourceStorageModeShared : MTLResourceStorageModePrivate;
-    id<MTLBuffer> b = [ctx().device newBufferWithLength:bytes options:mode];
-    if (b == nil) { fail(2, "mtl5_metal_alloc: newBufferWithLength failed"); return nullptr; }
-    if (shared) {
-        std::memset(b.contents, 0, bytes);
-    } else {
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
-        id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-        [blit fillBuffer:b range:NSMakeRange(0, bytes) value:0];
-        [blit endEncoding];
-        if (run(cb, "mtl5_metal_alloc: zero fill") != 0) return nullptr;
+    @autoreleasepool {
+        if (!mtl5_metal_available()) { fail(1, "mtl5_metal_alloc: no Metal device with MPS support"); return nullptr; }
+        if (bytes > static_cast<std::size_t>(-1) - blit_align) { fail(2, "mtl5_metal_alloc: size overflows"); return nullptr; }
+        const std::size_t length = align_up(bytes);
+        const MTLResourceOptions mode = shared ? MTLResourceStorageModeShared : MTLResourceStorageModePrivate;
+        id<MTLBuffer> b = [ctx().device newBufferWithLength:length options:mode];
+        if (b == nil) { fail(2, "mtl5_metal_alloc: newBufferWithLength failed"); return nullptr; }
+        if (shared) {
+            std::memset(b.contents, 0, length);
+        } else {
+            id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+            id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+            [blit fillBuffer:b range:NSMakeRange(0, length) value:0];
+            [blit endEncoding];
+            if (run(cb, "mtl5_metal_alloc: zero fill") != 0) return nullptr;
+        }
+        return (void*)CFBridgingRetain(b);
     }
-    return (void*)CFBridgingRetain(b);
 }
 
 void mtl5_metal_free(void* buf) {
@@ -126,45 +184,48 @@ void* mtl5_metal_contents(const void* buf) {
 }
 
 int mtl5_metal_copy_to_buffer(void* dst, std::size_t dst_off, const void* src, std::size_t bytes) {
-    id<MTLBuffer> d = buffer_of(dst);
-    if (host_visible(d)) {
-        std::memcpy(static_cast<unsigned char*>(d.contents) + dst_off, src, bytes);
-        return 0;
+    @autoreleasepool {
+        return write_bytes(buffer_of(dst), dst_off, src, bytes, "mtl5_metal_copy_to_buffer");
     }
-    id<MTLBuffer> staging = [ctx().device newBufferWithBytes:src length:bytes options:MTLResourceStorageModeShared];
-    if (staging == nil) return fail(2, "mtl5_metal_copy_to_buffer: staging allocation failed");
-    return blit_copy(staging, 0, d, dst_off, bytes, "mtl5_metal_copy_to_buffer");
 }
 
 int mtl5_metal_copy_from_buffer(void* dst, const void* src, std::size_t src_off, std::size_t bytes) {
-    id<MTLBuffer> s = buffer_of(src);
-    if (host_visible(s)) {
-        std::memcpy(dst, static_cast<const unsigned char*>(s.contents) + src_off, bytes);
-        return 0;
+    @autoreleasepool {
+        return read_bytes(buffer_of(src), src_off, dst, bytes, "mtl5_metal_copy_from_buffer");
     }
-    id<MTLBuffer> staging = [ctx().device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
-    if (staging == nil) return fail(2, "mtl5_metal_copy_from_buffer: staging allocation failed");
-    const int rc = blit_copy(s, src_off, staging, 0, bytes, "mtl5_metal_copy_from_buffer");
-    if (rc != 0) return rc;
-    std::memcpy(dst, staging.contents, bytes);
-    return 0;
 }
 
 int mtl5_metal_copy_buffer(void* dst, std::size_t dst_off, const void* src, std::size_t src_off, std::size_t bytes) {
-    return blit_copy(buffer_of(src), src_off, buffer_of(dst), dst_off, bytes, "mtl5_metal_copy_buffer");
+    @autoreleasepool {
+        id<MTLBuffer> d = buffer_of(dst);
+        id<MTLBuffer> s = buffer_of(src);
+        if (aligned(dst_off) && aligned(src_off) && aligned(bytes))
+            return blit_copy(s, src_off, d, dst_off, bytes, "mtl5_metal_copy_buffer");
+        // Unaligned: through host memory, which keeps the bytes around the target.
+        std::string tmp(bytes, '\0');
+        const int rc = read_bytes(s, src_off, tmp.data(), bytes, "mtl5_metal_copy_buffer");
+        if (rc != 0) return rc;
+        return write_bytes(d, dst_off, tmp.data(), bytes, "mtl5_metal_copy_buffer");
+    }
 }
 
 int mtl5_metal_fill_zero(void* buf, std::size_t off, std::size_t bytes) {
-    id<MTLBuffer> b = buffer_of(buf);
-    if (host_visible(b)) {
-        std::memset(static_cast<unsigned char*>(b.contents) + off, 0, bytes);
-        return 0;
+    @autoreleasepool {
+        id<MTLBuffer> b = buffer_of(buf);
+        if (host_visible(b)) {
+            std::memset(static_cast<unsigned char*>(b.contents) + off, 0, bytes);
+            return 0;
+        }
+        if (!aligned(off) || !aligned(bytes)) {
+            const std::string zeros(bytes, '\0');
+            return write_bytes(b, off, zeros.data(), bytes, "mtl5_metal_fill_zero");
+        }
+        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+        [blit fillBuffer:b range:NSMakeRange(off, bytes) value:0];
+        [blit endEncoding];
+        return run(cb, "mtl5_metal_fill_zero");
     }
-    id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
-    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-    [blit fillBuffer:b range:NSMakeRange(off, bytes) value:0];
-    [blit endEncoding];
-    return run(cb, "mtl5_metal_fill_zero");
 }
 
 /// C (m x n, row-major) = op(A) * op(B), with op(A) m x k and op(B) k x n.
@@ -174,21 +235,25 @@ int mtl5_metal_sgemm(int trans_a, int trans_b, std::size_t m, std::size_t n, std
                      const void* a, std::size_t a_off, std::size_t a_rows, std::size_t a_cols,
                      const void* b, std::size_t b_off, std::size_t b_rows, std::size_t b_cols,
                      void* c, std::size_t c_off) {
-    MPSMatrixMultiplication* gemm =
-        [[MPSMatrixMultiplication alloc] initWithDevice:ctx().device
-                                          transposeLeft:(trans_a != 0)
-                                         transposeRight:(trans_b != 0)
-                                             resultRows:m
-                                          resultColumns:n
-                                        interiorColumns:k
-                                                  alpha:1.0
-                                                   beta:0.0];
-    id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
-    [gemm encodeToCommandBuffer:cb
-                     leftMatrix:matrix(a, a_off, a_rows, a_cols)
-                    rightMatrix:matrix(b, b_off, b_rows, b_cols)
-                   resultMatrix:matrix(c, c_off, m, n)];
-    return run(cb, "mtl5_metal_sgemm");
+    @autoreleasepool {
+        MPSMatrixMultiplication* gemm =
+            [[MPSMatrixMultiplication alloc] initWithDevice:ctx().device
+                                              transposeLeft:(trans_a != 0)
+                                             transposeRight:(trans_b != 0)
+                                                 resultRows:m
+                                              resultColumns:n
+                                            interiorColumns:k
+                                                      alpha:1.0
+                                                       beta:0.0];
+        MPSMatrix* left   = matrix(a, a_off, a_rows, a_cols);
+        MPSMatrix* right  = matrix(b, b_off, b_rows, b_cols);
+        MPSMatrix* result = matrix(c, c_off, m, n);
+        if (gemm == nil || left == nil || right == nil || result == nil)
+            return fail(4, "mtl5_metal_sgemm: MPS could not create the multiplication or its matrices");
+        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        [gemm encodeToCommandBuffer:cb leftMatrix:left rightMatrix:right resultMatrix:result];
+        return run(cb, "mtl5_metal_sgemm");
+    }
 }
 
 /// y (m) = op(A) * x (n), with op(A) m x n. A is stored row-major as
@@ -196,19 +261,23 @@ int mtl5_metal_sgemm(int trans_a, int trans_b, std::size_t m, std::size_t n, std
 int mtl5_metal_sgemv(int trans_a, std::size_t m, std::size_t n,
                      const void* a, std::size_t a_off, std::size_t a_rows, std::size_t a_cols,
                      const void* x, std::size_t x_off, void* y, std::size_t y_off) {
-    MPSMatrixVectorMultiplication* gemv =
-        [[MPSMatrixVectorMultiplication alloc] initWithDevice:ctx().device
-                                                    transpose:(trans_a != 0)
-                                                         rows:m
-                                                      columns:n
-                                                        alpha:1.0
-                                                         beta:0.0];
-    id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
-    [gemv encodeToCommandBuffer:cb
-                    inputMatrix:matrix(a, a_off, a_rows, a_cols)
-                    inputVector:vector(x, x_off, n)
-                   resultVector:vector(y, y_off, m)];
-    return run(cb, "mtl5_metal_sgemv");
+    @autoreleasepool {
+        MPSMatrixVectorMultiplication* gemv =
+            [[MPSMatrixVectorMultiplication alloc] initWithDevice:ctx().device
+                                                        transpose:(trans_a != 0)
+                                                             rows:m
+                                                          columns:n
+                                                            alpha:1.0
+                                                             beta:0.0];
+        MPSMatrix* mat = matrix(a, a_off, a_rows, a_cols);
+        MPSVector* in  = vector(x, x_off, n);
+        MPSVector* out = vector(y, y_off, m);
+        if (gemv == nil || mat == nil || in == nil || out == nil)
+            return fail(4, "mtl5_metal_sgemv: MPS could not create the multiplication or its operands");
+        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        [gemv encodeToCommandBuffer:cb inputMatrix:mat inputVector:in resultVector:out];
+        return run(cb, "mtl5_metal_sgemv");
+    }
 }
 
 } // extern "C"
