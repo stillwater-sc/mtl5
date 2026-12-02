@@ -20,6 +20,7 @@ with the system description here.
 | `xeon-e5-2420v2` | Intel Xeon E5-2420 v2 (Ivy Bridge-EP) | 6 cores (SMT siblings excluded) | — | [Card](cards/xeon-e5-2420v2.md) · [large](cards/xeon-e5-2420v2-large.md) |
 | `jetson-orin` | NVIDIA Jetson Orin, ARM Cortex-A78AE | 6 cores | [Results](jetson-orin.md) | [Card](cards/jetson-orin.md) |
 | `arduino-ventuno-q` | Qualcomm "Monaco", 4× Cortex-A78C + 4× Cortex-A55 | 4 A78C cores (A55 excluded) | [Results](arduino-ventuno-q.md) | [Card](cards/arduino-ventuno-q.md) |
+| `mac-mini-m2` | Apple M2, 4 performance + 4 efficiency cores, 10-core GPU | 8 cores (unpinned) | — | — (device sessions only: [backends](backends.md)) |
 
 **Results** pages are written analyses of one machine. The i7-12700K and
 Ryzen 9 8945HS pages cover the suites in `benchmarks/README.md` (GEMM against
@@ -424,6 +425,25 @@ mode.
 | Record the governor, and set `performance` on the A78C policy for a comparable session | there is no `nvpmodel`; the governor is what decides the clocks |
 | Note the 2112 MHz cap | `performance` runs at `scaling_max_freq`, not the 2361.6 MHz hardware maximum |
 | Keep `schedutil` and `performance` runs in separate directories | the profile does this; they must never be averaged together |
+
+## `mac-mini-m2` — Apple Mac mini (M2, 10-core GPU)
+
+| | |
+|---|---|
+| CPU | Apple **M2**: 4 performance and 4 efficiency cores, no SMT |
+| Cache | L1d 64 KiB (performance cores, as `hw.l1dcachesize` reports); L2 16 MiB shared by the performance cluster, 4 MiB by the efficiency cluster |
+| ISA | NEON, 128-bit, with dot product. No SVE |
+| GPU | Apple M2, **10 cores**, Metal 4. No `f64` on the GPU, so every `f64` device entry is skipped |
+| Memory | 8 GiB, unified: the CPU and GPU share it |
+| OS | macOS 26.4.1 (Darwin 25.4.0) |
+| Compilers | Apple Clang 21.0.0, `-O3 -DNDEBUG` (CMake `Release`); CMake 4.5 from a Python venv, since the machine has no Homebrew |
+| Host library | Accelerate (`MTL5_WITH_BLAS=ON`, `MTL5_WITH_LAPACK=ON`) |
+
+The machine runs the device sessions of #1034 (`platform.sh --variants metal
+--machine mac-mini-m2`). macOS gives the run no CPU pinning, governor or thermal
+sensor to read, so the preflight records those as unavailable and the threads
+float across both clusters. Its sessions are published with `DATA_ONLY=ON`, so it
+has no capability card; the [device backends](backends.md) page reads them.
 
 ## Reading a CSV by its sidecar
 
