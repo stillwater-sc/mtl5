@@ -272,30 +272,21 @@ int cholesky_factor(M& A) {
         using value_type = typename M::value_type;
         using size_type  = typename M::size_type;
         const size_type n = A.num_rows();
-        // potrf('L') factors the lower triangle in place into L (A = L*L^T). A
-        // column-major dense2D is a valid column-major buffer; a row-major one is
-        // factored via a column-major scratch built through the (i,j) accessor
-        // and copied back through (i,j), so cholesky_solve reads L(i,j) exactly
-        // as on the column-major path. For a symmetric A the copied-in lower
-        // triangle is the same matrix either way (#417).
+        // potrf factors A in place, reading and writing one triangle, and
+        // leaves the strictly other triangle as it was. A column-major dense2D
+        // is a column-major buffer: potrf('L') writes L where A's lower
+        // triangle is. A row-major dense2D, read as a column-major buffer, is
+        // A^T, whose upper triangle holds A's lower triangle; potrf('U')
+        // factors it as U^T*U, and U read row-major is L, in place too. So
+        // neither orientation copies A (#1036: with Accelerate at n = 2048,
+        // the element-wise transposing copies the row-major path used to make
+        // took three to four times as long as the factorization itself).
         // n == 0 would make lda == 0, which LAPACK rejects (XERBLA); an empty
         // matrix is trivially factored, so skip the call and fall through.
         if (n > 0) {
-            int n_int = static_cast<int>(n);
-            int info;
-            if constexpr (interface::is_row_major_v<M>) {
-                std::vector<value_type> buf(static_cast<std::size_t>(n) * static_cast<std::size_t>(n));
-                for (size_type i = 0; i < n; ++i)
-                    for (size_type j = 0; j < n; ++j)
-                        buf[static_cast<std::size_t>(j) * n + i] = A(i, j);
-                info = interface::lapack::potrf('L', n_int, buf.data(), n_int);
-                for (size_type i = 0; i < n; ++i)
-                    for (size_type j = 0; j < n; ++j)
-                        A(i, j) = buf[static_cast<std::size_t>(j) * n + i];
-            } else {
-                info = interface::lapack::potrf('L', n_int,
-                           const_cast<value_type*>(A.data()), n_int);
-            }
+            const int n_int = static_cast<int>(n);
+            const int info = interface::lapack::potrf(interface::is_row_major_v<M> ? 'U' : 'L', n_int,
+                                                      const_cast<value_type*>(A.data()), n_int);
             return (info > 0) ? info : 0;
         }
     }
