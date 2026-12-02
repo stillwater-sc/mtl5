@@ -48,10 +48,10 @@ auto C = mtl::to_host(dC);               // back
 | `mult(A, x, y)` | `dense2D<float>` and `dense_vector<float>`, all in Metal memory | `MPSMatrixVectorMultiplication` |
 | `lu_factor(A, pivot)` | `dense2D<float>` in Metal memory | `MPSMatrixDecompositionLU` |
 | `lu_solve(LU, pivot, x, b)` | the factor, and `dense_vector<float>`s, all in Metal memory | `MPSMatrixSolveLU` |
-| `cholesky_factor(A)` | `dense2D<float>` in Metal memory | `MPSMatrixDecompositionCholesky` |
+| `cholesky_factor(A)` | `dense2D<float>` in Metal memory | the host's LAPACK `spotrf` when LAPACK is linked, else `MPSMatrixDecompositionCholesky` (see below) |
 | `cholesky_solve(L, x, b)` | the factor, and `dense_vector<float>`s, all in Metal memory | `MPSMatrixSolveCholesky` |
 
-- **Placement follows the operands.** Every operand in Metal memory (device or shared, mixed) runs on the GPU. The dispatch trace counts these as `gemm_metal`, `gemv_metal`, `getrf_metal`, `getrs_metal`, `potrf_metal` and `potrs_metal`.
+- **Placement follows the operands.** Every operand in Metal memory (device or shared, mixed) runs on the GPU. The dispatch trace counts these as `gemm_metal`, `gemv_metal`, `getrf_metal`, `getrs_metal`, `potrf_metal` and `potrs_metal`, and a Cholesky factorization handed to the host as `potrf_metal_host` as well.
 - **Orientation is free.** MPS reads row-major matrices; a column-major operand is its stored transpose, and the backend passes MPS the transpose flags that give the right product.
 - **Aliasing.** A result that shares a buffer with an operand is computed through a temporary, as the host kernels do.
 - **Synchronous.** Each call waits for its command buffer, as phase 1 of the design promises. Streams come later.
@@ -65,6 +65,7 @@ auto C = mtl::to_host(dC);               // back
 - **Failures are the host's.** MPS reports that a factorization failed but not at which pivot. The backend factors out of place, from a device copy of `A`, and tests the factor's diagonal as the host does (zero or NaN for LU, not positive for Cholesky). On a failure, or a rejected pivot, the host routine factors that copy instead, so the return code (`k + 1` for the first bad pivot) and the contents of `A` are exactly the host's. The copy costs one extra `n x n` buffer during the call.
 - **Orientation.** MPS reads row-major storage. A column-major LU is transposed into row-major scratch for MPS and its factor back (`MPSMatrixCopy`), and each solve transposes the factor the same way. A column-major Cholesky needs no transpose: `A` is symmetric, and the upper factor of its stored transpose is `L^T`, which lies exactly where `L` lies in `A`.
 - **The other triangle.** The host Cholesky leaves the strictly upper triangle as it was. MPS does not document what it does there; the tests compare only the lower triangle, and `cholesky_solve` reads only it.
+- **Cholesky runs on the host when LAPACK is linked** (#1036). On an Apple M2, `MPSMatrixDecompositionCholesky` measured 10 to 50 times slower than MPS's LU, and slower than Accelerate's `spotrf` on the CPU at every size from 256 to 2048: 5.9 against 96 GFLOP/s at `n = 2048` (the [device backends](../benchmarks/backends.md) page). So with `MTL5_WITH_LAPACK=ON` the backend copies `A` to the host, factors it there, and copies the factor back. The copies are a `memcpy` for shared memory and a blit for device memory, and cost little next to the factorization. MTL5's generic Cholesky is no faster than MPS's, so without LAPACK the factorization stays on MPS. `cholesky_solve` stays on MPS either way.
 - **Aliasing.** A solve whose `x` shares a buffer with `b` or the factor goes through a temporary.
 - **Size.** MPS numbers pivots with 32 bits, so a larger LU throws `std::length_error`. A non-square matrix in device memory throws `std::invalid_argument`. One in shared memory first meets the host routine's assertion, as a host matrix does, so an assertion-enabled build aborts.
 
