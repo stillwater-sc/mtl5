@@ -30,7 +30,12 @@
 # Options:
 #   --class small|medium|large   problem sizes (default: medium)
 #   --variants LIST              comma list (default: native,native-fast,blas;
-#                                blas is skipped if no BLAS is found)
+#                                blas is skipped if no BLAS is found). The
+#                                device variants cuda, metal and hip (#1034)
+#                                are never a default: each builds its backend
+#                                plus the system BLAS/LAPACK when found, and
+#                                runs only the `accel` entries, the device
+#                                against the host at several sizes
 #   --threads LIST               comma list of thread counts (default: 1 and
 #                                the number of online CPUs)
 #   --jobs N                     parallel compile jobs (default: half the CPUs,
@@ -119,7 +124,7 @@ done
 # so every later run has this session's baseline to compare against.
 THREAD_LIST=($(printf '%s\n' "${THREAD_LIST[@]}" | sort -n -u))
 for v in "${VARIANT_LIST[@]}"; do
-    case "$v" in native|native-fast|blas) ;; *) echo "platform.sh: unknown variant '$v'" >&2; exit 2 ;; esac
+    case "$v" in native|native-fast|blas|cuda|metal|hip) ;; *) echo "platform.sh: unknown variant '$v'" >&2; exit 2 ;; esac
 done
 
 # -- CPU pinning (#737) -----------------------------------------------------------
@@ -236,8 +241,15 @@ variant_flags() {   # variant -> cmake args on stdout, one per line
         # The direct-solver reference entries (CHOLMOD, MKL PARDISO, #810) run
         # here, each where its library is found; elsewhere they are listed as skipped.
         blas) printf '%s\n' -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON -DMTL5_BENCH_REFERENCES=ON ;;
+        # A device variant's host rows should be the best host library on the
+        # machine, so it also links BLAS/LAPACK; the build loop retries without
+        # them where none is found.
+        cuda)  printf '%s\n' -DMTL5_WITH_CUDA=ON  -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON ;;
+        metal) printf '%s\n' -DMTL5_WITH_METAL=ON -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON ;;
+        hip)   printf '%s\n' -DMTL5_WITH_HIP=ON   -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON ;;
     esac
 }
+is_device_variant() { case "$1" in cuda|metal|hip) return 0 ;; esac; return 1; }
 
 BUILT=()
 SKIPPED=()
@@ -256,8 +268,27 @@ for v in "${VARIANT_LIST[@]}"; do
             SKIPPED+=("$v: no BLAS/LAPACK found")
             continue
         fi
-        echo "   configure FAILED (see $OUT/logs/$v.configure.log)" >&2
-        SKIPPED+=("$v: configure failed"); failed=1; continue
+        # A device variant without a system BLAS/LAPACK: its host rows run
+        # MTL5's generic code instead (the sidecar's blas_vendor is empty).
+        if is_device_variant "$v"; then
+            dev_only=()
+            for f in ${extra[@]+"${extra[@]}"}; do
+                case "$f" in -DMTL5_WITH_BLAS=*|-DMTL5_WITH_LAPACK=*) ;; *) dev_only+=("$f") ;; esac
+            done
+            rm -rf "$dir"
+            if cmake -S "$ROOT" -B "$dir" -DCMAKE_BUILD_TYPE=Release -DMTL5_BUILD_BENCHMARKS=ON \
+                   -DMTL5_BUILD_TESTS=OFF -DMTL5_BUILD_EXAMPLES=OFF "${dev_only[@]}" \
+                   > "$OUT/logs/$v.configure.log" 2>&1; then
+                echo "   $v: no BLAS/LAPACK found -- the host rows run MTL5's generic code"
+            else
+                echo "   skipped: $v did not configure; is its toolkit installed? (see logs/$v.configure.log)"
+                SKIPPED+=("$v: configure failed (toolkit not found?)")
+                continue
+            fi
+        else
+            echo "   configure FAILED (see $OUT/logs/$v.configure.log)" >&2
+            SKIPPED+=("$v: configure failed"); failed=1; continue
+        fi
     fi
     # CMake's MTL5_NATIVE_ARCH guard (#806): the arch flags miss a feature this
     # CPU has. Repeated here because nobody reads a configure log that succeeded.
@@ -292,6 +323,9 @@ for v in "${BUILT[@]}"; do
         rm -f "$base.json" "$base.json.sysinfo" "$base.md"
         args=(--class "$CLASS" --label "$v" --json "$base.json" --card "$base.md")
         [ -n "$MACHINE" ] && args+=(--machine "$MACHINE")
+        # A device variant measures the device against the host (#1034); the
+        # rest of the catalogue is the blas variant's.
+        if is_device_variant "$v"; then args+=(--filter accel/); fi
         # Thread scaling (#721 M6): every run after the 1-thread one is compared
         # with it, entry by entry -- speedup and parallel efficiency in the JSON
         # and the card. The pool is sized once per process, so scaling can only

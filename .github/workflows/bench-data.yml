@@ -18,6 +18,8 @@ on:
       - 'benchmarks/data/**'
       - 'benchmarks/check_sidecars.sh'
       - 'benchmarks/sidecar_keys.txt'
+      - 'benchmarks/platform/backends_page.py'
+      - 'docs/benchmarks/backends.md'
       - '.github/workflows/bench-data.yml'
   pull_request:
     branches: [ main ]
@@ -25,6 +27,8 @@ on:
       - 'benchmarks/data/**'
       - 'benchmarks/check_sidecars.sh'
       - 'benchmarks/sidecar_keys.txt'
+      - 'benchmarks/platform/backends_page.py'
+      - 'docs/benchmarks/backends.md'
       - '.github/workflows/bench-data.yml'
   workflow_dispatch:
 
@@ -51,3 +55,17 @@ jobs:
           persist-credentials: false
       - name: Check every committed CSV has a provenance sidecar
         run: benchmarks/check_sidecars.sh
+
+  # docs/benchmarks/backends.md is generated from the device sessions in
+  # benchmarks/data (#1034): a published session must come with the page
+  # regenerated, and the page is never edited by hand.
+  backends-page:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The backend comparison page matches the data
+        run: |
+          python3 benchmarks/platform/test_backends_page.py
+          python3 benchmarks/platform/backends_page.py --check

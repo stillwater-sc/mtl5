@@ -28,6 +28,23 @@ if(MSVC)
     target_compile_options(mtl5_bench PRIVATE /bigobj)
 endif()
 
+# The device backends (#1034): a build that defines one of the backend targets
+# links it, which registers the `accel` entries (platform/entries_accel.hpp) and
+# labels the run by its runtime. The toolkit's version goes into the sidecar.
+if(TARGET mtl5_metal)
+    target_link_libraries(mtl5_bench PRIVATE MTL5::metal)
+    target_compile_definitions(mtl5_bench PRIVATE "MTL5_BENCH_ACCEL_TOOLKIT=\"Metal, Darwin ${CMAKE_SYSTEM_VERSION}\"")
+endif()
+if(TARGET mtl5_cuda)
+    target_link_libraries(mtl5_bench PRIVATE MTL5::cuda)
+    target_compile_definitions(mtl5_bench PRIVATE "MTL5_BENCH_ACCEL_TOOLKIT=\"CUDA ${CUDAToolkit_VERSION}\"")
+endif()
+if(TARGET mtl5_hip)
+    target_link_libraries(mtl5_bench PRIVATE MTL5::hip)
+    target_compile_definitions(mtl5_bench PRIVATE
+        "MTL5_BENCH_ACCEL_TOOLKIT=\"HIP ${hip_VERSION}, rocBLAS ${rocblas_VERSION}, rocSOLVER ${rocsolver_VERSION}\"")
+endif()
+
 # Reference entries for the direct solvers (#810, benchmarks/platform/
 # entries_direct.hpp): CHOLMOD and MKL PARDISO, each where it is found and
 # listed as skipped where it is not. platform.sh turns this on for its blas

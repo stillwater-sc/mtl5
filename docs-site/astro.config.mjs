@@ -92,6 +92,7 @@ export default defineConfig({
             { slug: 'benchmarks/systems' },
             { slug: 'benchmarks/run-contract' },
             { slug: 'benchmarks/tracking' },
+            { slug: 'benchmarks/backends' },
             {
               label: 'Across the machines',
               items: [
