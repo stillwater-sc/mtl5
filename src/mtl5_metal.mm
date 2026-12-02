@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <cstring>
+#include <mutex>
 #include <string>
 
 namespace {
@@ -108,6 +109,13 @@ int read_bytes(id<MTLBuffer> b, std::size_t off, void* dst, std::size_t bytes, c
     return 0;
 }
 
+/// Serializes the read-modify-write of unaligned private-buffer writes. Two
+/// threads writing disjoint bytes that share a four-byte word would otherwise
+/// both read the word, and the later write-back would restore the earlier
+/// thread's byte. Aligned writes need no lock: they cover whole words, so a
+/// write disjoint from one never shares a word with it.
+std::mutex unaligned_write_mutex;
+
 /// Copy `bytes` bytes from host memory src to `off` in buffer b.
 int write_bytes(id<MTLBuffer> b, std::size_t off, const void* src, std::size_t bytes, const char* what) {
     if (host_visible(b)) {
@@ -117,10 +125,14 @@ int write_bytes(id<MTLBuffer> b, std::size_t off, const void* src, std::size_t b
     const std::size_t lo = align_down(off), hi = align_up(off + bytes);
     id<MTLBuffer> staging = [ctx().device newBufferWithLength:hi - lo options:MTLResourceStorageModeShared];
     if (staging == nil) return fail(2, what);
-    if (lo != off || hi != off + bytes) {   // keep the bytes around the range
-        const int rc = blit_copy(b, lo, staging, 0, hi - lo, what);
-        if (rc != 0) return rc;
+    if (lo == off && hi == off + bytes) {
+        std::memcpy(staging.contents, src, bytes);
+        return blit_copy(staging, 0, b, lo, hi - lo, what);
     }
+    // Keep the bytes around the range: read the window, patch it, write it back.
+    const std::lock_guard<std::mutex> lock(unaligned_write_mutex);
+    const int rc = blit_copy(b, lo, staging, 0, hi - lo, what);
+    if (rc != 0) return rc;
     std::memcpy(static_cast<unsigned char*>(staging.contents) + (off - lo), src, bytes);
     return blit_copy(staging, 0, b, lo, hi - lo, what);
 }
