@@ -15,8 +15,8 @@ space at each size is in bold.
 | shared | shared (managed) memory | the GPU operation, including any page migration |
 | copy | host memory | copy to the device, the operation, copy the result back |
 
-- **The CPU uses all its cores:** each machine's newest session is shown, at its
-  highest thread count (the table below gives it).
+- **Threads:** each machine's newest session is shown, at the highest thread
+  count published in it; the Sessions table gives the count.
 - **A factorization's GPU time includes MTL5's checks:** the copy of the input
   it keeps, and reading the diagonal back to decide whether the host must
   finish it (see the backend pages under Architecture).

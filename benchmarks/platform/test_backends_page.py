@@ -88,12 +88,28 @@ class BackendsPage(unittest.TestCase):
                   gemm([50, 60, 70], [60, 50, 80], [10, 10, 90], sizes=(128, 256, 512)))
         page = self.page()
         # device wins at 128, loses at 256, wins at 512: the crossover is 512.
-        self.assertIn("**m1, cuda:** the GPU is faster in device memory from n = 512 on; "
-                      "including the copies from n = 512 on.", page)
+        self.assertIn("**m1, cuda:** the GPU beats the host in device memory from n = 512 on; "
+                      "with the copies from n = 512 on.", page)
+
+    def test_failed_size_settles_no_crossover(self):
+        # The device wins at 128 and 512 but fails its check at 256: the
+        # crossover cannot reach back past 256.
+        rates = gemm([50, 60, 70], [60, 999, 80], [1, 1, 1], sizes=(128, 256, 512))
+        write_run(self.data, "m1", "20260101T000000Z", "cuda-t6", rates, failed={("gemm.n256@device", "f32")})
+        self.assertIn("the GPU beats the host in device memory from n = 512 on;", self.page())
+        # Failing at the largest size: no crossover at all.
+        write_run(self.data, "m1", "20260201T000000Z", "cuda-t6", rates, failed={("gemm.n512@device", "f32")})
+        self.assertIn("in device memory at no size measured;", self.page())
+
+    def test_threads_not_claimed_as_all_cores(self):
+        write_run(self.data, "m1", "20260101T000000Z", "cuda-t1", gemm([1, 1], [2, 2], [1, 1]))
+        page = self.page()
+        self.assertNotIn("all its cores", page)
+        self.assertIn("at the highest thread\n  count published in it", page)
 
     def test_never_faster(self):
         write_run(self.data, "m1", "20260101T000000Z", "cuda-t6", gemm([50, 60], [5, 6], [1, 2]))
-        self.assertIn("in device memory not at these sizes; including the copies not at these sizes.", self.page())
+        self.assertIn("in device memory at no size measured; with the copies at no size measured.", self.page())
 
     def test_skipped_and_failed(self):
         rates = {("gemm.n256@host", "f64"): 9.0, ("gemm.n256@device", "f32"): 5.0, ("gemm.n256@host", "f32"): 4.0}

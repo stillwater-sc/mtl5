@@ -128,19 +128,18 @@ def cell_text(cell, bold):
 
 def crossover(run, kernel, dtype, space, sizes):
     """The smallest measured n from which `space` beats host at every larger
-    measured n, or None."""
-    wins = []
+    size, or None. A size where either side failed its check, or was not
+    measured, settles nothing, so no crossover is claimed across it."""
+    first = None
     for n in sizes:
         h = run["results"].get((kernel, dtype, n, "host"))
         d = run["results"].get((kernel, dtype, n, space))
-        if not h or not d or "gflops" not in h or "gflops" not in d:
-            continue
-        wins.append((n, d["gflops"] > h["gflops"]))
-    first = None
-    for n, w in wins:
-        if w and first is None:
+        if h is None and d is None:
+            continue   # a size this run does not have (another machine's column)
+        won = bool(h and d and "gflops" in h and "gflops" in d and d["gflops"] > h["gflops"])
+        if won and first is None:
             first = n
-        elif not w:
+        elif not won:
             first = None
     return first
 
@@ -176,13 +175,13 @@ def table(runs, kernel, dtype):
             cells = [cell_text(c, fastest.get(n) == s) for c, n in zip(row, sizes)]
             lines.append(f"| {run['machine']} | {run['label']} | {s} | " + " | ".join(cells) + " |")
         parts = []
-        for s, what in (("device", "in device memory"), ("copy", "including the copies")):
+        for s, what in (("device", "in device memory"), ("copy", "with the copies")):
             if not any("gflops" in res.get((kernel, dtype, n, s), {}) for n in sizes):
                 continue
             n0 = crossover(run, kernel, dtype, s, sizes)
-            parts.append(f"{what} from n = {n0} on" if n0 else f"{what} not at these sizes")
+            parts.append(f"{what} from n = {n0} on" if n0 else f"{what} at no size measured")
         if parts:
-            notes.append(f"**{run['machine']}, {run['label']}:** the GPU is faster " + "; ".join(parts) + ".")
+            notes.append(f"**{run['machine']}, {run['label']}:** the GPU beats the host " + "; ".join(parts) + ".")
     out = lines + [""]
     if notes:
         out += [f"- {n}" for n in notes] + [""]
@@ -222,8 +221,8 @@ space at each size is in bold.
 | shared | shared (managed) memory | the GPU operation, including any page migration |
 | copy | host memory | copy to the device, the operation, copy the result back |
 
-- **The CPU uses all its cores:** each machine's newest session is shown, at its
-  highest thread count (the table below gives it).
+- **Threads:** each machine's newest session is shown, at the highest thread
+  count published in it; the Sessions table gives the count.
 - **A factorization's GPU time includes MTL5's checks:** the copy of the input
   it keeps, and reading the diagonal back to decide whether the host must
   finish it (see the backend pages under Architecture).
