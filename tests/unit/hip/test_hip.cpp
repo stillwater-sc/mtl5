@@ -427,6 +427,14 @@ TEST_CASE("hip: factorization edges", "[hip][1019]") {
         const auto got = to_host(whole);
         for (std::size_t i = 0; i < n; ++i) CHECK(std::abs(got(i + 1) - ref_x(i)) < 1e-12);
     }
+    SECTION("mismatched product operands are rejected in every build (review of #1032)") {
+        // Called on the backend directly: mult's assert would stop a debug
+        // build first. Without the check the library reads past B and x.
+        mat_in<dev> A(3, 4), B(2, 5), C(3, 5);
+        CHECK_THROWS_AS(interface::hip::gemm(A, B, C), std::invalid_argument);
+        vec_in<dev> x(2), y(3);
+        CHECK_THROWS_AS(interface::hip::gemv(A, x, y), std::invalid_argument);
+    }
     SECTION("a non-square matrix is rejected") {
         mat_in<dev> A(2, 3);
         std::vector<std::size_t> piv;
