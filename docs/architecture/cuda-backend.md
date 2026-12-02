@@ -27,7 +27,7 @@ An installed MTL5 built with the option exports `MTL5::cuda`, and its package co
 | `memory_space::shared<runtime::cuda>` | `cudaMallocManaged` | yes |
 | `memory_space::pinned<runtime::cuda>` | `cudaMallocHost` | yes: page-locked host memory |
 
-Every kind allocates zero-filled memory. Shared memory is the natural space on an integrated GPU such as the Jetson, which shares the CPU's physical memory; on a discrete card the driver migrates its pages. Where `runtime::cuda::concurrent_managed_access()` is false (Windows, WSL and some Tegra devices), the host must not touch shared memory while a kernel may be running. MTL5's calls wait for the device before they return, but GPU work started by another thread is not covered. Pinned memory is host memory that copies quickly; operations on it run on the host.
+Every kind allocates zero-filled memory. Since device memory cannot run a constructor, it holds only element types whose value is all-zero bytes: arithmetic types, enumerations, pointers and floating-point `std::complex`. A program opts another such type in by specializing `mtl::zero_fill_is_value_init` (`include/mtl/memory/zero_fill.hpp`). Shared memory is the natural space on an integrated GPU such as the Jetson, which shares the CPU's physical memory; on a discrete card the driver migrates its pages. Where `runtime::cuda::concurrent_managed_access()` is false (Windows, WSL and some Tegra devices), the host must not touch shared memory while a kernel may be running. MTL5's calls wait for the device before they return, but GPU work started by another thread is not covered. Pinned memory is host memory that copies quickly; operations on it run on the host.
 
 ```cpp
 #include <mtl/mtl.hpp>

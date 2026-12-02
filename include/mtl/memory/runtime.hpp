@@ -34,6 +34,9 @@ struct none {
 #if defined(MTL5_HAS_CUDA)
 #include <mtl/interface/cuda_runtime.hpp>
 #endif
+#if defined(MTL5_HAS_HIP)
+#include <mtl/interface/hip_runtime.hpp>
+#endif
 
 namespace mtl::runtime {
 
@@ -42,16 +45,19 @@ namespace mtl::runtime {
 /// no programming model. MTL5_PREFERRED_RUNTIME names it explicitly (its tag
 /// must be declared before this header is included); otherwise it is the
 /// enabled backend's runtime (runtime::metal with MTL5::metal, runtime::cuda
-/// with MTL5::cuda), and runtime::none in a build without one. A build that
-/// links two backends names its choice with MTL5_PREFERRED_RUNTIME.
+/// with MTL5::cuda, runtime::hip with MTL5::hip), and runtime::none in a build
+/// without one. A build that links two backends names its choice with
+/// MTL5_PREFERRED_RUNTIME.
 #if defined(MTL5_PREFERRED_RUNTIME)
 using preferred = MTL5_PREFERRED_RUNTIME;
-#elif defined(MTL5_HAS_METAL) && defined(MTL5_HAS_CUDA)
-#error "MTL5::metal and MTL5::cuda are both linked: define MTL5_PREFERRED_RUNTIME to choose runtime::preferred"
+#elif (defined(MTL5_HAS_METAL) + defined(MTL5_HAS_CUDA) + defined(MTL5_HAS_HIP)) > 1
+#error "more than one accelerator backend is linked: define MTL5_PREFERRED_RUNTIME to choose runtime::preferred"
 #elif defined(MTL5_HAS_METAL)
 using preferred = metal;
 #elif defined(MTL5_HAS_CUDA)
 using preferred = cuda;
+#elif defined(MTL5_HAS_HIP)
+using preferred = hip;
 #else
 using preferred = none;
 #endif

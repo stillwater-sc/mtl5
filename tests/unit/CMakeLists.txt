@@ -122,6 +122,14 @@ if(TARGET mtl5_cuda)
     mtl5_backend_tests_may_skip(cuda ${CUDA_SRC})
 endif()
 
+# The HIP backend (#1019), only with -DMTL5_WITH_HIP=ON, which defines
+# MTL5::hip. Each test skips itself on a machine without a HIP device.
+if(TARGET mtl5_hip)
+    file(GLOB HIP_SRC "hip/*.cpp")
+    compile_all("true" "hip" "Tests/hip" "MTL5::hip;Catch2::Catch2WithMain" ${HIP_SRC})
+    mtl5_backend_tests_may_skip(hip ${HIP_SRC})
+endif()
+
 file(GLOB SPARSE_SRC "sparse/*.cpp")
 compile_all("true" "sparse" "Tests/sparse" "MTL5::mtl5;Catch2::Catch2WithMain" ${SPARSE_SRC})
 

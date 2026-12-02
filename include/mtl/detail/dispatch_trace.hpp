@@ -42,6 +42,12 @@ enum class path : std::size_t {
     getrs_cuda,     ///< interface::cuda::getrs, lu_solve on cuSOLVER (#1018)
     potrf_cuda,     ///< interface::cuda::potrf, cholesky_factor on cuSOLVER (#1018)
     potrs_cuda,     ///< interface::cuda::potrs, cholesky_solve on cuSOLVER (#1018)
+    gemm_hip,       ///< interface::hip::gemm, rocBLAS (MTL5_HAS_HIP, #1019)
+    gemv_hip,       ///< interface::hip::gemv, rocBLAS (#1019)
+    getrf_hip,      ///< interface::hip::getrf, lu_factor on rocSOLVER (#1019)
+    getrs_hip,      ///< interface::hip::getrs, lu_solve on rocSOLVER (#1019)
+    potrf_hip,      ///< interface::hip::potrf, cholesky_factor on rocSOLVER (#1019)
+    potrs_hip,      ///< interface::hip::potrs, cholesky_solve on rocSOLVER (#1019)
     count_
 };
 
