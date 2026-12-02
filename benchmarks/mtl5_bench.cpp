@@ -34,6 +34,7 @@
 // The build is the backend (benchmarks/README.md): build this binary once per
 // configuration -- native, native-fast, BLAS -- and run each.
 
+#include <benchmarks/platform/entries_accel.hpp>
 #include <benchmarks/platform/entries_blas.hpp>
 #include <benchmarks/platform/entries_dense.hpp>
 #include <benchmarks/platform/entries_direct.hpp>
@@ -68,7 +69,11 @@ namespace bp = mtl::bench::platform;
 
 namespace {
 
-#if defined(MTL5_HAS_BLAS)
+// A device build is named by its runtime (#1034): its accel entries are what
+// it is run for, whatever host library it also links.
+#if defined(MTL5_HAS_DEVICE_BACKEND)
+constexpr const char* kDefaultLabel = bp::accel::rt::name;
+#elif defined(MTL5_HAS_BLAS)
 constexpr const char* kDefaultLabel = "blas";
 #elif defined(MTL5_NATIVE_FAST_GEMM) && defined(MTL5_HAS_HIGHWAY)
 constexpr const char* kDefaultLabel = "native-fast";
@@ -315,7 +320,14 @@ bool write_sidecar(const std::string& path, const std::string& label, const std:
        << "cmake_build_type=" << mtl::build_cmake_type << "\n"
        << "pool_size=" << pr.threads << "\n"
        << "blas_vendor=" << mtl::interface::blas_vendor() << "\n"
-       << "blas_vendor_threads=" << blas_vendor_threads_text("unknown") << "\n";
+       << "blas_vendor_threads=" << blas_vendor_threads_text("unknown") << "\n"
+#if defined(MTL5_HAS_DEVICE_BACKEND)
+       << "accel_runtime=" << bp::accel::runtime_name() << "\n"
+       << "accel_device=" << bp::accel::device_name() << "\n"
+       << "accel_toolkit=" << bp::accel::toolkit() << "\n"
+       << "accel_host_library=" << bp::accel::host_library() << "\n"
+#endif
+       ;
     si.flush();
     return static_cast<bool>(si);
 }
@@ -481,6 +493,11 @@ int main(int argc, char** argv) {
     bp::direct_entries::register_all(reg);
     bp::iterative::register_all(reg);
     bp::mixed::register_all(reg);
+#if defined(MTL5_HAS_DEVICE_BACKEND)
+    // The accel ids carry their sizes, which depend on the class: register for
+    // the class this invocation measures (--count defaults to small).
+    bp::accel::register_all(reg, class_given || count_id.empty() ? cls : bp::size_class::small);
+#endif
 
     if (!count_id.empty()) {
         for (const auto& e : reg.entries())

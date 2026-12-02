@@ -157,8 +157,13 @@ for machine in "${MACHINES[@]}"; do
         missing+=("$machine"); continue
     fi
     data="$ROOT/benchmarks/data/$machine/mtl5_bench"
-    # The previous session: the latest one already published, before this one.
-    prev=$(ls -1 "$data" 2>/dev/null | grep -E '^[0-9]{8}T[0-9]{6}Z$' | awk -v t="$TAG" '$0 < t' | tail -1)
+    # The previous session: the latest one already published, before this one,
+    # that has a CPU run. A device session (#1034: cuda, metal or hip runs only)
+    # shares no run with a tracking session, so it is passed over.
+    prev=""
+    for s in $(ls -1 "$data" 2>/dev/null | grep -E '^[0-9]{8}T[0-9]{6}Z$' | awk -v t="$TAG" '$0 < t' | sort -r); do
+        if ls -1 "$data/$s" | grep -qE '^(native|native-fast|blas)-t[0-9]+\.json$'; then prev=$s; break; fi
+    done
     if ! cmake -DRESULTS="$res" -DMACHINE="$machine" -DSESSION="$TAG" -DDATA_ONLY=ON \
             -P "$ROOT/benchmarks/publish_platform.cmake" >> "$LOGS/$machine.log" 2>&1; then
         log "$machine: publish_platform refused the session (see $LOGS/$machine.log)"

@@ -136,6 +136,9 @@ const FILE_MAP = {
   // Wall-clock tracking of main on the machines (#944), written by
   // benchmarks/tracking/track_sessions.py page.
   'benchmarks/tracking.md':                     'benchmarks/tracking.md',
+  // The device backends against the host (#1034), written by
+  // benchmarks/platform/backends_page.py.
+  'benchmarks/backends.md':                     'benchmarks/backends.md',
 
   // ── Design ──────────────────────────────────────────────────────
   'sparse-direct-solvers-design.md':            'design/sparse-direct-solvers.md',

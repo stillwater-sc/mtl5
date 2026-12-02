@@ -987,6 +987,7 @@ jobs:
       - name: Result fields (version, quantiles)
         run: |
           python3 benchmarks/platform/test_check_results.py
+          python3 benchmarks/platform/test_backends_page.py
           ./build-bench/benchmarks/mtl5_bench --class small --filter blas2 --samples --json build-bench/fields.json
           python3 benchmarks/platform/check_results.py --require-samples build-bench/fields.json
 

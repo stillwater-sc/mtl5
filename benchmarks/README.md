@@ -366,6 +366,48 @@ Options, each a `-D` before `-P`:
 | `ALLOW_FAIL=ON` | accept runs with failed checks; the page says so |
 | `SESSION=YYYYMMDDTHHMMSSZ` | name the session, if neither the directory name nor `summary.md` carries a time |
 
+### Device backends against the host (#1034)
+
+The device variants measure a GPU backend against the CPU on the same machine:
+
+```bash
+benchmarks/platform.sh --variants cuda     # NVIDIA, CUDA toolkit installed
+benchmarks/platform.sh --variants metal    # Apple silicon
+benchmarks/platform.sh --variants hip      # AMD, ROCm installed
+```
+
+- **What a device variant builds:** `mtl5_bench` with the backend (`-DMTL5_WITH_CUDA=ON`, `METAL` or `HIP`), plus the system BLAS/LAPACK when CMake finds one. Without one it retries without BLAS/LAPACK, and the host rows run MTL5's generic code.
+- **What it runs:** only the `accel` area (`benchmarks/platform/entries_accel.hpp`), which is registered in a device build only. The rest of the catalogue is the `blas` variant's job.
+- **The entries:** gemm, gemv, LU and Cholesky, in `f32` and `f64`, each at several sizes and in four memory spaces. The id carries both, as in `accel/gemm.n1024@device/f32`.
+
+  | space | operands | what is timed |
+  |---|---|---|
+  | `host` | host memory | the host path in the same binary |
+  | `device` | device memory | the GPU operation only |
+  | `shared` | shared (managed) memory | the GPU operation, including any page migration |
+  | `copy` | host memory | copy to the device, the operation, copy the result back. The device buffers are allocated once, untimed |
+
+- **The sizes depend on the class.** Neighbouring classes share at least one size:
+
+  | class | gemm, LU, Cholesky | gemv |
+  |---|---|---|
+  | `small` | 128, 256 | 512, 1024 |
+  | `medium` | 256, 512, 1024, 2048 | 1024, 2048, 4096 |
+  | `large` | 1024, 2048, 4096 | 4096, 8192 |
+
+- **Checks and rates:** results are checked as the CPU entries are, after the result is copied back to the host. Device rows report GFLOP/s with `%roof` n/a, since the probes measure the CPU's ceilings.
+- **Unsupported cases:** a type the runtime does not compute in (`f64` on Metal), or a machine with no device, is listed as skipped with the reason, not failed.
+- **The run's label is the runtime** (`cuda`, `metal`, `hip`). The sidecar adds `accel_runtime`, `accel_device` and `accel_toolkit`.
+
+**Publishing a device session.** Copy it into the data directory alone, so the machine's CPU card page is left as it is. Then regenerate the comparison page:
+
+```bash
+cmake -DRESULTS=<results dir> -DMACHINE=<machine> -DDATA_ONLY=ON -P benchmarks/publish_platform.cmake
+python3 benchmarks/platform/backends_page.py
+```
+
+[`docs/benchmarks/backends.md`](../docs/benchmarks/backends.md) is generated from every machine's newest device session, at its highest thread count. It has one table per operation and type (machine, runtime and space down; size across) and the size from which the GPU beats the host. The `bench-data` workflow fails if the committed page differs from what the data gives (`backends_page.py --check`). `track.sh` skips device-only sessions when it picks the previous session to compare with.
+
 ### What one run does
 
 1. **Measures the machine's ceilings:**
