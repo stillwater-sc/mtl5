@@ -25,7 +25,8 @@
 //     MPSMatrixSolveLU, and cholesky_factor and cholesky_solve, through
 //     MPSMatrixDecompositionCholesky and MPSMatrixSolveCholesky, for a
 //     dense2D<float> (and dense_vector<float>s) in Metal memory (part 2).
-//     With LAPACK linked, cholesky_factor runs on the host instead (#1036).
+//     cholesky_factor factors blocks on the GPU, and with LAPACK linked runs
+//     on the host below cholesky_gpu_min_order (#1036).
 //
 // A factorization runs out of place, from a device copy of A into A. When MPS
 // reports a failure, or the factor has a pivot the host routine would reject
@@ -277,29 +278,41 @@ void getrs(const M& F, const std::vector<Size>& pivot, VX& x, const VB& b) {
                                             hb.object, hb.offset, hx.object, hx.offset));
 }
 
+/// The smallest order at which cholesky_factor on Metal memory runs on the GPU
+/// when LAPACK is linked; below it the host factors a copy (#1036). Measured on
+/// an Apple M2 against Accelerate's spotrf: Accelerate wins up to n = 5120
+/// (487 against 401 GFLOP/s), the GPU's blocked factorization from 6144 on (484
+/// against 377). Without LAPACK the GPU factors at every order. A program, or a
+/// test, may set it to suit its machine; it is read once per call.
+inline std::size_t cholesky_gpu_min_order = 6144;
+
 /// cholesky_factor for Metal memory: A = L*L^T, with L in the lower triangle
 /// of A. host_factor(H) is the host cholesky_factor.
 ///
-/// With LAPACK linked, the host factors a copy of A and writes it back (#1036):
-/// MPSMatrixDecompositionCholesky measured 10 to 50 times slower than MPS's LU
-/// on an Apple M2, and slower than the host's spotrf at every size from 256 to
-/// 2048 (5.9 against 96 GFLOP/s at 2048). MTL5's generic Cholesky is no faster
-/// than MPS's, so without LAPACK the factorization stays on MPS.
+/// On the GPU, mtl5_metal_spotrf factors blocks: MPS's own Cholesky on each
+/// diagonal block, and MPS's matrix multiply for the trailing update. MPS's
+/// Cholesky on the whole matrix ran at 5.9 GFLOP/s at n = 2048 on an M2, the
+/// blocked form at 124. With LAPACK linked, a matrix of order below
+/// cholesky_gpu_min_order is factored on the host instead: the host copies A,
+/// factors it with spotrf, and writes it back. MTL5's generic Cholesky is
+/// slower than the blocked GPU form, so without LAPACK the GPU always factors.
 ///
-/// On MPS, a column-major A needs no transpose: MPS sees its row-major
-/// transpose, whose upper factor U = L^T lies where L does in A.
+/// A column-major A needs no transpose: MPS sees its row-major transpose, whose
+/// upper factor U = L^T lies where L does in A.
 template <typename M, typename HostFactor>
 int potrf(M& A, HostFactor&& host_factor) {
     const auto n = static_cast<std::size_t>(A.num_rows());
     if (A.num_cols() != A.num_rows()) throw std::invalid_argument("cholesky_factor: the matrix is not square");
     if (n == 0) return 0;
 #if defined(MTL5_HAS_LAPACK)
-    MTL5_DISPATCH_HIT(potrf_metal_host);
-    auto H = ::mtl::to_host(A);
-    const int info = host_factor(H);
-    ::mtl::copy(H, A);
-    return info;
-#else
+    if (n < cholesky_gpu_min_order) {
+        MTL5_DISPATCH_HIT(potrf_metal_host);
+        auto H = ::mtl::to_host(A);
+        const int info = host_factor(H);
+        ::mtl::copy(H, A);
+        return info;
+    }
+#endif
     return ::mtl::interface::detail::factor_or_fall_back(
         A,
         [&](const M& src, float* diag, int& status) {
@@ -310,7 +323,6 @@ int potrf(M& A, HostFactor&& host_factor) {
         },
         [](float d) { return !(d > 0.0f); },   // the host's test: a NaN fails it too
         [&](auto& H) { return host_factor(H); });
-#endif
 }
 
 /// cholesky_solve on the GPU: x = A^-1 b from the factor of potrf (or of the
