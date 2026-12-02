@@ -25,13 +25,25 @@ struct none {
     static constexpr const char* name = "none";
 };
 
+} // namespace mtl::runtime
+
+// The backends' runtime tags, in a build that links them.
+#if defined(MTL5_HAS_METAL)
+#include <mtl/interface/metal_runtime.hpp>
+#endif
+
+namespace mtl::runtime {
+
 /// The runtime the build selected, and the default argument of every device
 /// memory kind, so application code can write memory_space::device<> and name
-/// no programming model. A build with an accelerator defines
-/// MTL5_PREFERRED_RUNTIME as that runtime's tag (which must be declared before
-/// this header is included); without one it is runtime::none.
+/// no programming model. MTL5_PREFERRED_RUNTIME names it explicitly (its tag
+/// must be declared before this header is included); otherwise it is the
+/// enabled backend's runtime (runtime::metal with MTL5::metal), and
+/// runtime::none in a build without one.
 #if defined(MTL5_PREFERRED_RUNTIME)
 using preferred = MTL5_PREFERRED_RUNTIME;
+#elif defined(MTL5_HAS_METAL)
+using preferred = metal;
 #else
 using preferred = none;
 #endif

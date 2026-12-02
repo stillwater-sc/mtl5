@@ -30,10 +30,6 @@
 #if defined(MTL5_HAS_METAL)
 
 #include <cstddef>
-#include <cstring>
-#include <new>
-#include <stdexcept>
-#include <string>
 #include <type_traits>
 
 #include <mtl/mat/dense2D.hpp>
@@ -43,122 +39,30 @@
 #include <mtl/tag/orientation.hpp>
 #include <mtl/vec/dense_vector.hpp>
 
-extern "C" {
-const char* mtl5_metal_last_error();
-int         mtl5_metal_available();
-const char* mtl5_metal_device_name();
-void*       mtl5_metal_alloc(std::size_t bytes, int shared);
-void        mtl5_metal_free(void* buf);
-void*       mtl5_metal_contents(const void* buf);
-int         mtl5_metal_copy_to_buffer(void* dst, std::size_t dst_off, const void* src, std::size_t bytes);
-int         mtl5_metal_copy_from_buffer(void* dst, const void* src, std::size_t src_off, std::size_t bytes);
-int         mtl5_metal_copy_buffer(void* dst, std::size_t dst_off, const void* src, std::size_t src_off,
-                                   std::size_t bytes);
-int         mtl5_metal_fill_zero(void* buf, std::size_t off, std::size_t bytes);
-int         mtl5_metal_sgemm(int trans_a, int trans_b, std::size_t m, std::size_t n, std::size_t k,
-                             const void* a, std::size_t a_off, std::size_t a_rows, std::size_t a_cols,
-                             const void* b, std::size_t b_off, std::size_t b_rows, std::size_t b_cols,
-                             void* c, std::size_t c_off);
-int         mtl5_metal_sgemv(int trans_a, std::size_t m, std::size_t n,
-                             const void* a, std::size_t a_off, std::size_t a_rows, std::size_t a_cols,
-                             const void* x, std::size_t x_off, void* y, std::size_t y_off);
-}
+#include <mtl/interface/metal_runtime.hpp>
 
-namespace mtl::runtime {
-
-/// Metal: Apple GPUs (#1021). See the top of this header.
-struct metal {
-    static constexpr const char* name = "metal";
-
-    /// Only float: Apple GPUs have no FP64.
-    template <typename T> static constexpr bool supports = std::is_same_v<T, float>;
-
-    /// An MTLBuffer (opaque, owned by the allocation that made it) and a byte
-    /// offset into it. A value-initialized handle names no storage.
-    template <typename T>
-    struct buffer {
-        void*       object = nullptr;
-        std::size_t offset = 0;   // in bytes
-        friend bool operator==(const buffer&, const buffer&) = default;
-    };
-    template <typename T> using device_handle = buffer<T>;
-    template <typename T> using shared_handle = buffer<T>;
-
-    /// Whether Metal can run here: a device that MPS supports.
-    static bool available() { return mtl5_metal_available() != 0; }
-    static const char* device_name() { return mtl5_metal_device_name(); }
-
-    template <typename T>
-    static buffer<T> offset(buffer<T> h, std::size_t i) { return {h.object, h.offset + i * sizeof(T)}; }
-
-    /// The host address of a shared buffer's element; nullptr for private
-    /// storage, which the host cannot address.
-    template <typename T>
-    static T* address(buffer<T> h) {
-        auto* base = static_cast<unsigned char*>(mtl5_metal_contents(h.object));
-        return base == nullptr ? nullptr : reinterpret_cast<T*>(base + h.offset);
-    }
-
-    template <typename T>
-    static bool overlaps(buffer<T> a, buffer<T> b, std::size_t bytes) {
-        return a.object == b.object && a.offset < b.offset + bytes && b.offset < a.offset + bytes;
-    }
-
-    template <typename T> [[nodiscard]] static buffer<T> allocate_device(std::size_t n) { return allocate<T>(n, 0); }
-    template <typename T> static void deallocate_device(buffer<T> h, std::size_t) noexcept { mtl5_metal_free(h.object); }
-    template <typename T> [[nodiscard]] static buffer<T> allocate_shared(std::size_t n) { return allocate<T>(n, 1); }
-    template <typename T> static void deallocate_shared(buffer<T> h, std::size_t) noexcept { mtl5_metal_free(h.object); }
-
-    /// Host to host: DeviceRuntime requires it; mtl::copy uses memmove there.
-    static void copy_bytes(void* dst, const void* src, std::size_t bytes) { std::memmove(dst, src, bytes); }
-    template <typename T>
-    static void copy_bytes(buffer<T> dst, const void* src, std::size_t bytes) {
-        check(mtl5_metal_copy_to_buffer(dst.object, dst.offset, src, bytes));
-    }
-    template <typename T>
-    static void copy_bytes(void* dst, buffer<T> src, std::size_t bytes) {
-        check(mtl5_metal_copy_from_buffer(dst, src.object, src.offset, bytes));
-    }
-    template <typename T>
-    static void copy_bytes(buffer<T> dst, buffer<T> src, std::size_t bytes) {
-        check(mtl5_metal_copy_buffer(dst.object, dst.offset, src.object, src.offset, bytes));
-    }
-
-    /// Throws std::runtime_error with the Metal layer's message for a nonzero code.
-    static void check(int rc) {
-        if (rc != 0) throw std::runtime_error(std::string("runtime::metal: ") + mtl5_metal_last_error());
-    }
-
-private:
-    template <typename T>
-    static buffer<T> allocate(std::size_t n, int shared) {
-        if (n == 0) return {};
-        if (n > static_cast<std::size_t>(-1) / sizeof(T)) throw std::bad_alloc();
-        void* b = mtl5_metal_alloc(n * sizeof(T), shared);
-        if (b == nullptr) throw std::bad_alloc();
-        return {b, 0};
-    }
-};
-
-} // namespace mtl::runtime
 
 namespace mtl::interface::metal {
 
 namespace detail {
 
+/// Metal memory the GPU can read: device or shared storage. pinned<metal> is
+/// host memory named by a pointer, so an operand there stays on the host path.
+template <typename S>
+inline constexpr bool metal_space_v =
+    std::is_same_v<::mtl::detail::runtime_of_space_t<S>, runtime::metal> && static_cast<bool>(S::device_accessible);
+
 template <typename M>
 struct is_metal_dense2D_float : std::false_type {};
 template <typename P>
 struct is_metal_dense2D_float<mat::dense2D<float, P>>
-    : std::bool_constant<std::is_same_v<
-          ::mtl::detail::runtime_of_space_t<::mtl::detail::memory_space_of_t<P>>, runtime::metal>> {};
+    : std::bool_constant<metal_space_v<::mtl::detail::memory_space_of_t<P>>> {};
 
 template <typename V>
 struct is_metal_dense_vector_float : std::false_type {};
 template <typename P>
 struct is_metal_dense_vector_float<vec::dense_vector<float, P>>
-    : std::bool_constant<std::is_same_v<
-          ::mtl::detail::runtime_of_space_t<::mtl::detail::memory_space_of_t<P>>, runtime::metal>> {};
+    : std::bool_constant<metal_space_v<::mtl::detail::memory_space_of_t<P>>> {};
 
 /// A matrix as MPS sees it: row-major storage of stored_rows x stored_cols.
 /// A column-major r x c matrix is stored as its c x r transpose.

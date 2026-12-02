@@ -281,3 +281,32 @@ TEST_CASE("metal: byte copies at unaligned offsets keep their neighbours (review
     bvec one(1);                                 // a one-byte allocation
     CHECK(to_host(one)(0) == 0);
 }
+
+TEST_CASE("metal: device<> names Metal in a Metal build (review of #1028)", "[metal][1021]") {
+    STATIC_REQUIRE(std::is_same_v<runtime::preferred, metal>);
+    STATIC_REQUIRE(std::is_same_v<memory_space::device<>, dev>);
+    STATIC_REQUIRE(std::is_same_v<memory_space::shared<>, shrd>);
+    require_metal();
+    vec_in<memory_space::device<>> d(2);
+    CHECK(to_host(d)(1) == 0.0f);
+}
+
+TEST_CASE("metal: a pinned operand stays on the host path (review of #1028)", "[metal][1021]") {
+    // pinned<metal> is host memory named by a pointer, which MPS cannot read
+    // as a buffer: the product runs on the host, with the shared operands
+    // read through their host addresses.
+    using pin = memory_space::pinned<metal>;
+    STATIC_REQUIRE(!interface::metal::gemv_dispatches_v<void, mat_in<shrd>, vec_in<pin>, vec_in<shrd>>);
+    STATIC_REQUIRE(!interface::metal::gemm_dispatches_v<void, mat_in<shrd>, mat_in<pin>, mat_in<shrd>>);
+    require_metal();
+    namespace dt = detail::dispatch_trace;
+    mat_in<shrd> A(1, 1);
+    A(0, 0) = 3.0f;
+    float xbuf[1] = {2.0f};
+    vec_in<pin> x(1, xbuf);
+    vec_in<shrd> y(1);
+    dt::reset();
+    mult(A, x, y);
+    CHECK(y[0] == 6.0f);
+    CHECK(dt::count(dt::path::gemv_metal) == 0);
+}
