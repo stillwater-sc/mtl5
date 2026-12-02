@@ -447,6 +447,17 @@ TEST_CASE("metal: a failed factorization returns the host's code and factor", "[
         CHECK(cholesky_factor(dA) == ref_info);
         CHECK(close(to_host(dA), ref, 0.0f));
     }
+    SECTION("a NaN pivot in LU, which MPS may not report") {
+        auto A = nonsymmetric<tag::col_major>(4);
+        for (std::size_t j = 0; j < 4; ++j) A(1, j) = std::nanf("");
+        auto ref = A;
+        std::vector<std::size_t> ref_piv;
+        const int ref_info = lu_factor(ref, ref_piv);
+        REQUIRE(ref_info != 0);
+        auto dA = copy_to<dev>(A);
+        std::vector<std::size_t> piv;
+        CHECK(lu_factor(dA, piv) == ref_info);
+    }
     SECTION("a NaN pivot, which MPS may not report") {
         auto A = spd<tag::row_major>(3);
         A(1, 1) = std::nanf("");

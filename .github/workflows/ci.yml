@@ -366,6 +366,43 @@ jobs:
           MTL5_REQUIRE_METAL: '1'
         run: ctest --test-dir build --output-on-failure -R '^metal_'
 
+  # -- CUDA lane: the CUDA backend compiles, links and loads (#1018) ---------
+  # GitHub's hosted runners have no NVIDIA GPU, so this lane installs the CUDA
+  # toolkit's compiler, runtime, cuBLAS and cuSOLVER from NVIDIA's apt
+  # repository, builds the CUDA tests with the host compiler, and runs them:
+  # without a device each test skips itself. A GPU machine runs them in full
+  # with MTL5_REQUIRE_CUDA=1 (docs/architecture/cuda-backend.md).
+  cuda:
+    name: Linux x64 CUDA (compile and load)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the CUDA toolkit
+        run: |
+          wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          sudo dpkg -i cuda-keyring_1.1-1_all.deb
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            cuda-nvcc-12-9 cuda-cudart-dev-12-9 libcublas-dev-12-9 libcusolver-dev-12-9 \
+            libcusparse-dev-12-9 libnvjitlink-dev-12-9
+
+      - name: Configure
+        run: >
+          cmake -B build
+          -DCMAKE_CXX_STANDARD=20
+          -DCMAKE_BUILD_TYPE=Release
+          -DMTL5_WITH_CUDA=ON
+          -DCUDAToolkit_ROOT=/usr/local/cuda-12.9
+
+      - name: Build the CUDA tests
+        run: cmake --build build --parallel 4 --target cuda_test_cuda
+
+      - name: Run (each test skips without a device)
+        run: ctest --test-dir build --output-on-failure -R '^cuda_'
+
   # -- Threaded lane: run the suite with the pool actually multithreaded ----
   # Same Release build as the default job, but ctest runs with
   # MTL5_NUM_THREADS=4 so detail::thread_pool sizes to a real team and the

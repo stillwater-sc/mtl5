@@ -48,6 +48,7 @@
 #include <vector>
 
 #include <mtl/detail/pivot_test.hpp>
+#include <mtl/interface/device_fallback.hpp>
 #include <mtl/mat/dense2D.hpp>
 #include <mtl/memory/copy.hpp>
 #include <mtl/memory/memory_space.hpp>
@@ -207,28 +208,6 @@ namespace detail {
 template <typename M>
 inline constexpr int col_major_v = std::is_same_v<typename M::orientation, tag::col_major> ? 1 : 0;
 
-/// The shared part of getrf and potrf. factor(src, A, diag, status) runs MPS
-/// from a device copy of A into A; when it reports a failure, or rejects(d)
-/// holds for a diagonal entry d of the factor, host_factor(H) factors a host
-/// copy of the original, which is written back to A, and its code returned.
-template <typename M, typename Factor, typename Reject, typename HostFactor>
-int factor_or_fall_back(M& A, Factor&& factor, Reject&& rejects, HostFactor&& host_factor) {
-    const auto n = static_cast<std::size_t>(A.num_rows());
-    M src(A.num_rows(), A.num_cols());
-    ::mtl::copy(A, src);
-    std::vector<float> diag(n);
-    int status = 0;
-    factor(src, diag.data(), status);
-    bool ok = status == 0;
-    for (std::size_t k = 0; ok && k < n; ++k)
-        if (rejects(diag[k])) ok = false;
-    if (ok) return 0;
-    auto H = ::mtl::to_host(src);
-    const int info = host_factor(H);
-    ::mtl::copy(H, A);
-    return info;
-}
-
 } // namespace detail
 
 /// lu_factor on the GPU: P*A = L*U, with L (unit diagonal) below the diagonal
@@ -245,7 +224,7 @@ int getrf(M& A, std::vector<Size>& pivot, HostFactor&& host_factor) {
     if (n == 0) return 0;
     std::vector<std::uint32_t> piv(n);
     bool on_host = false;
-    const int info = detail::factor_or_fall_back(
+    const int info = ::mtl::interface::detail::factor_or_fall_back(
         A,
         [&](const M& src, float* diag, int& status) {
             const auto hs = src.data();
@@ -298,7 +277,7 @@ int potrf(M& A, HostFactor&& host_factor) {
     const auto n = static_cast<std::size_t>(A.num_rows());
     if (A.num_cols() != A.num_rows()) throw std::invalid_argument("cholesky_factor: the matrix is not square");
     if (n == 0) return 0;
-    return detail::factor_or_fall_back(
+    return ::mtl::interface::detail::factor_or_fall_back(
         A,
         [&](const M& src, float* diag, int& status) {
             const auto hs = src.data();

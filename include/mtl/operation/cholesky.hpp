@@ -18,8 +18,8 @@
 //
 // In-place: lower triangle of A is overwritten with L.
 // Optional LAPACK dispatch when MTL5_HAS_LAPACK is defined and types qualify.
-// A dense2D<float> in Metal memory is factored and solved on the GPU instead
-// (MTL5_HAS_METAL, #1021): see interface/metal.hpp.
+// A dense2D in an accelerator's memory is factored and solved on its device
+// instead (Metal #1021, CUDA #1018): see interface/device_dispatch.hpp.
 //
 // Mixed precision (#585): the factor and solve routines take a leading
 // `Accumulator` (default void, see math/accumulator_traits.hpp); void is
@@ -53,10 +53,7 @@
 #ifdef MTL5_HAS_LAPACK
 #include <mtl/interface/lapack.hpp>
 #endif
-#ifdef MTL5_HAS_METAL
-#include <mtl/detail/dispatch_trace.hpp>
-#include <mtl/interface/metal.hpp>
-#endif
+#include <mtl/interface/device_dispatch.hpp>
 
 namespace mtl {
 
@@ -256,11 +253,11 @@ template <typename Accumulator = void, FieldMatrix M>
 int cholesky_factor(M& A) {
     assert(A.num_cols() == A.num_rows());
 
-#ifdef MTL5_HAS_METAL
-    // Metal memory: on the GPU, with the host routine as the fallback (#1021).
-    if constexpr (interface::metal::factor_dispatches_v<Accumulator, M>) {
-        MTL5_DISPATCH_HIT(potrf_metal);
-        return interface::metal::potrf(A, [](auto& H) { return cholesky_factor(H); });
+#ifdef MTL5_HAS_DEVICE_BACKEND
+    // An accelerator's memory: on its device, with this routine as the
+    // fallback (#1017).
+    if constexpr (interface::device::factor_dispatches_v<Accumulator, M>) {
+        return interface::device::potrf(A, [](auto& H) { return cholesky_factor(H); });
     }
 #endif
     if constexpr (!interface::accumulator_allows_blas_v<Accumulator>) {
@@ -347,10 +344,9 @@ void cholesky_solve(const M& L, VecX& x, const VecB& b) {
     const size_type n = L.num_rows();
     assert(L.num_cols() == n && x.size() == n && b.size() == n);
 
-#ifdef MTL5_HAS_METAL
-    if constexpr (interface::metal::solve_dispatches_v<Accumulator, M, VecX, VecB>) {
-        MTL5_DISPATCH_HIT(potrs_metal);
-        interface::metal::potrs(L, x, b);
+#ifdef MTL5_HAS_DEVICE_BACKEND
+    if constexpr (interface::device::solve_dispatches_v<Accumulator, M, VecX, VecB>) {
+        interface::device::potrs(L, x, b);
         return;
     }
 #endif
@@ -527,22 +523,20 @@ void cholesky_h_solve(const M& L, VecX& x, const VecB& b) {
     }
 }
 
-#ifdef MTL5_HAS_METAL
-/// cholesky_factor and cholesky_solve for operands in Metal device memory
-/// (#1021), which are not Matrix or Vector; see the same overloads in lu.hpp.
+#ifdef MTL5_HAS_DEVICE_BACKEND
+/// cholesky_factor and cholesky_solve for operands in device memory (#1017),
+/// which are not Matrix or Vector; see the same overloads in lu.hpp.
 template <typename Accumulator = void, typename M>
-    requires (interface::metal::factor_dispatches_v<Accumulator, M> && !FieldMatrix<M>)
+    requires (interface::device::factor_dispatches_v<Accumulator, M> && !FieldMatrix<M>)
 int cholesky_factor(M& A) {
-    MTL5_DISPATCH_HIT(potrf_metal);
-    return interface::metal::potrf(A, [](auto& H) { return cholesky_factor(H); });
+    return interface::device::potrf(A, [](auto& H) { return cholesky_factor(H); });
 }
 
 template <typename Accumulator = void, typename M, typename VecX, typename VecB>
-    requires (interface::metal::solve_dispatches_v<Accumulator, M, VecX, VecB>
+    requires (interface::device::solve_dispatches_v<Accumulator, M, VecX, VecB>
               && !(FieldMatrix<M> && Vector<VecX> && Vector<VecB>))
 void cholesky_solve(const M& L, VecX& x, const VecB& b) {
-    MTL5_DISPATCH_HIT(potrs_metal);
-    interface::metal::potrs(L, x, b);
+    interface::device::potrs(L, x, b);
 }
 #endif
 

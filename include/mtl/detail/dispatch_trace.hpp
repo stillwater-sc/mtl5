@@ -1,6 +1,7 @@
 #pragma once
 // MTL5 -- a test hook that records which kernel mult() dispatched to (#944),
-// and, for the Metal backend, which factorizations and solves ran on MPS.
+// and, for the accelerator backends, which factorizations and solves ran on
+// the device.
 //
 // A lost fast path (BLAS, the blocked GEMM, the SIMD GEMV) is the most common
 // silent slowdown: the result is still right, only slower. A test that defines
@@ -33,6 +34,12 @@ enum class path : std::size_t {
     getrs_metal,    ///< interface::metal::getrs, lu_solve on MPS (#1021)
     potrf_metal,    ///< interface::metal::potrf, cholesky_factor on MPS (#1021)
     potrs_metal,    ///< interface::metal::potrs, cholesky_solve on MPS (#1021)
+    gemm_cuda,      ///< interface::cuda::gemm, cuBLAS (MTL5_HAS_CUDA, #1018)
+    gemv_cuda,      ///< interface::cuda::gemv, cuBLAS (#1018)
+    getrf_cuda,     ///< interface::cuda::getrf, lu_factor on cuSOLVER (#1018)
+    getrs_cuda,     ///< interface::cuda::getrs, lu_solve on cuSOLVER (#1018)
+    potrf_cuda,     ///< interface::cuda::potrf, cholesky_factor on cuSOLVER (#1018)
+    potrs_cuda,     ///< interface::cuda::potrs, cholesky_solve on cuSOLVER (#1018)
     count_
 };
 

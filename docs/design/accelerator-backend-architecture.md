@@ -344,10 +344,12 @@ Metal (#1021) was the first backend built on this core. Its layer is short: two 
 2. **The first backend: Metal (#1021).** Hosted macOS runners run Metal and MPS (a probe on `macos-15` and `macos-26` ran an MPS sgemm exactly), so it is tested in CI, and it exercises the non-pointer handles first.
    - **Done:** `runtime::metal` (private and shared buffers), copies, and `mult` (matrix and vector products) through MPS; see [the Metal backend](../architecture/metal-backend.md).
    - **Done:** `lu_factor`, `lu_solve`, `cholesky_factor` and `cholesky_solve` through MPS. A factorization falls back to the host routine when MPS reports a failure or the factor has a pivot the host would reject, so codes and factors match the host's. The solves have no fallback: a Metal error throws.
-   - **Next:** CUDA on the Jetson (#1018).
-3. **Streams:** `stream<R>` and the stream overloads, once one backend shows where asynchrony pays.
-4. **The remaining backends** (#1019, #1020, #1022) and domain flow on the KPU (#251), independently.
-5. **mdspan interoperability,** host-accessible first.
+3. **CUDA (#1018).** Header-only over the CUDA runtime, cuBLAS and cuSOLVER, built by the host compiler.
+   - **Done:** `runtime::cuda` (device, shared and pinned memory), copies, `mult`, LU and Cholesky for `float` and `double`; see [the CUDA backend](../architecture/cuda-backend.md). The operations now dispatch through `interface/device_dispatch.hpp`, which names no backend, and the factorizations share `interface/device_fallback.hpp`.
+   - **Next:** a run on an NVIDIA GPU (a cloud instance, or the Jetson); CI compiles and loads the tests only.
+4. **Streams:** `stream<R>` and the stream overloads, once one backend shows where asynchrony pays.
+5. **The remaining backends** (#1019, #1020, #1022) and domain flow on the KPU (#251), independently.
+6. **mdspan interoperability,** host-accessible first.
 
 ## Decided names
 

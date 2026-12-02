@@ -32,9 +32,7 @@
 #ifdef MTL5_HAS_BLAS
 #include <mtl/interface/blas.hpp>
 #endif
-#ifdef MTL5_HAS_METAL
-#include <mtl/interface/metal.hpp>   // Apple GPUs (#1021)
-#endif
+#include <mtl/interface/device_dispatch.hpp>   // the accelerator backends (#1017)
 #ifdef MTL5_NATIVE_FAST_GEMM
 #include <mtl/detail/gemm_blocked.hpp>
 #include <mtl/detail/gemv.hpp>
@@ -821,12 +819,12 @@ template <typename Accumulator = void, Matrix M, Vector VIn, Vector VOut>
 void mult(const M& A, const VIn& x, VOut& y) {
     assert(A.num_cols() == x.size());
     assert(A.num_rows() == y.size());
-#ifdef MTL5_HAS_METAL
-    // Operands all in Metal memory run on the GPU (#1021); the backend handles
-    // aliasing itself, since the host's overlap check cannot read its handles.
-    if constexpr (interface::metal::gemv_dispatches_v<Accumulator, M, VIn, VOut>) {
-        MTL5_DISPATCH_HIT(gemv_metal);
-        interface::metal::gemv(A, x, y);
+#ifdef MTL5_HAS_DEVICE_BACKEND
+    // Operands all in one backend's memory run on its device (#1017); the
+    // backend handles aliasing itself, since the host's overlap check cannot
+    // read every runtime's handles.
+    if constexpr (interface::device::gemv_dispatches_v<Accumulator, M, VIn, VOut>) {
+        interface::device::gemv(A, x, y);
         return;
     }
 #endif
@@ -1035,12 +1033,11 @@ void mult(const MA& A, const MB& B, MC& C) {
     assert(A.num_cols() == B.num_rows());
     assert(A.num_rows() == C.num_rows());
     assert(B.num_cols() == C.num_cols());
-#ifdef MTL5_HAS_METAL
-    // Operands all in Metal memory run on the GPU (#1021); the backend handles
-    // aliasing itself.
-    if constexpr (interface::metal::gemm_dispatches_v<Accumulator, MA, MB, MC>) {
-        MTL5_DISPATCH_HIT(gemm_metal);
-        interface::metal::gemm(A, B, C);
+#ifdef MTL5_HAS_DEVICE_BACKEND
+    // Operands all in one backend's memory run on its device (#1017); the
+    // backend handles aliasing itself.
+    if constexpr (interface::device::gemm_dispatches_v<Accumulator, MA, MB, MC>) {
+        interface::device::gemm(A, B, C);
         return;
     }
 #endif
@@ -1381,30 +1378,29 @@ void mult_quad(const MA& A, const MB& B, MC& C) {
     detail::mult_generic_par<Accumulator>(A, B, C);
 }
 
-#ifdef MTL5_HAS_METAL
-/// mult for operands in Metal device memory (#1021). They are not Matrix or
-/// Vector, which need host element access, so the overloads above do not take
-/// them; these hand them to MPS. Operands in shared Metal memory are
-/// host-accessible, take the overloads above, and reach MPS from there.
+#ifdef MTL5_HAS_DEVICE_BACKEND
+/// mult for operands in device memory (#1017): Metal private buffers, CUDA
+/// device memory. They are not Matrix or Vector, which need host element
+/// access, so the overloads above do not take them; these hand them to their
+/// backend. Operands in shared memory are host-accessible, take the overloads
+/// above, and reach the backend from there.
 template <typename Accumulator = void, typename MA, typename MB, typename MC>
-    requires (interface::metal::gemm_dispatches_v<Accumulator, MA, MB, MC>
+    requires (interface::device::gemm_dispatches_v<Accumulator, MA, MB, MC>
               && !(Matrix<MA> && Matrix<MB> && Matrix<MC>))
 void mult(const MA& A, const MB& B, MC& C) {
     assert(A.num_cols() == B.num_rows());
     assert(A.num_rows() == C.num_rows());
     assert(B.num_cols() == C.num_cols());
-    MTL5_DISPATCH_HIT(gemm_metal);
-    interface::metal::gemm(A, B, C);
+    interface::device::gemm(A, B, C);
 }
 
 template <typename Accumulator = void, typename M, typename VIn, typename VOut>
-    requires (interface::metal::gemv_dispatches_v<Accumulator, M, VIn, VOut>
+    requires (interface::device::gemv_dispatches_v<Accumulator, M, VIn, VOut>
               && !(Matrix<M> && Vector<VIn> && Vector<VOut>))
 void mult(const M& A, const VIn& x, VOut& y) {
     assert(A.num_cols() == x.size());
     assert(A.num_rows() == y.size());
-    MTL5_DISPATCH_HIT(gemv_metal);
-    interface::metal::gemv(A, x, y);
+    interface::device::gemv(A, x, y);
 }
 #endif
 
