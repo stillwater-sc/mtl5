@@ -85,6 +85,9 @@ TEST_CASE("metal: the runtime and its memory kinds", "[metal][1021]") {
     STATIC_REQUIRE(shrd::host_accessible);
     STATIC_REQUIRE(AllocatingMemorySpace<dev, float>);
     STATIC_REQUIRE(AllocatingMemorySpace<shrd, float>);
+    struct initialized { int value = 7; };   // T{} is not zero bytes (review of #1031)
+    STATIC_REQUIRE(!AllocatingMemorySpace<dev, initialized>);
+    STATIC_REQUIRE(!AllocatingMemorySpace<shrd, initialized>);
     require_metal();
     INFO("device: " << metal::device_name());
     CHECK(metal::device_name()[0] != '\0');

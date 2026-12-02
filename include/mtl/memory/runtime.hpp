@@ -79,7 +79,9 @@ namespace mtl {
 ///   allocate_shared<T>(n) / deallocate_shared<T>(p, n)
 ///   allocate_pinned<T>(n) / deallocate_pinned<T>(p, n)
 /// with the contract of AllocatingMemorySpace: n value-initialized elements,
-/// nullptr for n == 0, aligned for SIMD loads. A kind without its pair cannot
+/// nullptr for n == 0, aligned for SIMD loads. A runtime that zero-fills its
+/// memory accepts only the types whose value is zero bytes
+/// (detail::zero_fill_is_value_init_v, memory/zero_fill.hpp). A kind without its pair cannot
 /// own storage, so an owning container in it fails to compile.
 ///
 /// Optional, for a runtime whose memory is not addressed by a pointer (a

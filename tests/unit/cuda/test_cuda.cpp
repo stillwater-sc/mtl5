@@ -10,6 +10,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <complex>
 #include <cstddef>
 #include <cstdlib>
 #include <limits>
@@ -159,6 +160,13 @@ TEST_CASE("cuda: the runtime and its memory kinds", "[cuda][1018]") {
     STATIC_REQUIRE(AllocatingMemorySpace<dev, double>);
     STATIC_REQUIRE(AllocatingMemorySpace<shrd, double>);
     STATIC_REQUIRE(AllocatingMemorySpace<pin, double>);
+    STATIC_REQUIRE(AllocatingMemorySpace<dev, std::complex<double>>);
+    // Zero bytes are not T{} for a type with a default member initializer, so
+    // no zero-filling kind accepts it (review of #1031).
+    struct initialized { int value = 7; };
+    STATIC_REQUIRE(!AllocatingMemorySpace<dev, initialized>);
+    STATIC_REQUIRE(!AllocatingMemorySpace<shrd, initialized>);
+    STATIC_REQUIRE(!AllocatingMemorySpace<pin, initialized>);
     require_cuda();
     INFO("device: " << cuda::device_name());
     CHECK(!cuda::device_name().empty());

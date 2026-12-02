@@ -19,6 +19,8 @@
 
 #include <cuda_runtime_api.h>
 
+#include <mtl/memory/zero_fill.hpp>
+
 namespace mtl::runtime {
 
 /// CUDA: NVIDIA GPUs (#1018). Memory is named by pointers, which CUDA's
@@ -76,18 +78,24 @@ struct cuda {
         return v != 0;
     }
 
-    template <typename T> [[nodiscard]] static T* allocate_device(std::size_t n) {
+    template <typename T>
+        requires ::mtl::detail::zero_fill_is_value_init_v<T>
+    [[nodiscard]] static T* allocate_device(std::size_t n) {
         return allocate<T>(n, [](void** p, std::size_t b) { return cudaMalloc(p, b); }, false);
     }
     template <typename T> static void deallocate_device(T* p, std::size_t) noexcept { (void)cudaFree(p); }
 
-    template <typename T> [[nodiscard]] static T* allocate_shared(std::size_t n) {
+    template <typename T>
+        requires ::mtl::detail::zero_fill_is_value_init_v<T>
+    [[nodiscard]] static T* allocate_shared(std::size_t n) {
         return allocate<T>(n, [](void** p, std::size_t b) { return cudaMallocManaged(p, b, cudaMemAttachGlobal); },
                            false);
     }
     template <typename T> static void deallocate_shared(T* p, std::size_t) noexcept { (void)cudaFree(p); }
 
-    template <typename T> [[nodiscard]] static T* allocate_pinned(std::size_t n) {
+    template <typename T>
+        requires ::mtl::detail::zero_fill_is_value_init_v<T>
+    [[nodiscard]] static T* allocate_pinned(std::size_t n) {
         return allocate<T>(n, [](void** p, std::size_t b) { return cudaMallocHost(p, b); }, true);
     }
     template <typename T> static void deallocate_pinned(T* p, std::size_t) noexcept { (void)cudaFreeHost(p); }
@@ -110,6 +118,7 @@ struct cuda {
 
 private:
     /// n zero-filled elements from alloc (any of the three), nullptr for n == 0.
+    /// Zero bytes are T{} for the types the allocators accept (zero_fill.hpp).
     /// CUDA's allocations are aligned to at least 256 bytes. A failure to find
     /// memory is std::bad_alloc; any other failure (no device, no driver) is
     /// std::runtime_error with CUDA's message. Pinned memory is host memory and
