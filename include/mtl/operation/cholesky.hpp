@@ -18,6 +18,8 @@
 //
 // In-place: lower triangle of A is overwritten with L.
 // Optional LAPACK dispatch when MTL5_HAS_LAPACK is defined and types qualify.
+// A dense2D<float> in Metal memory is factored and solved on the GPU instead
+// (MTL5_HAS_METAL, #1021): see interface/metal.hpp.
 //
 // Mixed precision (#585): the factor and solve routines take a leading
 // `Accumulator` (default void, see math/accumulator_traits.hpp); void is
@@ -50,6 +52,10 @@
 #include <mtl/tag/summation_order.hpp>
 #ifdef MTL5_HAS_LAPACK
 #include <mtl/interface/lapack.hpp>
+#endif
+#ifdef MTL5_HAS_METAL
+#include <mtl/detail/dispatch_trace.hpp>
+#include <mtl/interface/metal.hpp>
 #endif
 
 namespace mtl {
@@ -250,6 +256,13 @@ template <typename Accumulator = void, FieldMatrix M>
 int cholesky_factor(M& A) {
     assert(A.num_cols() == A.num_rows());
 
+#ifdef MTL5_HAS_METAL
+    // Metal memory: on the GPU, with the host routine as the fallback (#1021).
+    if constexpr (interface::metal::factor_dispatches_v<Accumulator, M>) {
+        MTL5_DISPATCH_HIT(potrf_metal);
+        return interface::metal::potrf(A, [](auto& H) { return cholesky_factor(H); });
+    }
+#endif
     if constexpr (!interface::accumulator_allows_blas_v<Accumulator>) {
         static_assert(!is_complex_v<typename M::value_type>,
             "cholesky_factor computes A = L*L^T for a REAL symmetric positive definite "
@@ -334,6 +347,13 @@ void cholesky_solve(const M& L, VecX& x, const VecB& b) {
     const size_type n = L.num_rows();
     assert(L.num_cols() == n && x.size() == n && b.size() == n);
 
+#ifdef MTL5_HAS_METAL
+    if constexpr (interface::metal::solve_dispatches_v<Accumulator, M, VecX, VecB>) {
+        MTL5_DISPATCH_HIT(potrs_metal);
+        interface::metal::potrs(L, x, b);
+        return;
+    }
+#endif
     if constexpr (!std::is_void_v<Accumulator>) {
         detail::cholesky_solve_acc<Accumulator, false>(L, x, b);
         return;
@@ -506,5 +526,24 @@ void cholesky_h_solve(const M& L, VecX& x, const VecB& b) {
         x(i) = (x(i) - sum) / L(i, i);
     }
 }
+
+#ifdef MTL5_HAS_METAL
+/// cholesky_factor and cholesky_solve for operands in Metal device memory
+/// (#1021), which are not Matrix or Vector; see the same overloads in lu.hpp.
+template <typename Accumulator = void, typename M>
+    requires (interface::metal::factor_dispatches_v<Accumulator, M> && !FieldMatrix<M>)
+int cholesky_factor(M& A) {
+    MTL5_DISPATCH_HIT(potrf_metal);
+    return interface::metal::potrf(A, [](auto& H) { return cholesky_factor(H); });
+}
+
+template <typename Accumulator = void, typename M, typename VecX, typename VecB>
+    requires (interface::metal::solve_dispatches_v<Accumulator, M, VecX, VecB>
+              && !(FieldMatrix<M> && Vector<VecX> && Vector<VecB>))
+void cholesky_solve(const M& L, VecX& x, const VecB& b) {
+    MTL5_DISPATCH_HIT(potrs_metal);
+    interface::metal::potrs(L, x, b);
+}
+#endif
 
 } // namespace mtl

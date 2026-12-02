@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <type_traits>
+#include <vector>
 
 #include <mtl/mtl.hpp>
 #include <mtl/interface/metal.hpp>
@@ -312,4 +313,194 @@ TEST_CASE("metal: a pinned operand stays on the host path (review of #1028)", "[
     mult(A, x, y);
     CHECK(y[0] == 6.0f);
     CHECK(dt::count(dt::path::gemv_metal) == 0);
+}
+
+// ---- LU and Cholesky (#1021 part 2) -------------------------------------
+
+namespace {
+
+// A well-conditioned nonsymmetric matrix whose partial pivoting swaps rows:
+// the largest entry of each column is off the diagonal.
+template <typename Orientation>
+mat_in<memory_space::host, Orientation> nonsymmetric(std::size_t n) {
+    mat_in<memory_space::host, Orientation> A(n, n);
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j)
+            A(i, j) = float(int((i * 7 + j * 3) % 5) - 2) + (i == (j + 1) % n ? float(4 * n) : 0.0f);
+    return A;
+}
+
+// A symmetric positive definite matrix: diagonally dominant, with a nonzero
+// upper triangle that the factorization must leave alone.
+template <typename Orientation>
+mat_in<memory_space::host, Orientation> spd(std::size_t n) {
+    mat_in<memory_space::host, Orientation> A(n, n);
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j)
+            A(i, j) = i == j ? float(2 * n) : float(int((i + j) % 3) - 1);
+    return A;
+}
+
+vec::dense_vector<float> rhs(std::size_t n) {
+    vec::dense_vector<float> b(n);
+    for (std::size_t i = 0; i < n; ++i) b(i) = float(int(i % 4) - 1);
+    return b;
+}
+
+template <typename Space, typename Orientation>
+void check_lu(std::size_t n) {
+    const auto A = nonsymmetric<Orientation>(n);
+    auto ref = A;
+    std::vector<std::size_t> ref_piv;
+    REQUIRE(lu_factor(ref, ref_piv) == 0);
+    vec::dense_vector<float> ref_x(n);
+    lu_solve(ref, ref_piv, ref_x, rhs(n));
+
+    auto dA = copy_to<Space>(A);
+    std::vector<std::size_t> piv;
+    REQUIRE(lu_factor(dA, piv) == 0);
+    CHECK(piv == ref_piv);
+    CHECK(close(to_host(dA), ref, 1e-3f));
+
+    const auto db = copy_to<Space>(rhs(n));
+    vec_in<Space> dx(n);
+    lu_solve(dA, piv, dx, db);
+    const auto x = to_host(dx);
+    for (std::size_t i = 0; i < n; ++i) CHECK(std::abs(x(i) - ref_x(i)) < 1e-4f);
+}
+
+template <typename Space, typename Orientation>
+void check_cholesky(std::size_t n) {
+    const auto A = spd<Orientation>(n);
+    auto ref = A;
+    REQUIRE(cholesky_factor(ref) == 0);
+    vec::dense_vector<float> ref_x(n);
+    cholesky_solve(ref, ref_x, rhs(n));
+
+    auto dA = copy_to<Space>(A);
+    REQUIRE(cholesky_factor(dA) == 0);
+    const auto L = to_host(dA);
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j <= i; ++j) CHECK(std::abs(L(i, j) - ref(i, j)) < 1e-4f);
+
+    const auto db = copy_to<Space>(rhs(n));
+    vec_in<Space> dx(n);
+    cholesky_solve(dA, dx, db);
+    const auto x = to_host(dx);
+    for (std::size_t i = 0; i < n; ++i) CHECK(std::abs(x(i) - ref_x(i)) < 1e-4f);
+}
+
+} // namespace
+
+TEST_CASE("metal: lu_factor and lu_solve run on MPS, in either orientation", "[metal][1021]") {
+    require_metal();
+    namespace dt = detail::dispatch_trace;
+    dt::reset();
+    check_lu<dev, tag::row_major>(5);
+    check_lu<dev, tag::col_major>(5);
+    check_lu<shrd, tag::row_major>(6);
+    check_lu<shrd, tag::col_major>(33);
+    check_lu<dev, tag::row_major>(1);
+    CHECK(dt::count(dt::path::getrf_metal) == 5);
+    CHECK(dt::count(dt::path::getrs_metal) == 5);
+}
+
+TEST_CASE("metal: cholesky_factor and cholesky_solve run on MPS, in either orientation", "[metal][1021]") {
+    require_metal();
+    namespace dt = detail::dispatch_trace;
+    dt::reset();
+    check_cholesky<dev, tag::row_major>(5);
+    check_cholesky<dev, tag::col_major>(5);
+    check_cholesky<shrd, tag::row_major>(6);
+    check_cholesky<shrd, tag::col_major>(33);
+    check_cholesky<dev, tag::col_major>(1);
+    CHECK(dt::count(dt::path::potrf_metal) == 5);
+    CHECK(dt::count(dt::path::potrs_metal) == 5);
+}
+
+TEST_CASE("metal: a failed factorization returns the host's code and factor", "[metal][1021]") {
+    // MPS's status names no pivot, so the host routine factors a copy of the
+    // input: the code and the contents of A are the host's.
+    require_metal();
+    SECTION("a singular matrix in LU") {
+        mat_in<memory_space::host, tag::row_major> A(3, 3);
+        A(0, 0) = 1.0f; A(0, 1) = 2.0f; A(0, 2) = 3.0f;
+        A(1, 0) = 2.0f; A(1, 1) = 4.0f; A(1, 2) = 6.0f;   // twice row 0
+        A(2, 0) = 1.0f; A(2, 1) = 0.0f; A(2, 2) = 1.0f;
+        auto ref = A;
+        std::vector<std::size_t> ref_piv;
+        const int ref_info = lu_factor(ref, ref_piv);
+        REQUIRE(ref_info != 0);
+        auto dA = copy_to<dev>(A);
+        std::vector<std::size_t> piv;
+        CHECK(lu_factor(dA, piv) == ref_info);
+        CHECK(piv == ref_piv);
+        CHECK(close(to_host(dA), ref, 0.0f));
+    }
+    SECTION("an indefinite matrix in Cholesky") {
+        auto A = spd<tag::col_major>(4);
+        A(2, 2) = -50.0f;
+        auto ref = A;
+        const int ref_info = cholesky_factor(ref);
+        REQUIRE(ref_info == 3);
+        auto dA = copy_to<dev>(A);
+        CHECK(cholesky_factor(dA) == ref_info);
+        CHECK(close(to_host(dA), ref, 0.0f));
+    }
+    SECTION("a NaN pivot, which MPS may not report") {
+        auto A = spd<tag::row_major>(3);
+        A(1, 1) = std::nanf("");
+        auto ref = A;
+        const int ref_info = cholesky_factor(ref);
+        REQUIRE(ref_info == 2);
+        auto dA = copy_to<dev>(A);
+        CHECK(cholesky_factor(dA) == ref_info);
+    }
+}
+
+TEST_CASE("metal: factorization edges", "[metal][1021]") {
+    require_metal();
+    SECTION("an empty matrix is factored, and an empty system solved") {
+        mat_in<dev> A(0, 0);
+        std::vector<std::size_t> piv(3);
+        CHECK(lu_factor(A, piv) == 0);
+        CHECK(piv.empty());
+        CHECK(cholesky_factor(A) == 0);
+        vec_in<dev> x(0), b(0);
+        lu_solve(A, piv, x, b);
+        cholesky_solve(A, x, b);
+    }
+    SECTION("x the same vector as b goes through a temporary") {
+        const std::size_t n = 4;
+        const auto A = spd<tag::row_major>(n);
+        auto ref = A;
+        REQUIRE(cholesky_factor(ref) == 0);
+        vec::dense_vector<float> ref_x(n);
+        cholesky_solve(ref, ref_x, rhs(n));
+        auto dA = copy_to<dev>(A);
+        REQUIRE(cholesky_factor(dA) == 0);
+        auto xb = copy_to<dev>(rhs(n));
+        cholesky_solve(dA, xb, xb);
+        const auto x = to_host(xb);
+        for (std::size_t i = 0; i < n; ++i) CHECK(std::abs(x(i) - ref_x(i)) < 1e-4f);
+
+        auto L = copy_to<dev>(A);
+        std::vector<std::size_t> piv;
+        REQUIRE(lu_factor(L, piv) == 0);
+        auto yb = copy_to<dev>(rhs(n));
+        lu_solve(L, piv, yb, yb);
+        const auto y = to_host(yb);
+        for (std::size_t i = 0; i < n; ++i) CHECK(std::abs(y(i) - ref_x(i)) < 1e-4f);
+    }
+    SECTION("a non-square matrix is rejected") {
+        mat_in<dev> A(2, 3);
+        std::vector<std::size_t> piv;
+        CHECK_THROWS_AS(lu_factor(A, piv), std::invalid_argument);
+        CHECK_THROWS_AS(cholesky_factor(A), std::invalid_argument);
+    }
+    SECTION("a non-default accumulator is not offered to MPS") {
+        STATIC_REQUIRE(!interface::metal::factor_dispatches_v<double, mat_in<shrd>>);
+        STATIC_REQUIRE(interface::metal::factor_dispatches_v<void, mat_in<shrd>>);
+        STATIC_REQUIRE(!interface::metal::factor_dispatches_v<void, mat_in<shrd, tag::row_major, double>>);
+    }
 }
