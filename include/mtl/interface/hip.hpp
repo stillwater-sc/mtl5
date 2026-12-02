@@ -86,8 +86,11 @@ inline constexpr bool same_value_v = std::is_same_v<typename A::value_type, type
 template <typename M>
 inline constexpr bool row_major_v = std::is_same_v<typename M::orientation, tag::row_major>;
 
+/// Throws for a failed call. rocblas_status_perf_degraded is not a failure:
+/// the call completed, on a slower kernel (for one, when rocBLAS could not get
+/// its preferred workspace).
 inline void check_lib(rocblas_status s, const char* what) {
-    if (s != rocblas_status_success)
+    if (s != rocblas_status_success && s != rocblas_status_perf_degraded)
         throw std::runtime_error(std::string("runtime::hip: ") + what + ": " + rocblas_status_to_string(s));
 }
 
@@ -123,11 +126,12 @@ inline rocblas_handle handle() {
     int d = 0;
     runtime::hip::check(hipGetDevice(&d), "hipGetDevice");
     for (auto& e : h.entries)
-        if (e.device == d) return e.handle;
-    rocblas_handle r = nullptr;
-    check_lib(rocblas_create_handle(&r), "rocblas_create_handle");
-    h.entries.push_back({d, r});
-    return r;
+        if (e.device == d && e.handle != nullptr) return e.handle;
+    // The entry first, so a handle once created is always owned by the cache.
+    if (h.entries.empty() || h.entries.back().device != d || h.entries.back().handle != nullptr)
+        h.entries.push_back({d, nullptr});
+    check_lib(rocblas_create_handle(&h.entries.back().handle), "rocblas_create_handle");
+    return h.entries.back().handle;
 }
 
 /// Device scratch of n elements, freed on scope exit.
