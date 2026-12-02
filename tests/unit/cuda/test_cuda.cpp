@@ -147,7 +147,14 @@ void check_cholesky(std::size_t n) {
     for (std::size_t i = 0; i < n; ++i) CHECK(std::abs(x(i) - ref_x(i)) < tol<V>());
 }
 
+struct initialized { int value = 7; };
+struct member_pointer_holder { int initialized::* p; };   // trivial, but its null is not zero bytes
+struct opted_in { float x, y; };
+
 } // namespace
+
+template <>
+struct mtl::zero_fill_is_value_init<opted_in> : std::true_type {};
 
 TEST_CASE("cuda: the runtime and its memory kinds", "[cuda][1018]") {
     STATIC_REQUIRE(DeviceRuntime<cuda>);
@@ -161,12 +168,15 @@ TEST_CASE("cuda: the runtime and its memory kinds", "[cuda][1018]") {
     STATIC_REQUIRE(AllocatingMemorySpace<shrd, double>);
     STATIC_REQUIRE(AllocatingMemorySpace<pin, double>);
     STATIC_REQUIRE(AllocatingMemorySpace<dev, std::complex<double>>);
-    // Zero bytes are not T{} for a type with a default member initializer, so
-    // no zero-filling kind accepts it (review of #1031).
-    struct initialized { int value = 7; };
+    // Zero bytes are not T{} for a type with a default member initializer, nor
+    // for a pointer to member (-1 under the Itanium ABI), so no zero-filling
+    // kind accepts them; a type of one's own is opted in (review of #1031).
     STATIC_REQUIRE(!AllocatingMemorySpace<dev, initialized>);
     STATIC_REQUIRE(!AllocatingMemorySpace<shrd, initialized>);
     STATIC_REQUIRE(!AllocatingMemorySpace<pin, initialized>);
+    STATIC_REQUIRE(!AllocatingMemorySpace<dev, member_pointer_holder>);
+    STATIC_REQUIRE(!AllocatingMemorySpace<dev, int initialized::*>);
+    STATIC_REQUIRE(AllocatingMemorySpace<dev, opted_in>);
     require_cuda();
     INFO("device: " << cuda::device_name());
     CHECK(!cuda::device_name().empty());
