@@ -85,6 +85,12 @@ TEST_CASE("metal: the runtime and its memory kinds", "[metal][1021]") {
     STATIC_REQUIRE(shrd::host_accessible);
     STATIC_REQUIRE(AllocatingMemorySpace<dev, float>);
     STATIC_REQUIRE(AllocatingMemorySpace<shrd, float>);
+    // T{} is not zero bytes for these (review of #1031).
+    struct initialized { int value = 7; };
+    struct member_pointer_holder { int initialized::* p; };
+    STATIC_REQUIRE(!AllocatingMemorySpace<dev, initialized>);
+    STATIC_REQUIRE(!AllocatingMemorySpace<shrd, initialized>);
+    STATIC_REQUIRE(!AllocatingMemorySpace<dev, member_pointer_holder>);
     require_metal();
     INFO("device: " << metal::device_name());
     CHECK(metal::device_name()[0] != '\0');
@@ -447,6 +453,17 @@ TEST_CASE("metal: a failed factorization returns the host's code and factor", "[
         CHECK(cholesky_factor(dA) == ref_info);
         CHECK(close(to_host(dA), ref, 0.0f));
     }
+    SECTION("a NaN pivot in LU, which MPS may not report") {
+        auto A = nonsymmetric<tag::col_major>(4);
+        for (std::size_t j = 0; j < 4; ++j) A(1, j) = std::nanf("");
+        auto ref = A;
+        std::vector<std::size_t> ref_piv;
+        const int ref_info = lu_factor(ref, ref_piv);
+        REQUIRE(ref_info != 0);
+        auto dA = copy_to<dev>(A);
+        std::vector<std::size_t> piv;
+        CHECK(lu_factor(dA, piv) == ref_info);
+    }
     SECTION("a NaN pivot, which MPS may not report") {
         auto A = spd<tag::row_major>(3);
         A(1, 1) = std::nanf("");
@@ -497,6 +514,15 @@ TEST_CASE("metal: factorization edges", "[metal][1021]") {
         std::vector<std::size_t> piv;
         CHECK_THROWS_AS(lu_factor(A, piv), std::invalid_argument);
         CHECK_THROWS_AS(cholesky_factor(A), std::invalid_argument);
+    }
+    SECTION("a non-square factor is rejected by the solves (review)") {
+        // Its rows match the vectors, so only a shape check stops it: the
+        // library would read a 3 x 3 factor from 3 elements.
+        mat_in<dev> F(3, 1);
+        std::vector<std::size_t> piv = {0, 1, 2};
+        vec_in<dev> x(3), b(3);
+        CHECK_THROWS_AS(lu_solve(F, piv, x, b), std::invalid_argument);
+        CHECK_THROWS_AS(cholesky_solve(F, x, b), std::invalid_argument);
     }
     SECTION("a non-default accumulator is not offered to MPS") {
         STATIC_REQUIRE(!interface::metal::factor_dispatches_v<double, mat_in<shrd>>);

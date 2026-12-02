@@ -31,6 +31,9 @@ struct none {
 #if defined(MTL5_HAS_METAL)
 #include <mtl/interface/metal_runtime.hpp>
 #endif
+#if defined(MTL5_HAS_CUDA)
+#include <mtl/interface/cuda_runtime.hpp>
+#endif
 
 namespace mtl::runtime {
 
@@ -38,12 +41,17 @@ namespace mtl::runtime {
 /// memory kind, so application code can write memory_space::device<> and name
 /// no programming model. MTL5_PREFERRED_RUNTIME names it explicitly (its tag
 /// must be declared before this header is included); otherwise it is the
-/// enabled backend's runtime (runtime::metal with MTL5::metal), and
-/// runtime::none in a build without one.
+/// enabled backend's runtime (runtime::metal with MTL5::metal, runtime::cuda
+/// with MTL5::cuda), and runtime::none in a build without one. A build that
+/// links two backends names its choice with MTL5_PREFERRED_RUNTIME.
 #if defined(MTL5_PREFERRED_RUNTIME)
 using preferred = MTL5_PREFERRED_RUNTIME;
+#elif defined(MTL5_HAS_METAL) && defined(MTL5_HAS_CUDA)
+#error "MTL5::metal and MTL5::cuda are both linked: define MTL5_PREFERRED_RUNTIME to choose runtime::preferred"
 #elif defined(MTL5_HAS_METAL)
 using preferred = metal;
+#elif defined(MTL5_HAS_CUDA)
+using preferred = cuda;
 #else
 using preferred = none;
 #endif
@@ -71,7 +79,9 @@ namespace mtl {
 ///   allocate_shared<T>(n) / deallocate_shared<T>(p, n)
 ///   allocate_pinned<T>(n) / deallocate_pinned<T>(p, n)
 /// with the contract of AllocatingMemorySpace: n value-initialized elements,
-/// nullptr for n == 0, aligned for SIMD loads. A kind without its pair cannot
+/// nullptr for n == 0, aligned for SIMD loads. A runtime that zero-fills its
+/// memory accepts only the types whose value is zero bytes
+/// (detail::zero_fill_is_value_init_v, memory/zero_fill.hpp). A kind without its pair cannot
 /// own storage, so an owning container in it fails to compile.
 ///
 /// Optional, for a runtime whose memory is not addressed by a pointer (a

@@ -91,11 +91,35 @@ compile_all("true" "generators" "Tests/generators" "MTL5::mtl5;Catch2::Catch2Wit
 file(GLOB INTERFACE_SRC "interface/*.cpp")
 compile_all("true" "iface" "Tests/interface" "MTL5::mtl5;Catch2::Catch2WithMain" ${INTERFACE_SRC})
 
+# A backend test skips itself without a device (unless MTL5_REQUIRE_<backend>
+# is set). ctest reports a run in which every case skipped as skipped, not
+# failed, so a machine without the GPU runs the suite green and shows what it
+# did not run. It is recognized by Catch2's summary line, in which skipped
+# follows passed directly only when nothing failed. Not by the exit code:
+# Catch2 3.5 exits with the number of failed assertions, so 4 (its
+# all-skipped code) is also four failures (review of #1031).
+function(mtl5_backend_tests_may_skip prefix)
+    foreach(src IN LISTS ARGN)
+        get_filename_component(name ${src} NAME_WE)
+        set_tests_properties(${prefix}_${name} PROPERTIES
+            SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ \\| +0 passed \\| +[0-9]+ skipped\n")
+    endforeach()
+endfunction()
+
 # The Metal backend (#1021): only with -DMTL5_WITH_METAL=ON, linked to
 # MTL5::metal. Each test skips itself on a machine without a Metal device.
 if(TARGET mtl5_metal)
     file(GLOB METAL_SRC "metal/*.cpp")
     compile_all("true" "metal" "Tests/metal" "MTL5::metal;Catch2::Catch2WithMain" ${METAL_SRC})
+    mtl5_backend_tests_may_skip(metal ${METAL_SRC})
+endif()
+
+# The CUDA backend (#1018), only with -DMTL5_WITH_CUDA=ON, which defines
+# MTL5::cuda. Each test skips itself on a machine without a CUDA device.
+if(TARGET mtl5_cuda)
+    file(GLOB CUDA_SRC "cuda/*.cpp")
+    compile_all("true" "cuda" "Tests/cuda" "MTL5::cuda;Catch2::Catch2WithMain" ${CUDA_SRC})
+    mtl5_backend_tests_may_skip(cuda ${CUDA_SRC})
 endif()
 
 file(GLOB SPARSE_SRC "sparse/*.cpp")

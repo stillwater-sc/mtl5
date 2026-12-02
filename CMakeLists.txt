@@ -49,6 +49,7 @@ option(MTL5_WITH_LAPACK             "Link LAPACK library for factorizations"  OF
 option(MTL5_WITH_ZLIB               "Link zlib for transparent gzip (.mtx.gz) Matrix Market reading" OFF)
 option(MTL5_WITH_HIGHWAY            "Use Google Highway for SIMD-accelerated native kernels" OFF)
 option(MTL5_WITH_METAL              "Build MTL5::metal, the Metal/MPS backend for Apple GPUs (Apple only, #1021)" OFF)
+option(MTL5_WITH_CUDA               "Define MTL5::cuda, the CUDA backend over cuBLAS and cuSOLVER for NVIDIA GPUs (#1018)" OFF)
 option(MTL5_NATIVE_ARCH            "Tune in-tree builds for the host CPU (-march=native; non-portable binaries)" OFF)
 set(MTL5_NATIVE_ARCH_FLAGS "-march=native" CACHE STRING
     "The flags MTL5_NATIVE_ARCH adds (space-separated). Replace -march=native where it under-detects the host, e.g. on the Ventuno Q (#806)")
@@ -693,6 +694,23 @@ if(MTL5_WITH_METAL)
         OBJCXX_STANDARD_REQUIRED ON)
 endif()
 
+# ── The CUDA backend (#1018) ───────────────────────────────────────────────
+# NVIDIA GPUs through cuBLAS and cuSOLVER. The backend is header-only C++
+# over the CUDA runtime's C API, so the host compiler builds it and no nvcc
+# is needed: MTL5::cuda is an interface target that links the toolkit's
+# libraries and defines MTL5_HAS_CUDA, and with it runtime::cuda and the
+# dispatch in include/mtl/interface/cuda.hpp. Header-only MTL5 is unchanged
+# without it. Point CUDAToolkit_ROOT at a toolkit that CMake does not find.
+if(MTL5_WITH_CUDA)
+    find_package(CUDAToolkit REQUIRED)
+    add_library(mtl5_cuda INTERFACE)
+    add_library(MTL5::cuda ALIAS mtl5_cuda)
+    target_link_libraries(mtl5_cuda INTERFACE mtl5 CUDA::cudart CUDA::cublas CUDA::cusolver)
+    target_compile_definitions(mtl5_cuda INTERFACE MTL5_HAS_CUDA)
+    set_target_properties(mtl5_cuda PROPERTIES EXPORT_NAME cuda)
+    message(STATUS "CUDA backend: CUDA toolkit ${CUDAToolkit_VERSION} at ${CUDAToolkit_LIBRARY_DIR}")
+endif()
+
 # ── Subdirectories ───────────────────────────────────────────────────────
 if(MTL5_BUILD_TESTS)
     enable_testing()
@@ -748,6 +766,10 @@ if(MTL5_WITH_METAL)
         EXPORT MTL5Targets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
     )
+endif()
+
+if(MTL5_WITH_CUDA)
+    install(TARGETS mtl5_cuda EXPORT MTL5Targets)
 endif()
 
 install(DIRECTORY include/mtl

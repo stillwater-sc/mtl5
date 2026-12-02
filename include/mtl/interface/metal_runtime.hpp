@@ -16,6 +16,8 @@
 #include <string>
 #include <type_traits>
 
+#include <mtl/memory/zero_fill.hpp>
+
 extern "C" {
 const char* mtl5_metal_last_error();
 int         mtl5_metal_available();
@@ -90,9 +92,14 @@ struct metal {
         return a.object == b.object && a.offset < b.offset + bytes && b.offset < a.offset + bytes;
     }
 
-    template <typename T> [[nodiscard]] static buffer<T> allocate_device(std::size_t n) { return allocate<T>(n, 0); }
+    /// Zero-filled: only types whose T{} is zero bytes (zero_fill.hpp).
+    template <typename T>
+        requires ::mtl::detail::zero_fill_is_value_init_v<T>
+    [[nodiscard]] static buffer<T> allocate_device(std::size_t n) { return allocate<T>(n, 0); }
     template <typename T> static void deallocate_device(buffer<T> h, std::size_t) noexcept { mtl5_metal_free(h.object); }
-    template <typename T> [[nodiscard]] static buffer<T> allocate_shared(std::size_t n) { return allocate<T>(n, 1); }
+    template <typename T>
+        requires ::mtl::detail::zero_fill_is_value_init_v<T>
+    [[nodiscard]] static buffer<T> allocate_shared(std::size_t n) { return allocate<T>(n, 1); }
     template <typename T> static void deallocate_shared(buffer<T> h, std::size_t) noexcept { mtl5_metal_free(h.object); }
 
     /// Host to host: DeviceRuntime requires it; mtl::copy uses memmove there.
