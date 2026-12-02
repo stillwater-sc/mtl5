@@ -46,8 +46,11 @@ context& ctx() {
 
 id<MTLBuffer> buffer_of(const void* b) { return (__bridge id<MTLBuffer>)const_cast<void*>(b); }
 
-/// Commit cb, wait for it, and report a failed command buffer.
+/// Commit cb, wait for it, and report a failed command buffer. A message to
+/// nil does nothing and returns zero, so a nil buffer is an error here, not a
+/// silent success.
 int run(id<MTLCommandBuffer> cb, const char* what) {
+    if (cb == nil) return fail(5, what);
     [cb commit];
     [cb waitUntilCompleted];
     if (cb.status == MTLCommandBufferStatusError) {
@@ -58,13 +61,24 @@ int run(id<MTLCommandBuffer> cb, const char* what) {
     return 0;
 }
 
-int blit_copy(id<MTLBuffer> src, std::size_t src_off, id<MTLBuffer> dst, std::size_t dst_off,
-              std::size_t bytes, const char* what) {
+/// Encode one blit (f receives the encoder), run it and wait. A nil command
+/// buffer or encoder is an error: work sent to nil is silently dropped.
+template <typename F>
+int with_blit(const char* what, F&& f) {
     id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+    if (cb == nil) return fail(5, what);
     id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-    [blit copyFromBuffer:src sourceOffset:src_off toBuffer:dst destinationOffset:dst_off size:bytes];
+    if (blit == nil) return fail(5, what);
+    f(blit);
     [blit endEncoding];
     return run(cb, what);
+}
+
+int blit_copy(id<MTLBuffer> src, std::size_t src_off, id<MTLBuffer> dst, std::size_t dst_off,
+              std::size_t bytes, const char* what) {
+    return with_blit(what, [&](id<MTLBlitCommandEncoder> blit) {
+        [blit copyFromBuffer:src sourceOffset:src_off toBuffer:dst destinationOffset:dst_off size:bytes];
+    });
 }
 
 bool host_visible(id<MTLBuffer> b) { return b.storageMode != MTLStorageModePrivate; }
@@ -162,12 +176,10 @@ void* mtl5_metal_alloc(std::size_t bytes, int shared) {
         if (b == nil) { fail(2, "mtl5_metal_alloc: newBufferWithLength failed"); return nullptr; }
         if (shared) {
             std::memset(b.contents, 0, length);
-        } else {
-            id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
-            id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-            [blit fillBuffer:b range:NSMakeRange(0, length) value:0];
-            [blit endEncoding];
-            if (run(cb, "mtl5_metal_alloc: zero fill") != 0) return nullptr;
+        } else if (with_blit("mtl5_metal_alloc: zero fill", [&](id<MTLBlitCommandEncoder> blit) {
+                       [blit fillBuffer:b range:NSMakeRange(0, length) value:0];
+                   }) != 0) {
+            return nullptr;
         }
         return (void*)CFBridgingRetain(b);
     }
@@ -220,11 +232,9 @@ int mtl5_metal_fill_zero(void* buf, std::size_t off, std::size_t bytes) {
             const std::string zeros(bytes, '\0');
             return write_bytes(b, off, zeros.data(), bytes, "mtl5_metal_fill_zero");
         }
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
-        id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
-        [blit fillBuffer:b range:NSMakeRange(off, bytes) value:0];
-        [blit endEncoding];
-        return run(cb, "mtl5_metal_fill_zero");
+        return with_blit("mtl5_metal_fill_zero", [&](id<MTLBlitCommandEncoder> blit) {
+            [blit fillBuffer:b range:NSMakeRange(off, bytes) value:0];
+        });
     }
 }
 
@@ -251,6 +261,7 @@ int mtl5_metal_sgemm(int trans_a, int trans_b, std::size_t m, std::size_t n, std
         if (gemm == nil || left == nil || right == nil || result == nil)
             return fail(4, "mtl5_metal_sgemm: MPS could not create the multiplication or its matrices");
         id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        if (cb == nil) return fail(5, "mtl5_metal_sgemm: no command buffer");
         [gemm encodeToCommandBuffer:cb leftMatrix:left rightMatrix:right resultMatrix:result];
         return run(cb, "mtl5_metal_sgemm");
     }
@@ -275,6 +286,7 @@ int mtl5_metal_sgemv(int trans_a, std::size_t m, std::size_t n,
         if (gemv == nil || mat == nil || in == nil || out == nil)
             return fail(4, "mtl5_metal_sgemv: MPS could not create the multiplication or its operands");
         id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        if (cb == nil) return fail(5, "mtl5_metal_sgemv: no command buffer");
         [gemv encodeToCommandBuffer:cb inputMatrix:mat inputVector:in resultVector:out];
         return run(cb, "mtl5_metal_sgemv");
     }
