@@ -92,13 +92,17 @@ file(GLOB INTERFACE_SRC "interface/*.cpp")
 compile_all("true" "iface" "Tests/interface" "MTL5::mtl5;Catch2::Catch2WithMain" ${INTERFACE_SRC})
 
 # A backend test skips itself without a device (unless MTL5_REQUIRE_<backend>
-# is set). When every case skips, Catch2 exits with 4; ctest reports that as
-# skipped rather than failed, so a machine without the GPU runs the suite
-# green and shows what it did not run.
+# is set). ctest reports a run in which every case skipped as skipped, not
+# failed, so a machine without the GPU runs the suite green and shows what it
+# did not run. It is recognized by Catch2's summary line, in which skipped
+# follows passed directly only when nothing failed. Not by the exit code:
+# Catch2 3.5 exits with the number of failed assertions, so 4 (its
+# all-skipped code) is also four failures (review of #1031).
 function(mtl5_backend_tests_may_skip prefix)
     foreach(src IN LISTS ARGN)
         get_filename_component(name ${src} NAME_WE)
-        set_tests_properties(${prefix}_${name} PROPERTIES SKIP_RETURN_CODE 4)
+        set_tests_properties(${prefix}_${name} PROPERTIES
+            SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ \\| +0 passed \\| +[0-9]+ skipped\n")
     endforeach()
 endfunction()
 
