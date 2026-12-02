@@ -103,6 +103,21 @@ class BackendsPage(unittest.TestCase):
         self.assertIn("in device memory at some sizes, with no crossover that holds to the largest size;", page)
         self.assertNotIn("in device memory at no size measured", page)
 
+    def test_null_rate_is_unmeasured_not_zero(self):
+        rates = gemm([50, 60, 70], [60, 70, 80], [1, 1, 1], sizes=(128, 256, 512))
+        rates[("gemm.n256@device", "f32")] = None   # passed its check, no rate
+        write_run(self.data, "m1", "20260101T000000Z", "cuda-t6", rates)
+        page = self.page()
+        self.assertIn("| m1 | cuda | device | **60.0** | — | **80.0** |", page)
+        self.assertNotIn("0.00", page)
+        # The unmeasured size is no loss, but settles nothing: the crossover is 512.
+        self.assertIn("the GPU beats the host in device memory from n = 512 on;", page)
+        # A null host rate is no win for the device either.
+        rates = gemm([50, 60], [5, 6], [1, 1])
+        rates[("gemm.n1024@host", "f32")] = None
+        write_run(self.data, "m1", "20260201T000000Z", "cuda-t6", rates)
+        self.assertIn("in device memory at no size measured;", self.page())
+
     def test_threads_not_claimed_as_all_cores(self):
         write_run(self.data, "m1", "20260101T000000Z", "cuda-t1", gemm([1, 1], [2, 2], [1, 1]))
         page = self.page()

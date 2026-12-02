@@ -15,6 +15,7 @@ The page is generated: edit this script, never the page. Standard library only.
 """
 import argparse
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -83,7 +84,15 @@ def load_run(json_path):
             continue
         key = (m["kernel"], r.get("dtype"), int(m["n"]), m["space"])
         ok = bool((r.get("check") or {}).get("ok")) and not r.get("error")
-        results[key] = {"gflops": float(r.get("gflops") or 0.0)} if ok else {"fail": True}
+        g = r.get("gflops")
+        if not ok:
+            results[key] = {"fail": True}
+        elif isinstance(g, (int, float)) and math.isfinite(g) and g > 0:
+            results[key] = {"gflops": float(g)}
+        else:
+            # mtl5_bench writes null for a rate it could not compute: a passed
+            # check without a measurement, never a rate of zero.
+            results[key] = {"unmeasured": True}
     for s in doc.get("skipped", []):
         if s.get("area") != "accel":
             continue
@@ -122,6 +131,8 @@ def cell_text(cell, bold):
         return "FAIL"
     if "skipped" in cell:
         return "n/a"
+    if "unmeasured" in cell:
+        return "—"
     t = fmt(cell["gflops"])
     return f"**{t}**" if bold else t
 
@@ -243,7 +254,8 @@ space at each size is in bold.
   it keeps, and reading the diagonal back to decide whether the host must
   finish it (see the backend pages under Architecture).
 - **n/a** marks a type the runtime does not compute in (Metal has no `f64`);
-  **FAIL** a result that failed its check.
+  **FAIL** a result that failed its check; **—** a result that passed its
+  check but has no rate. A size with any of these settles no crossover.
 
 To add a machine, run a device variant there and publish the session
 (`benchmarks/README.md`), then rerun this script.

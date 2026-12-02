@@ -21,7 +21,8 @@ space at each size is in bold.
   it keeps, and reading the diagonal back to decide whether the host must
   finish it (see the backend pages under Architecture).
 - **n/a** marks a type the runtime does not compute in (Metal has no `f64`);
-  **FAIL** a result that failed its check.
+  **FAIL** a result that failed its check; **—** a result that passed its
+  check but has no rate. A size with any of these settles no crossover.
 
 To add a machine, run a device variant there and publish the session
 (`benchmarks/README.md`), then rerun this script.
