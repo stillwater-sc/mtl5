@@ -310,6 +310,25 @@ GitHub's hosted runners have no GPUs (the macOS ARM64 runners might expose Metal
 - **Mismatches fail at compile time.** MTL5's dispatch is compile-time throughout (see the [dispatch layer](operation-dispatch-architecture.md)), so a CUDA operand reaching rocBLAS is a type error, not a run-time check.
 - **Custom number types are a design goal,** which neither reference has. That is why the core is value-type agnostic and the four-precision policy lives on the operation.
 
+## Lessons from Metal
+
+Metal (#1021) was the first backend built on this core. Its layer is short: two MPS products, buffers and copies in a few hundred lines. Most of that brevity comes from the core, which had already settled memory kinds, handles, `copy` and dispatch, so a CUDA backend written against it should be as short. Metal's own design still offers lessons for the parts of the core that are not built yet.
+
+**What to emulate:**
+
+- **Storage mode is a property of the allocation.** Metal fixes private or shared storage when a buffer is created, not per access. That is the memory-kind design (`device<R>`, `shared<R>`), and it is why the Metal mapping needed no adaptation.
+- **Operation objects configured once, run many times.** An `MPSMatrixMultiplication` fixes its shape and transpose flags at creation and is then encoded as often as needed; MTL5 creates one on every call. A plan object for repeated operations of one shape (as FFTW plans or cuBLASLt descriptors) would remove that per-call cost on every backend.
+- **The command buffer is the unit of submission.** Metal batches many operations into one command buffer and reports completion and errors on it, not per call. Phase 1 waits after every operation, the slow pattern. `stream<R>` should follow Metal here: batched submission, a completion callback, and errors attached to the batch.
+- **A layout descriptor separate from the buffer.** An `MPSMatrix` is a buffer, an offset and a descriptor (rows, columns, row stride). Keeping the stride apart from the shape is what makes sub-matrix views and padded layouts free. `dense2D` has no padding and passes its stride implicitly; a separate descriptor would let device views of sub-matrices work without copies.
+- **Few concepts:** device, queue, buffer, encoder. A small contract is easy to implement and to review, which argues for keeping `DeviceRuntime` small as backends are added.
+
+**What not to emulate:**
+
+- **The Objective-C boundary.** Metal forces a compiled shim (`MTL5::metal`); CUDA, HIP and SYCL backends can stay header-only C++.
+- **Single-vendor assumptions.** Unified memory makes Metal's shared storage cheap. A discrete GPU's managed memory is not, so `shared<R>` must not promise Metal's performance everywhere.
+
+**What Metal taught the implementation:** a blit's offsets and size must be multiples of four bytes on macOS, work sent to a nil command buffer or encoder is silently dropped, and a C++ caller has no autorelease pool. Each was found in review before the first GPU run, and each is handled in `src/mtl5_metal.mm`.
+
 ## Migration from today
 
 - **`memory_space::device` becomes a template, and `memory_space::unified` becomes `memory_space::shared`.** Today both are plain structs without allocators, used only to describe memory and in tests (`tests/unit/detail/test_memory_space.cpp` and four compile-fail tests). They become `device<R>` and `shared<R>`. Code that names them changes to `device<>` or `device<runtime::emulated>`. Since nothing could allocate in them, no stored data is affected. It is a breaking change, so it ships in a MINOR release.
