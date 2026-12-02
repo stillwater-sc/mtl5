@@ -39,6 +39,7 @@ ctest --test-dir build -R <test_name>   # e.g. -R test_concepts
 - `-DMTL5_WITH_SUITESPARSE_KLU=ON` — link KLU sparse solver (SuiteSparse)
 - `-DMTL5_WITH_SUITESPARSE_CHOLMOD=ON` — link CHOLMOD Cholesky (SuiteSparse)
 - `-DMTL5_WITH_SUITESPARSE_SPQR=ON` — link SuiteSparseQR (SuiteSparse)
+- `-DMTL5_WITH_METAL=ON` — build `MTL5::metal`, the Metal/MPS backend for Apple GPUs (Apple only, #1021)
 
 ## Architecture
 

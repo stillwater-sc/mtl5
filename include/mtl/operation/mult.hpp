@@ -32,6 +32,9 @@
 #ifdef MTL5_HAS_BLAS
 #include <mtl/interface/blas.hpp>
 #endif
+#ifdef MTL5_HAS_METAL
+#include <mtl/interface/metal.hpp>   // Apple GPUs (#1021)
+#endif
 #ifdef MTL5_NATIVE_FAST_GEMM
 #include <mtl/detail/gemm_blocked.hpp>
 #include <mtl/detail/gemv.hpp>
@@ -818,6 +821,15 @@ template <typename Accumulator = void, Matrix M, Vector VIn, Vector VOut>
 void mult(const M& A, const VIn& x, VOut& y) {
     assert(A.num_cols() == x.size());
     assert(A.num_rows() == y.size());
+#ifdef MTL5_HAS_METAL
+    // Operands all in Metal memory run on the GPU (#1021); the backend handles
+    // aliasing itself, since the host's overlap check cannot read its handles.
+    if constexpr (interface::metal::gemv_dispatches_v<Accumulator, M, VIn, VOut>) {
+        MTL5_DISPATCH_HIT(gemv_metal);
+        interface::metal::gemv(A, x, y);
+        return;
+    }
+#endif
     if (detail::storage_overlaps(y, x) || detail::storage_overlaps(y, A)) {
         detail::mult_via_temporary(y, [&](auto& t) { mult<Accumulator>(A, x, t); });
         return;
@@ -1023,6 +1035,15 @@ void mult(const MA& A, const MB& B, MC& C) {
     assert(A.num_cols() == B.num_rows());
     assert(A.num_rows() == C.num_rows());
     assert(B.num_cols() == C.num_cols());
+#ifdef MTL5_HAS_METAL
+    // Operands all in Metal memory run on the GPU (#1021); the backend handles
+    // aliasing itself.
+    if constexpr (interface::metal::gemm_dispatches_v<Accumulator, MA, MB, MC>) {
+        MTL5_DISPATCH_HIT(gemm_metal);
+        interface::metal::gemm(A, B, C);
+        return;
+    }
+#endif
     // Nothing to write: before an expression operand is evaluated (a 200000 x
     // 200000 S + S with a 200000 x 0 C would build 320 GB, issue 886).
     if (C.num_rows() == 0 || C.num_cols() == 0) return;
@@ -1359,5 +1380,32 @@ void mult_quad(const MA& A, const MB& B, MC& C) {
                   "decision, not this function's");
     detail::mult_generic_par<Accumulator>(A, B, C);
 }
+
+#ifdef MTL5_HAS_METAL
+/// mult for operands in Metal device memory (#1021). They are not Matrix or
+/// Vector, which need host element access, so the overloads above do not take
+/// them; these hand them to MPS. Operands in shared Metal memory are
+/// host-accessible, take the overloads above, and reach MPS from there.
+template <typename Accumulator = void, typename MA, typename MB, typename MC>
+    requires (interface::metal::gemm_dispatches_v<Accumulator, MA, MB, MC>
+              && !(Matrix<MA> && Matrix<MB> && Matrix<MC>))
+void mult(const MA& A, const MB& B, MC& C) {
+    assert(A.num_cols() == B.num_rows());
+    assert(A.num_rows() == C.num_rows());
+    assert(B.num_cols() == C.num_cols());
+    MTL5_DISPATCH_HIT(gemm_metal);
+    interface::metal::gemm(A, B, C);
+}
+
+template <typename Accumulator = void, typename M, typename VIn, typename VOut>
+    requires (interface::metal::gemv_dispatches_v<Accumulator, M, VIn, VOut>
+              && !(Matrix<M> && Vector<VIn> && Vector<VOut>))
+void mult(const M& A, const VIn& x, VOut& y) {
+    assert(A.num_cols() == x.size());
+    assert(A.num_rows() == y.size());
+    MTL5_DISPATCH_HIT(gemv_metal);
+    interface::metal::gemv(A, x, y);
+}
+#endif
 
 } // namespace mtl

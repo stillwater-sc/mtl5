@@ -60,6 +60,7 @@ const FILE_MAP = {
 
   // Container & view type architecture (sidebar: Architecture > Containers)
   'architecture/memory-spaces.md':                              'architecture/memory-spaces.md',
+  'architecture/metal-backend.md':                              'architecture/metal-backend.md',
   'architecture/containers/dense2d-architecture.md':            'architecture/containers/dense2d-architecture.md',
   'architecture/containers/compressed2d-architecture.md':       'architecture/containers/compressed2d-architecture.md',
   'architecture/containers/coordinate2d-architecture.md':       'architecture/containers/coordinate2d-architecture.md',

@@ -15,6 +15,13 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
   - **Tested on the host** against emulated runtimes (`tests/unit/detail/emulated_runtime.hpp`), with compile-fail tests for each rejected case.
   - **Handles that are not pointers** (second part): a memory space names its storage by `handle_type<T>`, `T*` unless its runtime declares `device_handle<T>` or `shared_handle<T>`, following `std::mdspan`'s `data_handle_type` contract. `contiguous_memory_block`, `dense_vector`, `dense2D` and `mtl::copy` work through it, so a Metal buffer, an OpenCL `cl_mem` or a Vulkan `VkBuffer` can back a container. Every pointer space keeps its types and layout; `buffer_emulated` tests the handle path on the host.
   - **Still to come under #1017:** the host execution-policy argument.
+- **The Metal backend: Apple GPUs through Metal and MPS** (issue 1021, first part). The first backend on the accelerator core.
+  - **`-DMTL5_WITH_METAL=ON`** (Apple only) builds `MTL5::metal` from `src/mtl5_metal.mm`, MTL5's one Objective-C++ file; linking it defines `MTL5_HAS_METAL`. Builds without it are unchanged.
+  - **`runtime::metal`** in `include/mtl/interface/metal.hpp`: `device<runtime::metal>` is private storage and `shared<runtime::metal>` is shared storage, named by a buffer and a byte offset. `copy`, `copy_to` and `to_host` move data by blits.
+  - **`mult` on MPS** for `dense2D<float>` (and `dense_vector<float>`) operands all in Metal memory, any mix of orientations, with aliasing handled through a temporary.
+  - **No FP64:** `double` never reaches MPS; in shared memory it takes the host kernels.
+  - **Tested on the GPU in CI:** a `macOS ARM64 Metal` lane on `macos-15` and `macos-26`. Documented in `docs/architecture/metal-backend.md`.
+  - **Still to come under #1021:** LU and Cholesky through MPS.
 - **`dense_vector` and `dense2D` convert between host-accessible memory spaces** (issue 1012). Before, `y = A * x` did not compile for `y` in unified (now shared) memory, because `A * x` is a host vector and a container assigned only from its own type or an expression.
   - **An explicit converting constructor and an `operator=`** from a container whose parameter bundle differs only in the memory space. Orientation, dimensions, storage, size type and (for `dense2D`) index base must match.
   - **Assignment follows expression assignment:** a target over an external buffer receives the elements, a source of another size throws, and two views of one buffer copy nothing. The constructor needs a space that allocates.

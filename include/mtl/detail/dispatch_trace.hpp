@@ -26,6 +26,8 @@ enum class path : std::size_t {
     gemv_blas,      ///< interface::blas::gemv (MTL5_HAS_BLAS)
     gemv_simd,      ///< detail::gemv_rowmajor / gemv_colmajor (MTL5_NATIVE_FAST_GEMM)
     gemv_generic,   ///< detail::mult_generic_par, the portable loop
+    gemm_metal,     ///< interface::metal::gemm, MPS (MTL5_HAS_METAL, #1021)
+    gemv_metal,     ///< interface::metal::gemv, MPS (MTL5_HAS_METAL, #1021)
     count_
 };
 
