@@ -144,6 +144,16 @@ def crossover(run, kernel, dtype, space, sizes):
     return first
 
 
+def any_win(run, kernel, dtype, space, sizes):
+    """Whether `space` beats host, both checked, at any measured size."""
+    for n in sizes:
+        h = run["results"].get((kernel, dtype, n, "host"), {})
+        d = run["results"].get((kernel, dtype, n, space), {})
+        if "gflops" in h and "gflops" in d and d["gflops"] > h["gflops"]:
+            return True
+    return False
+
+
 def table(runs, kernel, dtype):
     keys = [k for k in sorted(runs) if any(kk[0] == kernel and kk[1] == dtype for kk in runs[k]["results"])]
     if not keys:
@@ -179,7 +189,13 @@ def table(runs, kernel, dtype):
             if not any("gflops" in res.get((kernel, dtype, n, s), {}) for n in sizes):
                 continue
             n0 = crossover(run, kernel, dtype, s, sizes)
-            parts.append(f"{what} from n = {n0} on" if n0 else f"{what} at no size measured")
+            if n0:
+                parts.append(f"{what} from n = {n0} on")
+            elif any_win(run, kernel, dtype, s, sizes):
+                # A win that a larger size does not keep (or cannot confirm).
+                parts.append(f"{what} at some sizes, with no crossover that holds to the largest size")
+            else:
+                parts.append(f"{what} at no size measured")
         if parts:
             notes.append(f"**{run['machine']}, {run['label']}:** the GPU beats the host " + "; ".join(parts) + ".")
     out = lines + [""]

@@ -324,9 +324,7 @@ bool write_sidecar(const std::string& path, const std::string& label, const std:
 #if defined(MTL5_HAS_DEVICE_BACKEND)
        << "accel_runtime=" << bp::accel::runtime_name() << "\n"
        << "accel_device=" << bp::accel::device_name() << "\n"
-#if defined(MTL5_BENCH_ACCEL_TOOLKIT)
-       << "accel_toolkit=" << MTL5_BENCH_ACCEL_TOOLKIT << "\n"
-#endif
+       << "accel_toolkit=" << bp::accel::toolkit() << "\n"
 #endif
        ;
     si.flush();

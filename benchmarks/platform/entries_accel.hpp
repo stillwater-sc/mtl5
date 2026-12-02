@@ -54,6 +54,23 @@ using shr_space = memory_space::shared<rt>;
 /// The runtime's name, as runtime::preferred::name ("metal", "cuda", "hip").
 inline const char* runtime_name() { return rt::name; }
 
+/// The toolkit version of the runtime runtime::preferred selects, as the build
+/// recorded it (benchmarks/CMakeLists.txt), or "". Each backend's is defined
+/// under its own name, so a build linking two backends with
+/// MTL5_PREFERRED_RUNTIME still names the toolkit of the runtime it measures.
+inline std::string toolkit() {
+#if defined(MTL5_HAS_METAL) && defined(MTL5_BENCH_TOOLKIT_METAL)
+    if constexpr (std::is_same_v<rt, runtime::metal>) return MTL5_BENCH_TOOLKIT_METAL;
+#endif
+#if defined(MTL5_HAS_CUDA) && defined(MTL5_BENCH_TOOLKIT_CUDA)
+    if constexpr (std::is_same_v<rt, runtime::cuda>) return MTL5_BENCH_TOOLKIT_CUDA;
+#endif
+#if defined(MTL5_HAS_HIP) && defined(MTL5_BENCH_TOOLKIT_HIP)
+    if constexpr (std::is_same_v<rt, runtime::hip>) return MTL5_BENCH_TOOLKIT_HIP;
+#endif
+    return {};
+}
+
 /// The device's name, or "" without one.
 inline std::string device_name() { return std::string(rt::device_name()); }
 
