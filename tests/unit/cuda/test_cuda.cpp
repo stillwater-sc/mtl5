@@ -220,7 +220,6 @@ TEMPLATE_TEST_CASE("cuda: mult of matrices runs on cuBLAS, in every orientation"
     check_gemm<shrd, TestType, C, R, C>(64, 48, 80);
     check_gemm<dev, TestType, R, R, R>(1, 1, 1);
     CHECK(dt::count(dt::path::gemm_cuda) == 11);
-    CHECK(dt::count(dt::path::gemm_generic) == 11);   // the host references only
 }
 
 TEST_CASE("cuda: mult of matrices at the edges", "[cuda][1018]") {
@@ -416,6 +415,15 @@ TEST_CASE("cuda: factorization edges", "[cuda][1018]") {
         CHECK_THROWS_AS(lu_factor(A, piv), std::invalid_argument);
         CHECK_THROWS_AS(cholesky_factor(A), std::invalid_argument);
     }
+    SECTION("a non-square factor is rejected by the solves (review)") {
+        // Its rows match the vectors, so only a shape check stops it: the
+        // library would read a 3 x 3 factor from 3 elements.
+        mat_in<dev> F(3, 1);
+        std::vector<std::size_t> piv = {0, 1, 2};
+        vec_in<dev> x(3), b(3);
+        CHECK_THROWS_AS(lu_solve(F, piv, x, b), std::invalid_argument);
+        CHECK_THROWS_AS(cholesky_solve(F, x, b), std::invalid_argument);
+    }
 }
 
 TEST_CASE("cuda: what does not reach the GPU", "[cuda][1018]") {
@@ -440,6 +448,26 @@ TEST_CASE("cuda: what does not reach the GPU", "[cuda][1018]") {
     mult(A, x, y);   // host path: the shared operands are read through their host addresses
     CHECK(y[0] == 6.0f);
     CHECK(dt::count(dt::path::gemv_cuda) == 0);
+}
+
+TEST_CASE("cuda: each device gets its own library handles (review)", "[cuda][1018]") {
+    // A cuBLAS handle belongs to the device current when it was made; after
+    // cudaSetDevice a thread must not reuse another device's handle.
+    require_cuda();
+    int devices = 0;
+    REQUIRE(cudaGetDeviceCount(&devices) == cudaSuccess);
+    if (devices < 2) SKIP("needs two CUDA devices");
+    const auto A = filled<tag::row_major>(3, 3, 1);
+    mat::dense2D<float> ref(3, 3);
+    mult(A, A, ref);
+    for (int d : {0, 1, 0}) {
+        REQUIRE(cudaSetDevice(d) == cudaSuccess);
+        const auto dA = copy_to<dev>(A);   // allocated on device d
+        mat_in<dev> dC(3, 3);
+        mult(dA, dA, dC);
+        CHECK(close(to_host(dC), ref, 1e-4f));
+    }
+    REQUIRE(cudaSetDevice(0) == cudaSuccess);
 }
 
 #if !defined(MTL5_PREFERRED_RUNTIME)

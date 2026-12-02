@@ -96,17 +96,39 @@ inline void check_solver(cusolverStatus_t s, const char* what) {
 /// Wait for the device and surface an error from the work before it.
 inline void finish(const char* what) { runtime::cuda::check(cudaDeviceSynchronize(), what); }
 
-/// One cuBLAS and one cuSOLVER handle per thread, created on first use: a
-/// handle is not to be shared between threads that use it at once.
+/// cuBLAS and cuSOLVER handles per thread and per device, created on first
+/// use. A handle belongs to the device that was current when it was created,
+/// and must not be shared between threads that use it at once, so each
+/// thread keeps one pair for each device it has used.
 struct library_handles {
-    cublasHandle_t     blas   = nullptr;
-    cusolverDnHandle_t solver = nullptr;
+    struct pair {
+        int                device = 0;
+        cublasHandle_t     blas   = nullptr;
+        cusolverDnHandle_t solver = nullptr;
+    };
+    std::vector<pair> pairs;
     library_handles() = default;
     library_handles(const library_handles&) = delete;
     library_handles& operator=(const library_handles&) = delete;
     ~library_handles() {
-        if (solver != nullptr) (void)cusolverDnDestroy(solver);
-        if (blas != nullptr) (void)cublasDestroy(blas);
+        int current = 0;
+        const bool restore = cudaGetDevice(&current) == cudaSuccess;
+        for (auto& p : pairs) {
+            (void)cudaSetDevice(p.device);   // a handle is destroyed on its device
+            if (p.solver != nullptr) (void)cusolverDnDestroy(p.solver);
+            if (p.blas != nullptr) (void)cublasDestroy(p.blas);
+        }
+        if (restore) (void)cudaSetDevice(current);
+        (void)cudaGetLastError();
+    }
+    /// The calling thread's pair for the current device.
+    pair& current() {
+        int d = 0;
+        runtime::cuda::check(cudaGetDevice(&d), "cudaGetDevice");
+        for (auto& p : pairs)
+            if (p.device == d) return p;
+        pairs.push_back(pair{d, nullptr, nullptr});
+        return pairs.back();
     }
 };
 inline library_handles& handles() {
@@ -114,14 +136,14 @@ inline library_handles& handles() {
     return h;
 }
 inline cublasHandle_t blas() {
-    auto& h = handles();
-    if (h.blas == nullptr) check_blas(cublasCreate(&h.blas), "cublasCreate");
-    return h.blas;
+    auto& p = handles().current();
+    if (p.blas == nullptr) check_blas(cublasCreate(&p.blas), "cublasCreate");
+    return p.blas;
 }
 inline cusolverDnHandle_t solver() {
-    auto& h = handles();
-    if (h.solver == nullptr) check_solver(cusolverDnCreate(&h.solver), "cusolverDnCreate");
-    return h.solver;
+    auto& p = handles().current();
+    if (p.solver == nullptr) check_solver(cusolverDnCreate(&p.solver), "cusolverDnCreate");
+    return p.solver;
 }
 
 /// Device scratch of n elements, freed on scope exit.
@@ -411,6 +433,7 @@ void getrs(const M& F, const std::vector<Size>& pivot, VX& x, const VB& b) {
         return;
     }
     const auto ns = static_cast<std::size_t>(F.num_rows());
+    if (F.num_cols() != F.num_rows()) throw std::invalid_argument("lu_solve: the factor is not square");
     if (pivot.size() != ns || x.size() != ns || b.size() != ns)
         throw std::invalid_argument("lu_solve: the factor, pivots and vectors differ in size");
     const int n = detail::to_int(ns, "lu_solve");
@@ -481,6 +504,7 @@ void potrs(const M& F, VX& x, const VB& b) {
         return;
     }
     const auto ns = static_cast<std::size_t>(F.num_rows());
+    if (F.num_cols() != F.num_rows()) throw std::invalid_argument("cholesky_solve: the factor is not square");
     if (x.size() != ns || b.size() != ns)
         throw std::invalid_argument("cholesky_solve: the factor and vectors differ in size");
     const int n = detail::to_int(ns, "cholesky_solve");

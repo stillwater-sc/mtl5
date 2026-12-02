@@ -253,6 +253,7 @@ void getrs(const M& F, const std::vector<Size>& pivot, VX& x, const VB& b) {
         return;
     }
     const auto n = static_cast<std::size_t>(F.num_rows());
+    if (F.num_cols() != F.num_rows()) throw std::invalid_argument("lu_solve: the factor is not square");
     if (pivot.size() != n || x.size() != n || b.size() != n)
         throw std::invalid_argument("lu_solve: the factor, pivots and vectors differ in size");
     if (n == 0) return;
@@ -300,6 +301,7 @@ void potrs(const M& F, VX& x, const VB& b) {
         return;
     }
     const auto n = static_cast<std::size_t>(F.num_rows());
+    if (F.num_cols() != F.num_rows()) throw std::invalid_argument("cholesky_solve: the factor is not square");
     if (x.size() != n || b.size() != n)
         throw std::invalid_argument("cholesky_solve: the factor and vectors differ in size");
     if (n == 0) return;

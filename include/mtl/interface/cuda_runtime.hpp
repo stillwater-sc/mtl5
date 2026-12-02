@@ -26,7 +26,11 @@ namespace mtl::runtime {
 /// so one cudaMemcpy copies in any direction.
 ///   - device<cuda>: cudaMalloc, which only the GPU touches;
 ///   - shared<cuda>: cudaMallocManaged, which both sides address (the natural
-///     space on a Jetson, whose GPU shares the CPU's memory);
+///     space on a Jetson, whose GPU shares the CPU's memory). Where
+///     concurrent_managed_access() is false (Windows, WSL, some Tegra
+///     devices), the host must not touch managed memory while a kernel may
+///     run: MTL5's own calls wait for the device before they return, but
+///     another thread's GPU work is not covered;
 ///   - pinned<cuda>: cudaMallocHost, page-locked host memory for fast copies.
 struct cuda {
     static constexpr const char* name = "cuda";
@@ -57,6 +61,19 @@ struct cuda {
             return {};
         }
         return p.name;
+    }
+
+    /// Whether the host may touch shared (managed) memory while a kernel runs
+    /// on the current device: cudaDevAttrConcurrentManagedAccess. False also
+    /// without a device.
+    static bool concurrent_managed_access() {
+        int dev = 0, v = 0;
+        if (cudaGetDevice(&dev) != cudaSuccess
+            || cudaDeviceGetAttribute(&v, cudaDevAttrConcurrentManagedAccess, dev) != cudaSuccess) {
+            (void)cudaGetLastError();
+            return false;
+        }
+        return v != 0;
     }
 
     template <typename T> [[nodiscard]] static T* allocate_device(std::size_t n) {

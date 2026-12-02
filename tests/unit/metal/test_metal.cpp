@@ -509,6 +509,15 @@ TEST_CASE("metal: factorization edges", "[metal][1021]") {
         CHECK_THROWS_AS(lu_factor(A, piv), std::invalid_argument);
         CHECK_THROWS_AS(cholesky_factor(A), std::invalid_argument);
     }
+    SECTION("a non-square factor is rejected by the solves (review)") {
+        // Its rows match the vectors, so only a shape check stops it: the
+        // library would read a 3 x 3 factor from 3 elements.
+        mat_in<dev> F(3, 1);
+        std::vector<std::size_t> piv = {0, 1, 2};
+        vec_in<dev> x(3), b(3);
+        CHECK_THROWS_AS(lu_solve(F, piv, x, b), std::invalid_argument);
+        CHECK_THROWS_AS(cholesky_solve(F, x, b), std::invalid_argument);
+    }
     SECTION("a non-default accumulator is not offered to MPS") {
         STATIC_REQUIRE(!interface::metal::factor_dispatches_v<double, mat_in<shrd>>);
         STATIC_REQUIRE(interface::metal::factor_dispatches_v<void, mat_in<shrd>>);

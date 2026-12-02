@@ -27,7 +27,7 @@ An installed MTL5 built with the option exports `MTL5::cuda`, and its package co
 | `memory_space::shared<runtime::cuda>` | `cudaMallocManaged` | yes |
 | `memory_space::pinned<runtime::cuda>` | `cudaMallocHost` | yes: page-locked host memory |
 
-Every kind allocates zero-filled memory. Shared memory is the natural space on an integrated GPU such as the Jetson, which shares the CPU's physical memory; on a discrete card the driver migrates its pages. Pinned memory is host memory that copies quickly; operations on it run on the host.
+Every kind allocates zero-filled memory. Shared memory is the natural space on an integrated GPU such as the Jetson, which shares the CPU's physical memory; on a discrete card the driver migrates its pages. Where `runtime::cuda::concurrent_managed_access()` is false (Windows, WSL and some Tegra devices), the host must not touch shared memory while a kernel may be running. MTL5's calls wait for the device before they return, but GPU work started by another thread is not covered. Pinned memory is host memory that copies quickly; operations on it run on the host.
 
 ```cpp
 #include <mtl/mtl.hpp>
@@ -56,9 +56,9 @@ auto C = mtl::to_host(dC);
 | `cholesky_solve(L, x, b)` | the factor and `dense_vector`s, all in CUDA memory | `cusolverDn<t>potrs` |
 
 - **`float` and `double`,** one value type across the operands of a call. Other element types, and custom number types, take the host routines in shared memory and do not compile in device memory. A non-default `Accumulator` (#585) never reaches the GPU either.
-- **Placement follows the operands.** Every operand in CUDA device or shared memory, mixed freely, runs on the GPU; a pinned operand keeps the call on the host. The dispatch trace counts `gemm_cuda`, `gemv_cuda`, `getrf_cuda`, `getrs_cuda`, `potrf_cuda` and `potrs_cuda`.
+- **Placement follows the operands.** Every operand in CUDA device or shared memory, mixed freely, runs on the GPU. A pinned operand keeps the call off the GPU: with shared and pinned operands it runs on the host, and with a device-memory operand it does not compile, since the host cannot read that operand. Copy it to device or shared memory first. The dispatch trace counts `gemm_cuda`, `gemv_cuda`, `getrf_cuda`, `getrs_cuda`, `potrf_cuda` and `potrs_cuda`.
 - **Orientation is free.** cuBLAS and cuSOLVER read column-major storage, so a row-major matrix is its stored transpose. Products pass the transpose flags that give the right result, and a row-major `C` is computed as `C^T = B^T A^T`. A row-major LU is transposed into column-major scratch (`cublas<t>geam`) and back, as is the factor in each row-major solve. A row-major Cholesky needs no transpose: its stored transpose is the same symmetric matrix, whose upper factor `L^T` lies exactly where `L` lies.
-- **Synchronous.** Each call waits for the device, as phase 1 of the design promises, and reports a CUDA, cuBLAS or cuSOLVER error as `std::runtime_error`. Each thread has its own cuBLAS and cuSOLVER handle. Streams come later.
+- **Synchronous.** Each call waits for the device, as phase 1 of the design promises, and reports a CUDA, cuBLAS or cuSOLVER error as `std::runtime_error`. Each thread has its own cuBLAS and cuSOLVER handles, one pair for each device it uses (`cudaSetDevice` picks the device). Streams come later.
 - **Aliasing.** A product whose result shares memory with an operand goes through a temporary. A solve may take `x` and `b` as the same vector, and solves in place; an `x` that overlaps part of `b`, or the factor, goes through a temporary.
 
 ## Factorizations
@@ -68,7 +68,7 @@ The factorizations return what the host routines return, and leave the same fact
 - **Pivots are the host's convention:** row `i` was interchanged with row `pivot[i]`, 0-based. cuSOLVER's 1-based pivots are converted, so a factor from the GPU solves on the host, and the reverse.
 - **Failures are the host's.** cuSOLVER reports the first zero pivot, but a blocked factorization leaves a different partial factor from the host's, and a NaN pivot is not reported. The backend saves a device copy of `A`, factors in place, and tests the factor's diagonal as the host does (zero or NaN for LU, not positive for Cholesky). On a failure the host routine factors the copy instead, so the return code and the contents of `A` match the host exactly. The shared mechanism is `include/mtl/interface/device_fallback.hpp`.
 - **The other triangle** of a Cholesky factor is left as it was, as cuSOLVER and the host routine both leave it.
-- **Size.** cuBLAS and cuSOLVER take dimensions as `int`, so a larger matrix throws `std::length_error`. A non-square matrix in device memory throws `std::invalid_argument`; one in shared memory first meets the host routine's assertion, as a host matrix does.
+- **Size.** cuBLAS and cuSOLVER take dimensions as `int`, so a larger matrix throws `std::length_error`. A non-square matrix in device memory throws `std::invalid_argument`; one in shared memory first meets the host routine's assertion, as a host matrix does. The solves check the factor's shape themselves, in every build.
 
 ## Precision
 

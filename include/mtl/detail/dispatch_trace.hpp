@@ -1,7 +1,9 @@
 #pragma once
 // MTL5 -- a test hook that records which kernel mult() dispatched to (#944),
-// and, for the accelerator backends, which factorizations and solves ran on
-// the device.
+// and, for the accelerator backends, which backend a factorization or solve
+// was handed to. A hit records that choice, not that a device kernel ran: an
+// empty matrix returns before any library call, and a failed factorization
+// is finished by the host routine (interface/device_fallback.hpp).
 //
 // A lost fast path (BLAS, the blocked GEMM, the SIMD GEMV) is the most common
 // silent slowdown: the result is still right, only slower. A test that defines
