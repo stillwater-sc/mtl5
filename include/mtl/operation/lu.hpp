@@ -3,6 +3,8 @@
 // In-place: A is overwritten with L\U (unit lower, upper).
 // Pivot vector records row swaps.
 // Optional LAPACK dispatch when MTL5_HAS_LAPACK is defined and types qualify.
+// A dense2D<float> in Metal memory is factored and solved on the GPU instead
+// (MTL5_HAS_METAL, #1021): see interface/metal.hpp.
 //
 // Mixed precision (#585): every routine here takes a leading `Accumulator`
 // (default void, see math/accumulator_traits.hpp). void is byte-identical to
@@ -36,6 +38,10 @@
 #include <mtl/detail/thread_pool.hpp>
 #ifdef MTL5_HAS_LAPACK
 #include <mtl/interface/lapack.hpp>
+#endif
+#ifdef MTL5_HAS_METAL
+#include <mtl/detail/dispatch_trace.hpp>
+#include <mtl/interface/metal.hpp>
 #endif
 
 namespace mtl {
@@ -136,6 +142,13 @@ int lu_factor(M& A, std::vector<typename M::size_type>& pivot) {
     assert(A.num_cols() == n);
     pivot.resize(n);
 
+#ifdef MTL5_HAS_METAL
+    // Metal memory: on the GPU, with the host routine as the fallback (#1021).
+    if constexpr (interface::metal::factor_dispatches_v<Accumulator, M>) {
+        MTL5_DISPATCH_HIT(getrf_metal);
+        return interface::metal::getrf(A, pivot, [](auto& H, auto& p) { return lu_factor(H, p); });
+    }
+#endif
     if constexpr (!interface::accumulator_allows_blas_v<Accumulator>) {
         return detail::lu_factor_acc<Accumulator>(A, pivot);
     } else {
@@ -246,6 +259,14 @@ void lu_solve(const M& LU, const std::vector<typename M::size_type>& pivot,
     using size_type = typename M::size_type;
     const size_type n = LU.num_rows();
     assert(LU.num_cols() == n && x.size() == n && b.size() == n);
+
+#ifdef MTL5_HAS_METAL
+    if constexpr (interface::metal::solve_dispatches_v<Accumulator, M, VecX, VecB>) {
+        MTL5_DISPATCH_HIT(getrs_metal);
+        interface::metal::getrs(LU, pivot, x, b);
+        return;
+    }
+#endif
 
     // Copy b into x, applying pivot permutation
     for (size_type i = 0; i < n; ++i)
@@ -366,5 +387,26 @@ int lu_apply(M& A, VecX& x, const VecB& b) {
     lu_solve<Accumulator>(A, pivot, x, b);
     return 0;
 }
+
+#ifdef MTL5_HAS_METAL
+/// lu_factor and lu_solve for operands in Metal device memory (#1021). They are
+/// not Matrix or Vector, which need host element access, so the overloads
+/// above do not take them; these hand them to MPS. Operands in shared Metal
+/// memory take the overloads above, and reach MPS from there.
+template <typename Accumulator = void, typename M>
+    requires (interface::metal::factor_dispatches_v<Accumulator, M> && !FieldMatrix<M>)
+int lu_factor(M& A, std::vector<typename M::size_type>& pivot) {
+    MTL5_DISPATCH_HIT(getrf_metal);
+    return interface::metal::getrf(A, pivot, [](auto& H, auto& p) { return lu_factor(H, p); });
+}
+
+template <typename Accumulator = void, typename M, typename VecX, typename VecB>
+    requires (interface::metal::solve_dispatches_v<Accumulator, M, VecX, VecB>
+              && !(FieldMatrix<M> && Vector<VecX> && Vector<VecB>))
+void lu_solve(const M& LU, const std::vector<typename M::size_type>& pivot, VecX& x, const VecB& b) {
+    MTL5_DISPATCH_HIT(getrs_metal);
+    interface::metal::getrs(LU, pivot, x, b);
+}
+#endif
 
 } // namespace mtl

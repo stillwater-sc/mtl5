@@ -17,6 +17,7 @@
 #import <MetalPerformanceShaders/MetalPerformanceShaders.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -137,12 +138,55 @@ int write_bytes(id<MTLBuffer> b, std::size_t off, const void* src, std::size_t b
     return blit_copy(staging, 0, b, lo, hi - lo, what);
 }
 
-MPSMatrix* matrix(const void* buf, std::size_t off, std::size_t rows, std::size_t cols) {
+MPSMatrix* matrix(id<MTLBuffer> b, std::size_t off, std::size_t rows, std::size_t cols,
+                  MPSDataType type = MPSDataTypeFloat32) {
+    if (b == nil) return nil;
+    const std::size_t element = type == MPSDataTypeUInt32 ? sizeof(std::uint32_t) : sizeof(float);
     MPSMatrixDescriptor* d = [MPSMatrixDescriptor matrixDescriptorWithRows:rows
                                                                    columns:cols
-                                                                  rowBytes:cols * sizeof(float)
-                                                                  dataType:MPSDataTypeFloat32];
-    return [[MPSMatrix alloc] initWithBuffer:buffer_of(buf) offset:off descriptor:d];
+                                                                  rowBytes:cols * element
+                                                                  dataType:type];
+    return [[MPSMatrix alloc] initWithBuffer:b offset:off descriptor:d];
+}
+
+MPSMatrix* matrix(const void* buf, std::size_t off, std::size_t rows, std::size_t cols) {
+    return matrix(buffer_of(buf), off, rows, cols);
+}
+
+id<MTLBuffer> new_buffer(std::size_t bytes, bool shared) {
+    return [ctx().device newBufferWithLength:align_up(bytes == 0 ? 1 : bytes)
+                                     options:shared ? MTLResourceStorageModeShared : MTLResourceStorageModePrivate];
+}
+
+/// Encode to = from^T for n x n matrices: MPSMatrixCopy reads `from` as
+/// column-major storage and writes `to` row-major. false if MPS could not
+/// create the copy.
+bool encode_transpose(id<MTLCommandBuffer> cb, MPSMatrix* from, MPSMatrix* to, std::size_t n) {
+    MPSMatrixCopy* copy = [[MPSMatrixCopy alloc] initWithDevice:ctx().device
+                                                       copyRows:n
+                                                    copyColumns:n
+                                           sourcesAreTransposed:YES
+                                      destinationsAreTransposed:NO];
+    MPSMatrixCopyOffsets origin = {0, 0, 0, 0};
+    MPSMatrixCopyDescriptor* d = [MPSMatrixCopyDescriptor descriptorWithSourceMatrix:from
+                                                                   destinationMatrix:to
+                                                                             offsets:origin];
+    if (copy == nil || d == nil) return false;
+    [copy encodeToCommandBuffer:cb copyDescriptor:d];
+    return true;
+}
+
+/// Encode copies of the n diagonal entries of the n x n float matrix at `off`
+/// in f into the shared buffer diag. The diagonal is at the same place in
+/// either orientation.
+bool encode_diagonal(id<MTLCommandBuffer> cb, id<MTLBuffer> f, std::size_t off, std::size_t n, id<MTLBuffer> diag) {
+    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+    if (blit == nil) return false;
+    for (std::size_t i = 0; i < n; ++i)
+        [blit copyFromBuffer:f sourceOffset:off + i * (n + 1) * sizeof(float)
+                    toBuffer:diag destinationOffset:i * sizeof(float) size:sizeof(float)];
+    [blit endEncoding];
+    return true;
 }
 
 MPSVector* vector(const void* buf, std::size_t off, std::size_t n) {
@@ -304,4 +348,131 @@ int mtl5_metal_sgemv(int trans_a, std::size_t m, std::size_t n,
     }
 }
 
-} // extern "C"
+// ---- Factorizations and solves (#1021 part 2) --------------------------
+//
+// MPS reads row-major storage. A column-major matrix is its stored transpose:
+//   - LU of A^T is not a row-pivoted LU of A, so a column-major A is
+//     transposed into row-major scratch, factored there, and transposed back;
+//     a solve transposes the factor the same way.
+//   - Cholesky needs no transpose: A is symmetric, and the upper factor U of
+//     the stored transpose (A^T = U^T U) is U = L^T, which lies in the stored
+//     transpose's upper triangle exactly where L lies in A.
+// Each factorization is out of place, a into f, which must not overlap, and
+// copies the factor's diagonal to `diag` (n floats) for the caller to test.
+
+/// LU with partial pivoting, P*A = L*U. pivots receives n entries: row i was
+/// interchanged with row pivots[i]. status receives MPS's status, 0 on success.
+int mtl5_metal_sgetrf(int col_major, std::size_t n, const void* a, std::size_t a_off,
+                      void* f, std::size_t f_off, std::uint32_t* pivots, float* diag, int* status) {
+    @autoreleasepool {
+        const char* what = "mtl5_metal_sgetrf";
+        id<MTLBuffer> piv = new_buffer(n * sizeof(std::uint32_t), true);
+        id<MTLBuffer> st  = new_buffer(sizeof(MPSMatrixDecompositionStatus), true);
+        id<MTLBuffer> dg  = new_buffer(n * sizeof(float), true);
+        id<MTLBuffer> scratch = col_major ? new_buffer(n * n * sizeof(float), false) : nil;
+        if (piv == nil || st == nil || dg == nil || (col_major && scratch == nil))
+            return fail(2, "mtl5_metal_sgetrf: could not allocate the pivots, status or scratch");
+        MPSMatrix* src = matrix(a, a_off, n, n);
+        MPSMatrix* dst = matrix(f, f_off, n, n);
+        MPSMatrix* work = col_major ? matrix(scratch, 0, n, n) : dst;
+        MPSMatrix* pm = matrix(piv, 0, 1, n, MPSDataTypeUInt32);
+        MPSMatrixDecompositionLU* lu = [[MPSMatrixDecompositionLU alloc] initWithDevice:ctx().device rows:n columns:n];
+        if (src == nil || dst == nil || work == nil || pm == nil || lu == nil)
+            return fail(4, "mtl5_metal_sgetrf: MPS could not create the decomposition or its matrices");
+        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        if (cb == nil) return fail(5, "mtl5_metal_sgetrf: no command buffer");
+        if (col_major) {
+            if (!encode_transpose(cb, src, work, n)) return fail(4, "mtl5_metal_sgetrf: no transposing copy");
+            [lu encodeToCommandBuffer:cb sourceMatrix:work resultMatrix:work pivotIndices:pm status:st];
+            if (!encode_transpose(cb, work, dst, n)) return fail(4, "mtl5_metal_sgetrf: no transposing copy");
+        } else {
+            [lu encodeToCommandBuffer:cb sourceMatrix:src resultMatrix:dst pivotIndices:pm status:st];
+        }
+        if (!encode_diagonal(cb, buffer_of(f), f_off, n, dg)) return fail(5, "mtl5_metal_sgetrf: no blit encoder");
+        const int rc = run(cb, what);
+        if (rc != 0) return rc;
+        std::memcpy(pivots, piv.contents, n * sizeof(std::uint32_t));
+        std::memcpy(diag, dg.contents, n * sizeof(float));
+        *status = static_cast<int>(*static_cast<const MPSMatrixDecompositionStatus*>(st.contents));
+        return 0;
+    }
+}
+
+/// x = A^-1 b from the factor f and pivots of mtl5_metal_sgetrf. x and b are
+/// n floats and must not overlap each other or f.
+int mtl5_metal_sgetrs(int col_major, std::size_t n, const void* f, std::size_t f_off,
+                      const std::uint32_t* pivots, const void* b, std::size_t b_off,
+                      void* x, std::size_t x_off) {
+    @autoreleasepool {
+        id<MTLBuffer> piv = new_buffer(n * sizeof(std::uint32_t), true);
+        id<MTLBuffer> scratch = col_major ? new_buffer(n * n * sizeof(float), false) : nil;
+        if (piv == nil || (col_major && scratch == nil))
+            return fail(2, "mtl5_metal_sgetrs: could not allocate the pivots or scratch");
+        std::memcpy(piv.contents, pivots, n * sizeof(std::uint32_t));
+        MPSMatrix* fm  = matrix(f, f_off, n, n);
+        MPSMatrix* fac = col_major ? matrix(scratch, 0, n, n) : fm;
+        MPSMatrix* pm  = matrix(piv, 0, 1, n, MPSDataTypeUInt32);
+        MPSMatrix* rhs = matrix(b, b_off, n, 1);
+        MPSMatrix* sol = matrix(x, x_off, n, 1);
+        MPSMatrixSolveLU* solve = [[MPSMatrixSolveLU alloc] initWithDevice:ctx().device
+                                                                 transpose:NO
+                                                                     order:n
+                                                    numberOfRightHandSides:1];
+        if (fm == nil || fac == nil || pm == nil || rhs == nil || sol == nil || solve == nil)
+            return fail(4, "mtl5_metal_sgetrs: MPS could not create the solve or its matrices");
+        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        if (cb == nil) return fail(5, "mtl5_metal_sgetrs: no command buffer");
+        if (col_major && !encode_transpose(cb, fm, fac, n)) return fail(4, "mtl5_metal_sgetrs: no transposing copy");
+        [solve encodeToCommandBuffer:cb sourceMatrix:fac rightHandSideMatrix:rhs pivotIndices:pm solutionMatrix:sol];
+        return run(cb, "mtl5_metal_sgetrs");
+    }
+}
+
+/// Cholesky, A = L*L^T, with L where the lower triangle of A is (see above).
+/// status receives MPS's status, 0 on success.
+int mtl5_metal_spotrf(int col_major, std::size_t n, const void* a, std::size_t a_off,
+                      void* f, std::size_t f_off, float* diag, int* status) {
+    @autoreleasepool {
+        id<MTLBuffer> st = new_buffer(sizeof(MPSMatrixDecompositionStatus), true);
+        id<MTLBuffer> dg = new_buffer(n * sizeof(float), true);
+        if (st == nil || dg == nil) return fail(2, "mtl5_metal_spotrf: could not allocate the status");
+        MPSMatrix* src = matrix(a, a_off, n, n);
+        MPSMatrix* dst = matrix(f, f_off, n, n);
+        MPSMatrixDecompositionCholesky* chol =
+            [[MPSMatrixDecompositionCholesky alloc] initWithDevice:ctx().device lower:(col_major == 0) order:n];
+        if (src == nil || dst == nil || chol == nil)
+            return fail(4, "mtl5_metal_spotrf: MPS could not create the decomposition or its matrices");
+        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        if (cb == nil) return fail(5, "mtl5_metal_spotrf: no command buffer");
+        [chol encodeToCommandBuffer:cb sourceMatrix:src resultMatrix:dst status:st];
+        if (!encode_diagonal(cb, buffer_of(f), f_off, n, dg)) return fail(5, "mtl5_metal_spotrf: no blit encoder");
+        const int rc = run(cb, "mtl5_metal_spotrf");
+        if (rc != 0) return rc;
+        std::memcpy(diag, dg.contents, n * sizeof(float));
+        *status = static_cast<int>(*static_cast<const MPSMatrixDecompositionStatus*>(st.contents));
+        return 0;
+    }
+}
+
+/// x = A^-1 b from the factor of mtl5_metal_spotrf. x and b are n floats and
+/// must not overlap each other or f.
+int mtl5_metal_spotrs(int col_major, std::size_t n, const void* f, std::size_t f_off,
+                      const void* b, std::size_t b_off, void* x, std::size_t x_off) {
+    @autoreleasepool {
+        MPSMatrix* fac = matrix(f, f_off, n, n);
+        MPSMatrix* rhs = matrix(b, b_off, n, 1);
+        MPSMatrix* sol = matrix(x, x_off, n, 1);
+        MPSMatrixSolveCholesky* solve = [[MPSMatrixSolveCholesky alloc] initWithDevice:ctx().device
+                                                                                 upper:(col_major != 0)
+                                                                                 order:n
+                                                                numberOfRightHandSides:1];
+        if (fac == nil || rhs == nil || sol == nil || solve == nil)
+            return fail(4, "mtl5_metal_spotrs: MPS could not create the solve or its matrices");
+        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        if (cb == nil) return fail(5, "mtl5_metal_spotrs: no command buffer");
+        [solve encodeToCommandBuffer:cb sourceMatrix:fac rightHandSideMatrix:rhs solutionMatrix:sol];
+        return run(cb, "mtl5_metal_spotrs");
+    }
+}
+
+} // extern "C\"

@@ -20,7 +20,18 @@
 //   - mult(A, B, C) for dense2D<float> operands all in Metal memory, any mix
 //     of orientations, through MPSMatrixMultiplication;
 //   - mult(A, x, y) for a dense2D<float> and dense_vector<float>s all in Metal
-//     memory, through MPSMatrixVectorMultiplication.
+//     memory, through MPSMatrixVectorMultiplication;
+//   - lu_factor and lu_solve, through MPSMatrixDecompositionLU and
+//     MPSMatrixSolveLU, and cholesky_factor and cholesky_solve, through
+//     MPSMatrixDecompositionCholesky and MPSMatrixSolveCholesky, for a
+//     dense2D<float> (and dense_vector<float>s) in Metal memory (part 2).
+//
+// A factorization runs out of place, from a device copy of A into A. When MPS
+// reports a failure, or the factor has a pivot the host routine would reject
+// (zero or NaN for LU, not positive for Cholesky), the host routine factors
+// that copy instead, so the return code and the contents of A are the host's.
+// The pivots are the host's convention, which is also LAPACK's and MPS's: row
+// i was interchanged with row pivot[i].
 //
 // Apple GPUs have no FP64, so supports<double> is false and double operands
 // never reach MPS. A double container in shared Metal memory takes the host
@@ -30,8 +41,13 @@
 #if defined(MTL5_HAS_METAL)
 
 #include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
 #include <type_traits>
+#include <vector>
 
+#include <mtl/detail/pivot_test.hpp>
 #include <mtl/mat/dense2D.hpp>
 #include <mtl/memory/copy.hpp>
 #include <mtl/memory/memory_space.hpp>
@@ -171,6 +187,148 @@ void gemv(const M& A, const VIn& x, VOut& y) {
     const auto hx = x.data();
     runtime::metal::check(mtl5_metal_sgemv(a.col_major, m, n, a.object, a.offset, a.stored_rows, a.stored_cols,
                                            hx.object, hx.offset, hy.object, hy.offset));
+}
+
+/// Whether lu_factor<Accumulator>(A, pivot) and cholesky_factor<Accumulator>(A)
+/// run on Metal: a dense2D<float> in Metal memory, under the default
+/// accumulator.
+template <typename Accumulator, typename M>
+inline constexpr bool factor_dispatches_v = std::is_void_v<Accumulator> && detail::is_metal_dense2D_float<M>::value;
+
+/// Whether lu_solve<Accumulator>(F, pivot, x, b) and
+/// cholesky_solve<Accumulator>(F, x, b) run on Metal.
+template <typename Accumulator, typename M, typename VX, typename VB>
+inline constexpr bool solve_dispatches_v =
+    factor_dispatches_v<Accumulator, M> && detail::is_metal_dense_vector_float<VX>::value
+    && detail::is_metal_dense_vector_float<VB>::value;
+
+namespace detail {
+
+template <typename M>
+inline constexpr int col_major_v = std::is_same_v<typename M::orientation, tag::col_major> ? 1 : 0;
+
+/// The shared part of getrf and potrf. factor(src, A, diag, status) runs MPS
+/// from a device copy of A into A; when it reports a failure, or rejects(d)
+/// holds for a diagonal entry d of the factor, host_factor(H) factors a host
+/// copy of the original, which is written back to A, and its code returned.
+template <typename M, typename Factor, typename Reject, typename HostFactor>
+int factor_or_fall_back(M& A, Factor&& factor, Reject&& rejects, HostFactor&& host_factor) {
+    const auto n = static_cast<std::size_t>(A.num_rows());
+    M src(A.num_rows(), A.num_cols());
+    ::mtl::copy(A, src);
+    std::vector<float> diag(n);
+    int status = 0;
+    factor(src, diag.data(), status);
+    bool ok = status == 0;
+    for (std::size_t k = 0; ok && k < n; ++k)
+        if (rejects(diag[k])) ok = false;
+    if (ok) return 0;
+    auto H = ::mtl::to_host(src);
+    const int info = host_factor(H);
+    ::mtl::copy(H, A);
+    return info;
+}
+
+} // namespace detail
+
+/// lu_factor on the GPU: P*A = L*U, with L (unit diagonal) below the diagonal
+/// of A and U on and above it. host_factor(H, pivot) is the host lu_factor,
+/// for the fallback described at the top of this header. A column-major A is
+/// transposed into row-major scratch for MPS, and its factor back.
+template <typename M, typename Size, typename HostFactor>
+int getrf(M& A, std::vector<Size>& pivot, HostFactor&& host_factor) {
+    const auto n = static_cast<std::size_t>(A.num_rows());
+    if (A.num_cols() != A.num_rows()) throw std::invalid_argument("lu_factor: the matrix is not square");
+    if (n > std::numeric_limits<std::uint32_t>::max())
+        throw std::length_error("lu_factor: MPS numbers pivots with 32 bits");
+    pivot.resize(n);
+    if (n == 0) return 0;
+    std::vector<std::uint32_t> piv(n);
+    bool on_host = false;
+    const int info = detail::factor_or_fall_back(
+        A,
+        [&](const M& src, float* diag, int& status) {
+            const auto hs = src.data();
+            const auto hf = A.data();
+            runtime::metal::check(mtl5_metal_sgetrf(detail::col_major_v<M>, n, hs.object, hs.offset,
+                                                    hf.object, hf.offset, piv.data(), diag, &status));
+        },
+        [](float d) { return ::mtl::detail::pivot_unusable(d); },
+        [&](auto& H) {
+            on_host = true;   // the host routine fills pivot itself
+            return host_factor(H, pivot);
+        });
+    if (!on_host)
+        for (std::size_t i = 0; i < n; ++i) pivot[i] = static_cast<Size>(piv[i]);
+    return info;
+}
+
+/// lu_solve on the GPU: x = A^-1 b from the factor F and pivots of getrf (or
+/// of the host lu_factor, whose factor and pivots are the same form).
+template <typename M, typename Size, typename VX, typename VB>
+void getrs(const M& F, const std::vector<Size>& pivot, VX& x, const VB& b) {
+    if (detail::shares_storage(x, b) || detail::shares_storage(x, F)) {
+        VX t(x.size());
+        getrs(F, pivot, t, b);
+        ::mtl::copy(t, x);
+        return;
+    }
+    const auto n = static_cast<std::size_t>(F.num_rows());
+    if (pivot.size() != n || x.size() != n || b.size() != n)
+        throw std::invalid_argument("lu_solve: the factor, pivots and vectors differ in size");
+    if (n == 0) return;
+    std::vector<std::uint32_t> piv(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        if (static_cast<std::size_t>(pivot[i]) >= n) throw std::invalid_argument("lu_solve: a pivot is out of range");
+        piv[i] = static_cast<std::uint32_t>(pivot[i]);
+    }
+    const auto hf = F.data();
+    const auto hb = b.data();
+    const auto hx = x.data();
+    runtime::metal::check(mtl5_metal_sgetrs(detail::col_major_v<M>, n, hf.object, hf.offset, piv.data(),
+                                            hb.object, hb.offset, hx.object, hx.offset));
+}
+
+/// cholesky_factor on the GPU: A = L*L^T, with L in the lower triangle of A.
+/// host_factor(H) is the host cholesky_factor, for the fallback. A
+/// column-major A needs no transpose: MPS sees its row-major transpose, whose
+/// upper factor U = L^T lies where L does in A.
+template <typename M, typename HostFactor>
+int potrf(M& A, HostFactor&& host_factor) {
+    const auto n = static_cast<std::size_t>(A.num_rows());
+    if (A.num_cols() != A.num_rows()) throw std::invalid_argument("cholesky_factor: the matrix is not square");
+    if (n == 0) return 0;
+    return detail::factor_or_fall_back(
+        A,
+        [&](const M& src, float* diag, int& status) {
+            const auto hs = src.data();
+            const auto hf = A.data();
+            runtime::metal::check(mtl5_metal_spotrf(detail::col_major_v<M>, n, hs.object, hs.offset,
+                                                    hf.object, hf.offset, diag, &status));
+        },
+        [](float d) { return !(d > 0.0f); },   // the host's test: a NaN fails it too
+        [&](auto& H) { return host_factor(H); });
+}
+
+/// cholesky_solve on the GPU: x = A^-1 b from the factor of potrf (or of the
+/// host cholesky_factor).
+template <typename M, typename VX, typename VB>
+void potrs(const M& F, VX& x, const VB& b) {
+    if (detail::shares_storage(x, b) || detail::shares_storage(x, F)) {
+        VX t(x.size());
+        potrs(F, t, b);
+        ::mtl::copy(t, x);
+        return;
+    }
+    const auto n = static_cast<std::size_t>(F.num_rows());
+    if (x.size() != n || b.size() != n)
+        throw std::invalid_argument("cholesky_solve: the factor and vectors differ in size");
+    if (n == 0) return;
+    const auto hf = F.data();
+    const auto hb = b.data();
+    const auto hx = x.data();
+    runtime::metal::check(mtl5_metal_spotrs(detail::col_major_v<M>, n, hf.object, hf.offset,
+                                            hb.object, hb.offset, hx.object, hx.offset));
 }
 
 } // namespace mtl::interface::metal

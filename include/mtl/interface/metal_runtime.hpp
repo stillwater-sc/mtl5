@@ -9,6 +9,7 @@
 #if defined(MTL5_HAS_METAL)
 
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <new>
 #include <stdexcept>
@@ -34,6 +35,19 @@ int         mtl5_metal_sgemm(int trans_a, int trans_b, std::size_t m, std::size_
 int         mtl5_metal_sgemv(int trans_a, std::size_t m, std::size_t n,
                              const void* a, std::size_t a_off, std::size_t a_rows, std::size_t a_cols,
                              const void* x, std::size_t x_off, void* y, std::size_t y_off);
+// Factorizations and solves of an n x n matrix (#1021 part 2). col_major says
+// how the matrix is stored; offsets are in bytes. A factorization reads a and
+// writes its factor to the separate storage f, and reports the MPS status
+// (0 on success) and the factor's diagonal, which the caller tests.
+int         mtl5_metal_sgetrf(int col_major, std::size_t n, const void* a, std::size_t a_off,
+                              void* f, std::size_t f_off, std::uint32_t* pivots, float* diag, int* status);
+int         mtl5_metal_sgetrs(int col_major, std::size_t n, const void* f, std::size_t f_off,
+                              const std::uint32_t* pivots, const void* b, std::size_t b_off,
+                              void* x, std::size_t x_off);
+int         mtl5_metal_spotrf(int col_major, std::size_t n, const void* a, std::size_t a_off,
+                              void* f, std::size_t f_off, float* diag, int* status);
+int         mtl5_metal_spotrs(int col_major, std::size_t n, const void* f, std::size_t f_off,
+                              const void* b, std::size_t b_off, void* x, std::size_t x_off);
 }
 
 namespace mtl::runtime {

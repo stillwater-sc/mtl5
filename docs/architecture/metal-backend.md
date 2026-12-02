@@ -1,6 +1,6 @@
 # The Metal backend: Apple GPUs
 
-MTL5 runs dense `float` products on Apple GPUs through Metal and Metal Performance Shaders (MPS). It is the first backend built on the accelerator core, and the design it follows is in [the accelerator backend architecture](../design/accelerator-backend-architecture.md); this page covers what the Metal backend provides and how to use it. Tracked in issue 1021, under the umbrella #225.
+MTL5 runs dense `float` products, LU and Cholesky factorizations, and their solves on Apple GPUs through Metal and Metal Performance Shaders (MPS). It is the first backend built on the accelerator core, and the design it follows is in [the accelerator backend architecture](../design/accelerator-backend-architecture.md); this page covers what the Metal backend provides and how to use it. Tracked in issue 1021, under the umbrella #225.
 
 ## Enabling it
 
@@ -46,11 +46,27 @@ auto C = mtl::to_host(dC);               // back
 |---|---|---|
 | `mult(A, B, C)` | `dense2D<float>`, all in Metal memory, any mix of orientations | `MPSMatrixMultiplication` |
 | `mult(A, x, y)` | `dense2D<float>` and `dense_vector<float>`, all in Metal memory | `MPSMatrixVectorMultiplication` |
+| `lu_factor(A, pivot)` | `dense2D<float>` in Metal memory | `MPSMatrixDecompositionLU` |
+| `lu_solve(LU, pivot, x, b)` | the factor, and `dense_vector<float>`s, all in Metal memory | `MPSMatrixSolveLU` |
+| `cholesky_factor(A)` | `dense2D<float>` in Metal memory | `MPSMatrixDecompositionCholesky` |
+| `cholesky_solve(L, x, b)` | the factor, and `dense_vector<float>`s, all in Metal memory | `MPSMatrixSolveCholesky` |
 
-- **Placement follows the operands.** Every operand in Metal memory (device or shared, mixed) runs on the GPU. The dispatch trace counts these as `gemm_metal` and `gemv_metal`.
+- **Placement follows the operands.** Every operand in Metal memory (device or shared, mixed) runs on the GPU. The dispatch trace counts these as `gemm_metal`, `gemv_metal`, `getrf_metal`, `getrs_metal`, `potrf_metal` and `potrs_metal`.
 - **Orientation is free.** MPS reads row-major matrices; a column-major operand is its stored transpose, and the backend passes MPS the transpose flags that give the right product.
 - **Aliasing.** A result that shares a buffer with an operand is computed through a temporary, as the host kernels do.
 - **Synchronous.** Each call waits for its command buffer, as phase 1 of the design promises. Streams come later.
+- **The default accumulator only.** A call with a non-void `Accumulator` (mixed-precision reductions, #585) takes the host routine, which forms each entry as one reduction; MPS does not.
+
+## Factorizations
+
+`lu_factor` and `cholesky_factor` return what the host routines return, and leave the same factor in `A`:
+
+- **The pivots are the host's convention,** which is also LAPACK's and MPS's: row `i` was interchanged with row `pivot[i]`. A factor and pivots from the GPU solve on the host, and the reverse.
+- **Failures are the host's.** MPS reports that a factorization failed but not at which pivot. The backend factors out of place, from a device copy of `A`, and tests the factor's diagonal as the host does (zero or NaN for LU, not positive for Cholesky). On a failure, or a rejected pivot, the host routine factors that copy instead, so the return code (`k + 1` for the first bad pivot) and the contents of `A` are exactly the host's. The copy costs one extra `n x n` buffer during the call.
+- **Orientation.** MPS reads row-major storage. A column-major LU is transposed into row-major scratch for MPS and its factor back (`MPSMatrixCopy`), and each solve transposes the factor the same way. A column-major Cholesky needs no transpose: `A` is symmetric, and the upper factor of its stored transpose is `L^T`, which lies exactly where `L` lies in `A`.
+- **The other triangle.** The host Cholesky leaves the strictly upper triangle as it was. MPS does not document what it does there; the tests compare only the lower triangle, and `cholesky_solve` reads only it.
+- **Aliasing.** A solve whose `x` shares a buffer with `b` or the factor goes through a temporary.
+- **Size.** MPS numbers pivots with 32 bits, so a larger LU throws `std::length_error`. A non-square matrix throws `std::invalid_argument`.
 
 ## Precision: no FP64
 
@@ -61,11 +77,11 @@ Apple GPUs have no double precision, so `runtime::metal::supports<double>` is fa
 
 ## Testing
 
-`tests/unit/metal/` checks the buffers, the copies, and every orientation of `mult` against MTL5's host kernels. A test skips itself on a machine without a Metal device, and fails instead when `MTL5_REQUIRE_METAL` is set.
+`tests/unit/metal/` checks the buffers, the copies, every orientation of `mult`, and LU and Cholesky (factors, pivots, solves and failures) against MTL5's host routines. A test skips itself on a machine without a Metal device, and fails instead when `MTL5_REQUIRE_METAL` is set.
 
 GitHub's hosted macOS runners expose a paravirtual Metal device that MPS supports, so CI's `macOS ARM64 Metal` lane runs these tests on `macos-15` and `macos-26`. That device reports neither the Apple7 nor the Metal3 GPU family, so features gated on those families cannot be tested there.
 
 ## Not done yet
 
-- **LU and Cholesky** through `MPSMatrixDecompositionLU` and `MPSMatrixDecompositionCholesky`, and triangular solves: the next part of issue 1021.
-- **Streams** (`stream<runtime::metal>`), and operations other than the products.
+- **Several right-hand sides.** The MPS solves take a matrix of them; the MTL5 calls solve one vector at a time.
+- **Streams** (`stream<runtime::metal>`), and the other operations: QR, eigenvalues and the SVD have no MPS kernel and would need MTL5's own.

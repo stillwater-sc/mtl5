@@ -1,5 +1,6 @@
 #pragma once
-// MTL5 -- a test hook that records which kernel mult() dispatched to (#944).
+// MTL5 -- a test hook that records which kernel mult() dispatched to (#944),
+// and, for the Metal backend, which factorizations and solves ran on MPS.
 //
 // A lost fast path (BLAS, the blocked GEMM, the SIMD GEMV) is the most common
 // silent slowdown: the result is still right, only slower. A test that defines
@@ -28,6 +29,10 @@ enum class path : std::size_t {
     gemv_generic,   ///< detail::mult_generic_par, the portable loop
     gemm_metal,     ///< interface::metal::gemm, MPS (MTL5_HAS_METAL, #1021)
     gemv_metal,     ///< interface::metal::gemv, MPS (MTL5_HAS_METAL, #1021)
+    getrf_metal,    ///< interface::metal::getrf, lu_factor on MPS (#1021)
+    getrs_metal,    ///< interface::metal::getrs, lu_solve on MPS (#1021)
+    potrf_metal,    ///< interface::metal::potrf, cholesky_factor on MPS (#1021)
+    potrs_metal,    ///< interface::metal::potrs, cholesky_solve on MPS (#1021)
     count_
 };
 

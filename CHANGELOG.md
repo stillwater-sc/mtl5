@@ -21,7 +21,7 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
   - **`mult` on MPS** for `dense2D<float>` (and `dense_vector<float>`) operands all in Metal memory, any mix of orientations, with aliasing handled through a temporary.
   - **No FP64:** `double` never reaches MPS; in shared memory it takes the host kernels.
   - **Tested on the GPU in CI:** a `macOS ARM64 Metal` lane on `macos-15` and `macos-26`. Documented in `docs/architecture/metal-backend.md`.
-  - **Still to come under #1021:** LU and Cholesky through MPS.
+  - **LU and Cholesky on MPS** (second part): `lu_factor`, `lu_solve`, `cholesky_factor` and `cholesky_solve` for a `dense2D<float>` (and `dense_vector<float>`s) in Metal memory, in either orientation. Pivots follow the host's convention. When MPS reports a failure or a pivot the host would reject, the host routine factors a saved copy, so the return code and the factor are the host's.
 - **`dense_vector` and `dense2D` convert between host-accessible memory spaces** (issue 1012). Before, `y = A * x` did not compile for `y` in unified (now shared) memory, because `A * x` is a host vector and a container assigned only from its own type or an expression.
   - **An explicit converting constructor and an `operator=`** from a container whose parameter bundle differs only in the memory space. Orientation, dimensions, storage, size type and (for `dense2D`) index base must match.
   - **Assignment follows expression assignment:** a target over an external buffer receives the elements, a source of another size throws, and two views of one buffer copy nothing. The constructor needs a space that allocates.
