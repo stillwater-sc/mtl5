@@ -425,7 +425,9 @@ jobs:
             | sudo tee /etc/apt/sources.list.d/rocm.list
           printf 'Package: *\nPin: release o=repo.radeon.com\nPin-Priority: 600\n' | sudo tee /etc/apt/preferences.d/rocm-pin-600
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends hip-dev rocblas-dev rocsolver-dev
+          # rocm-device-libs: hip's package configuration needs AMDDeviceLibs, which
+          # no dependency of the three pulls in.
+          sudo apt-get install -y -q --no-install-recommends hip-dev rocblas-dev rocsolver-dev rocm-device-libs
 
       - name: Configure
         run: >

@@ -8,7 +8,7 @@ MTL5 runs dense `float` and `double` products, LU and Cholesky factorizations, a
 cmake -B build -DMTL5_WITH_HIP=ON -DCMAKE_PREFIX_PATH=/opt/rocm
 ```
 
-The backend is header-only C++ over the C APIs of the HIP runtime, rocBLAS and rocSOLVER, so the host compiler (gcc or clang) builds it: hipcc is not involved, and no MTL5 code is compiled for the GPU. `MTL5::hip` is an interface target that links ROCm's `hip::host` (which defines `__HIP_PLATFORM_AMD__`), `roc::rocblas` and `roc::rocsolver`, and defines `MTL5_HAS_HIP`. Code built without it is unchanged. ROCm's `hip` package configuration looks for `hipcc` and the device libraries, which a ROCm installation provides, though the build never runs them.
+The backend is header-only C++ over the C APIs of the HIP runtime, rocBLAS and rocSOLVER, so the host compiler (gcc or clang) builds it: hipcc is not involved, and no MTL5 code is compiled for the GPU. `MTL5::hip` is an interface target that links ROCm's `hip::host` (which defines `__HIP_PLATFORM_AMD__`), `roc::rocblas` and `roc::rocsolver`, and defines `MTL5_HAS_HIP`. Code built without it is unchanged. ROCm's `hip` package configuration looks for `hipcc` and the device libraries (`AMDDeviceLibs`), though the build never runs them. A full ROCm installation has both; a minimal one needs `hip-dev`, `rocblas-dev`, `rocsolver-dev` and `rocm-device-libs`.
 
 ```cmake
 target_link_libraries(my_app PRIVATE MTL5::hip)
