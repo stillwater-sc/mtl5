@@ -441,6 +441,30 @@ TEST_CASE("metal: cholesky_factor and cholesky_solve on Metal memory, in either 
 #endif
 }
 
+// The GPU factorization itself, before any host fallback: it must report
+// success (status 0, a positive diagonal) and leave the host's factor. Through
+// cholesky_factor, a GPU path that always failed would still pass, finished by
+// the host (review of #1042).
+template <typename Space, typename Orientation>
+void check_gpu_cholesky_succeeds(std::size_t n) {
+    const auto A = spd<Orientation>(n);
+    auto ref = A;
+    REQUIRE(cholesky_factor(ref) == 0);
+    const auto dA = copy_to<Space>(A);
+    mat_in<Space, Orientation> dF(n, n);
+    std::vector<float> diag(n, -1.0f);
+    int status = -1;
+    const auto ha = dA.data();
+    const auto hf = dF.data();
+    REQUIRE(mtl5_metal_spotrf(std::is_same_v<Orientation, tag::col_major> ? 1 : 0, n, ha.object, ha.offset,
+                              hf.object, hf.offset, diag.data(), &status) == 0);
+    CHECK(status == 0);
+    for (std::size_t i = 0; i < n; ++i) CHECK(diag[i] > 0.0f);
+    const auto F = to_host(dF);
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j <= i; ++j) CHECK(std::abs(F(i, j) - ref(i, j)) < 1e-3f);
+}
+
 TEST_CASE("metal: cholesky_factor factors blocks on the GPU, across the block edges (#1036)", "[metal][1036]") {
     require_metal();
     namespace dt = detail::dispatch_trace;
@@ -453,6 +477,10 @@ TEST_CASE("metal: cholesky_factor factors blocks on the GPU, across the block ed
         check_cholesky<dev, tag::col_major>(n, 1e-3f);
         check_cholesky<shrd, tag::row_major>(n, 1e-3f);
         check_cholesky<shrd, tag::col_major>(n, 1e-3f);
+        check_gpu_cholesky_succeeds<dev, tag::row_major>(n);
+        check_gpu_cholesky_succeeds<dev, tag::col_major>(n);
+        check_gpu_cholesky_succeeds<shrd, tag::row_major>(n);
+        check_gpu_cholesky_succeeds<shrd, tag::col_major>(n);
     }
     CHECK(dt::count(dt::path::potrf_metal) == 20);
     CHECK(dt::count(dt::path::potrf_metal_host) == 0);
