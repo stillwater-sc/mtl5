@@ -109,6 +109,7 @@ struct context {
     // fence wait or reset). Work may still be using the command buffer and
     // whatever it reads, so from then on nothing is submitted or freed.
     std::atomic<bool>                lost{false};
+    std::uint32_t                    live_allocations = 0;   // under the mutex; <= maxMemoryAllocationCount
 
     context() { error = init(); }
 
@@ -279,14 +280,18 @@ int not_ready(const char* what) {
                                         : ctx().error));
 }
 
-/// A memory type allowed by `bits` with all of `required`, preferring the
-/// first of `preferred` it also has. -1 when none has `required`.
-int memory_type(std::uint32_t bits, VkMemoryPropertyFlags required, std::initializer_list<VkMemoryPropertyFlags> preferred,
-                VkMemoryPropertyFlags avoid = 0) {
+/// A memory type allowed by `bits`, in a heap of at least `size` bytes, with
+/// all of `required`, preferring the first of `preferred` it also has (and
+/// none of `avoid`). -1 when none has `required`.
+int memory_type(std::uint32_t bits, VkDeviceSize size, VkMemoryPropertyFlags required,
+                std::initializer_list<VkMemoryPropertyFlags> preferred, VkMemoryPropertyFlags avoid = 0) {
     const auto& mp = ctx().memory;
+    // A type qualifies only if its heap can hold `size` bytes: Vulkan requires
+    // an allocation no larger than its heap.
     auto fits = [&](std::uint32_t t, VkMemoryPropertyFlags want, VkMemoryPropertyFlags no) {
         const auto f = mp.memoryTypes[t].propertyFlags;
-        return (bits >> t & 1u) && (f & want) == want && (f & no) == 0;
+        return (bits >> t & 1u) && (f & want) == want && (f & no) == 0
+            && mp.memoryHeaps[mp.memoryTypes[t].heapIndex].size >= size;
     };
     for (VkMemoryPropertyFlags extra : preferred)
         for (std::uint32_t t = 0; t < mp.memoryTypeCount; ++t)
@@ -323,14 +328,24 @@ allocation* new_allocation(std::size_t bytes, bool shared, const char* what) {
     // prefers device-local memory the host cannot map, which is the fastest
     // on a discrete GPU, and takes what there is on an integrated one.
     const int type = shared
-        ? memory_type(req.memoryTypeBits, host_mappable,
+        ? memory_type(req.memoryTypeBits, req.size, host_mappable,
                       {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT})
-        : memory_type(req.memoryTypeBits, 0, {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT}, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+        : memory_type(req.memoryTypeBits, req.size, 0, {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT},
+                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
     if (type < 0) {
         vkDestroyBuffer(c.device, a->buffer, nullptr);
         delete a;
-        fail(2, std::string(what) + ": no suitable memory type");
+        fail(2, std::string(what) + ": no memory type with a heap large enough");
+        return nullptr;
+    }
+    // Each buffer is one VkDeviceMemory allocation, staging buffers included,
+    // and the device caps how many may be live at once.
+    if (c.live_allocations >= c.props.limits.maxMemoryAllocationCount) {
+        vkDestroyBuffer(c.device, a->buffer, nullptr);
+        delete a;
+        fail(2, std::string(what) + ": the device allows only " +
+                    std::to_string(c.props.limits.maxMemoryAllocationCount) + " live allocations");
         return nullptr;
     }
     VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
@@ -342,9 +357,11 @@ allocation* new_allocation(std::size_t bytes, bool shared, const char* what) {
         fail(2, std::string(what) + ": vkAllocateMemory failed");
         return nullptr;
     }
+    ++c.live_allocations;
     if (vkBindBufferMemory(c.device, a->buffer, a->memory, 0) != VK_SUCCESS) {
         vkDestroyBuffer(c.device, a->buffer, nullptr);
         vkFreeMemory(c.device, a->memory, nullptr);
+        --c.live_allocations;
         delete a;
         fail(2, std::string(what) + ": vkBindBufferMemory failed");
         return nullptr;
@@ -357,6 +374,7 @@ allocation* new_allocation(std::size_t bytes, bool shared, const char* what) {
         if (shared) {
             vkDestroyBuffer(c.device, a->buffer, nullptr);
             vkFreeMemory(c.device, a->memory, nullptr);
+            --c.live_allocations;
             delete a;
             fail(2, std::string(what) + ": vkMapMemory failed");
             return nullptr;
@@ -374,6 +392,7 @@ void release(allocation* a) {
     if (a->mapped != nullptr) vkUnmapMemory(c.device, a->memory);
     vkDestroyBuffer(c.device, a->buffer, nullptr);
     vkFreeMemory(c.device, a->memory, nullptr);
+    --c.live_allocations;
     delete a;
 }
 
@@ -410,7 +429,11 @@ int submit(const char* what, Record&& record) {
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
     si.pCommandBuffers    = &c.cmd;
-    if (VkResult r = vkQueueSubmit(c.queue, 1, &si, c.fence); r != VK_SUCCESS) return fail_vk(r, what);
+    if (VkResult r = vkQueueSubmit(c.queue, 1, &si, c.fence); r != VK_SUCCESS) {
+        // After VK_ERROR_DEVICE_LOST the submission may still be pending.
+        if (r == VK_ERROR_DEVICE_LOST) c.lost.store(true);
+        return fail_vk(r, what);
+    }
     const VkResult w = vkWaitForFences(c.device, 1, &c.fence, VK_TRUE, std::numeric_limits<std::uint64_t>::max());
     if (w != VK_SUCCESS) {
         // Completion is not established: the work may still be running.
@@ -543,6 +566,7 @@ const char* mtl5_vulkan_init_error() { return ctx().error.c_str(); }
 void* mtl5_vulkan_alloc(std::size_t bytes, int shared) {
     if (!ready()) { not_ready("mtl5_vulkan_alloc"); return nullptr; }
     std::lock_guard<std::mutex> lock(ctx().mutex);
+    if (ctx().lost.load()) { not_ready("mtl5_vulkan_alloc"); return nullptr; }   // lost while waiting for the lock
     allocation* a = new_allocation(bytes, shared != 0, "mtl5_vulkan_alloc");
     if (a == nullptr) return nullptr;
     if (zero_locked(a, 0, a->size, "mtl5_vulkan_alloc: zero fill") != 0) {
@@ -576,12 +600,14 @@ void* mtl5_vulkan_contents(const void* buf) {
 int mtl5_vulkan_copy_to_buffer(void* dst, std::size_t dst_off, const void* src, std::size_t bytes) {
     if (!ready()) return not_ready("mtl5_vulkan_copy_to_buffer");
     std::lock_guard<std::mutex> lock(ctx().mutex);
+    if (ctx().lost.load()) return not_ready("mtl5_vulkan_copy_to_buffer");   // lost while waiting for the lock
     return write_locked(alloc_of(dst), dst_off, src, bytes, "mtl5_vulkan_copy_to_buffer");
 }
 
 int mtl5_vulkan_copy_from_buffer(void* dst, const void* src, std::size_t src_off, std::size_t bytes) {
     if (!ready()) return not_ready("mtl5_vulkan_copy_from_buffer");
     std::lock_guard<std::mutex> lock(ctx().mutex);
+    if (ctx().lost.load()) return not_ready("mtl5_vulkan_copy_from_buffer");   // lost while waiting for the lock
     return read_locked(alloc_of(src), src_off, dst, bytes, "mtl5_vulkan_copy_from_buffer");
 }
 
@@ -590,6 +616,7 @@ int mtl5_vulkan_copy_buffer(void* dst, std::size_t dst_off, const void* src, std
     if (!ready()) return not_ready("mtl5_vulkan_copy_buffer");
     if (bytes == 0) return 0;
     std::lock_guard<std::mutex> lock(ctx().mutex);
+    if (ctx().lost.load()) return not_ready("mtl5_vulkan_copy_buffer");   // lost while waiting for the lock
     allocation* d = alloc_of(dst);
     const allocation* s = alloc_of(src);
     if (d->mapped != nullptr && s->mapped != nullptr) {
@@ -606,6 +633,7 @@ int mtl5_vulkan_copy_buffer(void* dst, std::size_t dst_off, const void* src, std
 int mtl5_vulkan_fill_zero(void* buf, std::size_t off, std::size_t bytes) {
     if (!ready()) return not_ready("mtl5_vulkan_fill_zero");
     std::lock_guard<std::mutex> lock(ctx().mutex);
+    if (ctx().lost.load()) return not_ready("mtl5_vulkan_fill_zero");   // lost while waiting for the lock
     return zero_locked(alloc_of(buf), off, bytes, "mtl5_vulkan_fill_zero");
 }
 
@@ -627,6 +655,7 @@ int mtl5_vulkan_sgemm(int trans_a, int trans_b, std::size_t m, std::size_t n, st
     if (!fits_u32({m, n, k, a_off / 4, a_cols, b_off / 4, b_cols, c_off / 4}))
         return fail(6, "mtl5_vulkan_sgemm: a size or offset exceeds 32 bits");
     std::lock_guard<std::mutex> lock(ctx().mutex);
+    if (ctx().lost.load()) return not_ready("mtl5_vulkan_sgemm");   // lost while waiting for the lock
     const auto& limits = ctx().props.limits;
     if (gx > limits.maxComputeWorkGroupCount[0] || gy > limits.maxComputeWorkGroupCount[1])
         return fail(6, "mtl5_vulkan_sgemm: the product needs more workgroups than the device allows");
@@ -651,6 +680,7 @@ int mtl5_vulkan_sgemv(int trans_a, std::size_t m, std::size_t n,
     if (!fits_u32({m, n, a_off / 4, a_cols, x_off / 4, y_off / 4}))
         return fail(6, "mtl5_vulkan_sgemv: a size or offset exceeds 32 bits");
     std::lock_guard<std::mutex> lock(ctx().mutex);
+    if (ctx().lost.load()) return not_ready("mtl5_vulkan_sgemv");   // lost while waiting for the lock
     // One workgroup per row, on a two-dimensional grid.
     const std::size_t max_x = ctx().props.limits.maxComputeWorkGroupCount[0];
     const std::size_t gx = std::min(m, max_x), gy = (m + gx - 1) / gx;
