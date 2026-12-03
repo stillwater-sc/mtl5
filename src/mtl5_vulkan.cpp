@@ -36,9 +36,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <initializer_list>
 #include <limits>
 #include <mutex>
+#include <new>
 #include <string>
 #include <vector>
 
@@ -113,7 +115,16 @@ struct context {
     std::uint32_t                    live_allocations = 0;   // under the mutex; <= maxMemoryAllocationCount
 
     context() {
-        error = init();
+        // init() allocates (strings, the shader words), so it can throw; a
+        // throw is an initialization failure like any other, and what was
+        // created is destroyed either way.
+        try {
+            error = init();
+        } catch (const std::exception& e) {
+            error = std::string("Vulkan initialization failed: ") + e.what();
+        } catch (...) {
+            error = "Vulkan initialization failed";
+        }
         if (!error.empty()) teardown();
     }
 
@@ -372,12 +383,20 @@ allocation* new_allocation(std::size_t bytes, role kind, const char* what) {
     // also device-local (an integrated GPU's) and cached. Device memory
     // prefers device-local memory the host cannot map, which is the fastest
     // on a discrete GPU, and takes what there is on an integrated one.
-    const std::vector<std::uint32_t> types = shared
-        ? memory_types(req.memoryTypeBits, req.size, host_mappable,
-                       {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
-                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT})
-        : memory_types(req.memoryTypeBits, req.size, 0, {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT},
-                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+    std::vector<std::uint32_t> types;
+    try {   // the list allocates; on a throw the buffer must not leak
+        types = shared
+            ? memory_types(req.memoryTypeBits, req.size, host_mappable,
+                           {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+                            VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT})
+            : memory_types(req.memoryTypeBits, req.size, 0, {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT},
+                           VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+    } catch (const std::bad_alloc&) {
+        vkDestroyBuffer(c.device, a->buffer, nullptr);
+        delete a;
+        fail(2, std::string(what) + ": out of host memory");
+        return nullptr;
+    }
     if (types.empty()) {
         vkDestroyBuffer(c.device, a->buffer, nullptr);
         delete a;
