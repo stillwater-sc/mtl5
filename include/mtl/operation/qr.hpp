@@ -13,6 +13,7 @@
 #include <mtl/concepts/vector.hpp>
 #include <mtl/vec/dense_vector.hpp>
 #include <mtl/mat/dense2D.hpp>
+#include <mtl/detail/transpose_copy.hpp>
 #include <mtl/operation/householder.hpp>
 #include <mtl/tag/reflector_form.hpp>
 #include <mtl/functor/scalar/conj.hpp>
@@ -54,18 +55,17 @@ int qr_factor(M& A, vec::dense_vector<typename M::value_type>& tau) {
             int n_int = static_cast<int>(n);
             // geqrf works in-place on a column-major buffer. A column-major
             // dense2D IS that buffer -- point straight at A.data(). A row-major
-            // dense2D is not, so copy it into a column-major scratch through the
-            // (i,j) accessor, factor there, and copy the result (R + packed
-            // reflectors) back through (i,j); the generic qr_extract_Q / qr_solve
-            // then read it exactly as on the column-major path, and tau is filled
-            // the same way (#417).
+            // dense2D is not, so transpose it into a column-major scratch,
+            // factor there, and transpose the result (R + packed reflectors)
+            // back; the generic qr_extract_Q / qr_solve then read it exactly as
+            // on the column-major path, and tau is filled the same way (#417).
+            // Both copies are cache-blocked (issue 1040).
             std::vector<value_type> buf;
             value_type* aptr;
             if constexpr (interface::is_row_major_v<M>) {
                 buf.resize(static_cast<std::size_t>(m) * static_cast<std::size_t>(n));
-                for (size_type i = 0; i < m; ++i)
-                    for (size_type j = 0; j < n; ++j)
-                        buf[static_cast<std::size_t>(j) * m + i] = A(i, j);
+                detail::transpose_copy(A.data(), static_cast<std::size_t>(m),
+                                       static_cast<std::size_t>(n), buf.data());
                 aptr = buf.data();
             } else {
                 aptr = const_cast<value_type*>(A.data());
@@ -78,9 +78,10 @@ int qr_factor(M& A, vec::dense_vector<typename M::value_type>& tau) {
             int info = interface::lapack::geqrf(m_int, n_int, aptr, m_int,
                 tau.data(), work.data(), lwork);
             if constexpr (interface::is_row_major_v<M>) {
-                for (size_type i = 0; i < m; ++i)
-                    for (size_type j = 0; j < n; ++j)
-                        A(i, j) = buf[static_cast<std::size_t>(j) * m + i];
+                // buf is A^T stored row-major (n x m): transpose it back.
+                detail::transpose_copy(buf.data(), static_cast<std::size_t>(n),
+                                       static_cast<std::size_t>(m),
+                                       const_cast<value_type*>(A.data()));
             }
             return info;
         }
