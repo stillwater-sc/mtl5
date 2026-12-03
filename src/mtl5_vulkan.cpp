@@ -33,6 +33,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
@@ -111,9 +112,13 @@ struct context {
     std::atomic<bool>                lost{false};
     std::uint32_t                    live_allocations = 0;   // under the mutex; <= maxMemoryAllocationCount
 
-    context() { error = init(); }
+    context() {
+        error = init();
+        if (!error.empty()) teardown();
+    }
 
 private:
+    void teardown();
     std::string init();
     std::string choose_device();
     std::string make_pipeline(const unsigned char* spv, std::size_t bytes, std::uint32_t push_bytes,
@@ -263,6 +268,35 @@ std::string context::init() {
     return {};
 }
 
+/// Destroys what a failed init() created, in reverse order, so a context that
+/// cannot be used holds no device, pipelines or instance. Handles that were
+/// never created are null, and Vulkan's destroy functions accept null.
+void context::teardown() {
+    if (device != VK_NULL_HANDLE) {
+        vkDestroyPipeline(device, gemv_pipeline, nullptr);
+        vkDestroyPipeline(device, gemm_pipeline, nullptr);
+        vkDestroyPipelineLayout(device, gemv_layout, nullptr);
+        vkDestroyPipelineLayout(device, gemm_layout, nullptr);
+        vkDestroyDescriptorPool(device, descriptors, nullptr);
+        vkDestroyDescriptorSetLayout(device, set_layout, nullptr);
+        vkDestroyFence(device, fence, nullptr);
+        vkDestroyCommandPool(device, pool, nullptr);   // frees cmd too
+        vkDestroyDevice(device, nullptr);
+    }
+    if (instance != VK_NULL_HANDLE) vkDestroyInstance(instance, nullptr);
+    gemv_pipeline = gemm_pipeline = VK_NULL_HANDLE;
+    gemv_layout = gemm_layout = VK_NULL_HANDLE;
+    descriptors = VK_NULL_HANDLE;
+    set_layout  = VK_NULL_HANDLE;
+    fence       = VK_NULL_HANDLE;
+    pool        = VK_NULL_HANDLE;
+    cmd         = VK_NULL_HANDLE;
+    queue       = VK_NULL_HANDLE;
+    device      = VK_NULL_HANDLE;
+    physical    = VK_NULL_HANDLE;
+    instance    = VK_NULL_HANDLE;
+}
+
 /// Created on first use and never destroyed: buffers may be released by static
 /// destructors after a context destructor would have run, and the driver
 /// reclaims everything at process exit.
@@ -280,11 +314,13 @@ int not_ready(const char* what) {
                                         : ctx().error));
 }
 
-/// A memory type allowed by `bits`, in a heap of at least `size` bytes, with
-/// all of `required`, preferring the first of `preferred` it also has (and
-/// none of `avoid`). -1 when none has `required`.
-int memory_type(std::uint32_t bits, VkDeviceSize size, VkMemoryPropertyFlags required,
-                std::initializer_list<VkMemoryPropertyFlags> preferred, VkMemoryPropertyFlags avoid = 0) {
+/// The memory types allowed by `bits`, in a heap of at least `size` bytes,
+/// with all of `required`, best first: those that also have the first of
+/// `preferred` (and none of `avoid`), then the second, and so on, then the
+/// rest. Empty when none has `required`.
+std::vector<std::uint32_t> memory_types(std::uint32_t bits, VkDeviceSize size, VkMemoryPropertyFlags required,
+                                        std::initializer_list<VkMemoryPropertyFlags> preferred,
+                                        VkMemoryPropertyFlags avoid = 0) {
     const auto& mp = ctx().memory;
     // A type qualifies only if its heap can hold `size` bytes: Vulkan requires
     // an allocation no larger than its heap.
@@ -293,19 +329,28 @@ int memory_type(std::uint32_t bits, VkDeviceSize size, VkMemoryPropertyFlags req
         return (bits >> t & 1u) && (f & want) == want && (f & no) == 0
             && mp.memoryHeaps[mp.memoryTypes[t].heapIndex].size >= size;
     };
+    std::vector<std::uint32_t> order;
+    auto add = [&](std::uint32_t t) {
+        if (std::find(order.begin(), order.end(), t) == order.end()) order.push_back(t);
+    };
     for (VkMemoryPropertyFlags extra : preferred)
         for (std::uint32_t t = 0; t < mp.memoryTypeCount; ++t)
-            if (fits(t, required | extra, avoid)) return static_cast<int>(t);
+            if (fits(t, required | extra, avoid)) add(t);
     for (std::uint32_t t = 0; t < mp.memoryTypeCount; ++t)
-        if (fits(t, required, 0)) return static_cast<int>(t);
-    return -1;
+        if (fits(t, required, 0)) add(t);
+    return order;
 }
 
 constexpr VkMemoryPropertyFlags host_mappable = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 
+/// What an allocation is for: a container's device or shared memory, or one
+/// of this layer's staging buffers (host-mapped, like shared memory).
+enum class role { device, shared, staging };
+
 /// A buffer of at least `bytes` bytes (rounded up to four, the granularity of
 /// vkCmdFillBuffer), not yet zero-filled. nullptr on failure.
-allocation* new_allocation(std::size_t bytes, bool shared, const char* what) {
+allocation* new_allocation(std::size_t bytes, role kind, const char* what) {
+    const bool shared = kind != role::device;
     auto& c = ctx();
     if (bytes > std::numeric_limits<std::size_t>::max() - 4) { fail(2, std::string(what) + ": size overflows"); return nullptr; }
     const VkDeviceSize length = (std::max<std::size_t>(bytes, 1) + 3) & ~VkDeviceSize(3);
@@ -327,34 +372,47 @@ allocation* new_allocation(std::size_t bytes, bool shared, const char* what) {
     // also device-local (an integrated GPU's) and cached. Device memory
     // prefers device-local memory the host cannot map, which is the fastest
     // on a discrete GPU, and takes what there is on an integrated one.
-    const int type = shared
-        ? memory_type(req.memoryTypeBits, req.size, host_mappable,
-                      {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
-                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT})
-        : memory_type(req.memoryTypeBits, req.size, 0, {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT},
-                      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
-    if (type < 0) {
+    const std::vector<std::uint32_t> types = shared
+        ? memory_types(req.memoryTypeBits, req.size, host_mappable,
+                       {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+                        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT})
+        : memory_types(req.memoryTypeBits, req.size, 0, {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT},
+                       VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+    if (types.empty()) {
         vkDestroyBuffer(c.device, a->buffer, nullptr);
         delete a;
         fail(2, std::string(what) + ": no memory type with a heap large enough");
         return nullptr;
     }
-    // Each buffer is one VkDeviceMemory allocation, staging buffers included,
-    // and the device caps how many may be live at once.
-    if (c.live_allocations >= c.props.limits.maxMemoryAllocationCount) {
+    // Each buffer is one VkDeviceMemory allocation, and the device caps how
+    // many may be live at once. The last slot is kept for a staging buffer,
+    // so a transfer to or from an existing buffer still works when containers
+    // hold all the others (one staging buffer is live at a time: the mutex).
+    const std::uint32_t cap = c.props.limits.maxMemoryAllocationCount;
+    const std::uint32_t limit = kind == role::staging ? cap : cap - 1;
+    if (c.live_allocations >= limit) {
         vkDestroyBuffer(c.device, a->buffer, nullptr);
         delete a;
-        fail(2, std::string(what) + ": the device allows only " +
-                    std::to_string(c.props.limits.maxMemoryAllocationCount) + " live allocations");
+        fail(2, std::string(what) + ": the device allows only " + std::to_string(cap) +
+                    " live allocations, one of them kept for transfers");
         return nullptr;
     }
-    VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
-    mai.allocationSize  = req.size;
-    mai.memoryTypeIndex = static_cast<std::uint32_t>(type);
-    if (vkAllocateMemory(c.device, &mai, nullptr, &a->memory) != VK_SUCCESS) {
+    // A heap can be full while another compatible one has room, so on
+    // running out the next memory type is tried, best first.
+    VkResult r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
+    std::uint32_t type = types.front();
+    for (std::uint32_t t : types) {
+        VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+        mai.allocationSize  = req.size;
+        mai.memoryTypeIndex = t;
+        r = vkAllocateMemory(c.device, &mai, nullptr, &a->memory);
+        if (r == VK_SUCCESS) { type = t; break; }
+        if (r != VK_ERROR_OUT_OF_DEVICE_MEMORY && r != VK_ERROR_OUT_OF_HOST_MEMORY) break;
+    }
+    if (r != VK_SUCCESS) {
         vkDestroyBuffer(c.device, a->buffer, nullptr);
         delete a;
-        fail(2, std::string(what) + ": vkAllocateMemory failed");
+        fail(2, std::string(what) + ": vkAllocateMemory failed (VkResult " + std::to_string(static_cast<int>(r)) + ")");
         return nullptr;
     }
     ++c.live_allocations;
@@ -408,6 +466,38 @@ void full_barrier(VkCommandBuffer cb) {
                          0, 1, &mb, 0, nullptr, 0, nullptr);
 }
 
+/// Wait for the submitted work. The calls are synchronous: when one returns,
+/// the GPU no longer touches its buffers, and the host may use shared memory
+/// again. A wait that fails for lack of memory has not established that, so
+/// it is retried, then the whole device is waited for. A lost device runs
+/// nothing more (its work is complete or abandoned), so that is an ordinary
+/// error, after which the backend is disabled. If neither wait establishes
+/// completion, returning would hand the caller shared memory the GPU may
+/// still write: that is reported and the process aborted.
+int wait_locked(const char* what) {
+    auto& c = ctx();
+    VkResult w = VK_SUCCESS;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        w = vkWaitForFences(c.device, 1, &c.fence, VK_TRUE, std::numeric_limits<std::uint64_t>::max());
+        if (w == VK_SUCCESS) return 0;
+        if (w == VK_ERROR_DEVICE_LOST) {
+            c.lost.store(true);
+            return fail_vk(w, what);
+        }
+    }
+    const VkResult idle = vkDeviceWaitIdle(c.device);
+    if (idle == VK_SUCCESS) return 0;
+    if (idle == VK_ERROR_DEVICE_LOST) {
+        c.lost.store(true);
+        return fail_vk(idle, what);
+    }
+    std::fprintf(stderr,
+                 "MTL5 Vulkan backend: %s: cannot establish that the GPU finished (vkWaitForFences %d, "
+                 "vkDeviceWaitIdle %d); aborting rather than return memory it may still write\n",
+                 what, static_cast<int>(w), static_cast<int>(idle));
+    std::abort();
+}
+
 /// Record the commands `record` encodes, submit them and wait. The caller
 /// holds the context's mutex. Host writes before the submission are visible
 /// to the device (vkQueueSubmit makes them so); the closing barrier makes the
@@ -434,13 +524,7 @@ int submit(const char* what, Record&& record) {
         if (r == VK_ERROR_DEVICE_LOST) c.lost.store(true);
         return fail_vk(r, what);
     }
-    const VkResult w = vkWaitForFences(c.device, 1, &c.fence, VK_TRUE, std::numeric_limits<std::uint64_t>::max());
-    if (w != VK_SUCCESS) {
-        // Completion is not established: the work may still be running.
-        c.lost.store(true);
-        return fail_vk(w, what);
-    }
-    return 0;
+    return wait_locked(what);
 }
 
 /// Copy `bytes` bytes between host memory and a buffer, through a mapped
@@ -452,7 +536,7 @@ int write_locked(allocation* dst, std::size_t off, const void* src, std::size_t 
         std::memcpy(static_cast<unsigned char*>(dst->mapped) + off, src, bytes);
         return 0;
     }
-    allocation* staging = new_allocation(bytes, true, what);
+    allocation* staging = new_allocation(bytes, role::staging, what);
     if (staging == nullptr) return 2;
     std::memcpy(staging->mapped, src, bytes);
     const int rc = submit(what, [&](VkCommandBuffer cb) {
@@ -469,7 +553,7 @@ int read_locked(const allocation* src, std::size_t off, void* dst, std::size_t b
         std::memcpy(dst, static_cast<const unsigned char*>(src->mapped) + off, bytes);
         return 0;
     }
-    allocation* staging = new_allocation(bytes, true, what);
+    allocation* staging = new_allocation(bytes, role::staging, what);
     if (staging == nullptr) return 2;
     const int rc = submit(what, [&](VkCommandBuffer cb) {
         VkBufferCopy region{off, 0, bytes};
@@ -567,7 +651,7 @@ void* mtl5_vulkan_alloc(std::size_t bytes, int shared) {
     if (!ready()) { not_ready("mtl5_vulkan_alloc"); return nullptr; }
     std::lock_guard<std::mutex> lock(ctx().mutex);
     if (ctx().lost.load()) { not_ready("mtl5_vulkan_alloc"); return nullptr; }   // lost while waiting for the lock
-    allocation* a = new_allocation(bytes, shared != 0, "mtl5_vulkan_alloc");
+    allocation* a = new_allocation(bytes, shared != 0 ? role::shared : role::device, "mtl5_vulkan_alloc");
     if (a == nullptr) return nullptr;
     if (zero_locked(a, 0, a->size, "mtl5_vulkan_alloc: zero fill") != 0) {
         release(a);
@@ -646,6 +730,7 @@ int mtl5_vulkan_sgemm(int trans_a, int trans_b, std::size_t m, std::size_t n, st
                       const void* b, std::size_t b_off, std::size_t b_rows, std::size_t b_cols,
                       void* c, std::size_t c_off) {
     if (!ready()) return not_ready("mtl5_vulkan_sgemm");
+    if (m == 0 || n == 0) return 0;   // nothing to write
     static_cast<void>(a_rows);
     static_cast<void>(b_rows);
     std::size_t a_rs, a_cs, b_rs, b_cs;
@@ -674,6 +759,7 @@ int mtl5_vulkan_sgemv(int trans_a, std::size_t m, std::size_t n,
                       const void* a, std::size_t a_off, std::size_t a_rows, std::size_t a_cols,
                       const void* x, std::size_t x_off, void* y, std::size_t y_off) {
     if (!ready()) return not_ready("mtl5_vulkan_sgemv");
+    if (m == 0) return 0;   // nothing to write (and no grid to divide by)
     static_cast<void>(a_rows);
     std::size_t a_rs, a_cs;
     strides(trans_a != 0, a_cols, a_rs, a_cs);

@@ -32,6 +32,13 @@
 
 namespace mtl::interface::device {
 
+namespace detail {
+/// False for every M, but dependent on it: a static_assert on it fires only
+/// when the template that holds it is instantiated.
+template <typename M>
+inline constexpr bool no_device_factorization_v = false;
+} // namespace detail
+
 /// Whether mult<Accumulator>(A, B, C) runs on a device backend.
 template <typename Accumulator, typename MA, typename MB, typename MC>
 inline constexpr bool gemm_dispatches_v = false
@@ -176,11 +183,12 @@ int getrf(M& A, std::vector<Size>& pivot, HostFactor&& host_factor) {
 #endif
 #if !defined(MTL5_HAS_METAL) && !defined(MTL5_HAS_CUDA) && !defined(MTL5_HAS_HIP)
     // Only the Vulkan backend is linked, and it has no factorizations yet
-    // (#1022): factor_dispatches_v is false, so this is never instantiated.
-    static_cast<void>(A);
-    static_cast<void>(pivot);
-    static_cast<void>(host_factor);
-    return 0;
+    // (#1022). lu_factor and cholesky_factor call this only when
+    // factor_dispatches_v holds, which it never does here; a direct call is
+    // rejected rather than reporting a factorization it did not do.
+    static_assert(detail::no_device_factorization_v<M>,
+                  "no linked device backend factors this matrix (the Vulkan backend has no factorizations yet)");
+    return -1;
 #endif
 }
 
@@ -229,10 +237,12 @@ int potrf(M& A, HostFactor&& host_factor) {
 #endif
 #if !defined(MTL5_HAS_METAL) && !defined(MTL5_HAS_CUDA) && !defined(MTL5_HAS_HIP)
     // Only the Vulkan backend is linked, and it has no factorizations yet
-    // (#1022): factor_dispatches_v is false, so this is never instantiated.
-    static_cast<void>(A);
-    static_cast<void>(host_factor);
-    return 0;
+    // (#1022). lu_factor and cholesky_factor call this only when
+    // factor_dispatches_v holds, which it never does here; a direct call is
+    // rejected rather than reporting a factorization it did not do.
+    static_assert(detail::no_device_factorization_v<M>,
+                  "no linked device backend factors this matrix (the Vulkan backend has no factorizations yet)");
+    return -1;
 #endif
 }
 

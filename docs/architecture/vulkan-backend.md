@@ -99,6 +99,14 @@ float c00 = sC(0, 0);                     // read in place
 
 - **Buffer size.** Each operand's whole buffer is bound, so a buffer larger than the device's `maxStorageBufferRange` cannot be used: 128 MiB on the Adreno 623, a 5792 × 5792 `float` matrix. Such a call throws `std::runtime_error`.
 - **32-bit indices.** Sizes and offsets are passed to the shaders as 32-bit integers, which that limit already bounds.
+- **Allocations.** Each container is one Vulkan memory allocation. The device caps how many may be live (`maxMemoryAllocationCount`), and the backend keeps the last one for its staging transfers. When a heap runs out, the next compatible memory type is tried. Running out raises `std::bad_alloc`; a backend that cannot run raises `std::runtime_error` with Vulkan's message.
+- **Alignment.** The host addresses shared memory through `vkMapMemory`, whose pointer Vulkan aligns to at least 64 bytes, so shared memory holds types aligned to 64 bytes or less. Device memory has no such limit.
+
+### When the GPU fails
+
+- **A failed Vulkan call** raises `std::runtime_error` from the MTL5 call that made it.
+- **A lost device,** or a submission whose completion cannot be established, disables the backend: later calls raise `std::runtime_error`, and no buffer the GPU might still use is freed.
+- **Completion is established before control returns.** Every call is synchronous, so when it returns the GPU no longer touches its buffers. If waiting for the work fails for lack of memory, the wait is retried and then the whole device is waited for. If neither establishes that the GPU has finished, the process aborts with a message. Returning would hand the caller shared memory the GPU might still write.
 
 ## Choosing the device
 
@@ -147,7 +155,7 @@ MTL5_REQUIRE_VULKAN=1 ctest --test-dir build-clang -R '^vulkan_' --output-on-fai
 MTL5_VULKAN_DEVICE=1 MTL5_REQUIRE_VULKAN=1 build-gcc/tests/unit/vulkan_test_vulkan
 ```
 
-On 2026-12-03 all 12 test cases (125 assertions) passed on the Adreno 623 and on the board's lavapipe, with gcc 13.3 and clang 18.
+On 2026-12-03 all 15 test cases (134 assertions) passed on the Adreno 623 and on the board's lavapipe, with gcc 13.3 and clang 18.
 
 ## Not done yet
 

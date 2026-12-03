@@ -409,3 +409,50 @@ TEST_CASE("vulkan: a pinned operand stays on the host path", "[vulkan][1022]") {
     CHECK(y[0] == 6.0f);
     CHECK(dt::count(dt::path::gemv_vulkan) == 0);
 }
+
+// Over-aligned element types, opted into zero-filled memory as a program would.
+struct alignas(128) wide_element { float v[32]; };
+struct alignas(64) line_element { float v[16]; };
+template <> struct mtl::zero_fill_is_value_init<wide_element> : std::true_type {};
+template <> struct mtl::zero_fill_is_value_init<line_element> : std::true_type {};
+
+namespace {
+// A space a program might define over mapped Vulkan memory, naming it by a
+// pointer rather than a runtime::vulkan buffer (review of #1047).
+struct mapped_pointer_space {
+    using runtime = mtl::runtime::vulkan;
+    static constexpr bool host_accessible   = true;
+    static constexpr bool device_accessible = true;
+    static constexpr const char* name = "mapped_pointer";
+};
+} // namespace
+
+TEST_CASE("vulkan: only spaces named by a Vulkan buffer reach the shaders (review of #1047)", "[vulkan][1022]") {
+    // A pointer-named space cannot be bound as a buffer: it stays on the host
+    // path instead of failing to compile inside the backend.
+    using P = mapped_pointer_space;
+    STATIC_REQUIRE(!interface::vulkan::gemm_dispatches_v<void, mat_in<P>, mat_in<P>, mat_in<P>>);
+    STATIC_REQUIRE(!interface::vulkan::gemv_dispatches_v<void, mat_in<P>, vec_in<P>, vec_in<P>>);
+    STATIC_REQUIRE(interface::vulkan::gemm_dispatches_v<void, mat_in<shrd>, mat_in<dev>, mat_in<shrd>>);
+    require_vulkan();   // so a run without a device reports every case skipped
+}
+
+TEST_CASE("vulkan: shared memory holds only types its mapping can align (review of #1047)", "[vulkan][1022]") {
+    // vkMapMemory's pointer is aligned to minMemoryMapAlignment, at least 64.
+    STATIC_REQUIRE(!AllocatingMemorySpace<shrd, wide_element>);
+    STATIC_REQUIRE(AllocatingMemorySpace<shrd, line_element>);
+    STATIC_REQUIRE(AllocatingMemorySpace<dev, wide_element>);   // never addressed by the host
+    require_vulkan();   // so a run without a device reports every case skipped
+}
+
+TEST_CASE("vulkan: the C entry points accept empty products (review of #1047)", "[vulkan][1022]") {
+    // The C++ wrappers return before calling them, but the entry points are
+    // declared for direct use: an empty result must be a no-op, not a
+    // division by an empty grid.
+    require_vulkan();
+    vec_in<dev> buf(4);
+    const auto h = buf.data();
+    CHECK(mtl5_vulkan_sgemv(0, 0, 3, h.object, 0, 0, 3, h.object, 0, h.object, 0) == 0);
+    CHECK(mtl5_vulkan_sgemm(0, 0, 0, 2, 3, h.object, 0, 0, 3, h.object, 0, 3, 2, h.object, 0) == 0);
+    CHECK(mtl5_vulkan_sgemm(0, 0, 2, 0, 3, h.object, 0, 2, 3, h.object, 0, 3, 0, h.object, 0) == 0);
+}

@@ -89,8 +89,11 @@ struct vulkan {
         requires ::mtl::detail::zero_fill_is_value_init_v<T>
     [[nodiscard]] static buffer<T> allocate_device(std::size_t n) { return allocate<T>(n, 0); }
     template <typename T> static void deallocate_device(buffer<T> h, std::size_t) noexcept { mtl5_vulkan_free(h.object); }
+    /// The host addresses shared memory through vkMapMemory, whose pointer
+    /// Vulkan aligns to minMemoryMapAlignment: at least 64 bytes, so only
+    /// types aligned to 64 or less.
     template <typename T>
-        requires ::mtl::detail::zero_fill_is_value_init_v<T>
+        requires ::mtl::detail::zero_fill_is_value_init_v<T> && (alignof(T) <= 64)
     [[nodiscard]] static buffer<T> allocate_shared(std::size_t n) { return allocate<T>(n, 1); }
     template <typename T> static void deallocate_shared(buffer<T> h, std::size_t) noexcept { mtl5_vulkan_free(h.object); }
 
@@ -120,7 +123,11 @@ private:
         if (n == 0) return {};
         if (n > static_cast<std::size_t>(-1) / sizeof(T)) throw std::bad_alloc();
         void* b = mtl5_vulkan_alloc(n * sizeof(T), shared);
-        if (b == nullptr) throw std::bad_alloc();
+        if (b == nullptr) {
+            // A backend that cannot run is a Vulkan failure, not exhaustion.
+            if (!available()) throw std::runtime_error(std::string("runtime::vulkan: ") + mtl5_vulkan_last_error());
+            throw std::bad_alloc();
+        }
         return {b, 0};
     }
 };

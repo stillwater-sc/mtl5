@@ -54,11 +54,14 @@ namespace mtl::interface::vulkan {
 
 namespace detail {
 
-/// Vulkan memory a shader can read: device or shared memory. pinned<vulkan> is
-/// host memory named by a pointer, so an operand there stays on the host path.
+/// Vulkan memory a shader can read: device or shared memory, named by a
+/// runtime::vulkan buffer. pinned<vulkan> is host memory named by a pointer,
+/// and so is any other space that names its storage by a pointer, so an
+/// operand there stays on the host path.
 template <typename S>
 inline constexpr bool vulkan_space_v =
-    std::is_same_v<::mtl::detail::runtime_of_space_t<S>, runtime::vulkan> && static_cast<bool>(S::device_accessible);
+    std::is_same_v<::mtl::detail::runtime_of_space_t<S>, runtime::vulkan> && static_cast<bool>(S::device_accessible)
+    && std::is_same_v<::mtl::detail::space_handle_t<S, float>, runtime::vulkan::buffer<float>>;
 
 template <typename M>
 struct is_vulkan_dense2D_float : std::false_type {};
