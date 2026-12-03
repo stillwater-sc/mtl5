@@ -223,6 +223,22 @@ class BackendsPage(unittest.TestCase):
         self.assertIn("box (hip) · device", svg)
         self.assertIn("box (cuda, hip)", svg)                       # one legend entry
 
+    def test_chart_labels_stay_inside_and_apart(self):
+        # One line far above five crowded at the bottom (review of #1041): the
+        # crowded labels move up, the lone one keeps its place, all stay in
+        # the plot's height, 15 apart.
+        write_run(self.data, "a", "20260101T000000Z", "cuda-t6", gemm([1000, 1000], [1, 1], [1, 1]))
+        write_run(self.data, "b", "20260101T000000Z", "metal-t8", gemm([1, 1], [1, 1], [1, 1]))
+        svg = self.charts()["gemm-f32.svg"]
+        ys = sorted(float(ln.split('y="')[1].split('"')[0]) - 4 for ln in svg.splitlines()
+                    if ln.startswith("<text") and " · " in ln)
+        self.assertEqual(len(ys), 6)
+        top = 48
+        bottom = 430 - 104
+        self.assertTrue(all(top <= y <= bottom for y in ys), ys)
+        self.assertTrue(all(b - a >= 15 - 1e-6 for a, b in zip(ys, ys[1:])), ys)
+        self.assertAlmostEqual(ys[0], top, delta=0.2)    # the 1000 line's label, at its line
+
     def test_no_chart_when_nothing_has_a_rate(self):
         rates = {("gemm.n256@host", "f32"): None}
         write_run(self.data, "m1", "20260101T000000Z", "cuda-t6", rates)

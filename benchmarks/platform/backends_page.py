@@ -337,17 +337,17 @@ def chart(runs, kernel, dtype, title):
                          f'<title>{esc(who(k))}, {space}, n = {sizes[i]}: {fmt(v)} GFLOP/s</title></circle>')
         last = max(i for i, v in enumerate(pts) if v is not None)
         ends.append([y(pts[last]), x(last), c, dash, f'{who(k)} · {space}'])
-    # direct labels at the right edge, nudged apart so none overlap
+    # direct labels at the right edge, nudged apart so none overlap and all
+    # stay within the plot's height: push crowded labels down, then pull back
+    # up those past the bottom. A label with room keeps its line's height. The
+    # gap shrinks only if the labels could not otherwise fit.
     ends.sort(key=lambda e: e[0])
-    gap = 15
-    for i in range(1, len(ends)):
-        ends[i][0] = max(ends[i][0], ends[i - 1][0] + gap)
-    over = ends[-1][0] - (T + ph) if ends else 0
-    if over > 0:
-        for e in ends:
-            e[0] -= over
-        for i in range(len(ends) - 2, -1, -1):
-            ends[i][0] = min(ends[i][0], ends[i + 1][0] - gap)
+    top, bottom = T, T + ph
+    gap = min(15.0, (bottom - top) / (len(ends) - 1)) if len(ends) > 1 else 0.0
+    for i, e in enumerate(ends):
+        e[0] = max(e[0], top if i == 0 else ends[i - 1][0] + gap)
+    for i in range(len(ends) - 1, -1, -1):
+        ends[i][0] = min(ends[i][0], bottom if i == len(ends) - 1 else ends[i + 1][0] - gap)
     for ly, lx, c, dash, text in ends:
         da = f' stroke-dasharray="{dash}"' if dash else ""
         o.append(f'<line x1="{L + pw + 10}" y1="{ly:.1f}" x2="{L + pw + 30}" y2="{ly:.1f}" stroke="{c}" '
