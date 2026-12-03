@@ -42,18 +42,18 @@
 <circle cx="70.0" cy="295.6" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>jetson-orin, copy, n = 1024: 2.13 GFLOP/s</title></circle>
 <circle cx="320.0" cy="280.9" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>jetson-orin, copy, n = 2048: 3.07 GFLOP/s</title></circle>
 <circle cx="570.0" cy="277.0" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>jetson-orin, copy, n = 4096: 3.38 GFLOP/s</title></circle>
-<polyline points="70.0,133.7 320.0,161.4 570.0,190.7" fill="none" stroke="#f47230" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="70.0" cy="133.7" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, host, n = 1024: 119 GFLOP/s</title></circle>
-<circle cx="320.0" cy="161.4" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, host, n = 2048: 59.8 GFLOP/s</title></circle>
-<circle cx="570.0" cy="190.7" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, host, n = 4096: 28.8 GFLOP/s</title></circle>
-<polyline points="70.0,245.6 320.0,203.4 570.0,182.9" fill="none" stroke="#f47230" stroke-width="2" stroke-dasharray="8 5" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="70.0" cy="245.6" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, device, n = 1024: 7.37 GFLOP/s</title></circle>
-<circle cx="320.0" cy="203.4" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, device, n = 2048: 21.0 GFLOP/s</title></circle>
-<circle cx="570.0" cy="182.9" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, device, n = 4096: 35.0 GFLOP/s</title></circle>
-<polyline points="70.0,304.0 320.0,283.1 570.0,283.2" fill="none" stroke="#f47230" stroke-width="2" stroke-dasharray="2 4" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="70.0" cy="304.0" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, copy, n = 1024: 1.73 GFLOP/s</title></circle>
-<circle cx="320.0" cy="283.1" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, copy, n = 2048: 2.90 GFLOP/s</title></circle>
-<circle cx="570.0" cy="283.2" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, copy, n = 4096: 2.90 GFLOP/s</title></circle>
+<polyline points="70.0,133.6 320.0,158.0 570.0,191.2" fill="none" stroke="#f47230" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="70.0" cy="133.6" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, host, n = 1024: 119 GFLOP/s</title></circle>
+<circle cx="320.0" cy="158.0" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, host, n = 2048: 64.9 GFLOP/s</title></circle>
+<circle cx="570.0" cy="191.2" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, host, n = 4096: 28.5 GFLOP/s</title></circle>
+<polyline points="70.0,245.0 320.0,203.2 570.0,183.1" fill="none" stroke="#f47230" stroke-width="2" stroke-dasharray="8 5" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="70.0" cy="245.0" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, device, n = 1024: 7.48 GFLOP/s</title></circle>
+<circle cx="320.0" cy="203.2" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, device, n = 2048: 21.2 GFLOP/s</title></circle>
+<circle cx="570.0" cy="183.1" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, device, n = 4096: 34.8 GFLOP/s</title></circle>
+<polyline points="70.0,303.4 320.0,282.6 570.0,279.8" fill="none" stroke="#f47230" stroke-width="2" stroke-dasharray="2 4" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="70.0" cy="303.4" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, copy, n = 1024: 1.75 GFLOP/s</title></circle>
+<circle cx="320.0" cy="282.6" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, copy, n = 2048: 2.94 GFLOP/s</title></circle>
+<circle cx="570.0" cy="279.8" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, copy, n = 4096: 3.15 GFLOP/s</title></circle>
 <line x1="580" y1="175.2" x2="600" y2="175.2" stroke="#257de0" stroke-width="2" stroke-dasharray="8 5"/>
 <text x="606" y="179.2" font-size="11" fill="#191919">jetson-orin · device</text>
 <line x1="580" y1="190.2" x2="600" y2="190.2" stroke="#f47230" stroke-width="2" stroke-dasharray="8 5"/>

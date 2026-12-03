@@ -39,7 +39,7 @@ To add a machine, run a device variant there and publish the session
 | machine | runtime | device | toolkit | host library | threads | class | commit | session |
 |---|---|---|---|---|---:|---|---|---|
 | jetson-orin | cuda | Orin | CUDA 12.6.68 | openblas | 6 | medium | `3ebe7cdbe9e1` | [20261202T225147Z](https://github.com/stillwater-sc/mtl5/tree/main/benchmarks/data/jetson-orin/mtl5_bench/20261202T225147Z) |
-| mac-mini-m2 | metal | Apple M2 | Metal, Darwin 25.4.0 | Accelerate | 8 | medium | `3ebe7cdbe9e1` | [20261202T225909Z](https://github.com/stillwater-sc/mtl5/tree/main/benchmarks/data/mac-mini-m2/mtl5_bench/20261202T225909Z) |
+| mac-mini-m2 | metal | Apple M2 | Metal, Darwin 25.4.0 | Accelerate | 8 | medium | `2fe450cf48b4` | [20261203T022446Z](https://github.com/stillwater-sc/mtl5/tree/main/benchmarks/data/mac-mini-m2/mtl5_bench/20261203T022446Z) |
 
 ## gemm (`mult`, C = A B), f32
 
@@ -51,10 +51,10 @@ To add a machine, run a device variant there and publish the session
 | jetson-orin | cuda | device | **427** | **864** | **1153** | **1202** |
 | jetson-orin | cuda | shared | 246 | 733 | 1120 | 1197 |
 | jetson-orin | cuda | copy | 121 | 306 | 571 | 792 |
-| mac-mini-m2 | metal | host | **1069** | **1371** | 1391 | 1168 |
-| mac-mini-m2 | metal | device | 131 | 743 | 2042 | **2700** |
-| mac-mini-m2 | metal | shared | 153 | 791 | **2083** | 2695 |
-| mac-mini-m2 | metal | copy | 33.9 | 183 | 693 | 1312 |
+| mac-mini-m2 | metal | host | **1069** | **1372** | 1392 | 1058 |
+| mac-mini-m2 | metal | device | 136 | 753 | **2051** | **2700** |
+| mac-mini-m2 | metal | shared | 136 | 758 | 2050 | 2698 |
+| mac-mini-m2 | metal | copy | 33.6 | 189 | 705 | 1331 |
 
 - **jetson-orin, cuda:** the GPU beats the host in device memory from n = 256 on; with the copies from n = 256 on.
 - **mac-mini-m2, metal:** the GPU beats the host in device memory from n = 1024 on; with the copies from n = 2048 on.
@@ -69,7 +69,7 @@ To add a machine, run a device variant there and publish the session
 | jetson-orin | cuda | device | 24.0 | 25.0 | 25.2 | 25.2 |
 | jetson-orin | cuda | shared | 23.3 | 24.9 | 25.1 | 25.2 |
 | jetson-orin | cuda | copy | 18.4 | 22.9 | 24.0 | 24.7 |
-| mac-mini-m2 | metal | host | **339** | **355** | **319** | **250** |
+| mac-mini-m2 | metal | host | **340** | **355** | **301** | **250** |
 
 - **jetson-orin, cuda:** the GPU beats the host in device memory at no size measured; with the copies at no size measured.
 - **mac-mini-m2, metal:** device, shared and copy not measured (metal does not compute in f64).
@@ -84,10 +84,10 @@ To add a machine, run a device variant there and publish the session
 | jetson-orin | cuda | device | 24.5 | **35.7** | **42.4** |
 | jetson-orin | cuda | shared | 14.8 | 28.8 | 39.8 |
 | jetson-orin | cuda | copy | 2.13 | 3.07 | 3.38 |
-| mac-mini-m2 | metal | host | **119** | **59.8** | 28.8 |
-| mac-mini-m2 | metal | device | 7.37 | 21.0 | 35.0 |
-| mac-mini-m2 | metal | shared | 7.29 | 21.3 | **35.3** |
-| mac-mini-m2 | metal | copy | 1.73 | 2.90 | 2.90 |
+| mac-mini-m2 | metal | host | **119** | **64.9** | 28.5 |
+| mac-mini-m2 | metal | device | 7.48 | 21.2 | 34.8 |
+| mac-mini-m2 | metal | shared | 7.46 | 21.4 | **35.3** |
+| mac-mini-m2 | metal | copy | 1.75 | 2.94 | 3.15 |
 
 - **jetson-orin, cuda:** the GPU beats the host in device memory from n = 2048 on; with the copies at no size measured.
 - **mac-mini-m2, metal:** the GPU beats the host in device memory from n = 4096 on; with the copies at no size measured.
@@ -102,7 +102,7 @@ To add a machine, run a device variant there and publish the session
 | jetson-orin | cuda | device | **11.5** | **14.9** | **18.8** |
 | jetson-orin | cuda | shared | 9.46 | 14.0 | 18.4 |
 | jetson-orin | cuda | copy | 1.70 | 1.61 | 1.71 |
-| mac-mini-m2 | metal | host | **79.0** | **18.2** | **14.2** |
+| mac-mini-m2 | metal | host | **79.4** | **18.8** | **15.0** |
 
 - **jetson-orin, cuda:** the GPU beats the host in device memory from n = 1024 on; with the copies at no size measured.
 - **mac-mini-m2, metal:** device, shared and copy not measured (metal does not compute in f64).
@@ -117,10 +117,10 @@ To add a machine, run a device variant there and publish the session
 | jetson-orin | cuda | device | 9.44 | 12.9 | **53.2** | **177** |
 | jetson-orin | cuda | shared | 5.83 | 12.0 | 51.0 | 172 |
 | jetson-orin | cuda | copy | 6.49 | 12.0 | 47.3 | 152 |
-| mac-mini-m2 | metal | host | **50.1** | **64.8** | **91.3** | 89.0 |
-| mac-mini-m2 | metal | device | 2.85 | 12.0 | 47.5 | **147** |
-| mac-mini-m2 | metal | shared | 3.01 | 12.2 | 47.5 | 145 |
-| mac-mini-m2 | metal | copy | 2.54 | 11.0 | 44.2 | 133 |
+| mac-mini-m2 | metal | host | **49.9** | **64.3** | **90.3** | 89.4 |
+| mac-mini-m2 | metal | device | 2.86 | 11.9 | 48.1 | **149** |
+| mac-mini-m2 | metal | shared | 3.02 | 12.2 | 47.6 | 146 |
+| mac-mini-m2 | metal | copy | 2.52 | 10.8 | 43.5 | 132 |
 
 - **jetson-orin, cuda:** the GPU beats the host in device memory from n = 1024 on; with the copies from n = 1024 on.
 - **mac-mini-m2, metal:** the GPU beats the host in device memory from n = 2048 on; with the copies from n = 2048 on.
@@ -135,7 +135,7 @@ To add a machine, run a device variant there and publish the session
 | jetson-orin | cuda | device | 4.65 | 8.11 | 16.6 | 21.7 |
 | jetson-orin | cuda | shared | 3.98 | 7.96 | 16.3 | 21.6 |
 | jetson-orin | cuda | copy | 4.39 | 7.29 | 15.5 | 20.9 |
-| mac-mini-m2 | metal | host | **29.4** | **45.3** | **65.9** | **68.8** |
+| mac-mini-m2 | metal | host | **29.4** | **45.1** | **65.7** | **68.9** |
 
 - **jetson-orin, cuda:** the GPU beats the host in device memory at no size measured; with the copies at no size measured.
 - **mac-mini-m2, metal:** device, shared and copy not measured (metal does not compute in f64).
@@ -150,10 +150,10 @@ To add a machine, run a device variant there and publish the session
 | jetson-orin | cuda | device | **9.91** | **36.4** | **91.0** | **233** |
 | jetson-orin | cuda | shared | 3.81 | 20.3 | 82.3 | 221 |
 | jetson-orin | cuda | copy | 8.07 | 28.0 | 63.4 | 164 |
-| mac-mini-m2 | metal | host | **45.1** | **47.2** | **74.7** | **95.7** |
-| mac-mini-m2 | metal | device | 1.00 | 1.83 | 3.23 | 5.94 |
-| mac-mini-m2 | metal | shared | 1.04 | 1.85 | 3.23 | 5.91 |
-| mac-mini-m2 | metal | copy | 0.93 | 1.81 | 3.23 | 5.87 |
+| mac-mini-m2 | metal | host | **207** | **436** | **320** | **576** |
+| mac-mini-m2 | metal | device | 14.8 | 72.5 | 148 | 301 |
+| mac-mini-m2 | metal | shared | 147 | 306 | 276 | 505 |
+| mac-mini-m2 | metal | copy | 7.83 | 38.5 | 95.6 | 200 |
 
 - **jetson-orin, cuda:** the GPU beats the host in device memory from n = 256 on; with the copies from n = 256 on.
 - **mac-mini-m2, metal:** the GPU beats the host in device memory at no size measured; with the copies at no size measured.
@@ -168,7 +168,7 @@ To add a machine, run a device variant there and publish the session
 | jetson-orin | cuda | device | 2.97 | 6.59 | 12.8 | 18.1 |
 | jetson-orin | cuda | shared | 2.00 | 5.82 | 12.5 | 18.0 |
 | jetson-orin | cuda | copy | 2.24 | 5.99 | 11.6 | 17.1 |
-| mac-mini-m2 | metal | host | **22.1** | **34.9** | **45.9** | **54.8** |
+| mac-mini-m2 | metal | host | **109** | **171** | **146** | **183** |
 
 - **jetson-orin, cuda:** the GPU beats the host in device memory at no size measured; with the copies at no size measured.
 - **mac-mini-m2, metal:** device, shared and copy not measured (metal does not compute in f64).

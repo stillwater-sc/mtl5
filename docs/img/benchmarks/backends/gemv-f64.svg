@@ -36,14 +36,14 @@
 <circle cx="70.0" cy="294.1" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>jetson-orin, copy, n = 1024: 1.70 GFLOP/s</title></circle>
 <circle cx="320.0" cy="297.1" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>jetson-orin, copy, n = 2048: 1.61 GFLOP/s</title></circle>
 <circle cx="570.0" cy="293.8" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>jetson-orin, copy, n = 4096: 1.71 GFLOP/s</title></circle>
-<polyline points="70.0,62.2 320.0,151.0 570.0,165.7" fill="none" stroke="#f47230" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="70.0" cy="62.2" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, host, n = 1024: 79.0 GFLOP/s</title></circle>
-<circle cx="320.0" cy="151.0" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, host, n = 2048: 18.2 GFLOP/s</title></circle>
-<circle cx="570.0" cy="165.7" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, host, n = 4096: 14.2 GFLOP/s</title></circle>
+<polyline points="70.0,61.9 320.0,148.9 570.0,162.4" fill="none" stroke="#f47230" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="70.0" cy="61.9" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, host, n = 1024: 79.4 GFLOP/s</title></circle>
+<circle cx="320.0" cy="148.9" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, host, n = 2048: 18.8 GFLOP/s</title></circle>
+<circle cx="570.0" cy="162.4" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, host, n = 4096: 15.0 GFLOP/s</title></circle>
 <line x1="580" y1="148.9" x2="600" y2="148.9" stroke="#257de0" stroke-width="2" stroke-dasharray="8 5"/>
 <text x="606" y="152.9" font-size="11" fill="#191919">jetson-orin · device</text>
-<line x1="580" y1="165.7" x2="600" y2="165.7" stroke="#f47230" stroke-width="2"/>
-<text x="606" y="169.7" font-size="11" fill="#191919">mac-mini-m2 · host</text>
+<line x1="580" y1="163.9" x2="600" y2="163.9" stroke="#f47230" stroke-width="2"/>
+<text x="606" y="167.9" font-size="11" fill="#191919">mac-mini-m2 · host</text>
 <line x1="580" y1="206.3" x2="600" y2="206.3" stroke="#257de0" stroke-width="2"/>
 <text x="606" y="210.3" font-size="11" fill="#191919">jetson-orin · host</text>
 <line x1="580" y1="293.8" x2="600" y2="293.8" stroke="#257de0" stroke-width="2" stroke-dasharray="2 4"/>
