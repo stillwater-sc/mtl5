@@ -105,6 +105,10 @@ struct context {
     VkPipelineLayout                 gemm_layout = VK_NULL_HANDLE, gemv_layout = VK_NULL_HANDLE;
     VkPipeline                       gemm_pipeline = VK_NULL_HANDLE, gemv_pipeline = VK_NULL_HANDLE;
     std::mutex                       mutex;   // the queue, cmd, fence and descriptor pool
+    // Set when a submission's completion could not be established (a failed
+    // fence wait or reset). Work may still be using the command buffer and
+    // whatever it reads, so from then on nothing is submitted or freed.
+    std::atomic<bool>                lost{false};
 
     context() { error = init(); }
 
@@ -120,8 +124,13 @@ std::string context::choose_device() {
     if (vkEnumeratePhysicalDevices(instance, &count, nullptr) != VK_SUCCESS || count == 0)
         return "no Vulkan physical device";
     std::vector<VkPhysicalDevice> devices(count);
-    vkEnumeratePhysicalDevices(instance, &count, devices.data());
+    // VK_INCOMPLETE still fills `count` valid handles (a device can vanish
+    // between the two calls); anything else fills none.
+    const VkResult listed = vkEnumeratePhysicalDevices(instance, &count, devices.data());
+    if (listed != VK_SUCCESS && listed != VK_INCOMPLETE)
+        return "vkEnumeratePhysicalDevices failed (VkResult " + std::to_string(static_cast<int>(listed)) + ")";
     devices.resize(count);
+    if (count == 0) return "no Vulkan physical device";
 
     auto has_compute_queue = [](VkPhysicalDevice d, std::uint32_t& family) {
         std::uint32_t n = 0;
@@ -242,6 +251,8 @@ std::string context::init() {
     if (vkCreateDescriptorPool(device, &dpi, nullptr, &descriptors) != VK_SUCCESS)
         return "vkCreateDescriptorPool failed";
 
+    // sgemm uses 16 x 8 and sgemv 64 invocations per workgroup, within the 128
+    // that Vulkan guarantees (maxComputeWorkGroupInvocations).
     if (std::string e = make_pipeline(mtl5_vulkan_sgemm_spv, sizeof(mtl5_vulkan_sgemm_spv), sizeof(gemm_shape),
                                       gemm_layout, gemm_pipeline); !e.empty())
         return e;
@@ -259,9 +270,14 @@ context& ctx() {
     return *c;
 }
 
-bool ready() { return ctx().error.empty(); }
+bool ready() { return ctx().error.empty() && !ctx().lost.load(); }
 
-int not_ready(const char* what) { return fail(1, std::string(what) + ": " + ctx().error); }
+int not_ready(const char* what) {
+    return fail(1, std::string(what) + ": " +
+                   (ctx().error.empty() ? std::string("an earlier GPU submission did not complete, so the "
+                                                      "Vulkan backend is disabled")
+                                        : ctx().error));
+}
 
 /// A memory type allowed by `bits` with all of `required`, preferring the
 /// first of `preferred` it also has. -1 when none has `required`.
@@ -326,7 +342,13 @@ allocation* new_allocation(std::size_t bytes, bool shared, const char* what) {
         fail(2, std::string(what) + ": vkAllocateMemory failed");
         return nullptr;
     }
-    vkBindBufferMemory(c.device, a->buffer, a->memory, 0);
+    if (vkBindBufferMemory(c.device, a->buffer, a->memory, 0) != VK_SUCCESS) {
+        vkDestroyBuffer(c.device, a->buffer, nullptr);
+        vkFreeMemory(c.device, a->memory, nullptr);
+        delete a;
+        fail(2, std::string(what) + ": vkBindBufferMemory failed");
+        return nullptr;
+    }
     const auto flags = c.memory.memoryTypes[type].propertyFlags;
     const bool map = shared || map_device_memory.load(std::memory_order_relaxed);
     if (map && (flags & host_mappable) == host_mappable &&
@@ -343,9 +365,12 @@ allocation* new_allocation(std::size_t bytes, bool shared, const char* what) {
     return a;
 }
 
+/// Frees a buffer and its memory. After a lost submission it frees nothing:
+/// the GPU may still be reading or writing it.
 void release(allocation* a) {
     if (a == nullptr) return;
     auto& c = ctx();
+    if (c.lost.load()) return;
     if (a->mapped != nullptr) vkUnmapMemory(c.device, a->memory);
     vkDestroyBuffer(c.device, a->buffer, nullptr);
     vkFreeMemory(c.device, a->memory, nullptr);
@@ -371,6 +396,10 @@ void full_barrier(VkCommandBuffer cb) {
 template <typename Record>
 int submit(const char* what, Record&& record) {
     auto& c = ctx();
+    if (c.lost.load()) return not_ready(what);
+    // The fence is reset before each submission, and the submission is not
+    // made if the reset fails: vkQueueSubmit needs an unsignaled fence.
+    if (VkResult r = vkResetFences(c.device, 1, &c.fence); r != VK_SUCCESS) return fail_vk(r, what);
     if (VkResult r = vkResetCommandBuffer(c.cmd, 0); r != VK_SUCCESS) return fail_vk(r, what);
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -383,8 +412,12 @@ int submit(const char* what, Record&& record) {
     si.pCommandBuffers    = &c.cmd;
     if (VkResult r = vkQueueSubmit(c.queue, 1, &si, c.fence); r != VK_SUCCESS) return fail_vk(r, what);
     const VkResult w = vkWaitForFences(c.device, 1, &c.fence, VK_TRUE, std::numeric_limits<std::uint64_t>::max());
-    vkResetFences(c.device, 1, &c.fence);
-    return w == VK_SUCCESS ? 0 : fail_vk(w, what);
+    if (w != VK_SUCCESS) {
+        // Completion is not established: the work may still be running.
+        c.lost.store(true);
+        return fail_vk(w, what);
+    }
+    return 0;
 }
 
 /// Copy `bytes` bytes between host memory and a buffer, through a mapped
@@ -481,7 +514,7 @@ int dispatch_locked(VkPipeline pipeline, VkPipelineLayout layout, const allocati
         vkCmdPushConstants(cb, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_bytes, push);
         vkCmdDispatch(cb, groups_x, groups_y, 1);
     });
-    vkFreeDescriptorSets(c.device, c.descriptors, 1, &set);
+    if (!c.lost.load()) vkFreeDescriptorSets(c.device, c.descriptors, 1, &set);
     return rc;
 }
 

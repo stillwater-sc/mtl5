@@ -91,7 +91,7 @@ float c00 = sC(0, 0);                     // read in place
 
 ### The kernels
 
-- **`sgemm`:** one 16 × 16 workgroup computes a 16 × 16 tile of `C`, staging 16 × 16 tiles of `A` and `B` in shared memory. Each element sums its products in the order of the inner index.
+- **`sgemm`:** one workgroup computes a 16 × 16 tile of `C`, staging 16 × 16 tiles of `A` and `B` in shared memory. It has 16 × 8 = 128 invocations, the most Vulkan guarantees on every device, so each invocation computes two elements of the tile. Each element sums its products in the order of the inner index.
 - **`sgemv`:** one workgroup of 64 invocations computes one element of `y`. Each invocation sums a strided share of the row, and the partial sums are added as a tree.
 - **Speed:** both are first versions, written for correctness and every orientation. A probe of the same tiled `sgemm` ran at 12.6 GFLOP/s on the Adreno 623 at n = 2048, which leaves room for register blocking and wider tiles.
 
