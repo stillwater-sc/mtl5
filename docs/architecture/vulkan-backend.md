@@ -105,7 +105,7 @@ float c00 = sC(0, 0);                     // read in place
 ### When the GPU fails
 
 - **A failed Vulkan call** raises `std::runtime_error` from the MTL5 call that made it.
-- **A lost device,** or a submission whose completion cannot be established, disables the backend: later calls raise `std::runtime_error`, and no buffer the GPU might still use is freed.
+- **A lost device** disables the backend: later calls raise `std::runtime_error`. Containers can still be destroyed, since Vulkan treats a lost device's resources as no longer in use.
 - **Completion is established before control returns.** Every call is synchronous, so when it returns the GPU no longer touches its buffers. If waiting for the work fails for lack of memory, the wait is retried and then the whole device is waited for. If neither establishes that the GPU has finished, the process aborts with a message. Returning would hand the caller shared memory the GPU might still write.
 
 ## Choosing the device
@@ -164,4 +164,5 @@ On 2026-12-03 all 16 test cases (144 assertions) passed on the Adreno 623 and on
 - **Benchmarks:** `platform.sh --variants vulkan` and the device backends page.
 - **Factorizations** (LU and Cholesky) as MTL5's own shaders, and whether custom number types should reach the GPU, which overlaps with domain flow on the KPU (#251).
 - **The other Adreno targets:** Windows on Snapdragon X and Android are untested.
+- **macOS through MoltenVK:** the backend enables Vulkan's portability extensions when the loader and device offer them, so MoltenVK's devices are listed and usable, but it has not been run there. Apple GPUs have [the Metal backend](metal-backend.md).
 - **Streams** (`stream<runtime::vulkan>`), so calls can overlap.

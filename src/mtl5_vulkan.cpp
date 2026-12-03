@@ -134,16 +134,22 @@ struct context {
     VkPipelineLayout                 gemm_layout = VK_NULL_HANDLE, gemv_layout = VK_NULL_HANDLE;
     VkPipeline                       gemm_pipeline = VK_NULL_HANDLE, gemv_pipeline = VK_NULL_HANDLE;
     std::mutex                       mutex;   // the queue, cmd, fence and descriptor pool
-    // Set when a submission's completion could not be established (a failed
-    // fence wait or reset). Work may still be using the command buffer and
-    // whatever it reads, so from then on nothing is submitted or freed.
+    // Set when the device is lost (VK_ERROR_DEVICE_LOST from a submission or
+    // a wait). Nothing is submitted from then on; buffers may still be freed,
+    // since a lost device's resources are no longer in use.
     std::atomic<bool>                lost{false};
     std::uint32_t                    live_allocations = 0;   // under the mutex; <= maxMemoryAllocationCount
 
     context() {
         // init() allocates (strings, the shader words), so it can throw; a
-        // throw is an initialization failure like any other, and what was
-        // created is destroyed either way.
+        // throw is an initialization failure like any other. The guard
+        // destroys what was created on every path but success, including a
+        // throw from the handler's own message.
+        struct guard {
+            context* c;
+            bool     keep = false;
+            ~guard() { if (!keep) c->teardown(); }
+        } g{this};
         try {
             error = init();
         } catch (const std::exception& e) {
@@ -151,7 +157,7 @@ struct context {
         } catch (...) {
             error = "Vulkan initialization failed";
         }
-        if (!error.empty()) teardown();
+        g.keep = error.empty();
     }
 
 private:
@@ -161,6 +167,26 @@ private:
     std::string make_pipeline(const unsigned char* spv, std::size_t bytes, std::uint32_t push_bytes,
                               VkPipelineLayout& layout, VkPipeline& pipeline);
 };
+
+bool has_instance_extension(const char* name) {
+    std::uint32_t n = 0;
+    if (vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr) != VK_SUCCESS) return false;
+    std::vector<VkExtensionProperties> ext(n);
+    if (vkEnumerateInstanceExtensionProperties(nullptr, &n, ext.data()) != VK_SUCCESS) return false;
+    for (std::uint32_t i = 0; i < n; ++i)
+        if (std::strcmp(ext[i].extensionName, name) == 0) return true;
+    return false;
+}
+
+bool has_device_extension(VkPhysicalDevice d, const char* name) {
+    std::uint32_t n = 0;
+    if (vkEnumerateDeviceExtensionProperties(d, nullptr, &n, nullptr) != VK_SUCCESS) return false;
+    std::vector<VkExtensionProperties> ext(n);
+    if (vkEnumerateDeviceExtensionProperties(d, nullptr, &n, ext.data()) != VK_SUCCESS) return false;
+    for (std::uint32_t i = 0; i < n; ++i)
+        if (std::strcmp(ext[i].extensionName, name) == 0) return true;
+    return false;
+}
 
 std::string context::choose_device() {
     std::uint32_t count = 0;
@@ -246,6 +272,15 @@ std::string context::init() {
     app.apiVersion       = VK_API_VERSION_1_0;
     VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ici.pApplicationInfo = &app;
+    // A portability implementation (MoltenVK on macOS) is listed only when
+    // the instance asks for it, where the loader offers the extension.
+    const char* instance_extensions[1];
+    if (has_instance_extension(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
+        instance_extensions[0]      = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
+        ici.enabledExtensionCount   = 1;
+        ici.ppEnabledExtensionNames = instance_extensions;
+        ici.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+    }
     if (VkResult r = vkCreateInstance(&ici, nullptr, &instance); r != VK_SUCCESS)
         return "vkCreateInstance failed (VkResult " + std::to_string(static_cast<int>(r)) + ")";
     if (std::string e = choose_device(); !e.empty()) return e;
@@ -260,6 +295,14 @@ std::string context::init() {
     VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
     dci.queueCreateInfoCount = 1;
     dci.pQueueCreateInfos    = &qci;
+    // A device that implements only a subset of Vulkan must be created with
+    // VK_KHR_portability_subset enabled.
+    const char* device_extensions[1];
+    if (has_device_extension(physical, "VK_KHR_portability_subset")) {
+        device_extensions[0]        = "VK_KHR_portability_subset";
+        dci.enabledExtensionCount   = 1;
+        dci.ppEnabledExtensionNames = device_extensions;
+    }
     if (vkCreateDevice(physical, &dci, nullptr, &device) != VK_SUCCESS) return "vkCreateDevice failed";
     vkGetDeviceQueue(device, family, 0, &queue);
 
@@ -353,8 +396,8 @@ int not_ready(const char* what) {
 
 /// The memory types allowed by `bits`, in a heap of at least `size` bytes,
 /// with all of `required`, best first: those that also have the first of
-/// `preferred` (and none of `avoid`), then the second, and so on, then the
-/// rest. Empty when none has `required`.
+/// `preferred` (and none of `avoid`), then the second, and so on; then the
+/// same without regard to `avoid`; then the rest. Empty when none has `required`.
 std::vector<std::uint32_t> memory_types(std::uint32_t bits, VkDeviceSize size, VkMemoryPropertyFlags required,
                                         std::initializer_list<VkMemoryPropertyFlags> preferred,
                                         VkMemoryPropertyFlags avoid = 0) {
@@ -373,6 +416,11 @@ std::vector<std::uint32_t> memory_types(std::uint32_t bits, VkDeviceSize size, V
     for (VkMemoryPropertyFlags extra : preferred)
         for (std::uint32_t t = 0; t < mp.memoryTypeCount; ++t)
             if (fits(t, required | extra, avoid)) add(t);
+    // Then the preferred properties without the avoided ones (device-local
+    // memory the host can also map, before plain system memory), then the rest.
+    for (VkMemoryPropertyFlags extra : preferred)
+        for (std::uint32_t t = 0; t < mp.memoryTypeCount; ++t)
+            if (fits(t, required | extra, 0)) add(t);
     for (std::uint32_t t = 0; t < mp.memoryTypeCount; ++t)
         if (fits(t, required, 0)) add(t);
     return order;
@@ -488,12 +536,13 @@ allocation* new_allocation(std::size_t bytes, role kind, const char* what) {
     return a;
 }
 
-/// Frees a buffer and its memory. After a lost submission it frees nothing:
-/// the GPU may still be reading or writing it.
+/// Frees a buffer and its memory. The backend is disabled only by
+/// VK_ERROR_DEVICE_LOST (a wait that cannot establish completion aborts, see
+/// wait_locked), and Vulkan treats a lost device's resources as no longer in
+/// use, so freeing is safe then too.
 void release(allocation* a) {
     if (a == nullptr) return;
     auto& c = ctx();
-    if (c.lost.load()) return;
     if (a->mapped != nullptr) vkUnmapMemory(c.device, a->memory);
     vkDestroyBuffer(c.device, a->buffer, nullptr);
     vkFreeMemory(c.device, a->memory, nullptr);
@@ -575,6 +624,12 @@ int submit(const char* what, Record&& record) {
     return wait_locked(what);
 }
 
+/// Owns a staging buffer for one transfer and releases it on every path.
+struct staging_owner {
+    allocation* a;
+    ~staging_owner() { release(a); }
+};
+
 /// Copy `bytes` bytes between host memory and a buffer, through a mapped
 /// address when there is one, else through a host-visible staging buffer.
 /// The caller holds the mutex.
@@ -586,13 +641,12 @@ int write_locked(allocation* dst, std::size_t off, const void* src, std::size_t 
     }
     allocation* staging = new_allocation(bytes, role::staging, what);
     if (staging == nullptr) return last_code;
+    const staging_owner owner{staging};
     std::memcpy(staging->mapped, src, bytes);
-    const int rc = submit(what, [&](VkCommandBuffer cb) {
+    return submit(what, [&](VkCommandBuffer cb) {
         VkBufferCopy region{0, off, bytes};
         vkCmdCopyBuffer(cb, staging->buffer, dst->buffer, 1, &region);
     });
-    release(staging);
-    return rc;
 }
 
 int read_locked(const allocation* src, std::size_t off, void* dst, std::size_t bytes, const char* what) {
@@ -603,12 +657,12 @@ int read_locked(const allocation* src, std::size_t off, void* dst, std::size_t b
     }
     allocation* staging = new_allocation(bytes, role::staging, what);
     if (staging == nullptr) return last_code;
+    const staging_owner owner{staging};
     const int rc = submit(what, [&](VkCommandBuffer cb) {
         VkBufferCopy region{off, 0, bytes};
         vkCmdCopyBuffer(cb, src->buffer, staging->buffer, 1, &region);
     });
     if (rc == 0) std::memcpy(dst, staging->mapped, bytes);
-    release(staging);
     return rc;
 }
 
@@ -651,6 +705,12 @@ int dispatch_locked(VkPipeline pipeline, VkPipelineLayout layout, const allocati
     dsa.pSetLayouts        = &c.set_layout;
     VkDescriptorSet set = VK_NULL_HANDLE;
     if (VkResult r = vkAllocateDescriptorSets(c.device, &dsa, &set); r != VK_SUCCESS) return fail_vk(r, what);
+    // The pool holds one set: return it on every path, a throw included.
+    struct set_owner {
+        context& c;
+        VkDescriptorSet s;
+        ~set_owner() { vkFreeDescriptorSets(c.device, c.descriptors, 1, &s); }
+    } owner{c, set};
     VkDescriptorBufferInfo info[3];
     VkWriteDescriptorSet writes[3];
     for (std::uint32_t i = 0; i < 3; ++i) {
@@ -669,7 +729,6 @@ int dispatch_locked(VkPipeline pipeline, VkPipelineLayout layout, const allocati
         vkCmdPushConstants(cb, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_bytes, push);
         vkCmdDispatch(cb, groups_x, groups_y, 1);
     });
-    if (!c.lost.load()) vkFreeDescriptorSets(c.device, c.descriptors, 1, &set);
     return rc;
 }
 
