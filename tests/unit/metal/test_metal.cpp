@@ -411,7 +411,7 @@ TEST_CASE("metal: lu_factor and lu_solve run on MPS, in either orientation", "[m
     CHECK(dt::count(dt::path::getrs_metal) == 5);
 }
 
-TEST_CASE("metal: cholesky_factor and cholesky_solve run on MPS, in either orientation", "[metal][1021]") {
+TEST_CASE("metal: cholesky_factor and cholesky_solve on Metal memory, in either orientation", "[metal][1021]") {
     require_metal();
     namespace dt = detail::dispatch_trace;
     dt::reset();
@@ -422,6 +422,13 @@ TEST_CASE("metal: cholesky_factor and cholesky_solve run on MPS, in either orien
     check_cholesky<dev, tag::col_major>(1);
     CHECK(dt::count(dt::path::potrf_metal) == 5);
     CHECK(dt::count(dt::path::potrs_metal) == 5);
+    // With LAPACK linked, the host factors (#1036): MPS's Cholesky is slower
+    // than spotrf at every size measured. Without it, MPS does.
+#if defined(MTL5_HAS_LAPACK)
+    CHECK(dt::count(dt::path::potrf_metal_host) == 5);
+#else
+    CHECK(dt::count(dt::path::potrf_metal_host) == 0);
+#endif
 }
 
 TEST_CASE("metal: a failed factorization returns the host's code and factor", "[metal][1021]") {

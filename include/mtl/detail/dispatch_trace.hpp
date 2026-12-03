@@ -35,6 +35,7 @@ enum class path : std::size_t {
     getrf_metal,    ///< interface::metal::getrf, lu_factor on MPS (#1021)
     getrs_metal,    ///< interface::metal::getrs, lu_solve on MPS (#1021)
     potrf_metal,    ///< interface::metal::potrf, cholesky_factor on MPS (#1021)
+    potrf_metal_host, ///< interface::metal::potrf handing the factorization to host LAPACK (#1036)
     potrs_metal,    ///< interface::metal::potrs, cholesky_solve on MPS (#1021)
     gemm_cuda,      ///< interface::cuda::gemm, cuBLAS (MTL5_HAS_CUDA, #1018)
     gemv_cuda,      ///< interface::cuda::gemv, cuBLAS (#1018)

@@ -339,13 +339,19 @@ jobs:
   # macos-26. MTL5_REQUIRE_METAL makes the tests fail rather than skip if a
   # runner ever stops offering one. Only the Metal tests are built: the other
   # targets do not link MTL5::metal, and the macOS build job covers them.
+  #
+  # The LAPACK entry links Accelerate, which sends cholesky_factor on Metal
+  # memory to the host's spotrf (#1036); the others keep it on MPS.
   metal:
-    name: macOS ARM64 Metal (${{ matrix.os }})
+    name: macOS ARM64 Metal (${{ matrix.os }}${{ matrix.lapack == 'ON' && ', LAPACK' || '' }})
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
+        include:
+          - { os: macos-15, lapack: 'OFF' }
+          - { os: macos-26, lapack: 'OFF' }
+          - { os: macos-26, lapack: 'ON' }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -357,6 +363,8 @@ jobs:
           -DCMAKE_CXX_STANDARD=20
           -DCMAKE_BUILD_TYPE=Release
           -DMTL5_WITH_METAL=ON
+          -DMTL5_WITH_BLAS=${{ matrix.lapack }}
+          -DMTL5_WITH_LAPACK=${{ matrix.lapack }}
 
       - name: Build the Metal library and tests
         run: cmake --build build --parallel 2 --target mtl5_metal metal_test_metal

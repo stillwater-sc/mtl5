@@ -48,6 +48,7 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 ### Changed
 
 - **Breaking: `memory_space::device` and `memory_space::unified` are replaced by `memory_space::device<R>` and `memory_space::shared<R>`** (issue 1017). They had no allocator, so no stored data is affected. Code that named them as views of caller-owned memory names a runtime: `device<R>` or `shared<R>`. `unified` is renamed `shared`, the word SYCL, Kokkos, Metal and OpenCL use.
+- **`cholesky_factor` on Metal memory runs on the host when LAPACK is linked** (issue 1036, first part). On an Apple M2, `MPSMatrixDecompositionCholesky` was slower than Accelerate's `spotrf` at every size from 256 to 2048 (5.9 against 96 GFLOP/s at n = 2048). With `MTL5_WITH_LAPACK=ON` the backend copies `A` to the host, factors it there and copies the factor back; without LAPACK it stays on MPS. The dispatch trace counts the hand-off as `potrf_metal_host`. The Metal CI lane gains a LAPACK entry on macos-26.
 
 ### Fixed
 
