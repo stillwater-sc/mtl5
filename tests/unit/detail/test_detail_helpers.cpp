@@ -9,6 +9,7 @@
 #include <new>
 #include <stdexcept>
 #include <type_traits>
+#include <vector>
 
 #include <mtl/config.hpp>
 #include <mtl/detail/aligned_allocator.hpp>
@@ -16,6 +17,7 @@
 #include <mtl/detail/index.hpp>
 #include <mtl/detail/same_object.hpp>
 #include <mtl/detail/structure_tol.hpp>
+#include <mtl/detail/transpose_copy.hpp>
 #include <mtl/detail/unit_roundoff.hpp>
 #include <mtl/mat/dense2D.hpp>
 #include <mtl/mat/parameter.hpp>
@@ -95,4 +97,22 @@ TEST_CASE("aligned allocation rejects a size that overflows", "[detail][838]") {
     double* p = detail::allocate_aligned<double>(4);
     REQUIRE(p != nullptr);
     detail::deallocate_aligned(p, 4);
+}
+
+TEST_CASE("transpose_copy transposes every element, across tile edges (issue 1040)", "[detail][1040]") {
+    constexpr std::size_t b = detail::transpose_tile;
+    const std::size_t sizes[] = {0, 1, 2, b - 1, b, b + 1, 2 * b + 3, 70};
+    for (std::size_t rows : sizes)
+        for (std::size_t cols : sizes) {
+            std::vector<double> in(rows * cols), out(rows * cols, -1.0);
+            for (std::size_t k = 0; k < in.size(); ++k) in[k] = static_cast<double>(k);
+            detail::transpose_copy(in.data(), rows, cols, out.data());
+            for (std::size_t r = 0; r < rows; ++r)
+                for (std::size_t c = 0; c < cols; ++c)
+                    REQUIRE(out[c * rows + r] == in[r * cols + c]);
+            // Transposing back, as the LAPACK paths do, gives the input again.
+            std::vector<double> back(rows * cols, -1.0);
+            detail::transpose_copy(out.data(), cols, rows, back.data());
+            REQUIRE(back == in);
+        }
 }

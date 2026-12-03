@@ -199,6 +199,63 @@ TEST_CASE("cholesky_factor factors either orientation in place, as the generic p
     }
 }
 
+namespace {
+
+/// A general m x n matrix whose entries are distinct, and whose LU needs
+/// row interchanges.
+template <typename T, typename Orientation>
+mat::dense2D<T, mat::parameters<Orientation>> general_matrix(std::size_t m, std::size_t n) {
+    mat::dense2D<T, mat::parameters<Orientation>> A(m, n);
+    for (std::size_t i = 0; i < m; ++i)
+        for (std::size_t j = 0; j < n; ++j)
+            A(i, j) = T(((i * 37 + j * 11) % 23)) / T(23) - T(0.5) + (i == j ? T(0.25) : T(0));
+    return A;
+}
+
+template <typename T>
+void check_row_major_lu_matches_col_major(std::size_t n) {
+    auto R = general_matrix<T, tag::row_major>(n, n);
+    auto C = general_matrix<T, tag::col_major>(n, n);
+    std::vector<std::size_t> pr(n), pc(n);
+    REQUIRE(lu_factor(R, pr) == lu_factor(C, pc));
+    for (std::size_t i = 0; i < n; ++i) {
+        REQUIRE(pr[i] == pc[i]);
+        for (std::size_t j = 0; j < n; ++j) REQUIRE(R(i, j) == C(i, j));
+    }
+}
+
+template <typename T>
+void check_row_major_qr_matches_col_major(std::size_t m, std::size_t n) {
+    auto R = general_matrix<T, tag::row_major>(m, n);
+    auto C = general_matrix<T, tag::col_major>(m, n);
+    vec::dense_vector<T> tr, tc;
+    REQUIRE(qr_factor(R, tr) == qr_factor(C, tc));
+    REQUIRE(tr.size() == tc.size());
+    for (std::size_t k = 0; k < tr.size(); ++k) REQUIRE(tr[k] == tc[k]);
+    for (std::size_t i = 0; i < m; ++i)
+        for (std::size_t j = 0; j < n; ++j) REQUIRE(R(i, j) == C(i, j));
+}
+
+} // namespace
+
+// With LAPACK, a row-major matrix is transposed into column-major scratch and
+// back (cache-blocked since issue 1040), so it must get exactly the column-major
+// factor: same LAPACK call on the same buffer. Sizes cross the transpose's
+// 32-element tiles, and the QR shapes are tall and wide, where a swapped
+// rows/cols in either copy would show.
+TEST_CASE("a row-major LU and QR equal the column-major ones exactly (issue 1040)",
+          "[interface][lapack][1040]") {
+    for (std::size_t n : {1u, 2u, 31u, 33u, 200u}) {
+        check_row_major_lu_matches_col_major<double>(n);
+        check_row_major_lu_matches_col_major<float>(n);
+    }
+    const std::size_t shapes[][2] = {{1, 1}, {33, 33}, {70, 45}, {45, 70}, {200, 129}, {1, 40}, {40, 1}};
+    for (const auto& s : shapes) {
+        check_row_major_qr_matches_col_major<double>(s[0], s[1]);
+        check_row_major_qr_matches_col_major<float>(s[0], s[1]);
+    }
+}
+
 TEST_CASE("cholesky_factor reports the first non-positive pivot in either orientation (#1036)",
           "[interface][lapack][1036]") {
     auto check = [](auto A) {
