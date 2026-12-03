@@ -21,6 +21,7 @@
 #include <complex>
 #include <algorithm>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 
 using namespace mtl;
@@ -212,6 +213,12 @@ mat::dense2D<T, mat::parameters<Orientation>> general_matrix(std::size_t m, std:
     return A;
 }
 
+/// Agreement to rounding: |x - y| <= 64 eps max(1, |y|).
+template <typename T>
+bool close(T x, T y) {
+    return std::abs(x - y) <= T(64) * std::numeric_limits<T>::epsilon() * std::max(T(1), std::abs(y));
+}
+
 template <typename T>
 void check_row_major_lu_matches_col_major(std::size_t n) {
     auto R = general_matrix<T, tag::row_major>(n, n);
@@ -220,7 +227,7 @@ void check_row_major_lu_matches_col_major(std::size_t n) {
     REQUIRE(lu_factor(R, pr) == lu_factor(C, pc));
     for (std::size_t i = 0; i < n; ++i) {
         REQUIRE(pr[i] == pc[i]);
-        for (std::size_t j = 0; j < n; ++j) REQUIRE(R(i, j) == C(i, j));
+        for (std::size_t j = 0; j < n; ++j) REQUIRE(close(R(i, j), C(i, j)));
     }
 }
 
@@ -231,19 +238,21 @@ void check_row_major_qr_matches_col_major(std::size_t m, std::size_t n) {
     vec::dense_vector<T> tr, tc;
     REQUIRE(qr_factor(R, tr) == qr_factor(C, tc));
     REQUIRE(tr.size() == tc.size());
-    for (std::size_t k = 0; k < tr.size(); ++k) REQUIRE(tr[k] == tc[k]);
+    for (std::size_t k = 0; k < tr.size(); ++k) REQUIRE(close(tr[k], tc[k]));
     for (std::size_t i = 0; i < m; ++i)
-        for (std::size_t j = 0; j < n; ++j) REQUIRE(R(i, j) == C(i, j));
+        for (std::size_t j = 0; j < n; ++j) REQUIRE(close(R(i, j), C(i, j)));
 }
 
 } // namespace
 
 // With LAPACK, a row-major matrix is transposed into column-major scratch and
-// back (cache-blocked since issue 1040), so it must get exactly the column-major
-// factor: same LAPACK call on the same buffer. Sizes cross the transpose's
-// 32-element tiles, and the QR shapes are tall and wide, where a swapped
-// rows/cols in either copy would show.
-TEST_CASE("a row-major LU and QR equal the column-major ones exactly (issue 1040)",
+// back (cache-blocked since issue 1040), so it gets the column-major factor and
+// pivots. Only to rounding: the scratch is a different buffer from the
+// column-major matrix's own storage, and Accelerate's geqrf gives a tau that
+// differs in the last bit between the two (seen on macOS CI). Sizes cross the
+// transpose's 32-element tiles, and the QR shapes are tall and wide, where a
+// swapped rows/cols in either copy would show far above rounding.
+TEST_CASE("a row-major LU and QR equal the column-major ones (issue 1040)",
           "[interface][lapack][1040]") {
     for (std::size_t n : {1u, 2u, 31u, 33u, 200u}) {
         check_row_major_lu_matches_col_major<double>(n);
