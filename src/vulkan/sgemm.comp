@@ -1,0 +1,43 @@
+#version 450
+// MTL5 -- C = A * B in float, for the Vulkan backend (#1022)
+//
+// C is m x n, A is m x k and B is k x n. Each operand is addressed by an
+// element offset and a row and a column stride, so one shader covers every
+// orientation: element (i, j) of a row-major r x c matrix is at
+// offset + i * c + j, and of a column-major one at offset + i + j * r.
+//
+// One 16 x 16 workgroup computes one 16 x 16 tile of C, staging 16 x 16 tiles
+// of A and B in shared memory. Each element of C sums its products in the
+// order of the inner index.
+layout(local_size_x = 16, local_size_y = 16) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer A_ { float a[]; };
+layout(std430, set = 0, binding = 1) readonly buffer B_ { float b[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer C_ { float c[]; };
+
+layout(push_constant) uniform Shape {
+    uint m, n, k;
+    uint a_off, a_rs, a_cs;
+    uint b_off, b_rs, b_cs;
+    uint c_off, c_rs, c_cs;
+} p;
+
+const uint TILE = 16;
+shared float As[TILE][TILE];
+shared float Bs[TILE][TILE];
+
+void main() {
+    const uint tx = gl_LocalInvocationID.x;
+    const uint ty = gl_LocalInvocationID.y;
+    const uint row = gl_WorkGroupID.y * TILE + ty;
+    const uint col = gl_WorkGroupID.x * TILE + tx;
+    float acc = 0.0;
+    for (uint t = 0; t < p.k; t += TILE) {
+        As[ty][tx] = (row < p.m && t + tx < p.k) ? a[p.a_off + row * p.a_rs + (t + tx) * p.a_cs] : 0.0;
+        Bs[ty][tx] = (col < p.n && t + ty < p.k) ? b[p.b_off + (t + ty) * p.b_rs + col * p.b_cs] : 0.0;
+        barrier();
+        for (uint l = 0; l < TILE; ++l) acc += As[ty][l] * Bs[l][tx];
+        barrier();
+    }
+    if (row < p.m && col < p.n) c[p.c_off + row * p.c_rs + col * p.c_cs] = acc;
+}

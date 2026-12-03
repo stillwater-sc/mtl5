@@ -1,0 +1,634 @@
+// MTL5 -- the Vulkan runtime's compiled layer (#1022)
+//
+// MTL5 is header-only, but a Vulkan backend needs a device, a queue, compute
+// pipelines and SPIR-V shaders, which belong in one translation unit. This file
+// is built into the MTL5::vulkan library (-DMTL5_WITH_VULKAN=ON) and defines
+// the C functions that include/mtl/interface/vulkan_runtime.hpp declares. The
+// shaders (src/vulkan/*.comp) are compiled to SPIR-V by glslc when MTL5::vulkan
+// is built, and embedded through the generated mtl5_vulkan_spirv.h.
+//
+// A buffer crosses the boundary as an opaque pointer to an allocation below: a
+// VkBuffer, its VkDeviceMemory, and the host address of that memory when it is
+// mapped. Shared memory is always mapped. Device memory is mapped too when the
+// device's memory is host-visible and coherent (an integrated GPU's usually
+// is), but only for this layer's copies: the host side of MTL5 never sees that
+// address.
+//
+// Every function is synchronous: it submits its command buffer and waits for
+// its fence, which is what copy and the operations promise in phase 1 of the
+// design (docs/design/accelerator-backend-architecture.md). One mutex
+// serializes the queue, the command buffer and the descriptor pool, which
+// Vulkan requires to be externally synchronized. Each function returns 0 on
+// success and a nonzero code on failure; mtl5_vulkan_last_error() describes the
+// last failure on the calling thread.
+//
+// Device selection: MTL5_VULKAN_DEVICE, when set, is the index of the physical
+// device to use (in vkEnumeratePhysicalDevices order). Otherwise the first
+// discrete GPU, else the first integrated GPU, else the first other GPU, else
+// the first device of any type, which includes a CPU implementation such as
+// Mesa's lavapipe.
+#include <vulkan/vulkan.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <cstring>
+#include <initializer_list>
+#include <limits>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "mtl5_vulkan_spirv.h"
+
+namespace {
+
+thread_local std::string last_error;
+
+/// Whether device memory that is host-visible is mapped for this layer's
+/// copies. mtl5_vulkan_set_device_mapping turns it off, so that tests on an
+/// integrated GPU (or lavapipe), whose memory is all host-visible, also run
+/// the staging and transfer-command paths a discrete GPU takes.
+std::atomic<bool> map_device_memory{true};
+
+int fail(int code, const std::string& what) {
+    last_error = what;
+    return code;
+}
+
+int fail_vk(VkResult r, const char* what) {
+    return fail(3, std::string(what) + " failed (VkResult " + std::to_string(static_cast<int>(r)) + ")");
+}
+
+/// One allocation: what a buffer handle's object points to.
+struct allocation {
+    VkBuffer       buffer = VK_NULL_HANDLE;
+    VkDeviceMemory memory = VK_NULL_HANDLE;
+    void*          mapped = nullptr;   // host address of the memory, when mapped
+    VkDeviceSize   size   = 0;         // bytes
+    bool           shared = false;     // memory_space::shared: the host may address it
+};
+
+allocation* alloc_of(const void* b) { return static_cast<allocation*>(const_cast<void*>(b)); }
+
+/// The push constants of sgemm.comp and sgemv.comp, in their declaration order.
+struct gemm_shape {
+    std::uint32_t m, n, k;
+    std::uint32_t a_off, a_rs, a_cs;
+    std::uint32_t b_off, b_rs, b_cs;
+    std::uint32_t c_off, c_rs, c_cs;
+};
+struct gemv_shape {
+    std::uint32_t m, n;
+    std::uint32_t a_off, a_rs, a_cs;
+    std::uint32_t x_off, y_off;
+};
+
+/// The instance, the chosen device and its queue, and the compute pipelines,
+/// created once. `error` is empty when all of it succeeded.
+struct context {
+    std::string                      error;
+    VkInstance                       instance = VK_NULL_HANDLE;
+    VkPhysicalDevice                 physical = VK_NULL_HANDLE;
+    VkPhysicalDeviceProperties       props{};
+    VkPhysicalDeviceMemoryProperties memory{};
+    VkDevice                         device = VK_NULL_HANDLE;
+    std::uint32_t                    family = 0;
+    VkQueue                          queue  = VK_NULL_HANDLE;
+    VkCommandPool                    pool   = VK_NULL_HANDLE;
+    VkCommandBuffer                  cmd    = VK_NULL_HANDLE;
+    VkFence                          fence  = VK_NULL_HANDLE;
+    VkDescriptorSetLayout            set_layout = VK_NULL_HANDLE;
+    VkDescriptorPool                 descriptors = VK_NULL_HANDLE;
+    VkPipelineLayout                 gemm_layout = VK_NULL_HANDLE, gemv_layout = VK_NULL_HANDLE;
+    VkPipeline                       gemm_pipeline = VK_NULL_HANDLE, gemv_pipeline = VK_NULL_HANDLE;
+    std::mutex                       mutex;   // the queue, cmd, fence and descriptor pool
+
+    context() { error = init(); }
+
+private:
+    std::string init();
+    std::string choose_device();
+    std::string make_pipeline(const unsigned char* spv, std::size_t bytes, std::uint32_t push_bytes,
+                              VkPipelineLayout& layout, VkPipeline& pipeline);
+};
+
+std::string context::choose_device() {
+    std::uint32_t count = 0;
+    if (vkEnumeratePhysicalDevices(instance, &count, nullptr) != VK_SUCCESS || count == 0)
+        return "no Vulkan physical device";
+    std::vector<VkPhysicalDevice> devices(count);
+    vkEnumeratePhysicalDevices(instance, &count, devices.data());
+    devices.resize(count);
+
+    auto has_compute_queue = [](VkPhysicalDevice d, std::uint32_t& family) {
+        std::uint32_t n = 0;
+        vkGetPhysicalDeviceQueueFamilyProperties(d, &n, nullptr);
+        std::vector<VkQueueFamilyProperties> q(n);
+        vkGetPhysicalDeviceQueueFamilyProperties(d, &n, q.data());
+        for (std::uint32_t i = 0; i < n; ++i)
+            if (q[i].queueFlags & VK_QUEUE_COMPUTE_BIT) { family = i; return true; }
+        return false;
+    };
+
+    if (const char* env = std::getenv("MTL5_VULKAN_DEVICE"); env != nullptr && *env != '\0') {
+        char* end = nullptr;
+        const unsigned long i = std::strtoul(env, &end, 10);
+        if (*end != '\0' || i >= devices.size())
+            return "MTL5_VULKAN_DEVICE=" + std::string(env) + " names no device (there are " +
+                   std::to_string(devices.size()) + ")";
+        if (!has_compute_queue(devices[i], family)) return "MTL5_VULKAN_DEVICE names a device without a compute queue";
+        physical = devices[i];
+        return {};
+    }
+    const VkPhysicalDeviceType order[] = {VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU, VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
+                                          VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU, VK_PHYSICAL_DEVICE_TYPE_OTHER,
+                                          VK_PHYSICAL_DEVICE_TYPE_CPU};
+    for (VkPhysicalDeviceType type : order)
+        for (VkPhysicalDevice d : devices) {
+            VkPhysicalDeviceProperties p;
+            vkGetPhysicalDeviceProperties(d, &p);
+            if (p.deviceType == type && has_compute_queue(d, family)) { physical = d; return {}; }
+        }
+    return "no Vulkan device with a compute queue";
+}
+
+std::string context::make_pipeline(const unsigned char* spv, std::size_t bytes, std::uint32_t push_bytes,
+                                   VkPipelineLayout& layout, VkPipeline& pipeline) {
+    // pCode must be 4-byte aligned: copy the embedded bytes into words.
+    std::vector<std::uint32_t> words((bytes + 3) / 4);
+    std::memcpy(words.data(), spv, bytes);
+    VkShaderModuleCreateInfo smi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+    smi.codeSize = bytes;
+    smi.pCode    = words.data();
+    VkShaderModule module = VK_NULL_HANDLE;
+    if (vkCreateShaderModule(device, &smi, nullptr, &module) != VK_SUCCESS) return "vkCreateShaderModule failed";
+
+    VkPushConstantRange range{VK_SHADER_STAGE_COMPUTE_BIT, 0, push_bytes};
+    VkPipelineLayoutCreateInfo pli{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
+    pli.setLayoutCount         = 1;
+    pli.pSetLayouts            = &set_layout;
+    pli.pushConstantRangeCount = 1;
+    pli.pPushConstantRanges    = &range;
+    if (vkCreatePipelineLayout(device, &pli, nullptr, &layout) != VK_SUCCESS) {
+        vkDestroyShaderModule(device, module, nullptr);
+        return "vkCreatePipelineLayout failed";
+    }
+    VkComputePipelineCreateInfo cpi{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
+    cpi.stage        = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
+    cpi.stage.stage  = VK_SHADER_STAGE_COMPUTE_BIT;
+    cpi.stage.module = module;
+    cpi.stage.pName  = "main";
+    cpi.layout       = layout;
+    const VkResult r = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cpi, nullptr, &pipeline);
+    vkDestroyShaderModule(device, module, nullptr);
+    return r == VK_SUCCESS ? std::string{} : "vkCreateComputePipelines failed";
+}
+
+std::string context::init() {
+    VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
+    app.pApplicationName = "MTL5";
+    app.pEngineName      = "MTL5";
+    app.apiVersion       = VK_API_VERSION_1_0;
+    VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
+    ici.pApplicationInfo = &app;
+    if (VkResult r = vkCreateInstance(&ici, nullptr, &instance); r != VK_SUCCESS)
+        return "vkCreateInstance failed (VkResult " + std::to_string(static_cast<int>(r)) + ")";
+    if (std::string e = choose_device(); !e.empty()) return e;
+    vkGetPhysicalDeviceProperties(physical, &props);
+    vkGetPhysicalDeviceMemoryProperties(physical, &memory);
+
+    const float priority = 1.0f;
+    VkDeviceQueueCreateInfo qci{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
+    qci.queueFamilyIndex = family;
+    qci.queueCount       = 1;
+    qci.pQueuePriorities = &priority;
+    VkDeviceCreateInfo dci{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    dci.queueCreateInfoCount = 1;
+    dci.pQueueCreateInfos    = &qci;
+    if (vkCreateDevice(physical, &dci, nullptr, &device) != VK_SUCCESS) return "vkCreateDevice failed";
+    vkGetDeviceQueue(device, family, 0, &queue);
+
+    VkCommandPoolCreateInfo cpi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+    cpi.flags            = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+    cpi.queueFamilyIndex = family;
+    if (vkCreateCommandPool(device, &cpi, nullptr, &pool) != VK_SUCCESS) return "vkCreateCommandPool failed";
+    VkCommandBufferAllocateInfo cba{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+    cba.commandPool        = pool;
+    cba.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+    cba.commandBufferCount = 1;
+    if (vkAllocateCommandBuffers(device, &cba, &cmd) != VK_SUCCESS) return "vkAllocateCommandBuffers failed";
+    VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+    if (vkCreateFence(device, &fci, nullptr, &fence) != VK_SUCCESS) return "vkCreateFence failed";
+
+    // Three storage buffers, bound by every operation: the two operands and the result.
+    VkDescriptorSetLayoutBinding bindings[3];
+    for (std::uint32_t i = 0; i < 3; ++i)
+        bindings[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
+    VkDescriptorSetLayoutCreateInfo dli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
+    dli.bindingCount = 3;
+    dli.pBindings    = bindings;
+    if (vkCreateDescriptorSetLayout(device, &dli, nullptr, &set_layout) != VK_SUCCESS)
+        return "vkCreateDescriptorSetLayout failed";
+    // Operations hold the mutex from allocating a set to freeing it, so one set at a time.
+    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3};
+    VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+    dpi.flags         = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
+    dpi.maxSets       = 1;
+    dpi.poolSizeCount = 1;
+    dpi.pPoolSizes    = &size;
+    if (vkCreateDescriptorPool(device, &dpi, nullptr, &descriptors) != VK_SUCCESS)
+        return "vkCreateDescriptorPool failed";
+
+    if (std::string e = make_pipeline(mtl5_vulkan_sgemm_spv, sizeof(mtl5_vulkan_sgemm_spv), sizeof(gemm_shape),
+                                      gemm_layout, gemm_pipeline); !e.empty())
+        return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_sgemv_spv, sizeof(mtl5_vulkan_sgemv_spv), sizeof(gemv_shape),
+                                      gemv_layout, gemv_pipeline); !e.empty())
+        return e;
+    return {};
+}
+
+/// Created on first use and never destroyed: buffers may be released by static
+/// destructors after a context destructor would have run, and the driver
+/// reclaims everything at process exit.
+context& ctx() {
+    static context* c = new context;   // thread-safe initialization
+    return *c;
+}
+
+bool ready() { return ctx().error.empty(); }
+
+int not_ready(const char* what) { return fail(1, std::string(what) + ": " + ctx().error); }
+
+/// A memory type allowed by `bits` with all of `required`, preferring the
+/// first of `preferred` it also has. -1 when none has `required`.
+int memory_type(std::uint32_t bits, VkMemoryPropertyFlags required, std::initializer_list<VkMemoryPropertyFlags> preferred,
+                VkMemoryPropertyFlags avoid = 0) {
+    const auto& mp = ctx().memory;
+    auto fits = [&](std::uint32_t t, VkMemoryPropertyFlags want, VkMemoryPropertyFlags no) {
+        const auto f = mp.memoryTypes[t].propertyFlags;
+        return (bits >> t & 1u) && (f & want) == want && (f & no) == 0;
+    };
+    for (VkMemoryPropertyFlags extra : preferred)
+        for (std::uint32_t t = 0; t < mp.memoryTypeCount; ++t)
+            if (fits(t, required | extra, avoid)) return static_cast<int>(t);
+    for (std::uint32_t t = 0; t < mp.memoryTypeCount; ++t)
+        if (fits(t, required, 0)) return static_cast<int>(t);
+    return -1;
+}
+
+constexpr VkMemoryPropertyFlags host_mappable = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+
+/// A buffer of at least `bytes` bytes (rounded up to four, the granularity of
+/// vkCmdFillBuffer), not yet zero-filled. nullptr on failure.
+allocation* new_allocation(std::size_t bytes, bool shared, const char* what) {
+    auto& c = ctx();
+    if (bytes > std::numeric_limits<std::size_t>::max() - 4) { fail(2, std::string(what) + ": size overflows"); return nullptr; }
+    const VkDeviceSize length = (std::max<std::size_t>(bytes, 1) + 3) & ~VkDeviceSize(3);
+    auto* a = new allocation;
+    a->size   = length;
+    a->shared = shared;
+    VkBufferCreateInfo bci{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    bci.size        = length;
+    bci.usage       = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateBuffer(c.device, &bci, nullptr, &a->buffer) != VK_SUCCESS) {
+        delete a;
+        fail(2, std::string(what) + ": vkCreateBuffer failed");
+        return nullptr;
+    }
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(c.device, a->buffer, &req);
+    // Shared memory must be host-visible and coherent; prefer memory that is
+    // also device-local (an integrated GPU's) and cached. Device memory
+    // prefers device-local memory the host cannot map, which is the fastest
+    // on a discrete GPU, and takes what there is on an integrated one.
+    const int type = shared
+        ? memory_type(req.memoryTypeBits, host_mappable,
+                      {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT,
+                       VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_CACHED_BIT})
+        : memory_type(req.memoryTypeBits, 0, {VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT}, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+    if (type < 0) {
+        vkDestroyBuffer(c.device, a->buffer, nullptr);
+        delete a;
+        fail(2, std::string(what) + ": no suitable memory type");
+        return nullptr;
+    }
+    VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    mai.allocationSize  = req.size;
+    mai.memoryTypeIndex = static_cast<std::uint32_t>(type);
+    if (vkAllocateMemory(c.device, &mai, nullptr, &a->memory) != VK_SUCCESS) {
+        vkDestroyBuffer(c.device, a->buffer, nullptr);
+        delete a;
+        fail(2, std::string(what) + ": vkAllocateMemory failed");
+        return nullptr;
+    }
+    vkBindBufferMemory(c.device, a->buffer, a->memory, 0);
+    const auto flags = c.memory.memoryTypes[type].propertyFlags;
+    const bool map = shared || map_device_memory.load(std::memory_order_relaxed);
+    if (map && (flags & host_mappable) == host_mappable &&
+        vkMapMemory(c.device, a->memory, 0, VK_WHOLE_SIZE, 0, &a->mapped) != VK_SUCCESS) {
+        a->mapped = nullptr;
+        if (shared) {
+            vkDestroyBuffer(c.device, a->buffer, nullptr);
+            vkFreeMemory(c.device, a->memory, nullptr);
+            delete a;
+            fail(2, std::string(what) + ": vkMapMemory failed");
+            return nullptr;
+        }
+    }
+    return a;
+}
+
+void release(allocation* a) {
+    if (a == nullptr) return;
+    auto& c = ctx();
+    if (a->mapped != nullptr) vkUnmapMemory(c.device, a->memory);
+    vkDestroyBuffer(c.device, a->buffer, nullptr);
+    vkFreeMemory(c.device, a->memory, nullptr);
+    delete a;
+}
+
+/// Orders every earlier transfer and shader write before every later transfer,
+/// shader access and host read.
+void full_barrier(VkCommandBuffer cb) {
+    VkMemoryBarrier mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER};
+    mb.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT;
+    mb.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_READ_BIT |
+                       VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_HOST_READ_BIT;
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_HOST_BIT,
+                         0, 1, &mb, 0, nullptr, 0, nullptr);
+}
+
+/// Record the commands `record` encodes, submit them and wait. The caller
+/// holds the context's mutex. Host writes before the submission are visible
+/// to the device (vkQueueSubmit makes them so); the closing barrier makes the
+/// device's writes visible to the host after the fence.
+template <typename Record>
+int submit(const char* what, Record&& record) {
+    auto& c = ctx();
+    if (VkResult r = vkResetCommandBuffer(c.cmd, 0); r != VK_SUCCESS) return fail_vk(r, what);
+    VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+    begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+    if (VkResult r = vkBeginCommandBuffer(c.cmd, &begin); r != VK_SUCCESS) return fail_vk(r, what);
+    record(c.cmd);
+    full_barrier(c.cmd);
+    if (VkResult r = vkEndCommandBuffer(c.cmd); r != VK_SUCCESS) return fail_vk(r, what);
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.commandBufferCount = 1;
+    si.pCommandBuffers    = &c.cmd;
+    if (VkResult r = vkQueueSubmit(c.queue, 1, &si, c.fence); r != VK_SUCCESS) return fail_vk(r, what);
+    const VkResult w = vkWaitForFences(c.device, 1, &c.fence, VK_TRUE, std::numeric_limits<std::uint64_t>::max());
+    vkResetFences(c.device, 1, &c.fence);
+    return w == VK_SUCCESS ? 0 : fail_vk(w, what);
+}
+
+/// Copy `bytes` bytes between host memory and a buffer, through a mapped
+/// address when there is one, else through a host-visible staging buffer.
+/// The caller holds the mutex.
+int write_locked(allocation* dst, std::size_t off, const void* src, std::size_t bytes, const char* what) {
+    if (bytes == 0) return 0;
+    if (dst->mapped != nullptr) {
+        std::memcpy(static_cast<unsigned char*>(dst->mapped) + off, src, bytes);
+        return 0;
+    }
+    allocation* staging = new_allocation(bytes, true, what);
+    if (staging == nullptr) return 2;
+    std::memcpy(staging->mapped, src, bytes);
+    const int rc = submit(what, [&](VkCommandBuffer cb) {
+        VkBufferCopy region{0, off, bytes};
+        vkCmdCopyBuffer(cb, staging->buffer, dst->buffer, 1, &region);
+    });
+    release(staging);
+    return rc;
+}
+
+int read_locked(const allocation* src, std::size_t off, void* dst, std::size_t bytes, const char* what) {
+    if (bytes == 0) return 0;
+    if (src->mapped != nullptr) {
+        std::memcpy(dst, static_cast<const unsigned char*>(src->mapped) + off, bytes);
+        return 0;
+    }
+    allocation* staging = new_allocation(bytes, true, what);
+    if (staging == nullptr) return 2;
+    const int rc = submit(what, [&](VkCommandBuffer cb) {
+        VkBufferCopy region{off, 0, bytes};
+        vkCmdCopyBuffer(cb, src->buffer, staging->buffer, 1, &region);
+    });
+    if (rc == 0) std::memcpy(dst, staging->mapped, bytes);
+    release(staging);
+    return rc;
+}
+
+/// Zero `bytes` bytes at `off`. vkCmdFillBuffer needs four-byte offsets and
+/// sizes; vkCmdCopyBuffer does not, so an unaligned range is written from a
+/// staging buffer of zeros and the bytes around it are left alone.
+int zero_locked(allocation* a, std::size_t off, std::size_t bytes, const char* what) {
+    if (bytes == 0) return 0;
+    if (a->mapped != nullptr) {
+        std::memset(static_cast<unsigned char*>(a->mapped) + off, 0, bytes);
+        return 0;
+    }
+    if (off % 4 == 0 && bytes % 4 == 0)
+        return submit(what, [&](VkCommandBuffer cb) { vkCmdFillBuffer(cb, a->buffer, off, bytes, 0); });
+    const std::string zeros(bytes, '\0');
+    return write_locked(a, off, zeros.data(), bytes, what);
+}
+
+/// Whether every value fits the shaders' 32-bit push constants.
+bool fits_u32(std::initializer_list<std::size_t> values) {
+    for (std::size_t v : values)
+        if (v > std::numeric_limits<std::uint32_t>::max()) return false;
+    return true;
+}
+
+/// Bind three buffers as the shader's operands and dispatch groups_x x groups_y
+/// workgroups. The caller holds the mutex.
+int dispatch_locked(VkPipeline pipeline, VkPipelineLayout layout, const allocation* const (&buffers)[3],
+                    const void* push, std::uint32_t push_bytes, std::uint32_t groups_x, std::uint32_t groups_y,
+                    const char* what) {
+    auto& c = ctx();
+    for (const allocation* b : buffers)
+        if (b->size > c.props.limits.maxStorageBufferRange)
+            return fail(6, std::string(what) + ": an operand's buffer (" + std::to_string(b->size) +
+                               " bytes) exceeds the device's maxStorageBufferRange (" +
+                               std::to_string(c.props.limits.maxStorageBufferRange) + ")");
+    VkDescriptorSetAllocateInfo dsa{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+    dsa.descriptorPool     = c.descriptors;
+    dsa.descriptorSetCount = 1;
+    dsa.pSetLayouts        = &c.set_layout;
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (VkResult r = vkAllocateDescriptorSets(c.device, &dsa, &set); r != VK_SUCCESS) return fail_vk(r, what);
+    VkDescriptorBufferInfo info[3];
+    VkWriteDescriptorSet writes[3];
+    for (std::uint32_t i = 0; i < 3; ++i) {
+        info[i]   = {buffers[i]->buffer, 0, VK_WHOLE_SIZE};
+        writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+        writes[i].dstSet          = set;
+        writes[i].dstBinding      = i;
+        writes[i].descriptorCount = 1;
+        writes[i].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        writes[i].pBufferInfo     = &info[i];
+    }
+    vkUpdateDescriptorSets(c.device, 3, writes, 0, nullptr);
+    const int rc = submit(what, [&](VkCommandBuffer cb) {
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
+        vkCmdPushConstants(cb, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_bytes, push);
+        vkCmdDispatch(cb, groups_x, groups_y, 1);
+    });
+    vkFreeDescriptorSets(c.device, c.descriptors, 1, &set);
+    return rc;
+}
+
+/// Element strides of a matrix stored row-major as rows x cols, used as op(M):
+/// transposed when `trans`.
+void strides(bool trans, std::size_t cols, std::size_t& rs, std::size_t& cs) {
+    rs = trans ? 1 : cols;
+    cs = trans ? cols : 1;
+}
+
+} // namespace
+
+extern "C" {
+
+const char* mtl5_vulkan_last_error() { return last_error.c_str(); }
+
+int mtl5_vulkan_available() { return ready() ? 1 : 0; }
+
+const char* mtl5_vulkan_device_name() { return ready() ? ctx().props.deviceName : ""; }
+
+/// The reason the context could not be created; empty when it was.
+const char* mtl5_vulkan_init_error() { return ctx().error.c_str(); }
+
+/// A zero-filled buffer of at least `bytes` bytes: device memory when shared
+/// is 0, shared (host-mapped) memory when it is 1. nullptr on failure.
+void* mtl5_vulkan_alloc(std::size_t bytes, int shared) {
+    if (!ready()) { not_ready("mtl5_vulkan_alloc"); return nullptr; }
+    std::lock_guard<std::mutex> lock(ctx().mutex);
+    allocation* a = new_allocation(bytes, shared != 0, "mtl5_vulkan_alloc");
+    if (a == nullptr) return nullptr;
+    if (zero_locked(a, 0, a->size, "mtl5_vulkan_alloc: zero fill") != 0) {
+        release(a);
+        return nullptr;
+    }
+    return a;
+}
+
+/// Whether device buffers allocated from now on are mapped for copies (on
+/// by default, where the memory is host-visible); returns the previous
+/// setting. For tests: off, every copy to or from device memory goes through
+/// a staging buffer and transfer commands, as on a discrete GPU.
+int mtl5_vulkan_set_device_mapping(int on) {
+    return map_device_memory.exchange(on != 0) ? 1 : 0;
+}
+
+void mtl5_vulkan_free(void* buf) {
+    if (buf == nullptr) return;
+    std::lock_guard<std::mutex> lock(ctx().mutex);
+    release(alloc_of(buf));
+}
+
+/// The host address of a shared buffer; nullptr for device memory, which the
+/// host side of MTL5 does not address.
+void* mtl5_vulkan_contents(const void* buf) {
+    const allocation* a = alloc_of(buf);
+    return a != nullptr && a->shared ? a->mapped : nullptr;
+}
+
+int mtl5_vulkan_copy_to_buffer(void* dst, std::size_t dst_off, const void* src, std::size_t bytes) {
+    if (!ready()) return not_ready("mtl5_vulkan_copy_to_buffer");
+    std::lock_guard<std::mutex> lock(ctx().mutex);
+    return write_locked(alloc_of(dst), dst_off, src, bytes, "mtl5_vulkan_copy_to_buffer");
+}
+
+int mtl5_vulkan_copy_from_buffer(void* dst, const void* src, std::size_t src_off, std::size_t bytes) {
+    if (!ready()) return not_ready("mtl5_vulkan_copy_from_buffer");
+    std::lock_guard<std::mutex> lock(ctx().mutex);
+    return read_locked(alloc_of(src), src_off, dst, bytes, "mtl5_vulkan_copy_from_buffer");
+}
+
+/// Buffer to buffer; the ranges do not overlap (mtl::copy checks).
+int mtl5_vulkan_copy_buffer(void* dst, std::size_t dst_off, const void* src, std::size_t src_off, std::size_t bytes) {
+    if (!ready()) return not_ready("mtl5_vulkan_copy_buffer");
+    if (bytes == 0) return 0;
+    std::lock_guard<std::mutex> lock(ctx().mutex);
+    allocation* d = alloc_of(dst);
+    const allocation* s = alloc_of(src);
+    if (d->mapped != nullptr && s->mapped != nullptr) {
+        std::memcpy(static_cast<unsigned char*>(d->mapped) + dst_off,
+                    static_cast<const unsigned char*>(s->mapped) + src_off, bytes);
+        return 0;
+    }
+    return submit("mtl5_vulkan_copy_buffer", [&](VkCommandBuffer cb) {
+        VkBufferCopy region{src_off, dst_off, bytes};
+        vkCmdCopyBuffer(cb, s->buffer, d->buffer, 1, &region);
+    });
+}
+
+int mtl5_vulkan_fill_zero(void* buf, std::size_t off, std::size_t bytes) {
+    if (!ready()) return not_ready("mtl5_vulkan_fill_zero");
+    std::lock_guard<std::mutex> lock(ctx().mutex);
+    return zero_locked(alloc_of(buf), off, bytes, "mtl5_vulkan_fill_zero");
+}
+
+/// C (m x n, row-major) = op(A) * op(B), with op(A) m x k and op(B) k x n.
+/// A is stored row-major as a_rows x a_cols (k x m when trans_a, else m x k),
+/// and likewise B: the same contract as mtl5_metal_sgemm. Offsets are in bytes,
+/// multiples of four.
+int mtl5_vulkan_sgemm(int trans_a, int trans_b, std::size_t m, std::size_t n, std::size_t k,
+                      const void* a, std::size_t a_off, std::size_t a_rows, std::size_t a_cols,
+                      const void* b, std::size_t b_off, std::size_t b_rows, std::size_t b_cols,
+                      void* c, std::size_t c_off) {
+    if (!ready()) return not_ready("mtl5_vulkan_sgemm");
+    static_cast<void>(a_rows);
+    static_cast<void>(b_rows);
+    std::size_t a_rs, a_cs, b_rs, b_cs;
+    strides(trans_a != 0, a_cols, a_rs, a_cs);
+    strides(trans_b != 0, b_cols, b_rs, b_cs);
+    const std::size_t gx = (n + 15) / 16, gy = (m + 15) / 16;
+    if (!fits_u32({m, n, k, a_off / 4, a_cols, b_off / 4, b_cols, c_off / 4}))
+        return fail(6, "mtl5_vulkan_sgemm: a size or offset exceeds 32 bits");
+    std::lock_guard<std::mutex> lock(ctx().mutex);
+    const auto& limits = ctx().props.limits;
+    if (gx > limits.maxComputeWorkGroupCount[0] || gy > limits.maxComputeWorkGroupCount[1])
+        return fail(6, "mtl5_vulkan_sgemm: the product needs more workgroups than the device allows");
+    const gemm_shape shape{static_cast<std::uint32_t>(m), static_cast<std::uint32_t>(n), static_cast<std::uint32_t>(k),
+                           static_cast<std::uint32_t>(a_off / 4), static_cast<std::uint32_t>(a_rs), static_cast<std::uint32_t>(a_cs),
+                           static_cast<std::uint32_t>(b_off / 4), static_cast<std::uint32_t>(b_rs), static_cast<std::uint32_t>(b_cs),
+                           static_cast<std::uint32_t>(c_off / 4), static_cast<std::uint32_t>(n), 1u};
+    const allocation* const buffers[3] = {alloc_of(a), alloc_of(b), alloc_of(c)};
+    return dispatch_locked(ctx().gemm_pipeline, ctx().gemm_layout, buffers, &shape, sizeof shape,
+                           static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy), "mtl5_vulkan_sgemm");
+}
+
+/// y (m) = op(A) * x (n), with op(A) m x n. A is stored row-major as
+/// a_rows x a_cols (n x m when trans_a, else m x n). Offsets are in bytes.
+int mtl5_vulkan_sgemv(int trans_a, std::size_t m, std::size_t n,
+                      const void* a, std::size_t a_off, std::size_t a_rows, std::size_t a_cols,
+                      const void* x, std::size_t x_off, void* y, std::size_t y_off) {
+    if (!ready()) return not_ready("mtl5_vulkan_sgemv");
+    static_cast<void>(a_rows);
+    std::size_t a_rs, a_cs;
+    strides(trans_a != 0, a_cols, a_rs, a_cs);
+    if (!fits_u32({m, n, a_off / 4, a_cols, x_off / 4, y_off / 4}))
+        return fail(6, "mtl5_vulkan_sgemv: a size or offset exceeds 32 bits");
+    std::lock_guard<std::mutex> lock(ctx().mutex);
+    // One workgroup per row, on a two-dimensional grid.
+    const std::size_t max_x = ctx().props.limits.maxComputeWorkGroupCount[0];
+    const std::size_t gx = std::min(m, max_x), gy = (m + gx - 1) / gx;
+    if (gy > ctx().props.limits.maxComputeWorkGroupCount[1])
+        return fail(6, "mtl5_vulkan_sgemv: the product needs more workgroups than the device allows");
+    const gemv_shape shape{static_cast<std::uint32_t>(m), static_cast<std::uint32_t>(n),
+                           static_cast<std::uint32_t>(a_off / 4), static_cast<std::uint32_t>(a_rs), static_cast<std::uint32_t>(a_cs),
+                           static_cast<std::uint32_t>(x_off / 4), static_cast<std::uint32_t>(y_off / 4)};
+    const allocation* const buffers[3] = {alloc_of(a), alloc_of(x), alloc_of(y)};
+    return dispatch_locked(ctx().gemv_pipeline, ctx().gemv_layout, buffers, &shape, sizeof shape,
+                           static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy), "mtl5_vulkan_sgemv");
+}
+
+} // extern "C"

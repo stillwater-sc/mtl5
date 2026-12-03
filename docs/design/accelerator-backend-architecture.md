@@ -113,8 +113,8 @@ A runtime tag is an empty type, defined by its backend's header in `include/mtl/
 | `runtime::hip` | HIP | rocBLAS, hipSOLVER/rocSOLVER | all four | #1019 |
 | `runtime::sycl` | SYCL (Level Zero) | oneMKL SYCL interface | `device`, `shared`, `pinned` (USM) | #1020 |
 | `runtime::metal` | Metal | Metal Performance Shaders | `device` (private), `shared` (shared storage mode) | #1021 |
-| `runtime::opencl` | OpenCL | CLBlast; MTL5's own kernels | `device`, `shared` (SVM, where present) | #1022 |
-| `runtime::vulkan` | Vulkan compute | MTL5's own kernels | `device`, `shared` | #1022 (if chosen) |
+| `runtime::opencl` | OpenCL | CLBlast; MTL5's own kernels | `device`, `shared` (SVM, where present) | not chosen for #1022 |
+| `runtime::vulkan` | Vulkan compute | MTL5's own kernels | `device`, `shared` | #1022 (chosen 2026-12-03) |
 | `runtime::domain_flow` | Domain flow | the KPU (four-precision API) | `device` at least | #251 |
 
 HIP can also target NVIDIA hardware. Whether the CUDA backend is written through HIP is #1019's decision. It does not change these names: memory allocated through HIP is `runtime::hip` memory whatever the hardware underneath.
@@ -351,8 +351,11 @@ Metal (#1021) was the first backend built on this core. Its layer is short: two 
    - **Done:** `runtime::hip` (device, shared and pinned memory), copies, `mult`, LU and Cholesky for `float` and `double`; see [the HIP backend](../architecture/hip-backend.md).
    - **Next:** a run on an AMD GPU (a cloud instance on ROCm's support list, or a Ryzen NUC's 780M with the `gfx1100` override); CI compiles and loads the tests only.
 5. **Streams:** `stream<R>` and the stream overloads, once one backend shows where asynchrony pays.
-6. **The remaining backends** (#1020, #1022) and domain flow on the KPU (#251), independently.
-7. **mdspan interoperability,** host-accessible first.
+6. **Vulkan for Qualcomm Adreno (#1022).** Vulkan compute was chosen over OpenCL for the first target, an Adreno 623 on Mesa's Turnip driver; the reasons are in [the Vulkan backend](../architecture/vulkan-backend.md#the-decision-vulkan-not-opencl). There is no vendor library, so the kernels are MTL5's own GLSL shaders.
+   - **Done:** `runtime::vulkan` (device and shared memory, named by a buffer and an offset), copies, and `mult` for `float` in every orientation; tested on the Adreno 623 and, in CI, on Mesa's lavapipe.
+   - **Next:** faster shaders, benchmarks, and LU and Cholesky as MTL5's own shaders.
+7. **The remaining backends** (#1020) and domain flow on the KPU (#251), independently.
+8. **mdspan interoperability,** host-accessible first.
 
 ## Decided names
 

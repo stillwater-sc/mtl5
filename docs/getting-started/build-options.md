@@ -27,6 +27,7 @@ These options link optional external libraries for hardware-accelerated or speci
 | `MTL5_WITH_METAL` | OFF | Build `MTL5::metal`, the Metal/MPS backend for Apple GPUs (Apple only; see [the Metal backend](../architecture/metal-backend.md)) |
 | `MTL5_WITH_CUDA` | OFF | Define `MTL5::cuda`, the CUDA backend over cuBLAS and cuSOLVER for NVIDIA GPUs; needs the CUDA toolkit, not nvcc (see [the CUDA backend](../architecture/cuda-backend.md)) |
 | `MTL5_WITH_HIP` | OFF | Define `MTL5::hip`, the HIP backend over rocBLAS and rocSOLVER for AMD GPUs; needs ROCm, not hipcc (see [the HIP backend](../architecture/hip-backend.md)) |
+| `MTL5_WITH_VULKAN` | OFF | Build `MTL5::vulkan`, the Vulkan compute backend with MTL5's own shaders, for Qualcomm Adreno and other GPUs; needs the Vulkan headers and loader and glslc (see [the Vulkan backend](../architecture/vulkan-backend.md)) |
 
 ### Vendor threads inside MTL5 regions
 

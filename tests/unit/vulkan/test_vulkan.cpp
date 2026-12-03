@@ -1,0 +1,411 @@
+// The Vulkan backend (#1022): runtime::vulkan's buffers and copies, and mult
+// through MTL5's own shaders, checked against MTL5's host kernels. Built only
+// with -DMTL5_WITH_VULKAN=ON; each test skips itself where no Vulkan device
+// with a compute queue exists. The CI lane runs them on Mesa's lavapipe, a CPU
+// implementation of Vulkan; the Adreno 623 procedure is in
+// docs/architecture/vulkan-backend.md.
+// The dispatch trace (#944) shows which kernel mult chose.
+#define MTL5_DISPATCH_TRACE 1
+#include <catch2/catch_test_macros.hpp>
+
+#include <cmath>
+#include <cstddef>
+#include <cstdlib>
+#include <type_traits>
+#include <vector>
+
+#include <mtl/mtl.hpp>
+#include <mtl/interface/vulkan.hpp>
+
+using namespace mtl;
+using vulkan = runtime::vulkan;
+
+namespace {
+
+using dev  = memory_space::device<vulkan>;
+using shrd = memory_space::shared<vulkan>;
+
+template <typename Space, typename Orientation = tag::row_major, typename V = float>
+using mat_in = mat::dense2D<V, mat::parameters<Orientation, detail::c_index, mat::non_fixed::dimensions,
+                                               tag::on_heap, std::size_t, Space>>;
+template <typename Space, typename V = float>
+using vec_in = vec::dense_vector<V, vec::parameters<tag::col_major, vec::non_fixed::dimension,
+                                                    tag::on_heap, std::size_t, Space>>;
+
+// Skips without a Vulkan device, unless MTL5_REQUIRE_VULKAN is set (as in the
+// CI lane and on the Adreno board), where a missing device is a failure, not
+// a silent skip.
+void require_vulkan() {
+    if (vulkan::available()) return;
+    if (std::getenv("MTL5_REQUIRE_VULKAN") != nullptr)
+        FAIL("MTL5_REQUIRE_VULKAN is set, but Vulkan is not available: " << vulkan::init_error());
+    SKIP("no Vulkan device: " << vulkan::init_error());
+}
+
+// Turns off mapping of device memory for the test's allocations, so copies
+// take the staging-buffer and transfer-command paths a discrete GPU takes,
+// and restores the setting when it goes out of scope.
+struct unmapped_device_memory {
+    int previous = mtl5_vulkan_set_device_mapping(0);
+    ~unmapped_device_memory() { mtl5_vulkan_set_device_mapping(previous); }
+};
+
+// Small integers, so every product and sum is exact in float and the GPU's
+// result can be compared with the host's exactly when k is small.
+template <typename Orientation, typename V = float>
+mat_in<memory_space::host, Orientation, V> filled(std::size_t r, std::size_t c, int seed) {
+    mat_in<memory_space::host, Orientation, V> A(r, c);
+    for (std::size_t i = 0; i < r; ++i)
+        for (std::size_t j = 0; j < c; ++j)
+            A(i, j) = V(int((i * 3 + j * 5 + std::size_t(seed)) % 7) - 3);
+    return A;
+}
+
+template <typename M1, typename M2>
+bool close(const M1& X, const M2& Y, float tol = 1e-4f) {
+    if (X.num_rows() != Y.num_rows() || X.num_cols() != Y.num_cols()) return false;
+    for (std::size_t i = 0; i < X.num_rows(); ++i)
+        for (std::size_t j = 0; j < X.num_cols(); ++j)
+            // Written so that a NaN fails: it compares false with everything.
+            if (!(std::abs(float(X(i, j)) - float(Y(i, j))) <= tol)) return false;
+    return true;
+}
+
+// C = A * B on the GPU, in the given orientations, against the host product.
+template <typename Space, typename OA, typename OB, typename OC>
+void check_gemm(std::size_t m, std::size_t k, std::size_t n) {
+    INFO("m = " << m << ", k = " << k << ", n = " << n);
+    const auto A = filled<OA>(m, k, 1);
+    const auto B = filled<OB>(k, n, 2);
+    mat_in<memory_space::host, OC> ref(m, n);
+    mult(A, B, ref);
+
+    const auto dA = copy_to<Space>(A);
+    const auto dB = copy_to<Space>(B);
+    mat_in<Space, OC> dC(m, n);
+    mult(dA, dB, dC);
+    CHECK(close(to_host(dC), ref));
+}
+
+template <typename Orientation, typename Space>
+void check_gemv(std::size_t m, std::size_t n) {
+    INFO("m = " << m << ", n = " << n);
+    const auto A = filled<Orientation>(m, n, 3);
+    vec::dense_vector<float> x(n);
+    for (std::size_t j = 0; j < n; ++j) x(j) = float(int(j % 5) - 2);
+    vec::dense_vector<float> ref(m);
+    mult(A, x, ref);
+    const auto dA = copy_to<Space>(A);
+    const auto dx = copy_to<Space>(x);
+    vec_in<Space> dy(m);
+    mult(dA, dx, dy);
+    const auto y = to_host(dy);
+    bool ok = true;
+    for (std::size_t i = 0; i < m; ++i)
+        if (!(std::abs(y(i) - ref(i)) <= 1e-4f)) ok = false;
+    CHECK(ok);
+}
+
+} // namespace
+
+TEST_CASE("vulkan: the runtime and its memory kinds", "[vulkan][1022]") {
+    STATIC_REQUIRE(DeviceRuntime<vulkan>);
+    STATIC_REQUIRE(vulkan::supports<float>);
+    STATIC_REQUIRE(!vulkan::supports<double>);
+    STATIC_REQUIRE(std::is_same_v<dev::handle_type<float>, vulkan::buffer<float>>);
+    STATIC_REQUIRE(std::is_same_v<shrd::handle_type<float>, vulkan::buffer<float>>);
+    STATIC_REQUIRE(!dev::host_accessible);
+    STATIC_REQUIRE(shrd::host_accessible);
+    STATIC_REQUIRE(AllocatingMemorySpace<dev, float>);
+    STATIC_REQUIRE(AllocatingMemorySpace<shrd, float>);
+    // Buffers are zero-filled, so T{} must be zero bytes.
+    struct initialized { int value = 7; };
+    STATIC_REQUIRE(!AllocatingMemorySpace<dev, initialized>);
+    STATIC_REQUIRE(!AllocatingMemorySpace<shrd, initialized>);
+    require_vulkan();
+    INFO("device: " << vulkan::device_name());
+    CHECK(vulkan::device_name()[0] != '\0');
+}
+
+TEST_CASE("vulkan: buffers are zero-filled, and copy moves data both ways", "[vulkan][1022]") {
+    require_vulkan();
+    auto exercise = [] {
+        vec_in<dev> d(5);
+        const auto z = to_host(d);
+        for (std::size_t i = 0; i < 5; ++i) CHECK(z(i) == 0.0f);
+        const vec::dense_vector<float> h = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f};
+        copy(h, d);
+        const auto back = to_host(d);
+        for (std::size_t i = 0; i < 5; ++i) CHECK(back(i) == h(i));
+        vec_in<dev> d2(5);
+        copy(d, d2);   // buffer to buffer
+        CHECK(to_host(d2)(4) == 5.0f);
+        vec_in<shrd> s(5);
+        copy(d, s);    // device to shared
+        CHECK(s[2] == 3.0f);
+    };
+    SECTION("device memory, mapped where the device allows") { exercise(); }
+    SECTION("device memory through staging buffers and transfer commands") {
+        unmapped_device_memory unmapped;
+        exercise();
+    }
+    SECTION("shared memory is host-accessible") {
+        vec_in<shrd> s(3);
+        CHECK(s[0] == 0.0f);
+        s[1] = 7.0f;
+        CHECK(to_host(s)(1) == 7.0f);
+        vec_in<dev> d = copy_to<dev>(s);
+        CHECK(to_host(d)(1) == 7.0f);
+    }
+    SECTION("views by offset into one device buffer") {
+        vec_in<dev> whole = copy_to<dev>(vec::dense_vector<float>{1.0f, 2.0f, 3.0f, 4.0f});
+        vec_in<dev> lo(2, whole.data());
+        vec_in<dev> hi(2, vulkan::offset(whole.data(), 2));
+        copy(lo, hi);
+        const auto back = to_host(whole);
+        CHECK(back(2) == 1.0f);
+        CHECK(back(3) == 2.0f);
+        vec_in<dev> overlapping(2, vulkan::offset(whole.data(), 1));
+        CHECK_THROWS_AS(copy(lo, overlapping), std::invalid_argument);
+    }
+}
+
+TEST_CASE("vulkan: byte copies at unaligned offsets keep their neighbours", "[vulkan][1022]") {
+    // vkCmdFillBuffer needs four-byte offsets and sizes; the copies do not.
+    // Through staging buffers, an unaligned transfer must leave the bytes
+    // around it alone.
+    require_vulkan();
+    unmapped_device_memory unmapped;
+    using bvec = vec_in<dev, unsigned char>;
+    vec::dense_vector<unsigned char> h(7);
+    for (std::size_t i = 0; i < 7; ++i) h(i) = static_cast<unsigned char>(10 + i);
+
+    bvec d(7);
+    copy(h, d);
+    CHECK(to_host(d)(6) == 16);
+
+    bvec mid(3, vulkan::offset(d.data(), 1));   // bytes 1..3
+    copy(vec::dense_vector<unsigned char>{1, 2, 3}, mid);
+    auto back = to_host(d);
+    CHECK(back(0) == 10);
+    CHECK(back(1) == 1);
+    CHECK(back(3) == 3);
+    CHECK(back(4) == 14);
+
+    bvec tail(3, vulkan::offset(d.data(), 4));  // bytes 4..6, from bytes 1..3
+    copy(mid, tail);
+    back = to_host(d);
+    CHECK(back(3) == 3);
+    CHECK(back(4) == 1);
+    CHECK(back(6) == 3);
+
+    // Zeroing an unaligned range (the fill's fallback through a staging copy).
+    REQUIRE(mtl5_vulkan_fill_zero(d.data().object, 2, 3) == 0);
+    back = to_host(d);
+    CHECK(back(1) == 1);
+    CHECK(back(2) == 0);
+    CHECK(back(4) == 0);
+    CHECK(back(5) == 2);
+
+    bvec one(1);
+    CHECK(to_host(one)(0) == 0);
+}
+
+TEST_CASE("vulkan: mult of matrices runs on the GPU, in every orientation", "[vulkan][1022]") {
+    require_vulkan();
+    using R = tag::row_major;
+    using C = tag::col_major;
+    // Rectangular, so a transposed operand or a swapped dimension shows.
+    check_gemm<dev, R, R, R>(5, 3, 4);
+    check_gemm<dev, R, R, C>(5, 3, 4);
+    check_gemm<dev, R, C, R>(5, 3, 4);
+    check_gemm<dev, R, C, C>(5, 3, 4);
+    check_gemm<dev, C, R, R>(5, 3, 4);
+    check_gemm<dev, C, R, C>(5, 3, 4);
+    check_gemm<dev, C, C, R>(5, 3, 4);
+    check_gemm<dev, C, C, C>(5, 3, 4);
+    check_gemm<shrd, R, C, R>(5, 3, 4);
+    check_gemm<dev, R, R, R>(1, 1, 1);
+}
+
+TEST_CASE("vulkan: mult across the shader's 16 x 16 tiles", "[vulkan][1022]") {
+    // Sizes on both sides of the tile edges, and k across several tiles of
+    // the inner loop. The entries are integers in [-3, 3] and k < 100, so
+    // every partial sum is an integer below 2^24: exact in float, whatever
+    // the order of the additions.
+    require_vulkan();
+    using R = tag::row_major;
+    using C = tag::col_major;
+    check_gemm<dev, R, R, R>(16, 16, 16);
+    check_gemm<dev, R, R, R>(17, 15, 33);
+    check_gemm<dev, C, R, C>(33, 47, 17);
+    check_gemm<shrd, R, C, R>(64, 48, 80);
+    check_gemm<dev, C, C, R>(130, 70, 95);
+}
+
+TEST_CASE("vulkan: operands at offsets inside larger buffers", "[vulkan][1022]") {
+    // The shaders bind whole buffers and take each operand's element offset
+    // as a push constant: matrices viewed at an offset must be read and
+    // written there, and nothing around them touched.
+    require_vulkan();
+    const auto A = filled<tag::row_major>(6, 5, 1);
+    const auto B = filled<tag::col_major>(5, 7, 2);
+    mat::dense2D<float> ref(6, 7);
+    mult(A, B, ref);
+
+    vec_in<dev> pool(300);   // one buffer holding A at 3, B at 40 and C at 101
+    mat_in<dev> dA(6, 5, vulkan::offset(pool.data(), 3));
+    mat_in<dev, tag::col_major> dB(5, 7, vulkan::offset(pool.data(), 40));
+    mat_in<dev> dC(6, 7, vulkan::offset(pool.data(), 101));
+    copy(A, dA);
+    copy(B, dB);
+    mult(dA, dB, dC);
+    CHECK(close(to_host(dC), ref));
+    const auto all = to_host(pool);
+    CHECK(all(2) == 0.0f);      // before A
+    CHECK(all(100) == 0.0f);    // between B (40..74) and C
+    CHECK(all(143) == 0.0f);    // after C (101..142)
+
+    vec_in<dev> dx(7, vulkan::offset(pool.data(), 150));
+    vec_in<dev> dy(6, vulkan::offset(pool.data(), 160));
+    const vec::dense_vector<float> x = {1.0f, -1.0f, 2.0f, 0.0f, 3.0f, -2.0f, 1.0f};
+    copy(x, dx);
+    vec::dense_vector<float> y6(6);
+    mult(ref, x, y6);
+    mult(dC, dx, dy);
+    const auto y = to_host(dy);
+    for (std::size_t i = 0; i < 6; ++i) CHECK(std::abs(y(i) - y6(i)) <= 1e-3f);
+}
+
+TEST_CASE("vulkan: mult of matrices at the edges", "[vulkan][1022]") {
+    require_vulkan();
+    SECTION("an empty inner dimension gives zeros") {
+        mat_in<dev> A(3, 0), B(0, 2);
+        mat_in<dev> C = copy_to<dev>(filled<tag::row_major>(3, 2, 4));
+        mult(A, B, C);
+        const auto h = to_host(C);
+        for (std::size_t i = 0; i < 3; ++i)
+            for (std::size_t j = 0; j < 2; ++j) CHECK(h(i, j) == 0.0f);
+    }
+    SECTION("an empty inner dimension gives zeros in unmapped device memory") {
+        unmapped_device_memory unmapped;
+        mat_in<dev> A(3, 0), B(0, 2);
+        mat_in<dev> C = copy_to<dev>(filled<tag::row_major>(3, 2, 4));
+        mult(A, B, C);
+        const auto h = to_host(C);
+        for (std::size_t i = 0; i < 3; ++i)
+            for (std::size_t j = 0; j < 2; ++j) CHECK(h(i, j) == 0.0f);
+    }
+    SECTION("an empty result writes nothing") {
+        mat_in<dev> A(0, 3), B(3, 2), C(0, 2);
+        mult(A, B, C);
+        CHECK(C.num_rows() == 0);
+    }
+    SECTION("C the same matrix as an operand goes through a temporary") {
+        const auto A = filled<tag::row_major>(20, 20, 1);
+        const auto B = filled<tag::row_major>(20, 20, 2);
+        mat::dense2D<float> ref(20, 20);
+        mult(A, B, ref);
+        mat_in<dev> dA = copy_to<dev>(A);
+        const auto dB = copy_to<dev>(B);
+        mult(dA, dB, dA);
+        CHECK(close(to_host(dA), ref));
+    }
+    SECTION("mismatched dimensions throw") {
+        mat_in<dev> A(3, 2), B(3, 2), C(3, 2);
+        CHECK_THROWS_AS(mult(A, B, C), std::invalid_argument);
+    }
+}
+
+TEST_CASE("vulkan: mult of a matrix and a vector runs on the GPU", "[vulkan][1022]") {
+    require_vulkan();
+    check_gemv<tag::row_major, dev>(5, 3);
+    check_gemv<tag::col_major, dev>(5, 3);
+    check_gemv<tag::col_major, shrd>(5, 3);
+    // Rows longer than the 64-wide workgroup, and many rows.
+    check_gemv<tag::row_major, dev>(300, 200);
+    check_gemv<tag::col_major, dev>(1000, 70);
+    SECTION("an empty inner dimension gives zeros") {
+        mat_in<dev> A(2, 0);
+        vec_in<dev> e(0);
+        vec_in<dev> y = copy_to<dev>(vec::dense_vector<float>{5.0f, 6.0f});
+        mult(A, e, y);
+        CHECK(to_host(y)(1) == 0.0f);
+    }
+}
+
+TEST_CASE("vulkan: double takes the host path in shared memory", "[vulkan][1022]") {
+    // The shaders compute in float: double never reaches them. Shared memory
+    // is host-accessible, so the host kernels compute it in place.
+    require_vulkan();
+    const auto A = filled<tag::row_major, double>(3, 2, 1);
+    const auto B = filled<tag::row_major, double>(2, 3, 2);
+    mat::dense2D<double> ref(3, 3);
+    mult(A, B, ref);
+    const auto sA = copy_to<shrd>(A);
+    const auto sB = copy_to<shrd>(B);
+    mat_in<shrd, tag::row_major, double> sC(3, 3);
+    namespace dt = detail::dispatch_trace;
+    dt::reset();
+    mult(sA, sB, sC);
+    CHECK(dt::count(dt::path::gemm_vulkan) == 0);
+    for (std::size_t i = 0; i < 3; ++i)
+        for (std::size_t j = 0; j < 3; ++j) CHECK(sC(i, j) == ref(i, j));
+}
+
+TEST_CASE("vulkan: shared and device operands both reach the shaders, not the host loop", "[vulkan][1022]") {
+    require_vulkan();
+    namespace dt = detail::dispatch_trace;
+    const auto A = filled<tag::row_major>(3, 3, 1);
+    const vec::dense_vector<float> x = {1.0f, 2.0f, 3.0f};
+
+    dt::reset();
+    const auto sA = copy_to<shrd>(A);
+    mat_in<shrd> sC(3, 3);
+    mult(sA, sA, sC);   // host-accessible, so it enters the Matrix overload
+    const auto sx = copy_to<shrd>(x);
+    vec_in<shrd> sy(3);
+    mult(sA, sx, sy);
+    CHECK(dt::count(dt::path::gemm_vulkan) == 1);
+    CHECK(dt::count(dt::path::gemv_vulkan) == 1);
+    CHECK(dt::count(dt::path::gemm_generic) == 0);
+    CHECK(dt::count(dt::path::gemv_generic) == 0);
+
+    dt::reset();
+    const auto dA = copy_to<dev>(A);
+    mat_in<dev> dC(3, 3);
+    mult(dA, dA, dC);
+    CHECK(dt::count(dt::path::gemm_vulkan) == 1);
+}
+
+// Only without MTL5_PREFERRED_RUNTIME, which names another runtime on purpose.
+#if !defined(MTL5_PREFERRED_RUNTIME)
+TEST_CASE("vulkan: device<> names Vulkan in a Vulkan build", "[vulkan][1022]") {
+    STATIC_REQUIRE(std::is_same_v<runtime::preferred, vulkan>);
+    STATIC_REQUIRE(std::is_same_v<memory_space::device<>, dev>);
+    STATIC_REQUIRE(std::is_same_v<memory_space::shared<>, shrd>);
+    require_vulkan();
+    vec_in<memory_space::device<>> d(2);
+    CHECK(to_host(d)(1) == 0.0f);
+}
+#endif
+
+TEST_CASE("vulkan: a pinned operand stays on the host path", "[vulkan][1022]") {
+    // pinned<vulkan> is host memory named by a pointer, which a shader cannot
+    // bind: the product runs on the host, with the shared operands read
+    // through their host addresses.
+    using pin = memory_space::pinned<vulkan>;
+    STATIC_REQUIRE(!interface::vulkan::gemv_dispatches_v<void, mat_in<shrd>, vec_in<pin>, vec_in<shrd>>);
+    STATIC_REQUIRE(!interface::vulkan::gemm_dispatches_v<void, mat_in<shrd>, mat_in<pin>, mat_in<shrd>>);
+    require_vulkan();
+    namespace dt = detail::dispatch_trace;
+    mat_in<shrd> A(1, 1);
+    A(0, 0) = 3.0f;
+    float xbuf[1] = {2.0f};
+    vec_in<pin> x(1, xbuf);
+    vec_in<shrd> y(1);
+    dt::reset();
+    mult(A, x, y);
+    CHECK(y[0] == 6.0f);
+    CHECK(dt::count(dt::path::gemv_vulkan) == 0);
+}
