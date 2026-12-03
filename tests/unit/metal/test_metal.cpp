@@ -376,7 +376,7 @@ void check_lu(std::size_t n) {
 }
 
 template <typename Space, typename Orientation>
-void check_cholesky(std::size_t n) {
+void check_cholesky(std::size_t n, float tol = 1e-4f) {
     const auto A = spd<Orientation>(n);
     auto ref = A;
     REQUIRE(cholesky_factor(ref) == 0);
@@ -387,14 +387,24 @@ void check_cholesky(std::size_t n) {
     REQUIRE(cholesky_factor(dA) == 0);
     const auto L = to_host(dA);
     for (std::size_t i = 0; i < n; ++i)
-        for (std::size_t j = 0; j <= i; ++j) CHECK(std::abs(L(i, j) - ref(i, j)) < 1e-4f);
+        for (std::size_t j = 0; j <= i; ++j) CHECK(std::abs(L(i, j) - ref(i, j)) < tol);
 
     const auto db = copy_to<Space>(rhs(n));
     vec_in<Space> dx(n);
     cholesky_solve(dA, dx, db);
     const auto x = to_host(dx);
-    for (std::size_t i = 0; i < n; ++i) CHECK(std::abs(x(i) - ref_x(i)) < 1e-4f);
+    for (std::size_t i = 0; i < n; ++i) CHECK(std::abs(x(i) - ref_x(i)) < tol);
 }
+
+// Sets interface::metal::cholesky_gpu_min_order for one scope, so that a test
+// reaches the GPU's blocked Cholesky at small orders in a LAPACK build too.
+struct gpu_cholesky_from {
+    std::size_t saved = interface::metal::cholesky_gpu_min_order;
+    explicit gpu_cholesky_from(std::size_t n) { interface::metal::cholesky_gpu_min_order = n; }
+    ~gpu_cholesky_from() { interface::metal::cholesky_gpu_min_order = saved; }
+    gpu_cholesky_from(const gpu_cholesky_from&) = delete;
+    gpu_cholesky_from& operator=(const gpu_cholesky_from&) = delete;
+};
 
 } // namespace
 
@@ -422,13 +432,76 @@ TEST_CASE("metal: cholesky_factor and cholesky_solve on Metal memory, in either 
     check_cholesky<dev, tag::col_major>(1);
     CHECK(dt::count(dt::path::potrf_metal) == 5);
     CHECK(dt::count(dt::path::potrs_metal) == 5);
-    // With LAPACK linked, the host factors (#1036): MPS's Cholesky is slower
-    // than spotrf at every size measured. Without it, MPS does.
+    // With LAPACK linked, the host factors orders below
+    // cholesky_gpu_min_order (#1036); without it, the GPU always does.
 #if defined(MTL5_HAS_LAPACK)
     CHECK(dt::count(dt::path::potrf_metal_host) == 5);
 #else
     CHECK(dt::count(dt::path::potrf_metal_host) == 0);
 #endif
+}
+
+// The GPU factorization itself, before any host fallback: it must report
+// success (status 0, a positive diagonal) and leave the host's factor. Through
+// cholesky_factor, a GPU path that always failed would still pass, finished by
+// the host (review of #1042).
+template <typename Space, typename Orientation>
+void check_gpu_cholesky_succeeds(std::size_t n) {
+    const auto A = spd<Orientation>(n);
+    auto ref = A;
+    REQUIRE(cholesky_factor(ref) == 0);
+    const auto dA = copy_to<Space>(A);
+    mat_in<Space, Orientation> dF(n, n);
+    std::vector<float> diag(n, -1.0f);
+    int status = -1;
+    const auto ha = dA.data();
+    const auto hf = dF.data();
+    REQUIRE(mtl5_metal_spotrf(std::is_same_v<Orientation, tag::col_major> ? 1 : 0, n, ha.object, ha.offset,
+                              hf.object, hf.offset, diag.data(), &status) == 0);
+    CHECK(status == 0);
+    for (std::size_t i = 0; i < n; ++i) CHECK(diag[i] > 0.0f);
+    const auto F = to_host(dF);
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j <= i; ++j) CHECK(std::abs(F(i, j) - ref(i, j)) < 1e-3f);
+}
+
+TEST_CASE("metal: cholesky_factor factors blocks on the GPU, across the block edges (#1036)", "[metal][1036]") {
+    require_metal();
+    namespace dt = detail::dispatch_trace;
+    const gpu_cholesky_from every_order(0);
+    dt::reset();
+    // Blocks are 64 wide: 63 and 64 are one block, 65 leaves a one-row panel,
+    // and 129 and 200 end on a partial block.
+    for (std::size_t n : {63u, 64u, 65u, 129u, 200u}) {
+        check_cholesky<dev, tag::row_major>(n, 1e-3f);
+        check_cholesky<dev, tag::col_major>(n, 1e-3f);
+        check_cholesky<shrd, tag::row_major>(n, 1e-3f);
+        check_cholesky<shrd, tag::col_major>(n, 1e-3f);
+        check_gpu_cholesky_succeeds<dev, tag::row_major>(n);
+        check_gpu_cholesky_succeeds<dev, tag::col_major>(n);
+        check_gpu_cholesky_succeeds<shrd, tag::row_major>(n);
+        check_gpu_cholesky_succeeds<shrd, tag::col_major>(n);
+    }
+    CHECK(dt::count(dt::path::potrf_metal) == 20);
+    CHECK(dt::count(dt::path::potrf_metal_host) == 0);
+}
+
+TEST_CASE("metal: a failure in a later block returns the host's code and factor (#1036)", "[metal][1036]") {
+    // The blocks after a failed one are meaningless; the host factors a copy
+    // of the input, so the code and the contents of A are the host's.
+    require_metal();
+    const gpu_cholesky_from every_order(0);
+    auto check = [](auto A) {
+        A(150, 150) = -1.0e4f;
+        auto ref = A;
+        const int ref_info = cholesky_factor(ref);
+        REQUIRE(ref_info == 151);
+        auto dA = copy_to<dev>(A);
+        CHECK(cholesky_factor(dA) == ref_info);
+        CHECK(close(to_host(dA), ref, 0.0f));
+    };
+    check(spd<tag::row_major>(200));
+    check(spd<tag::col_major>(200));
 }
 
 TEST_CASE("metal: a failed factorization returns the host's code and factor", "[metal][1021]") {

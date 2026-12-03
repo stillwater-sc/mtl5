@@ -16,11 +16,13 @@
 #import <Metal/Metal.h>
 #import <MetalPerformanceShaders/MetalPerformanceShaders.h>
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -151,6 +153,17 @@ MPSMatrix* matrix(id<MTLBuffer> b, std::size_t off, std::size_t rows, std::size_
 
 MPSMatrix* matrix(const void* buf, std::size_t off, std::size_t rows, std::size_t cols) {
     return matrix(buffer_of(buf), off, rows, cols);
+}
+
+/// A rows x cols float matrix at byte offset off in b, with `stride` floats
+/// from one row to the next: a block of a larger row-major matrix.
+MPSMatrix* strided(id<MTLBuffer> b, std::size_t off, std::size_t rows, std::size_t cols, std::size_t stride) {
+    if (b == nil) return nil;
+    MPSMatrixDescriptor* d = [MPSMatrixDescriptor matrixDescriptorWithRows:rows
+                                                                   columns:cols
+                                                                  rowBytes:stride * sizeof(float)
+                                                                  dataType:MPSDataTypeFloat32];
+    return [[MPSMatrix alloc] initWithBuffer:b offset:off descriptor:d];
 }
 
 id<MTLBuffer> new_buffer(std::size_t bytes, bool shared) {
@@ -430,26 +443,105 @@ int mtl5_metal_sgetrs(int col_major, std::size_t n, const void* f, std::size_t f
 
 /// Cholesky, A = L*L^T, with L where the lower triangle of A is (see above).
 /// status receives MPS's status, 0 on success.
+///
+/// Blocked and right-looking (#1036). MPSMatrixDecompositionCholesky on the
+/// whole matrix ran at 5.9 GFLOP/s at n = 2048 on an Apple M2, while MPS's
+/// matrix multiply ran at 2700. So MPS factors only the nb x nb diagonal
+/// blocks; MPSMatrixSolveTriangular forms the panel below (or, column-major,
+/// beside) each one, and MPSMatrixMultiplication updates the trailing matrix,
+/// where nearly all the flops are. All of it is one command buffer. The update
+/// computes the whole trailing block, not only its lower triangle: the extra
+/// flops run on the fast multiply, and splitting it into panels measured no
+/// faster. So the strictly upper triangle of the factor is not the input's.
+///
+/// Row-major storage is factored as A = L*L^T. Column-major storage, read
+/// row-major, is A^T, which is factored as U^T*U: U lies where L does in A.
 int mtl5_metal_spotrf(int col_major, std::size_t n, const void* a, std::size_t a_off,
                       void* f, std::size_t f_off, float* diag, int* status) {
     @autoreleasepool {
-        id<MTLBuffer> st = new_buffer(sizeof(MPSMatrixDecompositionStatus), true);
+        const char* what = "mtl5_metal_spotrf";
+        // Measured on the M2: 64 is fastest up to n = 2048, 128 from 4096 on.
+        const std::size_t nb = n >= 4096 ? 128 : 64;
+        const std::size_t blocks = (n + nb - 1) / nb;
+        const bool lower = col_major == 0;
+        // One status buffer per diagonal block: MPS writes each at offset 0.
+        std::vector<id<MTLBuffer>> st(blocks);
+        for (auto& b : st)
+            if ((b = new_buffer(sizeof(MPSMatrixDecompositionStatus), true)) == nil)
+                return fail(2, "mtl5_metal_spotrf: could not allocate the status");
         id<MTLBuffer> dg = new_buffer(n * sizeof(float), true);
-        if (st == nil || dg == nil) return fail(2, "mtl5_metal_spotrf: could not allocate the status");
-        MPSMatrix* src = matrix(a, a_off, n, n);
-        MPSMatrix* dst = matrix(f, f_off, n, n);
-        MPSMatrixDecompositionCholesky* chol =
-            [[MPSMatrixDecompositionCholesky alloc] initWithDevice:ctx().device lower:(col_major == 0) order:n];
-        if (src == nil || dst == nil || chol == nil)
-            return fail(4, "mtl5_metal_spotrf: MPS could not create the decomposition or its matrices");
+        // The panel's solve is written to scratch, then copied into place: MPS
+        // does not document that the solution may overwrite the right-hand side.
+        id<MTLBuffer> work = n > nb ? new_buffer(nb * (n - nb) * sizeof(float), false) : nil;
+        if (dg == nil || (n > nb && work == nil))
+            return fail(2, "mtl5_metal_spotrf: could not allocate the status or scratch");
+        id<MTLBuffer> fb = buffer_of(f);
+        id<MTLDevice> dev = ctx().device;
         id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
         if (cb == nil) return fail(5, "mtl5_metal_spotrf: no command buffer");
-        [chol encodeToCommandBuffer:cb sourceMatrix:src resultMatrix:dst status:st];
-        if (!encode_diagonal(cb, buffer_of(f), f_off, n, dg)) return fail(5, "mtl5_metal_spotrf: no blit encoder");
-        const int rc = run(cb, "mtl5_metal_spotrf");
+
+        // The rows x cols block at (r, c) of the n x n factor, and a rows x cols
+        // matrix at the start of the scratch.
+        auto at = [&](std::size_t r, std::size_t c, std::size_t rows, std::size_t cols) {
+            return strided(fb, f_off + (r * n + c) * sizeof(float), rows, cols, n);
+        };
+        auto scratch = [&](std::size_t rows, std::size_t cols) { return strided(work, 0, rows, cols, cols); };
+        auto copy = [&](MPSMatrix* from, MPSMatrix* to, std::size_t rows, std::size_t cols) {
+            MPSMatrixCopy* c = [[MPSMatrixCopy alloc] initWithDevice:dev copyRows:rows copyColumns:cols
+                                                sourcesAreTransposed:NO destinationsAreTransposed:NO];
+            MPSMatrixCopyDescriptor* d = [MPSMatrixCopyDescriptor descriptorWithSourceMatrix:from destinationMatrix:to
+                                                                                      offsets:(MPSMatrixCopyOffsets){0, 0, 0, 0}];
+            if (c == nil || d == nil || from == nil || to == nil) return false;
+            [c encodeToCommandBuffer:cb copyDescriptor:d];
+            return true;
+        };
+
+        if ((a != f || a_off != f_off) && !copy(matrix(a, a_off, n, n), matrix(f, f_off, n, n), n, n))
+            return fail(4, "mtl5_metal_spotrf: MPS could not copy the input");
+        for (std::size_t k = 0, blk = 0; k < n; k += nb, ++blk) {
+            const std::size_t b = std::min(nb, n - k), m = n - k - b;
+            MPSMatrix* a11 = at(k, k, b, b);
+            MPSMatrixDecompositionCholesky* chol =
+                [[MPSMatrixDecompositionCholesky alloc] initWithDevice:dev lower:lower order:b];
+            if (a11 == nil || chol == nil) return fail(4, "mtl5_metal_spotrf: MPS could not create the decomposition");
+            [chol encodeToCommandBuffer:cb sourceMatrix:a11 resultMatrix:a11 status:st[blk]];
+            if (m == 0) break;
+            // lower: L21 = A21 * L11^-T, then A22 -= L21 * L21^T.
+            // upper: U12 = U11^-T * A12, then A22 -= U12^T * U12.
+            MPSMatrix* panel = lower ? at(k + b, k, m, b) : at(k, k + b, b, m);
+            MPSMatrix* tmp = lower ? scratch(m, b) : scratch(b, m);
+            MPSMatrixSolveTriangular* trsm = [[MPSMatrixSolveTriangular alloc] initWithDevice:dev
+                                                                                        right:lower
+                                                                                        upper:!lower
+                                                                                    transpose:YES
+                                                                                         unit:NO
+                                                                                        order:b
+                                                                       numberOfRightHandSides:m
+                                                                                        alpha:1.0];
+            MPSMatrixMultiplication* update = [[MPSMatrixMultiplication alloc] initWithDevice:dev
+                                                                                transposeLeft:!lower
+                                                                               transposeRight:lower
+                                                                                   resultRows:m
+                                                                                resultColumns:m
+                                                                              interiorColumns:b
+                                                                                        alpha:-1.0
+                                                                                         beta:1.0];
+            MPSMatrix* a22 = at(k + b, k + b, m, m);
+            if (panel == nil || tmp == nil || trsm == nil || update == nil || a22 == nil)
+                return fail(4, "mtl5_metal_spotrf: MPS could not create the panel solve or the update");
+            [trsm encodeToCommandBuffer:cb sourceMatrix:a11 rightHandSideMatrix:panel solutionMatrix:tmp];
+            if (!copy(tmp, panel, lower ? m : b, lower ? b : m))
+                return fail(4, "mtl5_metal_spotrf: MPS could not copy the panel");
+            [update encodeToCommandBuffer:cb leftMatrix:panel rightMatrix:panel resultMatrix:a22];
+        }
+        if (!encode_diagonal(cb, fb, f_off, n, dg)) return fail(5, "mtl5_metal_spotrf: no blit encoder");
+        const int rc = run(cb, what);
         if (rc != 0) return rc;
         std::memcpy(diag, dg.contents, n * sizeof(float));
-        *status = static_cast<int>(*static_cast<const MPSMatrixDecompositionStatus*>(st.contents));
+        // A failed block makes every later one meaningless: report the first.
+        *status = 0;
+        for (std::size_t i = 0; i < blocks && *status == 0; ++i)
+            *status = static_cast<int>(*static_cast<const MPSMatrixDecompositionStatus*>(st[i].contents));
         return 0;
     }
 }
