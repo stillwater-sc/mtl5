@@ -8,6 +8,13 @@ its CPU. Every number comes from an `mtl5_bench` session of a device build
 every result was checked against a long-double reference. The fastest memory
 space at each size is in bold.
 
+Above each table, a chart shows the same numbers: GFLOP/s against the matrix
+order n, both on log scales. Colour names the machine; the line style names
+where the operation runs: solid for the CPU, dashed for the GPU on device
+memory, dotted for the GPU including the copies to and from it. Shared memory
+is in the tables only, to keep each chart to three lines a machine. Hovering a
+point in a chart opened on its own shows its value.
+
 | space | operands | what is timed |
 |---|---|---|
 | host | host memory | the host path in the same binary: the system BLAS/LAPACK where the build found one, else MTL5's generic code |
@@ -36,6 +43,8 @@ To add a machine, run a device variant there and publish the session
 
 ## gemm (`mult`, C = A B), f32
 
+![gemm (`mult`, C = A B), f32: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/gemm-f32.svg)
+
 | machine | runtime | space | n = 256 | n = 512 | n = 1024 | n = 2048 |
 |---|---|---|---:|---:|---:|---:|
 | jetson-orin | cuda | host | 91.4 | 109 | 113 | 118 |
@@ -52,6 +61,8 @@ To add a machine, run a device variant there and publish the session
 
 ## gemm (`mult`, C = A B), f64
 
+![gemm (`mult`, C = A B), f64: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/gemm-f64.svg)
+
 | machine | runtime | space | n = 256 | n = 512 | n = 1024 | n = 2048 |
 |---|---|---|---:|---:|---:|---:|
 | jetson-orin | cuda | host | **51.3** | **55.9** | **56.1** | **55.8** |
@@ -64,6 +75,8 @@ To add a machine, run a device variant there and publish the session
 - **mac-mini-m2, metal:** device, shared and copy not measured (metal does not compute in f64).
 
 ## gemv (`mult`, y = A x), f32
+
+![gemv (`mult`, y = A x), f32: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/gemv-f32.svg)
 
 | machine | runtime | space | n = 1024 | n = 2048 | n = 4096 |
 |---|---|---|---:|---:|---:|
@@ -81,6 +94,8 @@ To add a machine, run a device variant there and publish the session
 
 ## gemv (`mult`, y = A x), f64
 
+![gemv (`mult`, y = A x), f64: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/gemv-f64.svg)
+
 | machine | runtime | space | n = 1024 | n = 2048 | n = 4096 |
 |---|---|---|---:|---:|---:|
 | jetson-orin | cuda | host | 10.4 | 7.80 | 7.26 |
@@ -93,6 +108,8 @@ To add a machine, run a device variant there and publish the session
 - **mac-mini-m2, metal:** device, shared and copy not measured (metal does not compute in f64).
 
 ## LU factorization (`lu_factor`), f32
+
+![LU factorization (`lu_factor`), f32: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/lu-f32.svg)
 
 | machine | runtime | space | n = 256 | n = 512 | n = 1024 | n = 2048 |
 |---|---|---|---:|---:|---:|---:|
@@ -110,6 +127,8 @@ To add a machine, run a device variant there and publish the session
 
 ## LU factorization (`lu_factor`), f64
 
+![LU factorization (`lu_factor`), f64: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/lu-f64.svg)
+
 | machine | runtime | space | n = 256 | n = 512 | n = 1024 | n = 2048 |
 |---|---|---|---:|---:|---:|---:|
 | jetson-orin | cuda | host | **7.95** | **16.1** | **25.0** | **30.1** |
@@ -122,6 +141,8 @@ To add a machine, run a device variant there and publish the session
 - **mac-mini-m2, metal:** device, shared and copy not measured (metal does not compute in f64).
 
 ## Cholesky factorization (`cholesky_factor`), f32
+
+![Cholesky factorization (`cholesky_factor`), f32: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/cholesky-f32.svg)
 
 | machine | runtime | space | n = 256 | n = 512 | n = 1024 | n = 2048 |
 |---|---|---|---:|---:|---:|---:|
@@ -138,6 +159,8 @@ To add a machine, run a device variant there and publish the session
 - **mac-mini-m2, metal:** the GPU beats the host in device memory at no size measured; with the copies at no size measured.
 
 ## Cholesky factorization (`cholesky_factor`), f64
+
+![Cholesky factorization (`cholesky_factor`), f64: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/cholesky-f64.svg)
 
 | machine | runtime | space | n = 256 | n = 512 | n = 1024 | n = 2048 |
 |---|---|---|---:|---:|---:|---:|

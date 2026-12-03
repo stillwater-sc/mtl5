@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 430" width="760" height="430" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-label="Cholesky factorization, f64: GFLOP/s against n, log scales">
+<rect width="760" height="430" fill="#ffffff"/>
+<text x="70" y="26" font-size="15" font-weight="600" fill="#191919">Cholesky factorization, f64</text>
+<line x1="70" y1="326.0" x2="570" y2="326.0" stroke="#e6e6e6" stroke-width="1"/>
+<text x="62" y="330.0" font-size="11" text-anchor="end" fill="#666666">1</text>
+<line x1="70" y1="284.2" x2="570" y2="284.2" stroke="#e6e6e6" stroke-width="1"/>
+<text x="62" y="288.2" font-size="11" text-anchor="end" fill="#666666">2</text>
+<line x1="70" y1="228.8" x2="570" y2="228.8" stroke="#e6e6e6" stroke-width="1"/>
+<text x="62" y="232.8" font-size="11" text-anchor="end" fill="#666666">5</text>
+<line x1="70" y1="187.0" x2="570" y2="187.0" stroke="#e6e6e6" stroke-width="1"/>
+<text x="62" y="191.0" font-size="11" text-anchor="end" fill="#666666">10</text>
+<line x1="70" y1="145.2" x2="570" y2="145.2" stroke="#e6e6e6" stroke-width="1"/>
+<text x="62" y="149.2" font-size="11" text-anchor="end" fill="#666666">20</text>
+<line x1="70" y1="89.8" x2="570" y2="89.8" stroke="#e6e6e6" stroke-width="1"/>
+<text x="62" y="93.8" font-size="11" text-anchor="end" fill="#666666">50</text>
+<line x1="70" y1="48.0" x2="570" y2="48.0" stroke="#e6e6e6" stroke-width="1"/>
+<text x="62" y="52.0" font-size="11" text-anchor="end" fill="#666666">100</text>
+<line x1="70.0" y1="48" x2="70.0" y2="326" stroke="#e6e6e6" stroke-width="1"/>
+<text x="70.0" y="344" font-size="11" text-anchor="middle" fill="#666666">256</text>
+<line x1="236.7" y1="48" x2="236.7" y2="326" stroke="#e6e6e6" stroke-width="1"/>
+<text x="236.7" y="344" font-size="11" text-anchor="middle" fill="#666666">512</text>
+<line x1="403.3" y1="48" x2="403.3" y2="326" stroke="#e6e6e6" stroke-width="1"/>
+<text x="403.3" y="344" font-size="11" text-anchor="middle" fill="#666666">1024</text>
+<line x1="570.0" y1="48" x2="570.0" y2="326" stroke="#e6e6e6" stroke-width="1"/>
+<text x="570.0" y="344" font-size="11" text-anchor="middle" fill="#666666">2048</text>
+<line x1="70" y1="326" x2="570" y2="326" stroke="#666666" stroke-width="1"/>
+<text x="320.0" y="364" font-size="12" text-anchor="middle" fill="#666666">matrix order n</text>
+<text transform="translate(18 187.0) rotate(-90)" font-size="12" text-anchor="middle" fill="#666666">GFLOP/s (log scale)</text>
+<polyline points="70.0,216.9 236.7,180.6 403.3,153.2 570.0,143.9" fill="none" stroke="#257de0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="70.0" cy="216.9" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>jetson-orin, host, n = 256: 6.09 GFLOP/s</title></circle>
+<circle cx="236.7" cy="180.6" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>jetson-orin, host, n = 512: 11.1 GFLOP/s</title></circle>
+<circle cx="403.3" cy="153.2" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>jetson-orin, host, n = 1024: 17.5 GFLOP/s</title></circle>
+<circle cx="570.0" cy="143.9" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>jetson-orin, host, n = 2048: 20.4 GFLOP/s</title></circle>
+<polyline points="70.0,260.2 236.7,212.2 403.3,172.1 570.0,151.2" fill="none" stroke="#257de0" stroke-width="2" stroke-dasharray="8 5" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="70.0" cy="260.2" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>jetson-orin, device, n = 256: 2.97 GFLOP/s</title></circle>
+<circle cx="236.7" cy="212.2" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>jetson-orin, device, n = 512: 6.59 GFLOP/s</title></circle>
+<circle cx="403.3" cy="172.1" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>jetson-orin, device, n = 1024: 12.8 GFLOP/s</title></circle>
+<circle cx="570.0" cy="151.2" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>jetson-orin, device, n = 2048: 18.1 GFLOP/s</title></circle>
+<polyline points="70.0,277.3 236.7,218.0 403.3,178.0 570.0,154.7" fill="none" stroke="#257de0" stroke-width="2" stroke-dasharray="2 4" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="70.0" cy="277.3" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>jetson-orin, copy, n = 256: 2.24 GFLOP/s</title></circle>
+<circle cx="236.7" cy="218.0" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>jetson-orin, copy, n = 512: 5.99 GFLOP/s</title></circle>
+<circle cx="403.3" cy="178.0" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>jetson-orin, copy, n = 1024: 11.6 GFLOP/s</title></circle>
+<circle cx="570.0" cy="154.7" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>jetson-orin, copy, n = 2048: 17.1 GFLOP/s</title></circle>
+<polyline points="70.0,139.0 236.7,111.5 403.3,95.0 570.0,84.3" fill="none" stroke="#f47230" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="70.0" cy="139.0" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, host, n = 256: 22.1 GFLOP/s</title></circle>
+<circle cx="236.7" cy="111.5" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, host, n = 512: 34.9 GFLOP/s</title></circle>
+<circle cx="403.3" cy="95.0" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, host, n = 1024: 45.9 GFLOP/s</title></circle>
+<circle cx="570.0" cy="84.3" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, host, n = 2048: 54.8 GFLOP/s</title></circle>
+<line x1="580" y1="84.3" x2="600" y2="84.3" stroke="#f47230" stroke-width="2"/>
+<text x="606" y="88.3" font-size="11" fill="#191919">mac-mini-m2 · host</text>
+<line x1="580" y1="143.9" x2="600" y2="143.9" stroke="#257de0" stroke-width="2"/>
+<text x="606" y="147.9" font-size="11" fill="#191919">jetson-orin · host</text>
+<line x1="580" y1="158.9" x2="600" y2="158.9" stroke="#257de0" stroke-width="2" stroke-dasharray="8 5"/>
+<text x="606" y="162.9" font-size="11" fill="#191919">jetson-orin · device</text>
+<line x1="580" y1="173.9" x2="600" y2="173.9" stroke="#257de0" stroke-width="2" stroke-dasharray="2 4"/>
+<text x="606" y="177.9" font-size="11" fill="#191919">jetson-orin · copy</text>
+<rect x="70" y="377" width="12" height="12" rx="2" fill="#257de0"/>
+<text x="88" y="387" font-size="12" fill="#191919">jetson-orin (cuda)</text>
+<rect x="222" y="377" width="12" height="12" rx="2" fill="#f47230"/>
+<text x="240" y="387" font-size="12" fill="#191919">mac-mini-m2 (metal)</text>
+<line x1="70" y1="407" x2="96" y2="407" stroke="#666666" stroke-width="2"/>
+<text x="102" y="411" font-size="12" fill="#191919">CPU (host memory)</text>
+<line x1="224.5" y1="407" x2="250.5" y2="407" stroke="#666666" stroke-width="2" stroke-dasharray="8 5"/>
+<text x="256.5" y="411" font-size="12" fill="#191919">GPU, device memory</text>
+<line x1="385.5" y1="407" x2="411.5" y2="407" stroke="#666666" stroke-width="2" stroke-dasharray="2 4"/>
+<text x="417.5" y="411" font-size="12" fill="#191919">GPU, with the copies</text>
+</svg>
