@@ -456,3 +456,40 @@ TEST_CASE("vulkan: the C entry points accept empty products (review of #1047)", 
     CHECK(mtl5_vulkan_sgemm(0, 0, 0, 2, 3, h.object, 0, 0, 3, h.object, 0, 3, 2, h.object, 0) == 0);
     CHECK(mtl5_vulkan_sgemm(0, 0, 2, 0, 3, h.object, 0, 2, 3, h.object, 0, 3, 0, h.object, 0) == 0);
 }
+
+TEST_CASE("vulkan: running out of memory is bad_alloc, any other failure runtime_error (review of #1047)", "[vulkan][1022]") {
+    // Faults injected into the Vulkan layer (mtl5_vulkan_inject_fault) take
+    // the failure paths no working device reaches.
+    require_vulkan();
+    SECTION("device memory that runs out, on every memory type") {
+        mtl5_vulkan_inject_fault(1);
+        CHECK_THROWS_AS(vec_in<dev>(4), std::bad_alloc);
+        CHECK(mtl5_vulkan_last_error_code() == 2);
+        CHECK(vulkan::available());     // running out does not disable the backend
+        vec_in<dev> d(4);               // and the next allocation succeeds
+        CHECK(to_host(d)(3) == 0.0f);
+    }
+    SECTION("a Vulkan failure while zero-filling a new buffer") {
+        // Unmapped device memory is zero-filled by a submission, whose fence
+        // reset is made to fail with VK_ERROR_UNKNOWN: not memory exhaustion.
+        unmapped_device_memory unmapped;
+        mtl5_vulkan_inject_fault(2);
+        CHECK_THROWS_AS(vec_in<dev>(4), std::runtime_error);
+        CHECK(mtl5_vulkan_last_error_code() != 2);
+        CHECK(vulkan::available());     // no submission was made, so none is lost
+        vec_in<dev> d(4);
+        CHECK(to_host(d)(0) == 0.0f);
+    }
+    SECTION("a Vulkan failure in a product") {
+        const auto A = filled<tag::row_major>(4, 4, 1);
+        const auto dA = copy_to<dev>(A);
+        mat_in<dev> dC(4, 4);
+        mtl5_vulkan_inject_fault(2);
+        CHECK_THROWS_AS(mult(dA, dA, dC), std::runtime_error);
+        mat::dense2D<float> ref(4, 4);
+        mult(A, A, ref);
+        mult(dA, dA, dC);               // the backend still works
+        CHECK(close(to_host(dC), ref));
+    }
+    mtl5_vulkan_inject_fault(0);
+}

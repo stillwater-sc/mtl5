@@ -125,6 +125,7 @@ The backend uses one Vulkan device for the whole process.
 
 A test skips itself on a machine without a Vulkan device, and fails instead when `MTL5_REQUIRE_VULKAN` is set.
 
+- **Failures injected.** `mtl5_vulkan_inject_fault` makes the next memory allocation run out, or the next fence reset fail with `VK_ERROR_UNKNOWN`. The tests check that running out raises `std::bad_alloc`, that any other failure raises `std::runtime_error`, and that the backend keeps working after either.
 - **Device memory without the mapping.** Device memory is mapped for copies where the device allows it, which on the Adreno and on lavapipe is always. The tests turn that off with `mtl5_vulkan_set_device_mapping(0)`, so the staging-buffer and transfer-command paths a discrete GPU takes run too.
 - **In CI:** GitHub's hosted runners have no GPU, but Mesa's lavapipe implements Vulkan on the CPU. CI's `Linux x64 Vulkan (lavapipe)` lane builds the library and the tests and runs them there on every PR, with `MTL5_REQUIRE_VULKAN` set.
 - **On the board:** lavapipe is not the Adreno. Timing, and how a real driver behaves, are checked on the board.
@@ -155,7 +156,7 @@ MTL5_REQUIRE_VULKAN=1 ctest --test-dir build-clang -R '^vulkan_' --output-on-fai
 MTL5_VULKAN_DEVICE=1 MTL5_REQUIRE_VULKAN=1 build-gcc/tests/unit/vulkan_test_vulkan
 ```
 
-On 2026-12-03 all 15 test cases (134 assertions) passed on the Adreno 623 and on the board's lavapipe, with gcc 13.3 and clang 18.
+On 2026-12-03 all 16 test cases (144 assertions) passed on the Adreno 623 and on the board's lavapipe, with gcc 13.3 and clang 18.
 
 ## Not done yet
 

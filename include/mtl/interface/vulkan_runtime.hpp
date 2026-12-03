@@ -19,6 +19,8 @@
 
 extern "C" {
 const char* mtl5_vulkan_last_error();
+int         mtl5_vulkan_last_error_code();
+int         mtl5_vulkan_inject_fault(int site);
 const char* mtl5_vulkan_init_error();
 int         mtl5_vulkan_available();
 const char* mtl5_vulkan_device_name();
@@ -124,9 +126,10 @@ private:
         if (n > static_cast<std::size_t>(-1) / sizeof(T)) throw std::bad_alloc();
         void* b = mtl5_vulkan_alloc(n * sizeof(T), shared);
         if (b == nullptr) {
-            // A backend that cannot run is a Vulkan failure, not exhaustion.
-            if (!available()) throw std::runtime_error(std::string("runtime::vulkan: ") + mtl5_vulkan_last_error());
-            throw std::bad_alloc();
+            // Only memory that ran out is std::bad_alloc (code 2); any other
+            // failure, a disabled backend among them, carries Vulkan's message.
+            if (mtl5_vulkan_last_error_code() == 2) throw std::bad_alloc();
+            throw std::runtime_error(std::string("runtime::vulkan: ") + mtl5_vulkan_last_error());
         }
         return {b, 0};
     }

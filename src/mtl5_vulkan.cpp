@@ -49,6 +49,26 @@
 namespace {
 
 thread_local std::string last_error;
+thread_local int         last_code = 0;
+
+/// The codes the functions return (and mtl5_vulkan_last_error_code reports).
+/// Only out_of_memory means the memory ran out; the C++ side maps it to
+/// std::bad_alloc and every other code to std::runtime_error.
+enum code : int {
+    not_available   = 1,   // no context, or the backend was disabled
+    out_of_memory   = 2,   // host or device memory, or the allocation count
+    vulkan_error    = 3,   // a Vulkan call failed for another reason
+    unsupported     = 6,   // a size or limit the backend cannot handle
+};
+
+/// Fault injection, for tests of the failure paths (mtl5_vulkan_inject_fault):
+/// the next call at the armed site fails as described there, once.
+enum fault : int { no_fault = 0, fault_allocate_memory = 1, fault_reset_fences = 2 };
+std::atomic<int> armed_fault{no_fault};
+bool take_fault(fault f) {
+    int expected = f;
+    return armed_fault.compare_exchange_strong(expected, no_fault);
+}
 
 /// Whether device memory that is host-visible is mapped for this layer's
 /// copies. mtl5_vulkan_set_device_mapping turns it off, so that tests on an
@@ -58,11 +78,17 @@ std::atomic<bool> map_device_memory{true};
 
 int fail(int code, const std::string& what) {
     last_error = what;
+    last_code  = code;
     return code;
 }
 
+/// out_of_memory for Vulkan's two out-of-memory results, else vulkan_error.
+int code_of(VkResult r) {
+    return r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_OUT_OF_DEVICE_MEMORY ? out_of_memory : vulkan_error;
+}
+
 int fail_vk(VkResult r, const char* what) {
-    return fail(3, std::string(what) + " failed (VkResult " + std::to_string(static_cast<int>(r)) + ")");
+    return fail(code_of(r), std::string(what) + " failed (VkResult " + std::to_string(static_cast<int>(r)) + ")");
 }
 
 /// One allocation: what a buffer handle's object points to.
@@ -319,7 +345,7 @@ context& ctx() {
 bool ready() { return ctx().error.empty() && !ctx().lost.load(); }
 
 int not_ready(const char* what) {
-    return fail(1, std::string(what) + ": " +
+    return fail(not_available, std::string(what) + ": " +
                    (ctx().error.empty() ? std::string("an earlier GPU submission did not complete, so the "
                                                       "Vulkan backend is disabled")
                                         : ctx().error));
@@ -363,7 +389,7 @@ enum class role { device, shared, staging };
 allocation* new_allocation(std::size_t bytes, role kind, const char* what) {
     const bool shared = kind != role::device;
     auto& c = ctx();
-    if (bytes > std::numeric_limits<std::size_t>::max() - 4) { fail(2, std::string(what) + ": size overflows"); return nullptr; }
+    if (bytes > std::numeric_limits<std::size_t>::max() - 4) { fail(out_of_memory, std::string(what) + ": size overflows"); return nullptr; }
     const VkDeviceSize length = (std::max<std::size_t>(bytes, 1) + 3) & ~VkDeviceSize(3);
     auto* a = new allocation;
     a->size   = length;
@@ -372,9 +398,9 @@ allocation* new_allocation(std::size_t bytes, role kind, const char* what) {
     bci.size        = length;
     bci.usage       = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
     bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
-    if (vkCreateBuffer(c.device, &bci, nullptr, &a->buffer) != VK_SUCCESS) {
+    if (const VkResult cr = vkCreateBuffer(c.device, &bci, nullptr, &a->buffer); cr != VK_SUCCESS) {
         delete a;
-        fail(2, std::string(what) + ": vkCreateBuffer failed");
+        fail_vk(cr, (std::string(what) + ": vkCreateBuffer").c_str());
         return nullptr;
     }
     VkMemoryRequirements req;
@@ -394,13 +420,13 @@ allocation* new_allocation(std::size_t bytes, role kind, const char* what) {
     } catch (const std::bad_alloc&) {
         vkDestroyBuffer(c.device, a->buffer, nullptr);
         delete a;
-        fail(2, std::string(what) + ": out of host memory");
+        fail(out_of_memory, std::string(what) + ": out of host memory");
         return nullptr;
     }
     if (types.empty()) {
         vkDestroyBuffer(c.device, a->buffer, nullptr);
         delete a;
-        fail(2, std::string(what) + ": no memory type with a heap large enough");
+        fail(out_of_memory, std::string(what) + ": no memory type with a heap large enough");
         return nullptr;
     }
     // Each buffer is one VkDeviceMemory allocation, and the device caps how
@@ -412,7 +438,7 @@ allocation* new_allocation(std::size_t bytes, role kind, const char* what) {
     if (c.live_allocations >= limit) {
         vkDestroyBuffer(c.device, a->buffer, nullptr);
         delete a;
-        fail(2, std::string(what) + ": the device allows only " + std::to_string(cap) +
+        fail(out_of_memory, std::string(what) + ": the device allows only " + std::to_string(cap) +
                     " live allocations, one of them kept for transfers");
         return nullptr;
     }
@@ -420,40 +446,42 @@ allocation* new_allocation(std::size_t bytes, role kind, const char* what) {
     // running out the next memory type is tried, best first.
     VkResult r = VK_ERROR_OUT_OF_DEVICE_MEMORY;
     std::uint32_t type = types.front();
+    const bool injected_oom = take_fault(fault_allocate_memory);   // every type runs out
     for (std::uint32_t t : types) {
         VkMemoryAllocateInfo mai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
         mai.allocationSize  = req.size;
         mai.memoryTypeIndex = t;
-        r = vkAllocateMemory(c.device, &mai, nullptr, &a->memory);
+        r = injected_oom ? VK_ERROR_OUT_OF_DEVICE_MEMORY : vkAllocateMemory(c.device, &mai, nullptr, &a->memory);
         if (r == VK_SUCCESS) { type = t; break; }
         if (r != VK_ERROR_OUT_OF_DEVICE_MEMORY && r != VK_ERROR_OUT_OF_HOST_MEMORY) break;
     }
     if (r != VK_SUCCESS) {
         vkDestroyBuffer(c.device, a->buffer, nullptr);
         delete a;
-        fail(2, std::string(what) + ": vkAllocateMemory failed (VkResult " + std::to_string(static_cast<int>(r)) + ")");
+        fail_vk(r, (std::string(what) + ": vkAllocateMemory").c_str());
         return nullptr;
     }
     ++c.live_allocations;
-    if (vkBindBufferMemory(c.device, a->buffer, a->memory, 0) != VK_SUCCESS) {
+    if (const VkResult br = vkBindBufferMemory(c.device, a->buffer, a->memory, 0); br != VK_SUCCESS) {
         vkDestroyBuffer(c.device, a->buffer, nullptr);
         vkFreeMemory(c.device, a->memory, nullptr);
         --c.live_allocations;
         delete a;
-        fail(2, std::string(what) + ": vkBindBufferMemory failed");
+        fail_vk(br, (std::string(what) + ": vkBindBufferMemory").c_str());
         return nullptr;
     }
     const auto flags = c.memory.memoryTypes[type].propertyFlags;
     const bool map = shared || map_device_memory.load(std::memory_order_relaxed);
+    VkResult map_result = VK_SUCCESS;
     if (map && (flags & host_mappable) == host_mappable &&
-        vkMapMemory(c.device, a->memory, 0, VK_WHOLE_SIZE, 0, &a->mapped) != VK_SUCCESS) {
+        (map_result = vkMapMemory(c.device, a->memory, 0, VK_WHOLE_SIZE, 0, &a->mapped)) != VK_SUCCESS) {
         a->mapped = nullptr;
         if (shared) {
             vkDestroyBuffer(c.device, a->buffer, nullptr);
             vkFreeMemory(c.device, a->memory, nullptr);
             --c.live_allocations;
             delete a;
-            fail(2, std::string(what) + ": vkMapMemory failed");
+            fail_vk(map_result, (std::string(what) + ": vkMapMemory").c_str());
             return nullptr;
         }
     }
@@ -527,7 +555,8 @@ int submit(const char* what, Record&& record) {
     if (c.lost.load()) return not_ready(what);
     // The fence is reset before each submission, and the submission is not
     // made if the reset fails: vkQueueSubmit needs an unsignaled fence.
-    if (VkResult r = vkResetFences(c.device, 1, &c.fence); r != VK_SUCCESS) return fail_vk(r, what);
+    const VkResult reset = take_fault(fault_reset_fences) ? VK_ERROR_UNKNOWN : vkResetFences(c.device, 1, &c.fence);
+    if (reset != VK_SUCCESS) return fail_vk(reset, what);
     if (VkResult r = vkResetCommandBuffer(c.cmd, 0); r != VK_SUCCESS) return fail_vk(r, what);
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
@@ -556,7 +585,7 @@ int write_locked(allocation* dst, std::size_t off, const void* src, std::size_t 
         return 0;
     }
     allocation* staging = new_allocation(bytes, role::staging, what);
-    if (staging == nullptr) return 2;
+    if (staging == nullptr) return last_code;
     std::memcpy(staging->mapped, src, bytes);
     const int rc = submit(what, [&](VkCommandBuffer cb) {
         VkBufferCopy region{0, off, bytes};
@@ -573,7 +602,7 @@ int read_locked(const allocation* src, std::size_t off, void* dst, std::size_t b
         return 0;
     }
     allocation* staging = new_allocation(bytes, role::staging, what);
-    if (staging == nullptr) return 2;
+    if (staging == nullptr) return last_code;
     const int rc = submit(what, [&](VkCommandBuffer cb) {
         VkBufferCopy region{off, 0, bytes};
         vkCmdCopyBuffer(cb, src->buffer, staging->buffer, 1, &region);
@@ -613,7 +642,7 @@ int dispatch_locked(VkPipeline pipeline, VkPipelineLayout layout, const allocati
     auto& c = ctx();
     for (const allocation* b : buffers)
         if (b->size > c.props.limits.maxStorageBufferRange)
-            return fail(6, std::string(what) + ": an operand's buffer (" + std::to_string(b->size) +
+            return fail(unsupported, std::string(what) + ": an operand's buffer (" + std::to_string(b->size) +
                                " bytes) exceeds the device's maxStorageBufferRange (" +
                                std::to_string(c.props.limits.maxStorageBufferRange) + ")");
     VkDescriptorSetAllocateInfo dsa{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -656,6 +685,17 @@ void strides(bool trans, std::size_t cols, std::size_t& rs, std::size_t& cs) {
 extern "C" {
 
 const char* mtl5_vulkan_last_error() { return last_error.c_str(); }
+
+/// The code of the last failure on the calling thread: 2 when memory ran out
+/// (host or device memory, or the device's allocation count), which the C++
+/// side reports as std::bad_alloc; another nonzero code for any other failure.
+int mtl5_vulkan_last_error_code() { return last_code; }
+
+/// For tests of the failure paths: the next call at `site` fails, once.
+/// 1: the next memory allocation runs out of device memory on every memory
+/// type it tries. 2: the next fence reset returns VK_ERROR_UNKNOWN. 0
+/// disarms. Returns the site armed before.
+int mtl5_vulkan_inject_fault(int site) { return armed_fault.exchange(site); }
 
 int mtl5_vulkan_available() { return ready() ? 1 : 0; }
 
@@ -757,12 +797,12 @@ int mtl5_vulkan_sgemm(int trans_a, int trans_b, std::size_t m, std::size_t n, st
     strides(trans_b != 0, b_cols, b_rs, b_cs);
     const std::size_t gx = (n + 15) / 16, gy = (m + 15) / 16;
     if (!fits_u32({m, n, k, a_off / 4, a_cols, b_off / 4, b_cols, c_off / 4}))
-        return fail(6, "mtl5_vulkan_sgemm: a size or offset exceeds 32 bits");
+        return fail(unsupported, "mtl5_vulkan_sgemm: a size or offset exceeds 32 bits");
     std::lock_guard<std::mutex> lock(ctx().mutex);
     if (ctx().lost.load()) return not_ready("mtl5_vulkan_sgemm");   // lost while waiting for the lock
     const auto& limits = ctx().props.limits;
     if (gx > limits.maxComputeWorkGroupCount[0] || gy > limits.maxComputeWorkGroupCount[1])
-        return fail(6, "mtl5_vulkan_sgemm: the product needs more workgroups than the device allows");
+        return fail(unsupported, "mtl5_vulkan_sgemm: the product needs more workgroups than the device allows");
     const gemm_shape shape{static_cast<std::uint32_t>(m), static_cast<std::uint32_t>(n), static_cast<std::uint32_t>(k),
                            static_cast<std::uint32_t>(a_off / 4), static_cast<std::uint32_t>(a_rs), static_cast<std::uint32_t>(a_cs),
                            static_cast<std::uint32_t>(b_off / 4), static_cast<std::uint32_t>(b_rs), static_cast<std::uint32_t>(b_cs),
@@ -783,14 +823,14 @@ int mtl5_vulkan_sgemv(int trans_a, std::size_t m, std::size_t n,
     std::size_t a_rs, a_cs;
     strides(trans_a != 0, a_cols, a_rs, a_cs);
     if (!fits_u32({m, n, a_off / 4, a_cols, x_off / 4, y_off / 4}))
-        return fail(6, "mtl5_vulkan_sgemv: a size or offset exceeds 32 bits");
+        return fail(unsupported, "mtl5_vulkan_sgemv: a size or offset exceeds 32 bits");
     std::lock_guard<std::mutex> lock(ctx().mutex);
     if (ctx().lost.load()) return not_ready("mtl5_vulkan_sgemv");   // lost while waiting for the lock
     // One workgroup per row, on a two-dimensional grid.
     const std::size_t max_x = ctx().props.limits.maxComputeWorkGroupCount[0];
     const std::size_t gx = std::min(m, max_x), gy = (m + gx - 1) / gx;
     if (gy > ctx().props.limits.maxComputeWorkGroupCount[1])
-        return fail(6, "mtl5_vulkan_sgemv: the product needs more workgroups than the device allows");
+        return fail(unsupported, "mtl5_vulkan_sgemv: the product needs more workgroups than the device allows");
     const gemv_shape shape{static_cast<std::uint32_t>(m), static_cast<std::uint32_t>(n),
                            static_cast<std::uint32_t>(a_off / 4), static_cast<std::uint32_t>(a_rs), static_cast<std::uint32_t>(a_cs),
                            static_cast<std::uint32_t>(x_off / 4), static_cast<std::uint32_t>(y_off / 4)};
