@@ -12,8 +12,8 @@ Above each table, a chart shows the same numbers: GFLOP/s against the matrix
 order n, both on log scales. Colour names the machine; the line style names
 where the operation runs: solid for the CPU, dashed for the GPU on device
 memory, dotted for the GPU including the copies to and from it. Shared memory
-is in the tables only: it tracks device memory closely. Hovering a point in a
-chart opened on its own shows its value.
+is in the tables only, to keep each chart to three lines a machine. Hovering a
+point in a chart opened on its own shows its value.
 
 | space | operands | what is timed |
 |---|---|---|

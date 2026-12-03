@@ -202,6 +202,27 @@ class BackendsPage(unittest.TestCase):
         self.assertEqual(len(polylines), 2)                       # host and copy
         self.assertFalse(any('stroke-dasharray="8 5"' in ln for ln in polylines))
 
+    def test_chart_spaces_sizes_by_their_logarithm(self):
+        # A small-class and a large-class session combine to 128, 256, 1024:
+        # 256 to 1024 is twice as wide as 128 to 256.
+        write_run(self.data, "m1", "20260101T000000Z", "cuda-t6", gemm([1, 1], [2, 2], [1, 1], sizes=(128, 256)))
+        write_run(self.data, "m2", "20260101T000000Z", "hip-t4", gemm([1], [2], [1], sizes=(1024,)))
+        svg = self.charts()["gemm-f32.svg"]
+        xs = {}
+        for n in (128, 256, 1024):
+            line = next(ln for ln in svg.splitlines() if f"device, n = {n}:" in ln)
+            xs[n] = float(line.split('cx="')[1].split('"')[0])
+        self.assertAlmostEqual(xs[1024] - xs[256], 2 * (xs[256] - xs[128]), delta=0.2)
+
+    def test_chart_colour_follows_the_machine_not_the_runtime(self):
+        write_run(self.data, "box", "20260101T000000Z", "cuda-t6", gemm([1, 1], [2, 2], [1, 1]))
+        write_run(self.data, "box", "20260101T000000Z", "hip-t6", gemm([1, 1], [3, 3], [1, 1]))
+        svg = self.charts()["gemm-f32.svg"]
+        self.assertNotIn(backends_page.CHART_COLORS[1], svg)       # one machine, one colour
+        self.assertIn("box (cuda) · device", svg)                   # the runtime in the label
+        self.assertIn("box (hip) · device", svg)
+        self.assertIn("box (cuda, hip)", svg)                       # one legend entry
+
     def test_no_chart_when_nothing_has_a_rate(self):
         rates = {("gemm.n256@host", "f32"): None}
         write_run(self.data, "m1", "20260101T000000Z", "cuda-t6", rates)

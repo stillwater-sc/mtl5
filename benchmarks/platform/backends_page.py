@@ -227,9 +227,8 @@ def table(runs, kernel, dtype):
 # GPU's climb with n and the host's plateau read as slopes. Colour names the
 # machine and stays with it (the first three slots of the reference
 # categorical palette, which stay distinguishable under colour-vision
-# deficiency); line style names the memory space. Shared memory is left out:
-# it tracks device memory within a few percent on both machines, and the table
-# keeps it. Every line is labelled at its right end and in the legend, so
+# deficiency); line style names the memory space. Shared memory is left out
+# to keep each chart to three lines a machine; the table has it. Every line is labelled at its right end and in the legend, so
 # identity never rests on colour alone, and the table is the chart's data view.
 # The SVG carries a white surface, so it reads the same in the site's light and
 # dark themes. Output is deterministic, so --check can compare it.
@@ -253,7 +252,15 @@ def chart(runs, kernel, dtype, title):
     """The SVG for one table, or None when nothing in it has a rate."""
     keys = [k for k in sorted(runs) if any(kk[0] == kernel and kk[1] == dtype for kk in runs[k]["results"])]
     sizes = sorted({kk[2] for k in keys for kk in runs[k]["results"] if kk[0] == kernel and kk[1] == dtype})
-    colors = {k: CHART_COLORS[i % len(CHART_COLORS)] for i, k in enumerate(sorted(runs))}
+    # One colour per machine, however many runtimes it ran; a machine with
+    # more than one names the runtime in its labels.
+    machines = sorted({runs[k]["machine"] for k in runs})
+    colors = {k: CHART_COLORS[machines.index(runs[k]["machine"]) % len(CHART_COLORS)] for k in runs}
+    several = {m for m in machines if sum(runs[k]["machine"] == m for k in runs) > 1}
+
+    def who(k):
+        r = runs[k]
+        return f'{r["machine"]} ({r["label"]})' if r["machine"] in several else r["machine"]
     series = []   # (key, space, dash, label, [(n, gflops) or None per size])
     for k in keys:
         res = runs[k]["results"]
@@ -271,8 +278,12 @@ def chart(runs, kernel, dtype, title):
     L, R, T, B = 70, 190, 48, 104         # room for direct labels right, a two-row legend below
     pw, ph = W - L - R, H - T - B
 
+    # n on a log scale: equal ratios, equal distances, whatever sizes the
+    # machines' size classes combine to.
+    span = math.log(sizes[-1] / sizes[0])
+
     def x(i):
-        return L + (pw * i / (len(sizes) - 1) if len(sizes) > 1 else pw / 2)
+        return L + (pw * math.log(sizes[i] / sizes[0]) / span if span > 0 else pw / 2)
 
     def y(v):
         return T + ph * (hi - math.log10(v)) / (hi - lo)
@@ -323,9 +334,9 @@ def chart(runs, kernel, dtype, title):
         for i, v in enumerate(pts):
             if v is not None:
                 o.append(f'<circle cx="{x(i):.1f}" cy="{y(v):.1f}" r="4" fill="{c}" stroke="{SURFACE}" stroke-width="2">'
-                         f'<title>{esc(run["machine"])}, {space}, n = {sizes[i]}: {fmt(v)} GFLOP/s</title></circle>')
+                         f'<title>{esc(who(k))}, {space}, n = {sizes[i]}: {fmt(v)} GFLOP/s</title></circle>')
         last = max(i for i, v in enumerate(pts) if v is not None)
-        ends.append([y(pts[last]), x(last), c, dash, f'{run["machine"]} · {space}'])
+        ends.append([y(pts[last]), x(last), c, dash, f'{who(k)} · {space}'])
     # direct labels at the right edge, nudged apart so none overlap
     ends.sort(key=lambda e: e[0])
     gap = 15
@@ -344,9 +355,12 @@ def chart(runs, kernel, dtype, title):
         o.append(f'<text x="{L + pw + 36}" y="{ly + 4:.1f}" font-size="11" fill="{INK}">{esc(text)}</text>')
     # legend: machines by colour, spaces by line style
     ly, lx = H - 44, L
-    for k in keys:
-        o.append(f'<rect x="{lx}" y="{ly - 9}" width="12" height="12" rx="2" fill="{colors[k]}"/>')
-        label = f'{runs[k]["machine"]} ({runs[k]["label"]})'
+    for m in machines:
+        mine = [k for k in keys if runs[k]["machine"] == m]
+        if not mine:
+            continue
+        o.append(f'<rect x="{lx}" y="{ly - 9}" width="12" height="12" rx="2" fill="{colors[mine[0]]}"/>')
+        label = f'{m} (' + ", ".join(runs[k]["label"] for k in mine) + ")"
         o.append(f'<text x="{lx + 18}" y="{ly + 1}" font-size="12" fill="{INK}">{esc(label)}</text>')
         lx += 26 + 7 * len(label)
     ly, lx = H - 20, L
@@ -393,8 +407,8 @@ Above each table, a chart shows the same numbers: GFLOP/s against the matrix
 order n, both on log scales. Colour names the machine; the line style names
 where the operation runs: solid for the CPU, dashed for the GPU on device
 memory, dotted for the GPU including the copies to and from it. Shared memory
-is in the tables only: it tracks device memory closely. Hovering a point in a
-chart opened on its own shows its value.
+is in the tables only, to keep each chart to three lines a machine. Hovering a
+point in a chart opened on its own shows its value.
 
 | space | operands | what is timed |
 |---|---|---|
