@@ -250,19 +250,26 @@ std::string context::make_pipeline(const unsigned char* spv, std::size_t bytes, 
     pli.pSetLayouts            = &set_layout;
     pli.pushConstantRangeCount = 1;
     pli.pPushConstantRanges    = &range;
-    if (vkCreatePipelineLayout(device, &pli, nullptr, &layout) != VK_SUCCESS) {
+    // Each handle is created in a local and stored only on success: a failed
+    // create leaves its output undefined, and teardown() destroys what is stored.
+    VkPipelineLayout new_layout = VK_NULL_HANDLE;
+    if (vkCreatePipelineLayout(device, &pli, nullptr, &new_layout) != VK_SUCCESS) {
         vkDestroyShaderModule(device, module, nullptr);
         return "vkCreatePipelineLayout failed";
     }
+    layout = new_layout;
     VkComputePipelineCreateInfo cpi{VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO};
     cpi.stage        = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO};
     cpi.stage.stage  = VK_SHADER_STAGE_COMPUTE_BIT;
     cpi.stage.module = module;
     cpi.stage.pName  = "main";
     cpi.layout       = layout;
-    const VkResult r = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cpi, nullptr, &pipeline);
+    VkPipeline new_pipeline = VK_NULL_HANDLE;
+    const VkResult r = vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cpi, nullptr, &new_pipeline);
     vkDestroyShaderModule(device, module, nullptr);
-    return r == VK_SUCCESS ? std::string{} : "vkCreateComputePipelines failed";
+    if (r != VK_SUCCESS) return "vkCreateComputePipelines failed";
+    pipeline = new_pipeline;
+    return {};
 }
 
 std::string context::init() {
@@ -281,8 +288,13 @@ std::string context::init() {
         ici.ppEnabledExtensionNames = instance_extensions;
         ici.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
     }
-    if (VkResult r = vkCreateInstance(&ici, nullptr, &instance); r != VK_SUCCESS)
+    // Each handle below is created in a local and stored only on success: a
+    // failed create leaves its output undefined, and teardown() destroys what
+    // is stored.
+    VkInstance new_instance = VK_NULL_HANDLE;
+    if (VkResult r = vkCreateInstance(&ici, nullptr, &new_instance); r != VK_SUCCESS)
         return "vkCreateInstance failed (VkResult " + std::to_string(static_cast<int>(r)) + ")";
+    instance = new_instance;
     if (std::string e = choose_device(); !e.empty()) return e;
     vkGetPhysicalDeviceProperties(physical, &props);
     vkGetPhysicalDeviceMemoryProperties(physical, &memory);
@@ -303,20 +315,28 @@ std::string context::init() {
         dci.enabledExtensionCount   = 1;
         dci.ppEnabledExtensionNames = device_extensions;
     }
-    if (vkCreateDevice(physical, &dci, nullptr, &device) != VK_SUCCESS) return "vkCreateDevice failed";
+    VkDevice new_device = VK_NULL_HANDLE;
+    if (vkCreateDevice(physical, &dci, nullptr, &new_device) != VK_SUCCESS) return "vkCreateDevice failed";
+    device = new_device;
     vkGetDeviceQueue(device, family, 0, &queue);
 
     VkCommandPoolCreateInfo cpi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
     cpi.flags            = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
     cpi.queueFamilyIndex = family;
-    if (vkCreateCommandPool(device, &cpi, nullptr, &pool) != VK_SUCCESS) return "vkCreateCommandPool failed";
+    VkCommandPool new_pool = VK_NULL_HANDLE;
+    if (vkCreateCommandPool(device, &cpi, nullptr, &new_pool) != VK_SUCCESS) return "vkCreateCommandPool failed";
+    pool = new_pool;
     VkCommandBufferAllocateInfo cba{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
     cba.commandPool        = pool;
     cba.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
     cba.commandBufferCount = 1;
-    if (vkAllocateCommandBuffers(device, &cba, &cmd) != VK_SUCCESS) return "vkAllocateCommandBuffers failed";
+    VkCommandBuffer new_cmd = VK_NULL_HANDLE;
+    if (vkAllocateCommandBuffers(device, &cba, &new_cmd) != VK_SUCCESS) return "vkAllocateCommandBuffers failed";
+    cmd = new_cmd;
     VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-    if (vkCreateFence(device, &fci, nullptr, &fence) != VK_SUCCESS) return "vkCreateFence failed";
+    VkFence new_fence = VK_NULL_HANDLE;
+    if (vkCreateFence(device, &fci, nullptr, &new_fence) != VK_SUCCESS) return "vkCreateFence failed";
+    fence = new_fence;
 
     // Three storage buffers, bound by every operation: the two operands and the result.
     VkDescriptorSetLayoutBinding bindings[3];
@@ -325,8 +345,10 @@ std::string context::init() {
     VkDescriptorSetLayoutCreateInfo dli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
     dli.bindingCount = 3;
     dli.pBindings    = bindings;
-    if (vkCreateDescriptorSetLayout(device, &dli, nullptr, &set_layout) != VK_SUCCESS)
+    VkDescriptorSetLayout new_set_layout = VK_NULL_HANDLE;
+    if (vkCreateDescriptorSetLayout(device, &dli, nullptr, &new_set_layout) != VK_SUCCESS)
         return "vkCreateDescriptorSetLayout failed";
+    set_layout = new_set_layout;
     // Operations hold the mutex from allocating a set to freeing it, so one set at a time.
     VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3};
     VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
@@ -334,8 +356,10 @@ std::string context::init() {
     dpi.maxSets       = 1;
     dpi.poolSizeCount = 1;
     dpi.pPoolSizes    = &size;
-    if (vkCreateDescriptorPool(device, &dpi, nullptr, &descriptors) != VK_SUCCESS)
+    VkDescriptorPool new_descriptors = VK_NULL_HANDLE;
+    if (vkCreateDescriptorPool(device, &dpi, nullptr, &new_descriptors) != VK_SUCCESS)
         return "vkCreateDescriptorPool failed";
+    descriptors = new_descriptors;
 
     // sgemm uses 16 x 8 and sgemv 64 invocations per workgroup, within the 128
     // that Vulkan guarantees (maxComputeWorkGroupInvocations).
@@ -624,10 +648,12 @@ int submit(const char* what, Record&& record) {
     return wait_locked(what);
 }
 
-/// Owns a staging buffer for one transfer and releases it on every path.
-struct staging_owner {
+/// Owns an allocation and releases it on every path: a staging buffer for one
+/// transfer, or a new buffer until it is handed to the caller (set a to
+/// nullptr to hand it over).
+struct allocation_owner {
     allocation* a;
-    ~staging_owner() { release(a); }
+    ~allocation_owner() { release(a); }
 };
 
 /// Copy `bytes` bytes between host memory and a buffer, through a mapped
@@ -641,7 +667,7 @@ int write_locked(allocation* dst, std::size_t off, const void* src, std::size_t 
     }
     allocation* staging = new_allocation(bytes, role::staging, what);
     if (staging == nullptr) return last_code;
-    const staging_owner owner{staging};
+    const allocation_owner owner{staging};
     std::memcpy(staging->mapped, src, bytes);
     return submit(what, [&](VkCommandBuffer cb) {
         VkBufferCopy region{0, off, bytes};
@@ -657,7 +683,7 @@ int read_locked(const allocation* src, std::size_t off, void* dst, std::size_t b
     }
     allocation* staging = new_allocation(bytes, role::staging, what);
     if (staging == nullptr) return last_code;
-    const staging_owner owner{staging};
+    const allocation_owner owner{staging};
     const int rc = submit(what, [&](VkCommandBuffer cb) {
         VkBufferCopy region{off, 0, bytes};
         vkCmdCopyBuffer(cb, src->buffer, staging->buffer, 1, &region);
@@ -771,10 +797,9 @@ void* mtl5_vulkan_alloc(std::size_t bytes, int shared) {
     if (ctx().lost.load()) { not_ready("mtl5_vulkan_alloc"); return nullptr; }   // lost while waiting for the lock
     allocation* a = new_allocation(bytes, shared != 0 ? role::shared : role::device, "mtl5_vulkan_alloc");
     if (a == nullptr) return nullptr;
-    if (zero_locked(a, 0, a->size, "mtl5_vulkan_alloc: zero fill") != 0) {
-        release(a);
-        return nullptr;
-    }
+    allocation_owner owner{a};   // released if the zero fill fails or throws
+    if (zero_locked(a, 0, a->size, "mtl5_vulkan_alloc: zero fill") != 0) return nullptr;
+    owner.a = nullptr;           // handed to the caller
     return a;
 }
 
