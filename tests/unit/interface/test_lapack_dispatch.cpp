@@ -158,6 +158,60 @@ TEST_CASE("cholesky_factor detects non-SPD matrix", "[interface][lapack]") {
     REQUIRE(info != 0);
 }
 
+namespace {
+
+/// A symmetric positive definite n x n matrix (diagonally dominant), with a
+/// non-symmetric marker in its strictly upper triangle: cholesky_factor reads
+/// only the lower triangle and must leave the upper one as it was.
+template <typename T, typename Orientation>
+mat::dense2D<T, mat::parameters<Orientation>> spd_with_upper_marker(std::size_t n) {
+    mat::dense2D<T, mat::parameters<Orientation>> A(n, n);
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j)
+            A(i, j) = j > i ? T(1000 + 7 * i + j)
+                            : (i == j ? T(n) + T(1) : T(((i * 31 + j * 17) % 13)) / T(13) - T(0.5));
+    return A;
+}
+
+template <typename T, typename Orientation>
+void check_cholesky_against_generic(std::size_t n, T tol) {
+    auto A = spd_with_upper_marker<T, Orientation>(n);
+    auto R = A;
+    REQUIRE(cholesky_factor(A) == 0);                                // LAPACK
+    REQUIRE(cholesky_factor(R, tag::subtract_term_by_term{}) == 0);   // never LAPACK
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j) {
+            if (j <= i) CHECK(std::abs(A(i, j) - R(i, j)) <= tol);
+            else        CHECK(A(i, j) == T(1000 + 7 * i + j));        // untouched
+        }
+}
+
+} // namespace
+
+TEST_CASE("cholesky_factor factors either orientation in place, as the generic path does (#1036)",
+          "[interface][lapack][1036]") {
+    // n = 200 runs LAPACK's blocked potrf, not only its unblocked kernel.
+    for (std::size_t n : {1u, 2u, 37u, 200u}) {
+        check_cholesky_against_generic<double, tag::row_major>(n, 1e-12);
+        check_cholesky_against_generic<double, tag::col_major>(n, 1e-12);
+        check_cholesky_against_generic<float, tag::row_major>(n, 1e-4f);
+        check_cholesky_against_generic<float, tag::col_major>(n, 1e-4f);
+    }
+}
+
+TEST_CASE("cholesky_factor reports the first non-positive pivot in either orientation (#1036)",
+          "[interface][lapack][1036]") {
+    auto check = [](auto A) {
+        const std::size_t n = A.num_rows();
+        for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j <= i; ++j) A(i, j) = i == j ? 4.0 : 0.0;
+        A(3, 3) = -1.0;   // the leading 4 x 4 minor is not positive definite
+        CHECK(cholesky_factor(A) == 4);
+    };
+    check(mat::dense2D<double, mat::parameters<tag::row_major>>(6, 6));
+    check(mat::dense2D<double, mat::parameters<tag::col_major>>(6, 6));
+}
+
 // -- SVD dispatch ------------------------------------------------------------
 
 TEST_CASE("svd decomposes matrix correctly", "[interface][lapack]") {
