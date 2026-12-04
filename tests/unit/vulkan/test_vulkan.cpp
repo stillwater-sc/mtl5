@@ -627,3 +627,18 @@ TEST_CASE("vulkan: results with derived parameter bundles (review of #1047)", "[
     const auto hy = to_host(y2);
     for (std::size_t i = 0; i < 3; ++i) CHECK(std::abs(hy(i) - yref(i)) <= 1e-4f);
 }
+
+TEST_CASE("vulkan: a large product runs as row blocks, each its own submission", "[vulkan][1022]") {
+    // A GPU driver resets a job that runs too long (about a second on the
+    // Adreno 623), so sgemm splits C into row blocks within a FLOP budget per
+    // submission. A tiny budget splits even this product into many blocks of
+    // 16 rows: the result must not change, in either orientation of C.
+    require_vulkan();
+    struct budget_guard {
+        double previous = mtl5_vulkan_set_dispatch_budget(1.0);
+        ~budget_guard() { mtl5_vulkan_set_dispatch_budget(previous); }
+    } guard;
+    check_gemm<dev, tag::row_major, tag::col_major, tag::row_major>(70, 33, 45);   // 5 blocks, the last of 6 rows
+    check_gemm<dev, tag::col_major, tag::row_major, tag::col_major>(45, 33, 70);   // C^T: blocks of C's columns
+    check_gemm<shrd, tag::row_major, tag::row_major, tag::row_major>(16, 8, 16);   // exactly one block
+}
