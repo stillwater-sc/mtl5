@@ -124,7 +124,25 @@ class CpuPage(unittest.TestCase):
             f.unlink()   # a session published without its sidecars
         page = self.page()
         self.assertNotIn("not single-threaded.**", page)
-        self.assertIn("**jetson-orin: the blas build's thread count is not recorded**", page)
+        self.assertIn("**jetson-orin: the blas build's thread count is not known**", page)
+
+    def test_unknown_or_uncapped_blas_thread_counts(self):
+        write_session(self.data, "i7-12700k", "20260101T000000Z", 8, 10.0)
+        write_session(self.data, "jetson-orin", "20260101T000000Z", 6, 2.0, sidecar={"blas_vendor_threads": "unknown"})
+        write_session(self.data, "arduino-ventuno-q", "20260101T000000Z", 4, 2.0, sidecar={"blas_vendor_threads": "4"})
+        page = self.page()
+        self.assertIn("**jetson-orin: the blas build's thread count is not known**", page)
+        self.assertIn("**arduino-ventuno-q: the blas build's 1-thread runs used 4 library threads**", page)
+        self.assertNotIn("i7-12700k: the blas build", page)
+
+    def test_every_operation_left_out_keeps_the_count(self):
+        write_session(self.data, "i7-12700k", "20260101T000000Z", 8, 10.0)
+        for label in cpu_page.VARIANTS:
+            for t in (1, 6):
+                write_run(self.data, "jetson-orin", "20260101T000000Z", label, t, {GEMM: 1.0, LU: 1.0},
+                          failed={GEMM, LU})
+        row = next(l for l in self.page().splitlines() if l.startswith("| jetson-orin | —"))
+        self.assertEqual(row.count("— (2 left out)"), 6)
 
     def test_check_mode(self):
         out = Path(self.tmp.name) / "page.md"

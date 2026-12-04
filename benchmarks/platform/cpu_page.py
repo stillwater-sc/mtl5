@@ -181,13 +181,13 @@ def clocks(sidecar):
     return "not pinned (preliminary)" if not policy or "not applied" in policy else "pinned"
 
 
-def blas_capped(session):
-    """Whether MTL5 set the blas build's library to one thread in the 1-thread
-    run: True, False when the sidecar says it could not (0: a library MTL5
-    does not identify, such as Accelerate, which runs on as many cores, or
-    units, as it likes), or None when the sidecar does not say."""
-    v = session["runs"][("blas", 1)]["sidecar"].get("blas_vendor_threads")
-    return None if v is None or v == "" else v != "0"
+def blas_threads(session):
+    """The blas build's library thread count in the 1-thread run, as the
+    sidecar records it: an int (0 for a library MTL5 does not identify, such
+    as Accelerate, which runs on as many cores, or units, as it likes), or
+    None when the sidecar does not say or says "unknown"."""
+    v = session["runs"][("blas", 1)]["sidecar"].get("blas_vendor_threads", "")
+    return int(v) if v.isdigit() else None
 
 
 def blas_of(sidecar):
@@ -213,16 +213,20 @@ def sessions_table(sessions):
     commits = {s["runs"][("blas", s["threads"])]["sidecar"].get("git_commit", "?")[:12] for s in sessions.values()}
     out = lines + [""]
     for s in ordered(sessions):
-        capped = blas_capped(s)
-        if capped is None:
-            out += [f"- **{s['machine']}: the blas build's thread count is not recorded** (no "
-                    f"`blas_vendor_threads` in the sidecar), so its 1-thread blas column may not be "
+        n = blas_threads(s)
+        if n is None:
+            out += [f"- **{s['machine']}: the blas build's thread count is not known** (the sidecar's "
+                    f"`blas_vendor_threads` is missing or `unknown`), so its 1-thread blas column may not be "
                     f"single-threaded.", ""]
-        elif not capped:
+        elif n == 0:
             out += [f"- **{s['machine']}: the blas build's 1-thread runs are not single-threaded.** MTL5 cannot "
                     f"set its BLAS library's thread count (`blas_vendor_threads=0` in the sidecar), so the "
                     f"library uses what it chooses at every thread count. Its 1-thread blas column, and its "
                     f"1-thread blas ratio to the i7, measure the library, not one core.", ""]
+        elif n != 1:
+            out += [f"- **{s['machine']}: the blas build's 1-thread runs used {n} library threads** "
+                    f"(`blas_vendor_threads={n}` in the sidecar), so its 1-thread blas column is not "
+                    f"single-threaded.", ""]
     if len(commits) > 1:
         out += ["- **The sessions ran at different commits**, so a difference between two machines may be a "
                 "change in MTL5, not in the hardware.", ""]
@@ -283,7 +287,9 @@ def ratio_table(sessions):
                     elif key in s["runs"][(v, t)]["results"] or key in ref["runs"][(v, rt)]["results"]:
                         miss += 1   # run on one side, but failed or unmeasured on one
                 g = geomean(xs)
-                cells.append("—" if g is None else f"{g:.2f}" + (f" ({miss} left out)" if miss else ""))
+                # The count is kept when nothing is left to average, so a row of
+                # failures reads differently from operations neither side ran.
+                cells.append(("—" if g is None else f"{g:.2f}") + (f" ({miss} left out)" if miss else ""))
         lines.append(f"| {s['machine']} | " + " | ".join(cells) + " |")
     return lines + [""]
 
