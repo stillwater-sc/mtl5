@@ -43,9 +43,9 @@ every operation; this page takes a fixed set of them.
 
 - **mac-mini-m2: the blas build's 1-thread runs are not single-threaded.** MTL5 cannot set its BLAS library's thread count (`blas_vendor_threads=0` in the sidecar), so the library uses what it chooses at every thread count. Its 1-thread blas column, and its 1-thread blas ratio to the i7, measure the library, not one core.
 
-## Ceilings
+## Measured peaks
 
-The machine's measured peaks, from the session's probes (the blas build's): FMA throughput in GFLOP/s and the DRAM read bandwidth.
+The session's probes (the blas build's): the cores' vector FMA throughput in GFLOP/s, and the DRAM read bandwidth. They bound MTL5's own builds, not every library: one that runs on other units can pass the FMA peak, as Accelerate's gemm does on the Mac mini, on the M2's matrix units.
 
 | machine | threads | FMA peak f64 | FMA peak f32 | DRAM bandwidth (GB/s) | f64 peak × i7 | bandwidth × i7 |
 |---|---:|---:|---:|---:|---:|---:|

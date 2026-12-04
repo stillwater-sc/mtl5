@@ -7,7 +7,7 @@ the i7-12700K. For each machine it reads the newest `mtl5_bench` session that
 holds all three CPU variants (native, native-fast, blas), and writes:
 
 - the sessions, with the commit each ran at;
-- each machine's measured ceilings (FMA peak and DRAM bandwidth);
+- each machine's measured peaks (vector FMA and DRAM bandwidth);
 - the geometric mean, over a fixed set of operations, of each machine's rate
   as a multiple of the reference's;
 - one table per operation, with every variant at 1 thread and at all the
@@ -352,9 +352,11 @@ def render(sessions):
         out.append("The reference session or every compared machine's session is missing.\n")
         return "\n".join(out)
     out += ["## Sessions", ""] + sessions_table(sessions)
-    out += ["## Ceilings", "",
-            "The machine's measured peaks, from the session's probes (the blas build's): FMA throughput in "
-            "GFLOP/s and the DRAM read bandwidth.", ""] + ceilings_table(sessions)
+    out += ["## Measured peaks", "",
+            "The session's probes (the blas build's): the cores' vector FMA throughput in GFLOP/s, and the "
+            "DRAM read bandwidth. They bound MTL5's own builds, not every library: one that runs on other "
+            "units can pass the FMA peak, as Accelerate's gemm does on the Mac mini, on the M2's matrix "
+            "units.", ""] + ceilings_table(sessions)
     out += ["## Against the i7, in one number", "",
             "The geometric mean over the operations below of each machine's rate as a multiple of the "
             "i7's, per build. Above 1 is faster than the i7.", ""] + ratio_table(sessions)
