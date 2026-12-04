@@ -317,9 +317,27 @@ def chart(runs, kernel, dtype, title):
     lo, hi = math.floor(math.log10(min(rates))), math.ceil(math.log10(max(rates)))
     if hi == lo:
         hi += 1
-    W, H = 760, 430
-    L, R, T, B = 70, 190, 48, 104         # room for direct labels right, a two-row legend below
-    pw, ph = W - L - R, H - T - B
+    W, L, R, T = 760, 70, 190, 48         # room for direct labels right
+    # The machine legend, wrapped into rows that fit the width; the space
+    # legend is one more row below it. The plot keeps its height, and the
+    # chart grows by a row for each extra legend row.
+    legend, row, lx = [], 0, L
+    for m in machines:
+        mine = [k for k in keys if runs[k]["machine"] == m]
+        if not mine:
+            continue
+        label = f'{m} (' + ", ".join(runs[k]["label"] for k in mine) + (", reference" if any(
+            is_reference(runs[k]) for k in mine) else "") + ")"
+        width = 26 + 7 * len(label)
+        if lx > L and lx + width - 8 > W:
+            row, lx = row + 1, L
+        legend.append((row, lx, colors[mine[0]], label))
+        lx += width
+    rows = (legend[-1][0] + 1) if legend else 1
+    ph = 430 - 48 - 104
+    B = 104 + 24 * (rows - 1)
+    H = T + ph + B
+    pw = W - L - R
 
     # n on a log scale: equal ratios, equal distances, whatever sizes the
     # machines' size classes combine to.
@@ -396,17 +414,11 @@ def chart(runs, kernel, dtype, title):
         o.append(f'<line x1="{L + pw + 10}" y1="{ly:.1f}" x2="{L + pw + 30}" y2="{ly:.1f}" stroke="{c}" '
                  f'stroke-width="2"{da}/>')
         o.append(f'<text x="{L + pw + 36}" y="{ly + 4:.1f}" font-size="11" fill="{INK}">{esc(text)}</text>')
-    # legend: machines by colour, spaces by line style
-    ly, lx = H - 44, L
-    for m in machines:
-        mine = [k for k in keys if runs[k]["machine"] == m]
-        if not mine:
-            continue
-        o.append(f'<rect x="{lx}" y="{ly - 9}" width="12" height="12" rx="2" fill="{colors[mine[0]]}"/>')
-        label = f'{m} (' + ", ".join(runs[k]["label"] for k in mine) + (", reference" if any(
-            is_reference(runs[k]) for k in mine) else "") + ")"
+    # legend: machines by colour (wrapped as laid out above), spaces by line style
+    for r, lx, c, label in legend:
+        ly = T + ph + 60 + 24 * r
+        o.append(f'<rect x="{lx}" y="{ly - 9}" width="12" height="12" rx="2" fill="{c}"/>')
         o.append(f'<text x="{lx + 18}" y="{ly + 1}" font-size="12" fill="{INK}">{esc(label)}</text>')
-        lx += 26 + 7 * len(label)
     ly, lx = H - 20, L
     for space, dash, label in CHART_SPACES:
         if not any(sp == space for _, sp, _, _ in series):

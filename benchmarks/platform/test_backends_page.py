@@ -311,6 +311,25 @@ class BackendsPage(unittest.TestCase):
         write_run(self.data, "jetson-orin", "20260101T000000Z", "cpu-t6", self.host_only([1, 2]))
         self.assertEqual(backends_page.find_runs(self.data), {})
 
+    def test_legend_wraps_within_the_width(self):
+        # The reference and four GPU machines overflow one legend row (review of
+        # the reference change): every entry must start and end inside the SVG.
+        import re
+        write_run(self.data, "i7-12700k", "20260101T000000Z", "cpu-t8", self.host_only([100, 200]))
+        for m, rt in (("arduino-ventuno-q", "vulkan"), ("jetson-orin", "cuda"), ("mac-mini-m2", "metal"),
+                      ("ryzen-9-8945hs", "hip")):
+            write_run(self.data, m, "20260101T000000Z", f"{rt}-t8", gemm([50, 60], [40, 300], [10, 90]))
+        svg = self.charts()["gemm-f32.svg"]
+        width, height = (int(v) for v in re.search(r'viewBox="0 0 (\d+) (\d+)"', svg).groups())
+        rects = [(float(x), float(y)) for x, y in re.findall(r'<rect x="([\d.]+)" y="([\d.]+)" width="12"', svg)]
+        texts = {t: (float(x), float(y)) for x, y, t in re.findall(
+            r'<text x="([\d.]+)" y="([\d.]+)" font-size="12" fill="#191919">([^<]*\))</text>', svg)}
+        self.assertEqual(len(rects), 5)
+        self.assertGreater(len({y for _, y in rects}), 1)   # more than one row
+        for label, (x, y) in texts.items():
+            self.assertLessEqual(x + 7 * len(label), width, label)
+            self.assertLess(y, height, label)
+
     def test_check_mode(self):
         out = Path(self.tmp.name) / "backends.md"
         write_run(self.data, "m1", "20260101T000000Z", "cuda-t6", gemm([1, 1], [2, 2], [1, 1]))
