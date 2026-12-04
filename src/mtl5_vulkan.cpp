@@ -138,6 +138,7 @@ struct context {
     // a wait). Nothing is submitted from then on; buffers may still be freed,
     // since a lost device's resources are no longer in use.
     std::atomic<bool>                lost{false};
+    std::string                      lost_reason;   // written once, under the mutex, before lost is set
     std::uint32_t                    live_allocations = 0;   // under the mutex; <= maxMemoryAllocationCount
 
     context() {
@@ -212,9 +213,15 @@ std::string context::choose_device() {
     };
 
     if (const char* env = std::getenv("MTL5_VULKAN_DEVICE"); env != nullptr && *env != '\0') {
-        char* end = nullptr;
-        const unsigned long i = std::strtoul(env, &end, 10);
-        if (*end != '\0' || i >= devices.size())
+        // Decimal digits only: strtoul would accept a sign and wrap a
+        // negative value around to a valid index.
+        std::size_t i = 0;
+        bool valid = true;
+        for (const char* p = env; *p != '\0'; ++p) {
+            if (*p < '0' || *p > '9' || i > (std::numeric_limits<std::size_t>::max() - 9) / 10) { valid = false; break; }
+            i = i * 10 + static_cast<std::size_t>(*p - '0');
+        }
+        if (!valid || i >= devices.size())
             return "MTL5_VULKAN_DEVICE=" + std::string(env) + " names no device (there are " +
                    std::to_string(devices.size()) + ")";
         if (!has_compute_queue(devices[i], family)) return "MTL5_VULKAN_DEVICE names a device without a compute queue";
@@ -420,12 +427,26 @@ context& ctx() {
 
 bool ready() { return ctx().error.empty() && !ctx().lost.load(); }
 
-int not_ready(const char* what) {
-    return fail(not_available, std::string(what) + ": " +
-                   (ctx().error.empty() ? std::string("an earlier GPU submission did not complete, so the "
-                                                      "Vulkan backend is disabled")
-                                        : ctx().error));
+/// Disables the backend after VK_ERROR_DEVICE_LOST, recording why. The caller
+/// holds the mutex.
+void mark_lost(const char* what, VkResult r) {
+    auto& c = ctx();
+    if (c.lost.load()) return;
+    c.lost_reason = std::string("the device was lost (") + what + ", VkResult " +
+                    std::to_string(static_cast<int>(r)) + "), so the Vulkan backend is disabled";
+    c.lost.store(true);
 }
+
+/// Why the backend cannot run: the initialization error, or the recorded
+/// device loss. Empty while it can.
+const std::string& unavailable_reason() {
+    static const std::string none;
+    auto& c = ctx();
+    if (!c.error.empty()) return c.error;
+    return c.lost.load() ? c.lost_reason : none;
+}
+
+int not_ready(const char* what) { return fail(not_available, std::string(what) + ": " + unavailable_reason()); }
 
 /// The memory types allowed by `bits`, in a heap of at least `size` bytes,
 /// with all of `required`, best first: those that also have the first of
@@ -614,14 +635,14 @@ int wait_locked(const char* what) {
         w = vkWaitForFences(c.device, 1, &c.fence, VK_TRUE, std::numeric_limits<std::uint64_t>::max());
         if (w == VK_SUCCESS) return 0;
         if (w == VK_ERROR_DEVICE_LOST) {
-            c.lost.store(true);
+            mark_lost(what, w);
             return fail_vk(w, what);
         }
     }
     const VkResult idle = vkDeviceWaitIdle(c.device);
     if (idle == VK_SUCCESS) return 0;
     if (idle == VK_ERROR_DEVICE_LOST) {
-        c.lost.store(true);
+        mark_lost(what, idle);
         return fail_vk(idle, what);
     }
     std::fprintf(stderr,
@@ -661,7 +682,7 @@ int submit(const char* what, Record&& record) {
             // Vulkan treats this result like success for whether the work is
             // pending: wait until the device is idle (or lost) before anything
             // it may use is freed or handed back, as wait_locked does.
-            c.lost.store(true);
+            mark_lost(what, r);
             const VkResult idle = vkDeviceWaitIdle(c.device);
             if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) {
                 std::fprintf(stderr,
@@ -817,7 +838,9 @@ int mtl5_vulkan_available() { return ready() ? 1 : 0; }
 const char* mtl5_vulkan_device_name() { return ready() ? ctx().props.deviceName : ""; }
 
 /// The reason the context could not be created; empty when it was.
-const char* mtl5_vulkan_init_error() { return ctx().error.c_str(); }
+/// Why the backend cannot run: the initialization error, or the device loss
+/// that disabled it. Empty while it can.
+const char* mtl5_vulkan_init_error() { return unavailable_reason().c_str(); }
 
 /// A zero-filled buffer of at least `bytes` bytes: device memory when shared
 /// is 0, shared (host-mapped) memory when it is 1. nullptr on failure.

@@ -65,7 +65,8 @@ struct vulkan {
     template <typename T> using shared_handle = buffer<T>;
 
     /// Whether Vulkan can run here: an instance, a device with a compute
-    /// queue, and MTL5's pipelines on it. init_error() says why not.
+    /// queue, and MTL5's pipelines on it, not since lost. init_error() says
+    /// why not: the initialization error, or the device loss.
     static bool available() { return mtl5_vulkan_available() != 0; }
     static const char* device_name() { return mtl5_vulkan_device_name(); }
     static const char* init_error() { return mtl5_vulkan_init_error(); }
