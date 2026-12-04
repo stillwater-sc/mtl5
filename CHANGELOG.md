@@ -14,6 +14,10 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
   - **`mult` on the GPU** for `dense2D<float>` (and `dense_vector<float>`) operands all in Vulkan memory, in every orientation, through MTL5's `sgemm` and `sgemv` shaders. `double` takes the host path in shared memory. Factorizations are not on Vulkan yet.
   - **Tested on the Adreno 623** (gcc and clang), and in CI on Mesa's lavapipe, a CPU implementation of Vulkan, in a new `Linux x64 Vulkan (lavapipe)` lane: the first GPU backend whose tests run in full on hosted Linux runners.
 - **The device benchmarks run on Vulkan** (issue 1022). `benchmarks/platform.sh --variants vulkan` builds `mtl5_bench` with `MTL5::vulkan` and the system BLAS/LAPACK and runs the `accel` area; `backends_page.py` reads its sessions. The factorizations, which the backend does not run on the device yet, are listed as skipped in the device, shared and copy spaces rather than timed on the host under a GPU label.
+- **The unified-memory machines against the i7-12700K** (issue 1034). Two comparisons, each against one reference machine:
+  - **Their CPUs:** `docs/benchmarks/unified-memory-cpus.md`, written by `benchmarks/platform/cpu_page.py`. It compares the Ryzen 9 8945HS, Mac mini M2, Jetson Orin and Arduino Ventuno Q CPUs with the i7-12700K: the probes' peaks and bandwidth, a geometric-mean ratio per build, and a table per operation at 1 thread and all cores. The `bench-data` workflow checks it.
+  - **Their GPUs:** the backends page gains the i7-12700K's CPU as a reference row in each table and a grey line in each chart, with a note giving the size from which each GPU beats it.
+  - **`platform.sh --variants cpu`** measures that reference. It builds `mtl5_bench` with the `accel` area's host rows alone (`-DMTL5_BENCH_ACCEL_HOST=ON`, plus BLAS/LAPACK), so a machine with no GPU runtime runs the device benchmark's problems on its CPU.
 
 ### Fixed
 

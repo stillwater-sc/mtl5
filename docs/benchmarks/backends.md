@@ -31,6 +31,13 @@ point in a chart opened on its own shows its value.
   such as Metal's `f64`, is a note under its table); **FAIL** a result that failed its check; **—** a result that passed its
   check but has no rate. A size with any of these settles no crossover.
 
+The **reference** row is the i7-12700K's CPU on the same problems
+(`benchmarks/platform.sh --variants cpu`, the host rows alone: the machine has
+no GPU runtime). Under each table, a note gives the size from which each GPU
+beats its own CPU, and a second the size from which it beats the reference.
+[Unified-memory CPUs against the i7-12700K](unified-memory-cpus.md) compares
+the CPUs.
+
 To add a machine, run a device variant there and publish the session
 (`benchmarks/README.md`), then rerun this script.
 

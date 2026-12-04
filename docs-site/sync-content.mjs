@@ -140,6 +140,9 @@ const FILE_MAP = {
   // The device backends against the host (#1034), written by
   // benchmarks/platform/backends_page.py.
   'benchmarks/backends.md':                     'benchmarks/backends.md',
+  // The unified-memory machines' CPUs against the i7-12700K (issue 1034),
+  // written by benchmarks/platform/cpu_page.py.
+  'benchmarks/unified-memory-cpus.md':          'benchmarks/unified-memory-cpus.md',
 
   // ── Design ──────────────────────────────────────────────────────
   'sparse-direct-solvers-design.md':            'design/sparse-direct-solvers.md',

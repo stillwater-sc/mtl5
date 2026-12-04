@@ -375,10 +375,12 @@ benchmarks/platform.sh --variants cuda     # NVIDIA, CUDA toolkit installed
 benchmarks/platform.sh --variants metal    # Apple silicon
 benchmarks/platform.sh --variants hip      # AMD, ROCm installed
 benchmarks/platform.sh --variants vulkan   # any Vulkan GPU (Adreno), Vulkan headers and glslc installed
+benchmarks/platform.sh --variants cpu      # no GPU: the host rows alone, as a reference (issue 1034)
 ```
 
 - **What a device variant builds:** `mtl5_bench` with the backend (`-DMTL5_WITH_CUDA=ON`, `METAL`, `HIP` or `VULKAN`), plus the system BLAS/LAPACK when CMake finds one. Without one it retries without BLAS/LAPACK, and the host rows run MTL5's generic code.
 - **What it runs:** only the `accel` area (`benchmarks/platform/entries_accel.hpp`), which is registered in a device build only. The rest of the catalogue is the `blas` variant's job.
+- **The `cpu` variant** (issue 1034) builds the `accel` area without a device backend (`-DMTL5_BENCH_ACCEL_HOST=ON`, plus BLAS/LAPACK), and registers its `host` rows alone. A machine with no GPU runtime then measures the same problems on its CPU. The i7-12700K's `cpu` session is the reference row on the comparison page; another machine's is ignored there.
 - **The entries:** gemm, gemv, LU and Cholesky, in `f32` and `f64`, each at several sizes and in four memory spaces. The id carries both, as in `accel/gemm.n1024@device/f32`.
 
   | space | operands | what is timed |
@@ -398,7 +400,7 @@ benchmarks/platform.sh --variants vulkan   # any Vulkan GPU (Adreno), Vulkan hea
 
 - **Checks and rates:** results are checked as the CPU entries are, after the result is copied back to the host. Device rows report GFLOP/s with `%roof` n/a, since the probes measure the CPU's ceilings.
 - **Unsupported cases:** a type the runtime does not compute in (`f64` on Metal or Vulkan), an operation it does not run on the device (the factorizations on Vulkan), or a machine with no device, is listed as skipped with the reason, not failed.
-- **The run's label is the runtime** (`cuda`, `metal`, `hip`, `vulkan`). The sidecar adds `accel_runtime`, `accel_device` and `accel_toolkit`.
+- **The run's label is the runtime** (`cuda`, `metal`, `hip`, `vulkan`, or `cpu`). The sidecar adds `accel_runtime`, `accel_device` and `accel_toolkit` (empty for `cpu`).
 
 **Publishing a device session.** Copy it into the data directory alone, so the machine's CPU card page is left as it is. Then regenerate the comparison page:
 
@@ -407,7 +409,22 @@ cmake -DRESULTS=<results dir> -DMACHINE=<machine> -DDATA_ONLY=ON -P benchmarks/p
 python3 benchmarks/platform/backends_page.py
 ```
 
-[`docs/benchmarks/backends.md`](../docs/benchmarks/backends.md) is generated from every machine's newest device session, at its highest thread count. It has one table per operation and type (machine, runtime and space down; size across), the size from which the GPU beats the host, and above each table a chart of the same numbers, written as an SVG to `docs/img/benchmarks/backends/` (log-log, colour per machine, line style per memory space). The `bench-data` workflow fails if the committed page or a chart differs from what the data gives (`backends_page.py --check`). `track.sh` skips device-only sessions when it picks the previous session to compare with.
+[`docs/benchmarks/backends.md`](../docs/benchmarks/backends.md) is generated from every machine's newest device session, at its highest thread count. It has one table per operation and type (machine, runtime and space down; size across), the size from which the GPU beats the host, and above each table a chart of the same numbers, written as an SVG to `docs/img/benchmarks/backends/` (log-log, colour per machine, line style per memory space). The i7-12700K's newest `cpu` session is the reference: a row in each table, a grey line in each chart, and a second note per GPU, the size from which it beats the i7's CPU. The `bench-data` workflow fails if the committed page or a chart differs from what the data gives (`backends_page.py --check`). `track.sh` skips device-only sessions when it picks the previous session to compare with.
+
+### Unified-memory CPUs against the i7-12700K (issue 1034)
+
+[`docs/benchmarks/unified-memory-cpus.md`](../docs/benchmarks/unified-memory-cpus.md) compares the CPUs of the machines whose GPU shares their memory (Ryzen 9 8945HS, Mac mini M2, Jetson Orin, Arduino Ventuno Q) with the i7-12700K. `benchmarks/platform/cpu_page.py` writes it from each machine's newest `medium` session holding the `native`, `native-fast` and `blas` variants at 1 thread and at one more count:
+
+- the sessions, with their commits; the page says so when they differ;
+- the probes' FMA peaks and DRAM bandwidth, each as a multiple of the i7's;
+- per machine and build, the geometric mean over a fixed set of operations of the rate as a multiple of the i7's;
+- one table per operation (gemm, trsm, gemv, dot, LU, Cholesky, QR, eigenvalues, SVD, spmv, supernodal LDLᵀ).
+
+The machines and operations are listed at the top of the script. A session for it is the default `platform.sh` run (or the machine's profile), published with `DATA_ONLY=ON`; then rerun the script. The `bench-data` workflow checks the page as it does `backends.md` (`cpu_page.py --check`).
+
+```bash
+python3 benchmarks/platform/cpu_page.py
+```
 
 ### What one run does
 

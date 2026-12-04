@@ -73,6 +73,9 @@ namespace {
 // it is run for, whatever host library it also links.
 #if defined(MTL5_HAS_DEVICE_BACKEND)
 constexpr const char* kDefaultLabel = bp::accel::rt::name;
+#elif defined(MTL5_BENCH_ACCEL_HOST)
+// The host-only accel build (issue 1034): the reference for other machines' GPUs.
+constexpr const char* kDefaultLabel = "cpu";
 #elif defined(MTL5_HAS_BLAS)
 constexpr const char* kDefaultLabel = "blas";
 #elif defined(MTL5_NATIVE_FAST_GEMM) && defined(MTL5_HAS_HIGHWAY)
@@ -321,7 +324,7 @@ bool write_sidecar(const std::string& path, const std::string& label, const std:
        << "pool_size=" << pr.threads << "\n"
        << "blas_vendor=" << mtl::interface::blas_vendor() << "\n"
        << "blas_vendor_threads=" << blas_vendor_threads_text("unknown") << "\n"
-#if defined(MTL5_HAS_DEVICE_BACKEND)
+#if defined(MTL5_BENCH_HAS_ACCEL)
        << "accel_runtime=" << bp::accel::runtime_name() << "\n"
        << "accel_device=" << bp::accel::device_name() << "\n"
        << "accel_toolkit=" << bp::accel::toolkit() << "\n"
@@ -493,7 +496,7 @@ int main(int argc, char** argv) {
     bp::direct_entries::register_all(reg);
     bp::iterative::register_all(reg);
     bp::mixed::register_all(reg);
-#if defined(MTL5_HAS_DEVICE_BACKEND)
+#if defined(MTL5_BENCH_HAS_ACCEL)
     // The accel ids carry their sizes, which depend on the class: register for
     // the class this invocation measures (--count defaults to small).
     bp::accel::register_all(reg, class_given || count_id.empty() ? cls : bp::size_class::small);

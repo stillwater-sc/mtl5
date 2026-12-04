@@ -19,7 +19,11 @@ on:
       - 'benchmarks/check_sidecars.sh'
       - 'benchmarks/sidecar_keys.txt'
       - 'benchmarks/platform/backends_page.py'
+      - 'benchmarks/platform/test_backends_page.py'
+      - 'benchmarks/platform/cpu_page.py'
+      - 'benchmarks/platform/test_cpu_page.py'
       - 'docs/benchmarks/backends.md'
+      - 'docs/benchmarks/unified-memory-cpus.md'
       - 'docs/img/benchmarks/backends/**'
       - '.github/workflows/bench-data.yml'
   pull_request:
@@ -29,7 +33,11 @@ on:
       - 'benchmarks/check_sidecars.sh'
       - 'benchmarks/sidecar_keys.txt'
       - 'benchmarks/platform/backends_page.py'
+      - 'benchmarks/platform/test_backends_page.py'
+      - 'benchmarks/platform/cpu_page.py'
+      - 'benchmarks/platform/test_cpu_page.py'
       - 'docs/benchmarks/backends.md'
+      - 'docs/benchmarks/unified-memory-cpus.md'
       - 'docs/img/benchmarks/backends/**'
       - '.github/workflows/bench-data.yml'
   workflow_dispatch:
@@ -72,3 +80,10 @@ jobs:
         run: |
           python3 benchmarks/platform/test_backends_page.py
           python3 benchmarks/platform/backends_page.py --check
+      # docs/benchmarks/unified-memory-cpus.md is generated from the CPU
+      # sessions of the unified-memory machines and the i7 (issue 1034), the
+      # same way.
+      - name: The unified-memory CPU page matches the data
+        run: |
+          python3 benchmarks/platform/test_cpu_page.py
+          python3 benchmarks/platform/cpu_page.py --check
