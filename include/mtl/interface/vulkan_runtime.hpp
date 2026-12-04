@@ -114,9 +114,13 @@ struct vulkan {
         check(mtl5_vulkan_copy_buffer(dst.object, dst.offset, src.object, src.offset, bytes));
     }
 
-    /// Throws std::runtime_error with the Vulkan layer's message for a nonzero code.
+    /// Throws for a nonzero code: std::bad_alloc when memory ran out (code 2,
+    /// a staging buffer for a copy, say), std::runtime_error with the Vulkan
+    /// layer's message for anything else.
     static void check(int rc) {
-        if (rc != 0) throw std::runtime_error(std::string("runtime::vulkan: ") + mtl5_vulkan_last_error());
+        if (rc == 0) return;
+        if (rc == 2) throw std::bad_alloc();
+        throw std::runtime_error(std::string("runtime::vulkan: ") + mtl5_vulkan_last_error());
     }
 
 private:

@@ -496,6 +496,16 @@ TEST_CASE("vulkan: running out of memory is bad_alloc, any other failure runtime
         vec_in<dev> d(4);
         CHECK(to_host(d)(0) == 0.0f);
     }
+    SECTION("a copy whose staging buffer runs out") {
+        // Unmapped device memory is written through a staging buffer, whose
+        // allocation is made to run out: the copy raises bad_alloc too.
+        unmapped_device_memory unmapped;
+        vec_in<dev> d(4);
+        mtl5_vulkan_inject_fault(1);
+        CHECK_THROWS_AS(copy(vec::dense_vector<float>{1.0f, 2.0f, 3.0f, 4.0f}, d), std::bad_alloc);
+        copy(vec::dense_vector<float>{1.0f, 2.0f, 3.0f, 4.0f}, d);   // and then succeeds
+        CHECK(to_host(d)(3) == 4.0f);
+    }
     SECTION("a Vulkan failure in a product") {
         const auto A = filled<tag::row_major>(4, 4, 1);
         const auto dA = copy_to<dev>(A);
