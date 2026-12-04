@@ -82,6 +82,8 @@ std::atomic<bool> map_device_memory{true};
 /// therefore split into row blocks, each its own submission. 1 GFLOP is about
 /// 80 ms on that GPU. mtl5_vulkan_set_dispatch_budget changes it, for tests.
 std::atomic<double> dispatch_budget_flops{1.0e9};
+/// The sgemm submissions completed so far, for tests of the row blocks.
+std::atomic<std::size_t> sgemm_submissions{0};
 
 int fail(int code, const std::string& what) {
     last_error = what;
@@ -847,6 +849,10 @@ int mtl5_vulkan_inject_fault(int site) { return armed_fault.exchange(site); }
 /// budget splits even a small product into many row blocks.
 double mtl5_vulkan_set_dispatch_budget(double flops) { return dispatch_budget_flops.exchange(flops); }
 
+/// For tests: the sgemm submissions completed since the process started,
+/// one per row block.
+std::size_t mtl5_vulkan_sgemm_submissions() { return sgemm_submissions.load(); }
+
 int mtl5_vulkan_available() { return ready() ? 1 : 0; }
 
 const char* mtl5_vulkan_device_name() { return ready() ? ctx().props.deviceName : ""; }
@@ -962,17 +968,17 @@ int mtl5_vulkan_sgemm(int trans_a, int trans_b, std::size_t m, std::size_t n, st
     const auto& limits = ctx().props.limits;
     if (gx > limits.maxComputeWorkGroupCount[0] || gy > limits.maxComputeWorkGroupCount[1])
         return fail(unsupported, "mtl5_vulkan_sgemm: the product needs more workgroups than the device allows");
-    // Row blocks of C, a multiple of the 16-row tile, each at most the
-    // dispatch budget (see dispatch_budget_flops), each its own submission.
-    // The quotient is bounded by m before it is converted: a huge budget
-    // would not fit std::size_t. A budget that is not positive (or NaN)
-    // gives the smallest block, one tile of rows.
+    // Row blocks of C, each at most the dispatch budget (see
+    // dispatch_budget_flops), each its own submission. A product within the
+    // budget is one block of all m rows. Otherwise a block is a multiple of
+    // the 16-row tile. The quotient is bounded by m before it is converted:
+    // a huge budget would not fit std::size_t. A budget that is not positive
+    // (or NaN) gives the smallest block, one tile of rows.
     const double per_row = 2.0 * static_cast<double>(n) * static_cast<double>(k);
     const double q = dispatch_budget_flops.load() / per_row;
-    std::size_t rows = !(q >= 16.0) ? std::size_t{16}
-                     : q >= static_cast<double>(m) ? m
-                                                   : static_cast<std::size_t>(q);
-    rows = std::max<std::size_t>(16, rows / 16 * 16);
+    const std::size_t rows = q >= static_cast<double>(m) ? m
+                           : !(q >= 16.0)               ? std::size_t{16}
+                                                        : static_cast<std::size_t>(q) / 16 * 16;
     const allocation* const buffers[3] = {alloc_of(a), alloc_of(b), alloc_of(c)};
     for (std::size_t r0 = 0; r0 < m; r0 += rows) {
         const std::size_t mb = std::min(rows, m - r0);
@@ -985,6 +991,7 @@ int mtl5_vulkan_sgemm(int trans_a, int trans_b, std::size_t m, std::size_t n, st
                                        static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>((mb + 15) / 16),
                                        "mtl5_vulkan_sgemm");
         if (rc != 0) return rc;
+        sgemm_submissions.fetch_add(1);
     }
     return 0;
 }
