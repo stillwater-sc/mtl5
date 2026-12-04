@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
+#include <limits>
 #include <type_traits>
 #include <vector>
 
@@ -641,4 +642,10 @@ TEST_CASE("vulkan: a large product runs as row blocks, each its own submission",
     check_gemm<dev, tag::row_major, tag::col_major, tag::row_major>(70, 33, 45);   // 5 blocks, the last of 6 rows
     check_gemm<dev, tag::col_major, tag::row_major, tag::col_major>(45, 33, 70);   // C^T: blocks of C's columns
     check_gemm<shrd, tag::row_major, tag::row_major, tag::row_major>(16, 8, 16);   // exactly one block
+    // A budget far beyond any product is one block, without overflow; one
+    // that is not a number is the smallest block (review of #1050).
+    mtl5_vulkan_set_dispatch_budget(1e300);
+    check_gemm<dev, tag::row_major, tag::row_major, tag::row_major>(40, 9, 21);
+    mtl5_vulkan_set_dispatch_budget(std::numeric_limits<double>::quiet_NaN());
+    check_gemm<dev, tag::row_major, tag::row_major, tag::row_major>(40, 9, 21);
 }

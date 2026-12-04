@@ -964,8 +964,14 @@ int mtl5_vulkan_sgemm(int trans_a, int trans_b, std::size_t m, std::size_t n, st
         return fail(unsupported, "mtl5_vulkan_sgemm: the product needs more workgroups than the device allows");
     // Row blocks of C, a multiple of the 16-row tile, each at most the
     // dispatch budget (see dispatch_budget_flops), each its own submission.
+    // The quotient is bounded by m before it is converted: a huge budget
+    // would not fit std::size_t. A budget that is not positive (or NaN)
+    // gives the smallest block, one tile of rows.
     const double per_row = 2.0 * static_cast<double>(n) * static_cast<double>(k);
-    std::size_t rows = static_cast<std::size_t>(dispatch_budget_flops.load() / per_row);
+    const double q = dispatch_budget_flops.load() / per_row;
+    std::size_t rows = !(q >= 16.0) ? std::size_t{16}
+                     : q >= static_cast<double>(m) ? m
+                                                   : static_cast<std::size_t>(q);
     rows = std::max<std::size_t>(16, rows / 16 * 16);
     const allocation* const buffers[3] = {alloc_of(a), alloc_of(b), alloc_of(c)};
     for (std::size_t r0 = 0; r0 < m; r0 += rows) {
