@@ -550,6 +550,14 @@ TEST_CASE("vulkan: a borrowed result compiles, and must not overlap an operand (
     mat_in<B> overlapping(3, 3, dA.data());   // the same storage as A
     CHECK_THROWS_AS(interface::vulkan::gemm(dA, dA, overlapping), std::invalid_argument);
 
+    // Empty operands overlap nothing, even with a handle inside C's range:
+    // C = 0, with no false overlap reported.
+    mat_in<B> empty_a(3, 0, vulkan::offset(pool.data(), 1));
+    mat_in<B> empty_b(0, 3, vulkan::offset(pool.data(), 2));
+    CHECK_NOTHROW(interface::vulkan::gemm(empty_a, empty_b, C));
+    const auto zeroed = to_host(pool);
+    for (std::size_t i = 0; i < 9; ++i) CHECK(zeroed(i) == 0.0f);
+
     vec_in<dev> ybuf(3);
     vec_in<B> y(3, ybuf.data());
     const auto dx = copy_to<dev>(vec::dense_vector<float>{1.0f, 0.0f, -1.0f});

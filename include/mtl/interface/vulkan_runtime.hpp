@@ -75,10 +75,15 @@ struct vulkan {
     static buffer<T> offset(buffer<T> h, std::size_t i) { return {h.object, h.offset + i * sizeof(T)}; }
 
     /// The host address of a shared buffer's element; nullptr for device
-    /// memory, which the host does not address.
+    /// memory, which the host does not address. After a device loss Vulkan
+    /// no longer guarantees the mapped contents, so host access to shared
+    /// memory throws std::runtime_error; pointers taken before the loss must
+    /// not be used either.
     template <typename T>
     static T* address(buffer<T> h) {
         auto* base = static_cast<unsigned char*>(mtl5_vulkan_contents(h.object));
+        if (base == nullptr && h.object != nullptr && !available())
+            throw std::runtime_error(std::string("runtime::vulkan: ") + init_error());
         return base == nullptr ? nullptr : reinterpret_cast<T*>(base + h.offset);
     }
 

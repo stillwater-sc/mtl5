@@ -111,7 +111,8 @@ bool shares_storage(const M1& a, const M2& b) {
     const std::size_t b_bytes = static_cast<std::size_t>(b.size()) * sizeof(float);
     const auto ha = a.data();
     const auto hb = b.data();
-    return ha.object != nullptr && ha.object == hb.object
+    // An empty range overlaps nothing, wherever its handle points.
+    return a_bytes != 0 && b_bytes != 0 && ha.object != nullptr && ha.object == hb.object
         && ha.offset < hb.offset + b_bytes && hb.offset < ha.offset + a_bytes;
 }
 

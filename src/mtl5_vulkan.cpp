@@ -138,7 +138,7 @@ struct context {
     // a wait). Nothing is submitted from then on; buffers may still be freed,
     // since a lost device's resources are no longer in use.
     std::atomic<bool>                lost{false};
-    std::string                      lost_reason;   // written once, under the mutex, before lost is set
+    char                             lost_reason[256] = {};   // written once, under the mutex, before lost is set
     std::uint32_t                    live_allocations = 0;   // under the mutex; <= maxMemoryAllocationCount
 
     context() {
@@ -428,22 +428,23 @@ context& ctx() {
 bool ready() { return ctx().error.empty() && !ctx().lost.load(); }
 
 /// Disables the backend after VK_ERROR_DEVICE_LOST, recording why. The caller
-/// holds the mutex.
-void mark_lost(const char* what, VkResult r) {
+/// holds the mutex. Nothing here allocates, so it cannot throw: the reason is
+/// formatted into a fixed buffer before the flag is set.
+void mark_lost(const char* what, VkResult r) noexcept {
     auto& c = ctx();
     if (c.lost.load()) return;
-    c.lost_reason = std::string("the device was lost (") + what + ", VkResult " +
-                    std::to_string(static_cast<int>(r)) + "), so the Vulkan backend is disabled";
+    std::snprintf(c.lost_reason, sizeof c.lost_reason,
+                  "the device was lost (%s, VkResult %d), so the Vulkan backend is disabled", what,
+                  static_cast<int>(r));
     c.lost.store(true);
 }
 
 /// Why the backend cannot run: the initialization error, or the recorded
 /// device loss. Empty while it can.
-const std::string& unavailable_reason() {
-    static const std::string none;
+const char* unavailable_reason() {
     auto& c = ctx();
-    if (!c.error.empty()) return c.error;
-    return c.lost.load() ? c.lost_reason : none;
+    if (!c.error.empty()) return c.error.c_str();
+    return c.lost.load() ? c.lost_reason : "";
 }
 
 int not_ready(const char* what) { return fail(not_available, std::string(what) + ": " + unavailable_reason()); }
@@ -681,9 +682,10 @@ int submit(const char* what, Record&& record) {
         if (r == VK_ERROR_DEVICE_LOST) {
             // Vulkan treats this result like success for whether the work is
             // pending: wait until the device is idle (or lost) before anything
-            // it may use is freed or handed back, as wait_locked does.
-            mark_lost(what, r);
+            // it may use is freed or handed back, as wait_locked does. The wait
+            // comes first, and nothing before it can throw.
             const VkResult idle = vkDeviceWaitIdle(c.device);
+            mark_lost(what, r);
             if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) {
                 std::fprintf(stderr,
                              "MTL5 Vulkan backend: %s: the device was lost at submission and cannot be "
@@ -840,7 +842,7 @@ const char* mtl5_vulkan_device_name() { return ready() ? ctx().props.deviceName 
 /// The reason the context could not be created; empty when it was.
 /// Why the backend cannot run: the initialization error, or the device loss
 /// that disabled it. Empty while it can.
-const char* mtl5_vulkan_init_error() { return unavailable_reason().c_str(); }
+const char* mtl5_vulkan_init_error() { return unavailable_reason(); }
 
 /// A zero-filled buffer of at least `bytes` bytes: device memory when shared
 /// is 0, shared (host-mapped) memory when it is 1. nullptr on failure.
@@ -872,9 +874,12 @@ void mtl5_vulkan_free(void* buf) {
 
 /// The host address of a shared buffer; nullptr for device memory, which the
 /// host side of MTL5 does not address.
+/// After a device loss, nullptr for shared memory too: Vulkan no longer
+/// guarantees the mapped contents (runtime::vulkan::address then throws).
 void* mtl5_vulkan_contents(const void* buf) {
     const allocation* a = alloc_of(buf);
-    return a != nullptr && a->shared ? a->mapped : nullptr;
+    if (a == nullptr || !a->shared || ctx().lost.load()) return nullptr;
+    return a->mapped;
 }
 
 int mtl5_vulkan_copy_to_buffer(void* dst, std::size_t dst_off, const void* src, std::size_t bytes) {
