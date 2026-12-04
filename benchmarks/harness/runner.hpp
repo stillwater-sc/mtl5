@@ -453,11 +453,20 @@ inline void bench_gemv(reporter& rep, const std::string& label,
     }
 }
 
+// Level 2 and Level 3 operands are row-major where MTL5's native-fast path
+// needs it (issue 1026): the SIMD kernels of #724 take a row-major right-hand
+// side (trmm, trsm), result (symm) or A (symv, syrk, syr2k), and ger's own
+// loop runs along rows. MTL5's default dense2D, and mtl5_bench, are
+// row-major too. The BLAS, BLIS and MKL dispatch accepts either layout for
+// these (symm and syr2k need only matching operands), so the library columns
+// measure the same calls. trmv and trsv stay column-major: their blocked
+// paths take either layout. Sweeps published before this change timed the
+// column-major generic path for these seven operations.
 inline void bench_ger(reporter& rep, const std::string& label,
                       const std::vector<std::size_t>& sizes,
                       std::size_t warmup = 3, std::size_t iterations = 10) {
     for (auto n : sizes) {
-        auto A = make_random_matrix_colmaj<double>(n, n);   // col-major -> BLAS ger
+        auto A = make_random_matrix<double>(n, n);   // row-major, as mtl5_bench (issue 1026)
         auto x = make_random_vector<double>(n);
         auto y = make_random_vector<double>(n, 77);
         const double alpha = 1.0000001;
@@ -472,7 +481,7 @@ inline void bench_symv(reporter& rep, const std::string& label,
                        const std::vector<std::size_t>& sizes,
                        std::size_t warmup = 3, std::size_t iterations = 10) {
     for (auto n : sizes) {
-        auto A = make_random_matrix_colmaj<double>(n, n);   // symmetric; col-major -> BLAS symv
+        auto A = make_random_matrix<double>(n, n);   // symmetric; row-major, as mtl5_bench (issue 1026)
         auto x = make_random_vector<double>(n);
         vec::dense_vector<double> y(n, 0.0);
         double flops = static_cast<double>(2 * n * n);
@@ -607,8 +616,8 @@ inline void bench_trmm(reporter& rep, const std::string& label,
                        const std::vector<std::size_t>& sizes,
                        std::size_t warmup = 3, std::size_t iterations = 10) {
     for (auto n : sizes) {
-        auto A = make_random_matrix_colmaj<double>(n, n);       // col-major -> BLAS trmm
-        auto B = make_random_matrix_colmaj<double>(n, n, 99);
+        auto A = make_random_matrix<double>(n, n);       // row-major, as mtl5_bench (issue 1026)
+        auto B = make_random_matrix<double>(n, n, 99);
         double flops = static_cast<double>(n) * n * n;   // ~n^3 for square triangular*full
         auto t = measure([&]{ mtl::trmm(1.0, A, B, /*upper=*/true); },
                          "trmm", label, n, flops, warmup, iterations);
@@ -620,10 +629,10 @@ inline void bench_trsm(reporter& rep, const std::string& label,
                        const std::vector<std::size_t>& sizes,
                        std::size_t warmup = 3, std::size_t iterations = 10) {
     for (auto n : sizes) {
-        auto A = make_random_matrix_colmaj<double>(n, n);       // col-major -> BLAS trsm
+        auto A = make_random_matrix<double>(n, n);       // row-major, as mtl5_bench (issue 1026)
         for (std::size_t i = 0; i < n; ++i)     // strengthen diagonal for stability
             A(i, i) += static_cast<double>(n);
-        auto B_template = make_random_matrix_colmaj<double>(n, n, 99);
+        auto B_template = make_random_matrix<double>(n, n, 99);
         double flops = static_cast<double>(n) * n * n;
         auto t = measure([&]{
                     auto B = B_template;
@@ -637,9 +646,9 @@ inline void bench_symm(reporter& rep, const std::string& label,
                        const std::vector<std::size_t>& sizes,
                        std::size_t warmup = 3, std::size_t iterations = 10) {
     for (auto n : sizes) {
-        auto A = make_random_matrix_colmaj<double>(n, n);       // symmetric; col-major -> BLAS symm
-        auto B = make_random_matrix_colmaj<double>(n, n, 99);
-        mat::dense2D<double, col_major_params> C(n, n);
+        auto A = make_random_matrix<double>(n, n);       // symmetric; row-major, as mtl5_bench (issue 1026)
+        auto B = make_random_matrix<double>(n, n, 99);
+        mat::dense2D<double> C(n, n);
         double flops = static_cast<double>(2 * n) * n * n;
         auto t = measure([&]{ mtl::symm(1.0, A, B, 0.0, C); },
                          "symm", label, n, flops, warmup, iterations);
@@ -651,8 +660,8 @@ inline void bench_syrk(reporter& rep, const std::string& label,
                        const std::vector<std::size_t>& sizes,
                        std::size_t warmup = 3, std::size_t iterations = 10) {
     for (auto n : sizes) {
-        auto A = make_random_matrix_colmaj<double>(n, n);       // col-major -> BLAS syrk
-        mat::dense2D<double, col_major_params> C(n, n);
+        auto A = make_random_matrix<double>(n, n);       // row-major, as mtl5_bench (issue 1026)
+        mat::dense2D<double> C(n, n);
         double flops = static_cast<double>(n) * n * n;   // ~n^3 (half of a full gemm)
         auto t = measure([&]{ mtl::syrk(1.0, A, 0.0, C); },
                          "syrk", label, n, flops, warmup, iterations);
@@ -664,9 +673,9 @@ inline void bench_syr2k(reporter& rep, const std::string& label,
                         const std::vector<std::size_t>& sizes,
                         std::size_t warmup = 3, std::size_t iterations = 10) {
     for (auto n : sizes) {
-        auto A = make_random_matrix_colmaj<double>(n, n);       // col-major -> BLAS syr2k
-        auto B = make_random_matrix_colmaj<double>(n, n, 99);
-        mat::dense2D<double, col_major_params> C(n, n);
+        auto A = make_random_matrix<double>(n, n);       // row-major, as mtl5_bench (issue 1026)
+        auto B = make_random_matrix<double>(n, n, 99);
+        mat::dense2D<double> C(n, n);
         double flops = static_cast<double>(2 * n) * n * n;
         auto t = measure([&]{ mtl::syr2k(1.0, A, B, 0.0, C); },
                          "syr2k", label, n, flops, warmup, iterations);
