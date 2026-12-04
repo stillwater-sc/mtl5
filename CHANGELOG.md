@@ -17,7 +17,7 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Fixed
 
-- **A large `mult` on Vulkan no longer loses the GPU** (issue 1022). The Adreno 623's driver resets a job that runs for about a second, so an `sgemm` of n = 2048 or more (1.4 s on its GPU) lost the device and disabled the backend. `sgemm` now splits C into row blocks of at most 1 GFLOP, each its own submission. Found by the first Vulkan benchmark session on the board.
+- **A large `mult` on Vulkan no longer loses the GPU** (issue 1022). The Adreno 623's driver resets a job that runs for about a second, so an `sgemm` of n = 2048 or more (1.4 s on its GPU) lost the device and disabled the backend. `sgemm` now splits C into row blocks of about 1 GFLOP (at least one 16-row tile), each its own submission. Found by the first Vulkan benchmark session on the board.
 
 ### Changed
 

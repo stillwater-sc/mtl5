@@ -76,7 +76,8 @@ bool take_fault(fault f) {
 /// the staging and transfer-command paths a discrete GPU takes.
 std::atomic<bool> map_device_memory{true};
 
-/// The most floating-point operations one submission may carry. A GPU driver
+/// The floating-point operations one sgemm submission aims to carry; a block
+/// is never smaller than one 16-row tile, which may exceed it. A GPU driver
 /// resets a job that runs too long: the Adreno 623 under the msm driver loses
 /// the device when one dispatch runs for about a second. A large product is
 /// therefore split into row blocks, each its own submission. 1 GFLOP is about
@@ -844,7 +845,7 @@ int mtl5_vulkan_last_error_code() { return last_code; }
 /// disarms. Returns the site armed before.
 int mtl5_vulkan_inject_fault(int site) { return armed_fault.exchange(site); }
 
-/// For tests: the most floating-point operations one sgemm submission may
+/// For tests: the floating-point operations one sgemm submission aims to
 /// carry (see dispatch_budget_flops); returns the previous budget. A small
 /// budget splits even a small product into many row blocks.
 double mtl5_vulkan_set_dispatch_budget(double flops) { return dispatch_budget_flops.exchange(flops); }
@@ -968,10 +969,12 @@ int mtl5_vulkan_sgemm(int trans_a, int trans_b, std::size_t m, std::size_t n, st
     const auto& limits = ctx().props.limits;
     if (gx > limits.maxComputeWorkGroupCount[0] || gy > limits.maxComputeWorkGroupCount[1])
         return fail(unsupported, "mtl5_vulkan_sgemm: the product needs more workgroups than the device allows");
-    // Row blocks of C, each at most the dispatch budget (see
-    // dispatch_budget_flops), each its own submission. A product within the
-    // budget is one block of all m rows. Otherwise a block is a multiple of
-    // the 16-row tile. The quotient is bounded by m before it is converted:
+    // Row blocks of C, each its own submission, each sized to the dispatch
+    // budget (see dispatch_budget_flops). A product within the budget is one
+    // block of all m rows. Otherwise a block is a multiple of the 16-row
+    // tile, at least one tile: when 16 rows already exceed the budget (a very
+    // large n * k), each block is one tile and carries more than the budget.
+    // The quotient is bounded by m before it is converted:
     // a huge budget would not fit std::size_t. A budget that is not positive
     // (or NaN) gives the smallest block, one tile of rows.
     const double per_row = 2.0 * static_cast<double>(n) * static_cast<double>(k);
