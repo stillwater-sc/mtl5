@@ -183,9 +183,11 @@ def clocks(sidecar):
 
 def blas_capped(session):
     """Whether MTL5 set the blas build's library to one thread in the 1-thread
-    run. It cannot for a library it does not identify (Accelerate), which then
-    runs on as many cores, or units, as it likes."""
-    return session["runs"][("blas", 1)]["sidecar"].get("blas_vendor_threads") == "1"
+    run: True, False when the sidecar says it could not (0: a library MTL5
+    does not identify, such as Accelerate, which runs on as many cores, or
+    units, as it likes), or None when the sidecar does not say."""
+    v = session["runs"][("blas", 1)]["sidecar"].get("blas_vendor_threads")
+    return None if v is None or v == "" else v != "0"
 
 
 def blas_of(sidecar):
@@ -211,7 +213,12 @@ def sessions_table(sessions):
     commits = {s["runs"][("blas", s["threads"])]["sidecar"].get("git_commit", "?")[:12] for s in sessions.values()}
     out = lines + [""]
     for s in ordered(sessions):
-        if not blas_capped(s):
+        capped = blas_capped(s)
+        if capped is None:
+            out += [f"- **{s['machine']}: the blas build's thread count is not recorded** (no "
+                    f"`blas_vendor_threads` in the sidecar), so its 1-thread blas column may not be "
+                    f"single-threaded.", ""]
+        elif not capped:
             out += [f"- **{s['machine']}: the blas build's 1-thread runs are not single-threaded.** MTL5 cannot "
                     f"set its BLAS library's thread count (`blas_vendor_threads=0` in the sidecar), so the "
                     f"library uses what it chooses at every thread count. Its 1-thread blas column, and its "

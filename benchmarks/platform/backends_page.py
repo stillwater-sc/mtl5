@@ -295,9 +295,13 @@ def chart(runs, kernel, dtype, title):
     machines = sorted({runs[k]["machine"] for k in runs if not is_reference(runs[k])})
     colors = {k: REFERENCE_COLOR if is_reference(runs[k])
               else CHART_COLORS[machines.index(runs[k]["machine"]) % len(CHART_COLORS)] for k in runs}
-    if any(is_reference(runs[k]) for k in runs):
-        machines = sorted({runs[k]["machine"] for k in runs if is_reference(runs[k])}) + machines
-    several = {m for m in machines if sum(runs[k]["machine"] == m for k in runs) > 1}
+    several = {m for m in machines if sum(runs[k]["machine"] == m and not is_reference(runs[k]) for k in runs) > 1}
+    # Legend groups, one per colour: the reference runs first, then each GPU
+    # machine's device runs. A machine with both (a reference machine that
+    # also has a GPU) gets two entries, each with its own colour.
+    groups = [[k for k in keys if is_reference(runs[k])]]
+    groups += [[k for k in keys if runs[k]["machine"] == m and not is_reference(runs[k])] for m in machines]
+    groups = [g for g in groups if g]
 
     def who(k):
         r = runs[k]
@@ -322,12 +326,10 @@ def chart(runs, kernel, dtype, title):
     # legend is one more row below it. The plot keeps its height, and the
     # chart grows by a row for each extra legend row.
     legend, row, lx = [], 0, L
-    for m in machines:
-        mine = [k for k in keys if runs[k]["machine"] == m]
-        if not mine:
-            continue
-        label = f'{m} (' + ", ".join(runs[k]["label"] for k in mine) + (", reference" if any(
-            is_reference(runs[k]) for k in mine) else "") + ")"
+    for mine in groups:
+        m = runs[mine[0]]["machine"]
+        label = f'{m} (' + ", ".join(runs[k]["label"] for k in mine) + (", reference" if is_reference(
+            runs[mine[0]]) else "") + ")"
         width = 26 + 7 * len(label)
         if lx > L and lx + width - 8 > W:
             row, lx = row + 1, L

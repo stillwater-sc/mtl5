@@ -330,6 +330,15 @@ class BackendsPage(unittest.TestCase):
             self.assertLessEqual(x + 7 * len(label), width, label)
             self.assertLess(y, height, label)
 
+    def test_reference_machine_with_a_gpu_has_two_legend_entries(self):
+        write_run(self.data, "i7-12700k", "20260101T000000Z", "cpu-t8", self.host_only([100, 200]))
+        write_run(self.data, "i7-12700k", "20260101T000000Z", "cuda-t8", gemm([90, 95], [40, 300], [10, 90]))
+        svg = self.charts()["gemm-f32.svg"]
+        self.assertIn(">i7-12700k (cpu, reference)</text>", svg)
+        self.assertIn(">i7-12700k (cuda)</text>", svg)
+        self.assertEqual(svg.count('width="12" height="12"'), 2)
+        self.assertIn(f'fill="{backends_page.CHART_COLORS[0]}"/>', svg)
+
     def test_check_mode(self):
         out = Path(self.tmp.name) / "backends.md"
         write_run(self.data, "m1", "20260101T000000Z", "cuda-t6", gemm([1, 1], [2, 2], [1, 1]))

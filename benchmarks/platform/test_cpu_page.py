@@ -117,6 +117,15 @@ class CpuPage(unittest.TestCase):
         write_session(self.data, "mac-mini-m2", "20260101T000000Z", 8, 5.0, sidecar={"blas_vendor_threads": "0"})
         self.assertIn("**mac-mini-m2: the blas build's 1-thread runs are not single-threaded.**", self.page())
 
+    def test_missing_blas_thread_record_is_not_called_uncapped(self):
+        write_session(self.data, "i7-12700k", "20260101T000000Z", 8, 10.0)
+        write_session(self.data, "jetson-orin", "20260101T000000Z", 6, 2.0)
+        for f in (self.data / "jetson-orin").rglob("*.sysinfo"):
+            f.unlink()   # a session published without its sidecars
+        page = self.page()
+        self.assertNotIn("not single-threaded.**", page)
+        self.assertIn("**jetson-orin: the blas build's thread count is not recorded**", page)
+
     def test_check_mode(self):
         out = Path(self.tmp.name) / "page.md"
         write_session(self.data, "i7-12700k", "20260101T000000Z", 8, 10.0)
