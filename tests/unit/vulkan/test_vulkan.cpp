@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
+#include <limits>
 #include <type_traits>
 #include <vector>
 
@@ -626,4 +627,38 @@ TEST_CASE("vulkan: results with derived parameter bundles (review of #1047)", "[
     copy(y, y2);
     const auto hy = to_host(y2);
     for (std::size_t i = 0; i < 3; ++i) CHECK(std::abs(hy(i) - yref(i)) <= 1e-4f);
+}
+
+TEST_CASE("vulkan: a large product runs as row blocks, each its own submission", "[vulkan][1022]") {
+    // A GPU driver resets a job that runs too long (about a second on the
+    // Adreno 623), so sgemm splits C into row blocks within a FLOP budget per
+    // submission. A tiny budget splits even a small product into blocks of 16
+    // rows: the result must not change, in either orientation of C.
+    require_vulkan();
+    struct budget_guard {
+        double previous = mtl5_vulkan_set_dispatch_budget(1.0);
+        ~budget_guard() { mtl5_vulkan_set_dispatch_budget(previous); }
+    } guard;
+    // The number of submissions each product takes, one per row block.
+    auto submissions = [](auto&& run) {
+        const std::size_t before = mtl5_vulkan_sgemm_submissions();
+        run();
+        return mtl5_vulkan_sgemm_submissions() - before;
+    };
+    CHECK(submissions([] { check_gemm<dev, tag::row_major, tag::col_major, tag::row_major>(70, 33, 45); }) == 5);   // the last of 6 rows
+    CHECK(submissions([] { check_gemm<dev, tag::col_major, tag::row_major, tag::col_major>(45, 33, 70); }) == 5);   // C^T: blocks of C's columns
+    CHECK(submissions([] { check_gemm<shrd, tag::row_major, tag::row_major, tag::row_major>(16, 8, 16); }) == 1);   // exactly one tile
+    // A product within the budget is one block of all its rows, even when
+    // m is not a multiple of the tile (review of #1050); one just over it
+    // splits into tiles. 40 x 9 x 21 is 2 * 40 * 9 * 21 = 15120 FLOPs.
+    mtl5_vulkan_set_dispatch_budget(15120.0);
+    CHECK(submissions([] { check_gemm<dev, tag::row_major, tag::row_major, tag::row_major>(40, 9, 21); }) == 1);
+    mtl5_vulkan_set_dispatch_budget(15119.0);
+    CHECK(submissions([] { check_gemm<dev, tag::row_major, tag::row_major, tag::row_major>(40, 9, 21); }) == 2);   // 32 rows, then 8
+    // A budget far beyond any product is one block, without overflow; one
+    // that is not a number is the smallest block (review of #1050).
+    mtl5_vulkan_set_dispatch_budget(1e300);
+    CHECK(submissions([] { check_gemm<dev, tag::row_major, tag::row_major, tag::row_major>(40, 9, 21); }) == 1);
+    mtl5_vulkan_set_dispatch_budget(std::numeric_limits<double>::quiet_NaN());
+    CHECK(submissions([] { check_gemm<dev, tag::row_major, tag::row_major, tag::row_major>(40, 9, 21); }) == 3);
 }

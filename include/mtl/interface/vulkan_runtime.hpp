@@ -21,6 +21,8 @@ extern "C" {
 const char* mtl5_vulkan_last_error();
 int         mtl5_vulkan_last_error_code();
 int         mtl5_vulkan_inject_fault(int site);
+double      mtl5_vulkan_set_dispatch_budget(double flops);
+std::size_t mtl5_vulkan_sgemm_submissions();
 const char* mtl5_vulkan_init_error();
 int         mtl5_vulkan_available();
 const char* mtl5_vulkan_device_name();

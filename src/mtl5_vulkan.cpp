@@ -76,6 +76,16 @@ bool take_fault(fault f) {
 /// the staging and transfer-command paths a discrete GPU takes.
 std::atomic<bool> map_device_memory{true};
 
+/// The floating-point operations one sgemm submission aims to carry; a block
+/// is never smaller than one 16-row tile, which may exceed it. A GPU driver
+/// resets a job that runs too long: the Adreno 623 under the msm driver loses
+/// the device when one dispatch runs for about a second. A large product is
+/// therefore split into row blocks, each its own submission. 1 GFLOP is about
+/// 80 ms on that GPU. mtl5_vulkan_set_dispatch_budget changes it, for tests.
+std::atomic<double> dispatch_budget_flops{1.0e9};
+/// The sgemm submissions completed so far, for tests of the row blocks.
+std::atomic<std::size_t> sgemm_submissions{0};
+
 int fail(int code, const std::string& what) {
     last_error = what;
     last_code  = code;
@@ -835,6 +845,15 @@ int mtl5_vulkan_last_error_code() { return last_code; }
 /// disarms. Returns the site armed before.
 int mtl5_vulkan_inject_fault(int site) { return armed_fault.exchange(site); }
 
+/// For tests: the floating-point operations one sgemm submission aims to
+/// carry (see dispatch_budget_flops); returns the previous budget. A small
+/// budget splits even a small product into many row blocks.
+double mtl5_vulkan_set_dispatch_budget(double flops) { return dispatch_budget_flops.exchange(flops); }
+
+/// For tests: the sgemm submissions completed since the process started,
+/// one per row block.
+std::size_t mtl5_vulkan_sgemm_submissions() { return sgemm_submissions.load(); }
+
 int mtl5_vulkan_available() { return ready() ? 1 : 0; }
 
 const char* mtl5_vulkan_device_name() { return ready() ? ctx().props.deviceName : ""; }
@@ -950,13 +969,34 @@ int mtl5_vulkan_sgemm(int trans_a, int trans_b, std::size_t m, std::size_t n, st
     const auto& limits = ctx().props.limits;
     if (gx > limits.maxComputeWorkGroupCount[0] || gy > limits.maxComputeWorkGroupCount[1])
         return fail(unsupported, "mtl5_vulkan_sgemm: the product needs more workgroups than the device allows");
-    const gemm_shape shape{static_cast<std::uint32_t>(m), static_cast<std::uint32_t>(n), static_cast<std::uint32_t>(k),
-                           static_cast<std::uint32_t>(a_off / 4), static_cast<std::uint32_t>(a_rs), static_cast<std::uint32_t>(a_cs),
-                           static_cast<std::uint32_t>(b_off / 4), static_cast<std::uint32_t>(b_rs), static_cast<std::uint32_t>(b_cs),
-                           static_cast<std::uint32_t>(c_off / 4), static_cast<std::uint32_t>(n), 1u};
+    // Row blocks of C, each its own submission, each sized to the dispatch
+    // budget (see dispatch_budget_flops). A product within the budget is one
+    // block of all m rows. Otherwise a block is a multiple of the 16-row
+    // tile, at least one tile: when 16 rows already exceed the budget (a very
+    // large n * k), each block is one tile and carries more than the budget.
+    // The quotient is bounded by m before it is converted:
+    // a huge budget would not fit std::size_t. A budget that is not positive
+    // (or NaN) gives the smallest block, one tile of rows.
+    const double per_row = 2.0 * static_cast<double>(n) * static_cast<double>(k);
+    const double q = dispatch_budget_flops.load() / per_row;
+    const std::size_t rows = q >= static_cast<double>(m) ? m
+                           : !(q >= 16.0)               ? std::size_t{16}
+                                                        : static_cast<std::size_t>(q) / 16 * 16;
     const allocation* const buffers[3] = {alloc_of(a), alloc_of(b), alloc_of(c)};
-    return dispatch_locked(ctx().gemm_pipeline, ctx().gemm_layout, buffers, &shape, sizeof shape,
-                           static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy), "mtl5_vulkan_sgemm");
+    for (std::size_t r0 = 0; r0 < m; r0 += rows) {
+        const std::size_t mb = std::min(rows, m - r0);
+        const gemm_shape shape{static_cast<std::uint32_t>(mb), static_cast<std::uint32_t>(n), static_cast<std::uint32_t>(k),
+                               static_cast<std::uint32_t>(a_off / 4 + r0 * a_rs), static_cast<std::uint32_t>(a_rs),
+                               static_cast<std::uint32_t>(a_cs),
+                               static_cast<std::uint32_t>(b_off / 4), static_cast<std::uint32_t>(b_rs), static_cast<std::uint32_t>(b_cs),
+                               static_cast<std::uint32_t>(c_off / 4 + r0 * n), static_cast<std::uint32_t>(n), 1u};
+        const int rc = dispatch_locked(ctx().gemm_pipeline, ctx().gemm_layout, buffers, &shape, sizeof shape,
+                                       static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>((mb + 15) / 16),
+                                       "mtl5_vulkan_sgemm");
+        if (rc != 0) return rc;
+        sgemm_submissions.fetch_add(1);
+    }
+    return 0;
 }
 
 /// y (m) = op(A) * x (n), with op(A) m x n. A is stored row-major as

@@ -30,7 +30,7 @@ DEFAULT_OUT = ROOT / "docs" / "benchmarks" / "backends.md"
 CHART_DIR = "img/benchmarks/backends"
 REPO_TREE = "https://github.com/stillwater-sc/mtl5/tree/main/benchmarks/data"
 
-DEVICE_LABELS = ("cuda", "metal", "hip")
+DEVICE_LABELS = ("cuda", "metal", "hip", "vulkan")
 KERNELS = (("gemm", "gemm (`mult`, C = A B)"), ("gemv", "gemv (`mult`, y = A x)"),
            ("lu", "LU factorization (`lu_factor`)"), ("cholesky", "Cholesky factorization (`cholesky_factor`)"))
 DTYPES = ("f32", "f64")
@@ -399,7 +399,7 @@ HEADER = """\
 
 Each table compares one operation on a machine's GPU with the same operation on
 its CPU. Every number comes from an `mtl5_bench` session of a device build
-(`benchmarks/platform.sh --variants cuda`, `metal` or `hip`), in GFLOP/s, and
+(`benchmarks/platform.sh --variants cuda`, `metal`, `hip` or `vulkan`), in GFLOP/s, and
 every result was checked against a long-double reference. The fastest memory
 space at each size is in bold.
 

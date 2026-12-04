@@ -53,6 +53,10 @@ if(TARGET mtl5_hip)
     target_compile_definitions(mtl5_bench PRIVATE
         "MTL5_BENCH_TOOLKIT_HIP=\"HIP ${hip_VERSION}, rocBLAS ${rocblas_VERSION}, rocSOLVER ${rocsolver_VERSION}\"")
 endif()
+if(TARGET mtl5_vulkan)
+    target_link_libraries(mtl5_bench PRIVATE MTL5::vulkan)
+    target_compile_definitions(mtl5_bench PRIVATE "MTL5_BENCH_TOOLKIT_VULKAN=\"Vulkan headers ${Vulkan_VERSION}\"")
+endif()
 
 # Reference entries for the direct solvers (#810, benchmarks/platform/
 # entries_direct.hpp): CHOLMOD and MKL PARDISO, each where it is found and

@@ -13,6 +13,11 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
   - **`runtime::vulkan`** in `include/mtl/interface/vulkan_runtime.hpp`: `device<runtime::vulkan>` and `shared<runtime::vulkan>` (host-visible, mapped), named by a buffer and a byte offset. On an integrated GPU shared memory is the GPU's own, so nothing is copied. `MTL5_VULKAN_DEVICE` picks the device.
   - **`mult` on the GPU** for `dense2D<float>` (and `dense_vector<float>`) operands all in Vulkan memory, in every orientation, through MTL5's `sgemm` and `sgemv` shaders. `double` takes the host path in shared memory. Factorizations are not on Vulkan yet.
   - **Tested on the Adreno 623** (gcc and clang), and in CI on Mesa's lavapipe, a CPU implementation of Vulkan, in a new `Linux x64 Vulkan (lavapipe)` lane: the first GPU backend whose tests run in full on hosted Linux runners.
+- **The device benchmarks run on Vulkan** (issue 1022). `benchmarks/platform.sh --variants vulkan` builds `mtl5_bench` with `MTL5::vulkan` and the system BLAS/LAPACK and runs the `accel` area; `backends_page.py` reads its sessions. The factorizations, which the backend does not run on the device yet, are listed as skipped in the device, shared and copy spaces rather than timed on the host under a GPU label.
+
+### Fixed
+
+- **A large `mult` on Vulkan no longer loses the GPU** (issue 1022). The Adreno 623's driver resets a job that runs for about a second, so an `sgemm` of n = 2048 or more (1.4 s on its GPU) lost the device and disabled the backend. `sgemm` now splits C into row blocks of about 1 GFLOP (at least one 16-row tile), each its own submission. Found by the first Vulkan benchmark session on the board.
 
 ### Changed
 

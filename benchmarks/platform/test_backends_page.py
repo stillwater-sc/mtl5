@@ -159,6 +159,19 @@ class BackendsPage(unittest.TestCase):
                            ("gemm.n256@copy", "f64", why)])
         self.assertIn(f"**mac, metal:** device, shared and copy not measured ({why}).", self.page())
 
+    def test_vulkan_session_with_its_factorizations_skipped(self):
+        # A Vulkan session is read as a device session, and its factorizations,
+        # which the backend does not run on the device (#1022), are a note.
+        rates = dict(gemm([10, 20], [30, 40], [5, 6]))
+        rates[("lu.n256@host", "f32")] = 7.0
+        why = "vulkan has no device factorizations yet"
+        write_run(self.data, "ventuno", "20260101T000000Z", "vulkan-t8", rates,
+                  skipped=[("lu.n256@device", "f32", why), ("lu.n256@shared", "f32", why),
+                           ("lu.n256@copy", "f32", why)])
+        page = self.page()
+        self.assertIn("| ventuno | vulkan | device | **30.0** | **40.0** |", page)
+        self.assertIn(f"**ventuno, vulkan:** device, shared and copy not measured ({why}).", page)
+
     def test_host_library_named_when_vendor_is_not(self):
         write_run(self.data, "mac", "20260101T000000Z", "metal-t8", gemm([1, 1], [2, 2], [1, 1]),
                   sidecar={"blas_vendor": "", "accel_host_library": "Accelerate"})

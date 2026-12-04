@@ -2,7 +2,7 @@
 // mtl5_bench -- the device backends against the host (#1034).
 //
 // Area `accel`, registered only in a build that links a device backend
-// (MTL5_HAS_DEVICE_BACKEND: Metal, CUDA or HIP). Each operation runs at several
+// (MTL5_HAS_DEVICE_BACKEND: Metal, CUDA, HIP or Vulkan). Each operation runs at several
 // sizes, and at each size in four memory spaces, so one session holds the CPU
 // and the GPU rate of the same problem and the size where the GPU starts to win
 // can be read off it:
@@ -26,8 +26,9 @@
 // after the last sample, untimed -- and report GFLOP/s without a %roof: the
 // probes measure the CPU's ceilings, not the GPU's.
 //
-// A type the runtime does not compute in (f64 on Metal), or a machine with no
-// device, is recorded as skipped with the reason, not as a failure.
+// A type the runtime does not compute in (f64 on Metal), an operation it does
+// not run on the device (the factorizations on Vulkan, #1022), or a machine with
+// no device, is recorded as skipped with the reason, not as a failure.
 
 #include <memory>
 #include <string>
@@ -52,7 +53,7 @@ using rt = runtime::preferred;
 using dev_space = memory_space::device<rt>;
 using shr_space = memory_space::shared<rt>;
 
-/// The runtime's name, as runtime::preferred::name ("metal", "cuda", "hip").
+/// The runtime's name, as runtime::preferred::name ("metal", "cuda", "hip", "vulkan").
 inline const char* runtime_name() { return rt::name; }
 
 /// The toolkit version of the runtime runtime::preferred selects, as the build
@@ -68,6 +69,9 @@ inline std::string toolkit() {
 #endif
 #if defined(MTL5_HAS_HIP) && defined(MTL5_BENCH_TOOLKIT_HIP)
     if constexpr (std::is_same_v<rt, runtime::hip>) return MTL5_BENCH_TOOLKIT_HIP;
+#endif
+#if defined(MTL5_HAS_VULKAN) && defined(MTL5_BENCH_TOOLKIT_VULKAN)
+    if constexpr (std::is_same_v<rt, runtime::vulkan>) return MTL5_BENCH_TOOLKIT_VULKAN;
 #endif
     return {};
 }
@@ -269,6 +273,13 @@ inline std::string op_name(const char* kernel, std::size_t n, space s) {
     return std::string(kernel) + ".n" + std::to_string(n) + "@" + to_string(s);
 }
 
+/// Whether the runtime factors a dense2D<T> in its own memory. A backend
+/// without device factorizations (Vulkan, #1022) cannot factor device memory,
+/// and would factor shared memory on the host: both are skipped, not timed.
+template <typename T>
+inline constexpr bool factors_on_device_v =
+    interface::device::factor_dispatches_v<void, operand_t<space::device, mat::dense2D<T>>>;
+
 template <typename T, space S>
 void add_space(registry& r, size_class cls, bool device_ok, const std::string& why_not) {
     const char* dt = dtype_name<T>();
@@ -279,8 +290,14 @@ void add_space(registry& r, size_class cls, bool device_ok, const std::string& w
     };
     for (const std::size_t n : sizes_mm(cls)) add("gemm", n, &gemm<T, S>);
     for (const std::size_t n : sizes_mv(cls)) add("gemv", n, &gemv<T, S>);
-    for (const std::size_t n : sizes_mm(cls)) add("lu", n, &factor<T, S, false>);
-    for (const std::size_t n : sizes_mm(cls)) add("cholesky", n, &factor<T, S, true>);
+    if constexpr (S == space::host || factors_on_device_v<T>) {
+        for (const std::size_t n : sizes_mm(cls)) add("lu", n, &factor<T, S, false>);
+        for (const std::size_t n : sizes_mm(cls)) add("cholesky", n, &factor<T, S, true>);
+    } else {
+        const std::string why = std::string(runtime_name()) + " has no device factorizations yet";
+        for (const std::size_t n : sizes_mm(cls)) r.skip("accel", op_name("lu", n, S), dt, why);
+        for (const std::size_t n : sizes_mm(cls)) r.skip("accel", op_name("cholesky", n, S), dt, why);
+    }
 }
 
 template <typename T>
