@@ -94,6 +94,17 @@ operand_view operand(const M& A) {
     return {h.object, h.offset, cm ? c : r, cm ? r : c, cm};
 }
 
+/// Whether a dense2D or dense_vector can own storage in its memory space, and
+/// so be the type of a temporary.
+template <typename M>
+struct allocates : std::false_type {};
+template <typename V, typename P>
+struct allocates<mat::dense2D<V, P>>
+    : std::bool_constant<AllocatingMemorySpace<::mtl::detail::memory_space_of_t<P>, V>> {};
+template <typename V, typename P>
+struct allocates<vec::dense_vector<V, P>>
+    : std::bool_constant<AllocatingMemorySpace<::mtl::detail::memory_space_of_t<P>, V>> {};
+
 template <typename M1, typename M2>
 bool shares_storage(const M1& a, const M2& b) {
     const std::size_t a_bytes = static_cast<std::size_t>(a.size()) * sizeof(float);
@@ -129,10 +140,17 @@ void gemm(const MA& A, const MB& B, MC& C) {
     if (B.num_rows() != A.num_cols() || A.num_rows() != C.num_rows() || B.num_cols() != C.num_cols())
         throw std::invalid_argument("mult: the operands' dimensions do not agree");
     if (detail::shares_storage(C, A) || detail::shares_storage(C, B)) {
-        MC t(C.num_rows(), C.num_cols());
-        gemm(A, B, t);
-        ::mtl::copy(t, C);
-        return;
+        // The temporary is C's own type, which needs a space that allocates.
+        // A C borrowed from a space that does not (caller-owned buffers) can
+        // only take the direct path, so it must not overlap an operand.
+        if constexpr (detail::allocates<MC>::value) {
+            MC t(C.num_rows(), C.num_cols());
+            gemm(A, B, t);
+            ::mtl::copy(t, C);
+            return;
+        } else {
+            throw std::invalid_argument("mult: a result in a non-allocating space overlaps an operand");
+        }
     }
     const auto m = static_cast<std::size_t>(C.num_rows());
     const auto n = static_cast<std::size_t>(C.num_cols());
@@ -172,10 +190,14 @@ void gemv(const M& A, const VIn& x, VOut& y) {
     if (x.size() != A.num_cols() || y.size() != A.num_rows())
         throw std::invalid_argument("mult: the operands' dimensions do not agree");
     if (detail::shares_storage(y, A) || detail::shares_storage(y, x)) {
-        VOut t(y.size());
-        gemv(A, x, t);
-        ::mtl::copy(t, y);
-        return;
+        if constexpr (detail::allocates<VOut>::value) {   // see gemm
+            VOut t(y.size());
+            gemv(A, x, t);
+            ::mtl::copy(t, y);
+            return;
+        } else {
+            throw std::invalid_argument("mult: a result in a non-allocating space overlaps an operand");
+        }
     }
     const auto m = static_cast<std::size_t>(A.num_rows());
     const auto n = static_cast<std::size_t>(A.num_cols());

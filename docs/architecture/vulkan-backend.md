@@ -104,9 +104,11 @@ float c00 = sC(0, 0);                     // read in place
 
 ### When the GPU fails
 
-- **A failed Vulkan call** raises `std::runtime_error` from the MTL5 call that made it.
+- **Memory that runs out** raises `std::bad_alloc`: Vulkan's out-of-memory results, the allocation count, or a heap too small. The backend keeps working.
+- **Any other failed Vulkan call** raises `std::runtime_error` from the MTL5 call that made it, with Vulkan's message. The backend keeps working, unless the device was lost.
 - **A lost device** disables the backend: later calls raise `std::runtime_error`. Containers can still be destroyed, since Vulkan treats a lost device's resources as no longer in use.
-- **Completion is established before control returns.** Every call is synchronous, so when it returns the GPU no longer touches its buffers. If waiting for the work fails for lack of memory, the wait is retried and then the whole device is waited for. If neither establishes that the GPU has finished, the process aborts with a message. Returning would hand the caller shared memory the GPU might still write.
+- **Waiting for submitted work.** Every call is synchronous: when it returns, the GPU no longer touches its buffers. If waiting for the work fails, other than by losing the device, the wait is retried, and then the whole device is waited for. If either wait succeeds, the call returns normally. If neither does, the process aborts with a message rather than hand the caller shared memory the GPU might still write; this is the one failure a caller cannot catch.
+- **A borrowed result.** A result in a memory space that does not allocate (caller-owned buffers) must not overlap an operand, since the backend cannot make a temporary of its type; that raises `std::invalid_argument`.
 
 ## Choosing the device
 
@@ -156,7 +158,7 @@ MTL5_REQUIRE_VULKAN=1 ctest --test-dir build-clang -R '^vulkan_' --output-on-fai
 MTL5_VULKAN_DEVICE=1 MTL5_REQUIRE_VULKAN=1 build-gcc/tests/unit/vulkan_test_vulkan
 ```
 
-On 2026-12-03 all 16 test cases (144 assertions) passed on the Adreno 623 and on the board's lavapipe, with gcc 13.3 and clang 18.
+On 2026-12-03 all 18 test cases (164 assertions) passed on the Adreno 623 and on the board's lavapipe, with gcc 13.3 and clang 18.
 
 ## Not done yet
 

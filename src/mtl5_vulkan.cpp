@@ -280,14 +280,23 @@ std::string context::init() {
     VkInstanceCreateInfo ici{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     ici.pApplicationInfo = &app;
     // A portability implementation (MoltenVK on macOS) is listed only when
-    // the instance asks for it, where the loader offers the extension.
-    const char* instance_extensions[1];
+    // the instance asks for it, where the loader offers the extension. At
+    // Vulkan 1.0 a device's VK_KHR_portability_subset also needs
+    // VK_KHR_get_physical_device_properties2 on the instance. Headers older
+    // than 1.3.216 do not know portability enumeration; they build the native
+    // path only.
+    const char* instance_extensions[2];
+    std::uint32_t instance_extension_count = 0;
+#if defined(VK_KHR_portability_enumeration)
     if (has_instance_extension(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
-        instance_extensions[0]      = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
-        ici.enabledExtensionCount   = 1;
-        ici.ppEnabledExtensionNames = instance_extensions;
+        instance_extensions[instance_extension_count++] = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
         ici.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
+        if (has_instance_extension(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME))
+            instance_extensions[instance_extension_count++] = VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME;
     }
+#endif
+    ici.enabledExtensionCount   = instance_extension_count;
+    ici.ppEnabledExtensionNames = instance_extension_count != 0 ? instance_extensions : nullptr;
     // Each handle below is created in a local and stored only on success: a
     // failed create leaves its output undefined, and teardown() destroys what
     // is stored.
@@ -721,6 +730,8 @@ int dispatch_locked(VkPipeline pipeline, VkPipelineLayout layout, const allocati
                     const char* what) {
     auto& c = ctx();
     for (const allocation* b : buffers)
+        if (b == nullptr) return fail(unsupported, std::string(what) + ": an operand names no buffer");
+    for (const allocation* b : buffers)
         if (b->size > c.props.limits.maxStorageBufferRange)
             return fail(unsupported, std::string(what) + ": an operand's buffer (" + std::to_string(b->size) +
                                " bytes) exceeds the device's maxStorageBufferRange (" +
@@ -859,6 +870,8 @@ int mtl5_vulkan_copy_buffer(void* dst, std::size_t dst_off, const void* src, std
 
 int mtl5_vulkan_fill_zero(void* buf, std::size_t off, std::size_t bytes) {
     if (!ready()) return not_ready("mtl5_vulkan_fill_zero");
+    if (bytes == 0) return 0;
+    if (buf == nullptr) return fail(unsupported, "mtl5_vulkan_fill_zero: a null buffer");
     std::lock_guard<std::mutex> lock(ctx().mutex);
     if (ctx().lost.load()) return not_ready("mtl5_vulkan_fill_zero");   // lost while waiting for the lock
     return zero_locked(alloc_of(buf), off, bytes, "mtl5_vulkan_fill_zero");
@@ -874,6 +887,9 @@ int mtl5_vulkan_sgemm(int trans_a, int trans_b, std::size_t m, std::size_t n, st
                       void* c, std::size_t c_off) {
     if (!ready()) return not_ready("mtl5_vulkan_sgemm");
     if (m == 0 || n == 0) return 0;   // nothing to write
+    // An empty inner dimension: C = 0, without reading A or B, whose handles
+    // may name no storage.
+    if (k == 0) return mtl5_vulkan_fill_zero(c, c_off, m * n * sizeof(float));
     static_cast<void>(a_rows);
     static_cast<void>(b_rows);
     std::size_t a_rs, a_cs, b_rs, b_cs;
@@ -903,6 +919,8 @@ int mtl5_vulkan_sgemv(int trans_a, std::size_t m, std::size_t n,
                       const void* x, std::size_t x_off, void* y, std::size_t y_off) {
     if (!ready()) return not_ready("mtl5_vulkan_sgemv");
     if (m == 0) return 0;   // nothing to write (and no grid to divide by)
+    // An empty inner dimension: y = 0, without reading A or x.
+    if (n == 0) return mtl5_vulkan_fill_zero(y, y_off, m * sizeof(float));
     static_cast<void>(a_rows);
     std::size_t a_rs, a_cs;
     strides(trans_a != 0, a_cols, a_rs, a_cs);

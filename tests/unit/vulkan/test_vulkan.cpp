@@ -312,8 +312,10 @@ TEST_CASE("vulkan: mult of matrices at the edges", "[vulkan][1022]") {
         CHECK(close(to_host(dA), ref));
     }
     SECTION("mismatched dimensions throw") {
+        // Through the backend wrapper, which checks in every build: mult
+        // asserts the dimensions first, which aborts a build without NDEBUG.
         mat_in<dev> A(3, 2), B(3, 2), C(3, 2);
-        CHECK_THROWS_AS(mult(A, B, C), std::invalid_argument);
+        CHECK_THROWS_AS(interface::vulkan::gemm(A, B, C), std::invalid_argument);
     }
 }
 
@@ -492,4 +494,60 @@ TEST_CASE("vulkan: running out of memory is bad_alloc, any other failure runtime
         CHECK(close(to_host(dC), ref));
     }
     mtl5_vulkan_inject_fault(0);
+}
+
+namespace {
+// A space that describes caller-owned Vulkan buffers and allocates nothing
+// (review of #1047): containers in it are views, built from a handle.
+struct borrowed_vulkan_space {
+    using runtime = mtl::runtime::vulkan;
+    static constexpr bool host_accessible   = false;
+    static constexpr bool device_accessible = true;
+    static constexpr const char* name = "borrowed_vulkan";
+    template <typename T> using handle_type = mtl::runtime::vulkan::buffer<T>;
+    template <typename H>
+    static H offset(H h, std::size_t i) { return mtl::runtime::vulkan::offset(h, i); }
+};
+} // namespace
+
+TEST_CASE("vulkan: a borrowed result compiles, and must not overlap an operand (review of #1047)", "[vulkan][1022]") {
+    using B = borrowed_vulkan_space;
+    STATIC_REQUIRE(interface::vulkan::gemm_dispatches_v<void, mat_in<dev>, mat_in<dev>, mat_in<B>>);
+    STATIC_REQUIRE(interface::vulkan::gemv_dispatches_v<void, mat_in<dev>, vec_in<dev>, vec_in<B>>);
+    require_vulkan();
+    const auto A = filled<tag::row_major>(3, 3, 1);
+    mat::dense2D<float> ref(3, 3);
+    mult(A, A, ref);
+    const auto dA = copy_to<dev>(A);
+    vec_in<dev> pool(9);
+    mat_in<B> C(3, 3, pool.data());   // disjoint from A: the direct path
+    interface::vulkan::gemm(dA, dA, C);
+    CHECK(close(to_host(mat_in<dev>(copy_to<dev>(to_host(C)))), ref));
+    mat_in<B> overlapping(3, 3, dA.data());   // the same storage as A
+    CHECK_THROWS_AS(interface::vulkan::gemm(dA, dA, overlapping), std::invalid_argument);
+
+    vec_in<dev> ybuf(3);
+    vec_in<B> y(3, ybuf.data());
+    const auto dx = copy_to<dev>(vec::dense_vector<float>{1.0f, 0.0f, -1.0f});
+    interface::vulkan::gemv(dA, dx, y);
+    vec::dense_vector<float> yref(3);
+    mult(A, vec::dense_vector<float>{1.0f, 0.0f, -1.0f}, yref);
+    const auto yh = to_host(ybuf);
+    for (std::size_t i = 0; i < 3; ++i) CHECK(std::abs(yh(i) - yref(i)) <= 1e-4f);
+}
+
+TEST_CASE("vulkan: the C entry points zero the result for an empty inner dimension (review of #1047)", "[vulkan][1022]") {
+    // The operands of an empty inner dimension may be value-initialized
+    // handles, which name no buffer: they must not be read.
+    require_vulkan();
+    vec_in<dev> out = copy_to<dev>(vec::dense_vector<float>{5.0f, 6.0f, 7.0f, 8.0f, 9.0f, 10.0f});
+    const auto h = out.data();
+    CHECK(mtl5_vulkan_sgemm(0, 0, 2, 3, 0, nullptr, 0, 2, 0, nullptr, 0, 0, 3, h.object, h.offset) == 0);
+    auto back = to_host(out);
+    for (std::size_t i = 0; i < 6; ++i) CHECK(back(i) == 0.0f);
+    copy(vec::dense_vector<float>{1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f}, out);
+    CHECK(mtl5_vulkan_sgemv(0, 4, 0, nullptr, 0, 4, 0, nullptr, 0, h.object, h.offset) == 0);
+    back = to_host(out);
+    for (std::size_t i = 0; i < 4; ++i) CHECK(back(i) == 0.0f);
+    CHECK(back(4) == 5.0f);   // beyond y: untouched
 }
