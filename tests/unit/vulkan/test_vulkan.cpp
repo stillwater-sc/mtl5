@@ -534,7 +534,7 @@ struct borrowed_vulkan_space {
 };
 } // namespace
 
-TEST_CASE("vulkan: a borrowed result compiles, and must not overlap an operand (review of #1047)", "[vulkan][1022]") {
+TEST_CASE("vulkan: a borrowed result, disjoint or overlapping an operand (review of #1047)", "[vulkan][1022]") {
     using B = borrowed_vulkan_space;
     STATIC_REQUIRE(interface::vulkan::gemm_dispatches_v<void, mat_in<dev>, mat_in<dev>, mat_in<B>>);
     STATIC_REQUIRE(interface::vulkan::gemv_dispatches_v<void, mat_in<dev>, vec_in<dev>, vec_in<B>>);
@@ -547,8 +547,12 @@ TEST_CASE("vulkan: a borrowed result compiles, and must not overlap an operand (
     mat_in<B> C(3, 3, pool.data());   // disjoint from A: the direct path
     interface::vulkan::gemm(dA, dA, C);
     CHECK(close(to_host(mat_in<dev>(copy_to<dev>(to_host(C)))), ref));
-    mat_in<B> overlapping(3, 3, dA.data());   // the same storage as A
-    CHECK_THROWS_AS(interface::vulkan::gemm(dA, dA, overlapping), std::invalid_argument);
+    // A borrowed result over A's own storage: computed through a temporary in
+    // device memory and copied back by handle.
+    auto dA2 = copy_to<dev>(A);
+    mat_in<B> overlapping(3, 3, dA2.data());
+    interface::vulkan::gemm(dA2, dA2, overlapping);
+    CHECK(close(to_host(dA2), ref));
 
     // Empty operands overlap nothing, even with a handle inside C's range:
     // C = 0, with no false overlap reported.
