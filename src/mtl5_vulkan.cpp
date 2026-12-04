@@ -437,9 +437,13 @@ std::vector<std::uint32_t> memory_types(std::uint32_t bits, VkDeviceSize size, V
     const auto& mp = ctx().memory;
     // A type qualifies only if its heap can hold `size` bytes: Vulkan requires
     // an allocation no larger than its heap.
+    // Device-coherent memory (VK_MEMORY_PROPERTY_DEVICE_COHERENT_BIT_AMD,
+    // 0x40, spelled as its value for older headers) may be allocated only with
+    // the deviceCoherentMemory feature, which the device does not enable.
+    constexpr VkMemoryPropertyFlags device_coherent_amd = 0x00000040;
     auto fits = [&](std::uint32_t t, VkMemoryPropertyFlags want, VkMemoryPropertyFlags no) {
         const auto f = mp.memoryTypes[t].propertyFlags;
-        return (bits >> t & 1u) && (f & want) == want && (f & no) == 0
+        return (bits >> t & 1u) && (f & want) == want && (f & no) == 0 && (f & device_coherent_amd) == 0
             && mp.memoryHeaps[mp.memoryTypes[t].heapIndex].size >= size;
     };
     std::vector<std::uint32_t> order;
@@ -637,7 +641,10 @@ int submit(const char* what, Record&& record) {
     if (c.lost.load()) return not_ready(what);
     // The fence is reset before each submission, and the submission is not
     // made if the reset fails: vkQueueSubmit needs an unsignaled fence.
-    const VkResult reset = take_fault(fault_reset_fences) ? VK_ERROR_UNKNOWN : vkResetFences(c.device, 1, &c.fence);
+    // VK_ERROR_UNKNOWN is -13; spelled as its value, since headers before
+    // 1.2.131 do not name it.
+    const VkResult reset = take_fault(fault_reset_fences) ? static_cast<VkResult>(-13)
+                                                          : vkResetFences(c.device, 1, &c.fence);
     if (reset != VK_SUCCESS) return fail_vk(reset, what);
     if (VkResult r = vkResetCommandBuffer(c.cmd, 0); r != VK_SUCCESS) return fail_vk(r, what);
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -650,8 +657,20 @@ int submit(const char* what, Record&& record) {
     si.commandBufferCount = 1;
     si.pCommandBuffers    = &c.cmd;
     if (VkResult r = vkQueueSubmit(c.queue, 1, &si, c.fence); r != VK_SUCCESS) {
-        // After VK_ERROR_DEVICE_LOST the submission may still be pending.
-        if (r == VK_ERROR_DEVICE_LOST) c.lost.store(true);
+        if (r == VK_ERROR_DEVICE_LOST) {
+            // Vulkan treats this result like success for whether the work is
+            // pending: wait until the device is idle (or lost) before anything
+            // it may use is freed or handed back, as wait_locked does.
+            c.lost.store(true);
+            const VkResult idle = vkDeviceWaitIdle(c.device);
+            if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) {
+                std::fprintf(stderr,
+                             "MTL5 Vulkan backend: %s: the device was lost at submission and cannot be "
+                             "waited for (vkDeviceWaitIdle %d); aborting\n",
+                             what, static_cast<int>(idle));
+                std::abort();
+            }
+        }
         return fail_vk(r, what);
     }
     return wait_locked(what);

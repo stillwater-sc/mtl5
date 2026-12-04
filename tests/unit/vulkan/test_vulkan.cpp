@@ -253,7 +253,11 @@ TEST_CASE("vulkan: operands at offsets inside larger buffers", "[vulkan][1022]")
     mat::dense2D<float> ref(6, 7);
     mult(A, B, ref);
 
-    vec_in<dev> pool(300);   // one buffer holding A at 3, B at 40 and C at 101
+    // One buffer holding A at 3, B at 40 and C at 101, every other element a
+    // nonzero sentinel, so a store outside C would show.
+    vec::dense_vector<float> sentinel(300);
+    for (std::size_t i = 0; i < 300; ++i) sentinel(i) = 42.0f;
+    vec_in<dev> pool = copy_to<dev>(sentinel);
     mat_in<dev> dA(6, 5, vulkan::offset(pool.data(), 3));
     mat_in<dev, tag::col_major> dB(5, 7, vulkan::offset(pool.data(), 40));
     mat_in<dev> dC(6, 7, vulkan::offset(pool.data(), 101));
@@ -262,9 +266,9 @@ TEST_CASE("vulkan: operands at offsets inside larger buffers", "[vulkan][1022]")
     mult(dA, dB, dC);
     CHECK(close(to_host(dC), ref));
     const auto all = to_host(pool);
-    CHECK(all(2) == 0.0f);      // before A
-    CHECK(all(100) == 0.0f);    // between B (40..74) and C
-    CHECK(all(143) == 0.0f);    // after C (101..142)
+    for (std::size_t i = 0; i < 3; ++i) CHECK(all(i) == 42.0f);       // before A
+    for (std::size_t i = 75; i < 101; ++i) CHECK(all(i) == 42.0f);    // between B (40..74) and C
+    for (std::size_t i = 143; i < 150; ++i) CHECK(all(i) == 42.0f);   // after C (101..142), before x
 
     vec_in<dev> dx(7, vulkan::offset(pool.data(), 150));
     vec_in<dev> dy(6, vulkan::offset(pool.data(), 160));
@@ -452,11 +456,21 @@ TEST_CASE("vulkan: the C entry points accept empty products (review of #1047)", 
     // declared for direct use: an empty result must be a no-op, not a
     // division by an empty grid.
     require_vulkan();
-    vec_in<dev> buf(4);
+    const vec::dense_vector<float> seed = {1.0f, 2.0f, 3.0f, 4.0f};
+    vec_in<dev> buf = copy_to<dev>(seed);
     const auto h = buf.data();
+    auto unchanged = [&] {
+        const auto now = to_host(buf);
+        for (std::size_t i = 0; i < 4; ++i)
+            if (!(now(i) == seed(i))) return false;
+        return true;
+    };
     CHECK(mtl5_vulkan_sgemv(0, 0, 3, h.object, 0, 0, 3, h.object, 0, h.object, 0) == 0);
+    CHECK(unchanged());
     CHECK(mtl5_vulkan_sgemm(0, 0, 0, 2, 3, h.object, 0, 0, 3, h.object, 0, 3, 2, h.object, 0) == 0);
+    CHECK(unchanged());
     CHECK(mtl5_vulkan_sgemm(0, 0, 2, 0, 3, h.object, 0, 2, 3, h.object, 0, 3, 0, h.object, 0) == 0);
+    CHECK(unchanged());
 }
 
 TEST_CASE("vulkan: running out of memory is bad_alloc, any other failure runtime_error (review of #1047)", "[vulkan][1022]") {
