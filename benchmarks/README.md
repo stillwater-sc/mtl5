@@ -374,9 +374,10 @@ The device variants measure a GPU backend against the CPU on the same machine:
 benchmarks/platform.sh --variants cuda     # NVIDIA, CUDA toolkit installed
 benchmarks/platform.sh --variants metal    # Apple silicon
 benchmarks/platform.sh --variants hip      # AMD, ROCm installed
+benchmarks/platform.sh --variants vulkan   # any Vulkan GPU (Adreno), Vulkan headers and glslc installed
 ```
 
-- **What a device variant builds:** `mtl5_bench` with the backend (`-DMTL5_WITH_CUDA=ON`, `METAL` or `HIP`), plus the system BLAS/LAPACK when CMake finds one. Without one it retries without BLAS/LAPACK, and the host rows run MTL5's generic code.
+- **What a device variant builds:** `mtl5_bench` with the backend (`-DMTL5_WITH_CUDA=ON`, `METAL`, `HIP` or `VULKAN`), plus the system BLAS/LAPACK when CMake finds one. Without one it retries without BLAS/LAPACK, and the host rows run MTL5's generic code.
 - **What it runs:** only the `accel` area (`benchmarks/platform/entries_accel.hpp`), which is registered in a device build only. The rest of the catalogue is the `blas` variant's job.
 - **The entries:** gemm, gemv, LU and Cholesky, in `f32` and `f64`, each at several sizes and in four memory spaces. The id carries both, as in `accel/gemm.n1024@device/f32`.
 
@@ -396,8 +397,8 @@ benchmarks/platform.sh --variants hip      # AMD, ROCm installed
   | `large` | 1024, 2048, 4096 | 4096, 8192 |
 
 - **Checks and rates:** results are checked as the CPU entries are, after the result is copied back to the host. Device rows report GFLOP/s with `%roof` n/a, since the probes measure the CPU's ceilings.
-- **Unsupported cases:** a type the runtime does not compute in (`f64` on Metal), or a machine with no device, is listed as skipped with the reason, not failed.
-- **The run's label is the runtime** (`cuda`, `metal`, `hip`). The sidecar adds `accel_runtime`, `accel_device` and `accel_toolkit`.
+- **Unsupported cases:** a type the runtime does not compute in (`f64` on Metal or Vulkan), an operation it does not run on the device (the factorizations on Vulkan), or a machine with no device, is listed as skipped with the reason, not failed.
+- **The run's label is the runtime** (`cuda`, `metal`, `hip`, `vulkan`). The sidecar adds `accel_runtime`, `accel_device` and `accel_toolkit`.
 
 **Publishing a device session.** Copy it into the data directory alone, so the machine's CPU card page is left as it is. Then regenerate the comparison page:
 
