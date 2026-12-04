@@ -42,6 +42,7 @@ ctest --test-dir build -R <test_name>   # e.g. -R test_concepts
 - `-DMTL5_WITH_METAL=ON` — build `MTL5::metal`, the Metal/MPS backend for Apple GPUs (Apple only, #1021)
 - `-DMTL5_WITH_CUDA=ON` — define `MTL5::cuda`, the CUDA backend over cuBLAS and cuSOLVER (header-only, needs the CUDA toolkit, #1018)
 - `-DMTL5_WITH_HIP=ON` — define `MTL5::hip`, the HIP backend over rocBLAS and rocSOLVER for AMD GPUs (header-only, needs ROCm, #1019)
+- `-DMTL5_WITH_VULKAN=ON` — build `MTL5::vulkan`, the Vulkan compute backend with MTL5's own shaders, for Adreno and other GPUs (needs the Vulkan headers, loader and glslc, #1022)
 
 ## Architecture
 

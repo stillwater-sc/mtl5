@@ -51,6 +51,7 @@ option(MTL5_WITH_HIGHWAY            "Use Google Highway for SIMD-accelerated nat
 option(MTL5_WITH_METAL              "Build MTL5::metal, the Metal/MPS backend for Apple GPUs (Apple only, #1021)" OFF)
 option(MTL5_WITH_CUDA               "Define MTL5::cuda, the CUDA backend over cuBLAS and cuSOLVER for NVIDIA GPUs (#1018)" OFF)
 option(MTL5_WITH_HIP                "Define MTL5::hip, the HIP backend over rocBLAS and rocSOLVER for AMD GPUs (#1019)" OFF)
+option(MTL5_WITH_VULKAN             "Build MTL5::vulkan, the Vulkan compute backend with MTL5's own shaders, for Adreno and other GPUs (#1022)" OFF)
 option(MTL5_NATIVE_ARCH            "Tune in-tree builds for the host CPU (-march=native; non-portable binaries)" OFF)
 set(MTL5_NATIVE_ARCH_FLAGS "-march=native" CACHE STRING
     "The flags MTL5_NATIVE_ARCH adds (space-separated). Replace -march=native where it under-detects the host, e.g. on the Ventuno Q (#806)")
@@ -731,6 +732,50 @@ if(MTL5_WITH_HIP)
     message(STATUS "HIP backend: HIP ${hip_VERSION}, rocBLAS ${rocblas_VERSION}, rocSOLVER ${rocsolver_VERSION}")
 endif()
 
+# ── The Vulkan backend (#1022) ─────────────────────────────────────────────
+# GPUs through Vulkan compute: chosen for Qualcomm Adreno, which has no vendor
+# BLAS, and portable to any Vulkan 1.0 device. There is no library to wrap, so
+# the kernels are MTL5's own GLSL shaders (src/vulkan/*.comp), compiled to
+# SPIR-V by glslc and embedded in MTL5::vulkan, a static library built from
+# src/mtl5_vulkan.cpp. Code that links it gets MTL5_HAS_VULKAN, and with it
+# runtime::vulkan and the dispatch in include/mtl/interface/vulkan.hpp.
+# Header-only MTL5 is unchanged without it. Needs the Vulkan headers and
+# loader and glslc (libvulkan-dev and glslc on Debian and Ubuntu).
+if(MTL5_WITH_VULKAN)
+    find_package(Vulkan REQUIRED COMPONENTS glslc)
+    set(_mtl5_vk_dir "${CMAKE_CURRENT_BINARY_DIR}/mtl5_vulkan")
+    set(_mtl5_vk_spv "")
+    foreach(shader sgemm sgemv)
+        set(_src "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/${shader}.comp")
+        set(_spv "${_mtl5_vk_dir}/${shader}.spv")
+        add_custom_command(OUTPUT "${_spv}"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "${_mtl5_vk_dir}"
+            COMMAND Vulkan::glslc -O --target-env=vulkan1.0 -o "${_spv}" "${_src}"
+            DEPENDS "${_src}"
+            COMMENT "Compiling the Vulkan shader ${shader}.comp to SPIR-V"
+            VERBATIM)
+        list(APPEND _mtl5_vk_spv "${_spv}")
+    endforeach()
+    list(JOIN _mtl5_vk_spv "|" _mtl5_vk_inputs)
+    add_custom_command(OUTPUT "${_mtl5_vk_dir}/mtl5_vulkan_spirv.h"
+        COMMAND ${CMAKE_COMMAND} "-DOUTPUT=${_mtl5_vk_dir}/mtl5_vulkan_spirv.h" "-DINPUTS=${_mtl5_vk_inputs}"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSpirv.cmake"
+        DEPENDS ${_mtl5_vk_spv} "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedSpirv.cmake"
+        COMMENT "Embedding the Vulkan shaders"
+        VERBATIM)
+    add_library(mtl5_vulkan STATIC src/mtl5_vulkan.cpp "${_mtl5_vk_dir}/mtl5_vulkan_spirv.h")
+    add_library(MTL5::vulkan ALIAS mtl5_vulkan)
+    target_include_directories(mtl5_vulkan PRIVATE "${_mtl5_vk_dir}")
+    target_link_libraries(mtl5_vulkan PUBLIC mtl5 Vulkan::Vulkan)
+    target_compile_definitions(mtl5_vulkan PUBLIC MTL5_HAS_VULKAN)
+    set_target_properties(mtl5_vulkan PROPERTIES
+        EXPORT_NAME vulkan
+        CXX_STANDARD 20
+        CXX_STANDARD_REQUIRED ON
+        POSITION_INDEPENDENT_CODE ON)
+    message(STATUS "Vulkan backend: Vulkan ${Vulkan_VERSION}, glslc ${Vulkan_GLSLC_EXECUTABLE}")
+endif()
+
 # ── Subdirectories ───────────────────────────────────────────────────────
 if(MTL5_BUILD_TESTS)
     enable_testing()
@@ -794,6 +839,13 @@ endif()
 
 if(MTL5_WITH_HIP)
     install(TARGETS mtl5_hip EXPORT MTL5Targets)
+endif()
+
+if(MTL5_WITH_VULKAN)
+    install(TARGETS mtl5_vulkan
+        EXPORT MTL5Targets
+        ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
+    )
 endif()
 
 install(DIRECTORY include/mtl

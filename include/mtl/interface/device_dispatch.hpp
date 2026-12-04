@@ -4,7 +4,7 @@
 // The operations (mult, lu_factor, lu_solve, cholesky_factor, cholesky_solve)
 // name no backend: they ask this layer whether their operands live where a
 // linked backend computes, and hand them over. Each backend's header defines
-// its own predicates (metal.hpp, cuda.hpp, hip.hpp); this header ORs them and picks the
+// its own predicates (metal.hpp, cuda.hpp, hip.hpp, vulkan.hpp); this header ORs them and picks the
 // backend whose runtime owns the operands. A backend's concept never accepts
 // another runtime's operands, so at most one answers.
 //
@@ -21,13 +21,23 @@
 #if defined(MTL5_HAS_HIP)
 #include <mtl/interface/hip.hpp>
 #endif
+#if defined(MTL5_HAS_VULKAN)
+#include <mtl/interface/vulkan.hpp>
+#endif
 
-#if defined(MTL5_HAS_METAL) || defined(MTL5_HAS_CUDA) || defined(MTL5_HAS_HIP)
+#if defined(MTL5_HAS_METAL) || defined(MTL5_HAS_CUDA) || defined(MTL5_HAS_HIP) || defined(MTL5_HAS_VULKAN)
 #define MTL5_HAS_DEVICE_BACKEND 1
 
 #include <vector>
 
 namespace mtl::interface::device {
+
+namespace detail {
+/// False for every M, but dependent on it: a static_assert on it fires only
+/// when the template that holds it is instantiated.
+template <typename M>
+inline constexpr bool no_device_factorization_v = false;
+} // namespace detail
 
 /// Whether mult<Accumulator>(A, B, C) runs on a device backend.
 template <typename Accumulator, typename MA, typename MB, typename MC>
@@ -40,6 +50,9 @@ inline constexpr bool gemm_dispatches_v = false
 #endif
 #if defined(MTL5_HAS_HIP)
     || hip::gemm_dispatches_v<Accumulator, MA, MB, MC>
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    || vulkan::gemm_dispatches_v<Accumulator, MA, MB, MC>
 #endif
     ;
 
@@ -55,10 +68,13 @@ inline constexpr bool gemv_dispatches_v = false
 #if defined(MTL5_HAS_HIP)
     || hip::gemv_dispatches_v<Accumulator, M, VIn, VOut>
 #endif
+#if defined(MTL5_HAS_VULKAN)
+    || vulkan::gemv_dispatches_v<Accumulator, M, VIn, VOut>
+#endif
     ;
 
 /// Whether lu_factor<Accumulator> and cholesky_factor<Accumulator> on A run on
-/// a device backend.
+/// a device backend. The Vulkan backend has no factorizations yet (#1022).
 template <typename Accumulator, typename M>
 inline constexpr bool factor_dispatches_v = false
 #if defined(MTL5_HAS_METAL)
@@ -107,6 +123,12 @@ void gemm(const MA& A, const MB& B, MC& C) {
         return hip::gemm(A, B, C);
     }
 #endif
+#if defined(MTL5_HAS_VULKAN)
+    if constexpr (vulkan::gemm_dispatches_v<void, MA, MB, MC>) {
+        MTL5_DISPATCH_HIT(gemm_vulkan);
+        return vulkan::gemm(A, B, C);
+    }
+#endif
 }
 
 template <typename M, typename VIn, typename VOut>
@@ -127,6 +149,12 @@ void gemv(const M& A, const VIn& x, VOut& y) {
     if constexpr (hip::gemv_dispatches_v<void, M, VIn, VOut>) {
         MTL5_DISPATCH_HIT(gemv_hip);
         return hip::gemv(A, x, y);
+    }
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    if constexpr (vulkan::gemv_dispatches_v<void, M, VIn, VOut>) {
+        MTL5_DISPATCH_HIT(gemv_vulkan);
+        return vulkan::gemv(A, x, y);
     }
 #endif
 }
@@ -152,6 +180,15 @@ int getrf(M& A, std::vector<Size>& pivot, HostFactor&& host_factor) {
         MTL5_DISPATCH_HIT(getrf_hip);
         return hip::getrf(A, pivot, host_factor);
     }
+#endif
+#if !defined(MTL5_HAS_METAL) && !defined(MTL5_HAS_CUDA) && !defined(MTL5_HAS_HIP)
+    // Only the Vulkan backend is linked, and it has no factorizations yet
+    // (#1022). lu_factor and cholesky_factor call this only when
+    // factor_dispatches_v holds, which it never does here; a direct call is
+    // rejected rather than reporting a factorization it did not do.
+    static_assert(detail::no_device_factorization_v<M>,
+                  "no linked device backend factors this matrix (the Vulkan backend has no factorizations yet)");
+    return -1;
 #endif
 }
 
@@ -197,6 +234,15 @@ int potrf(M& A, HostFactor&& host_factor) {
         MTL5_DISPATCH_HIT(potrf_hip);
         return hip::potrf(A, host_factor);
     }
+#endif
+#if !defined(MTL5_HAS_METAL) && !defined(MTL5_HAS_CUDA) && !defined(MTL5_HAS_HIP)
+    // Only the Vulkan backend is linked, and it has no factorizations yet
+    // (#1022). lu_factor and cholesky_factor call this only when
+    // factor_dispatches_v holds, which it never does here; a direct call is
+    // rejected rather than reporting a factorization it did not do.
+    static_assert(detail::no_device_factorization_v<M>,
+                  "no linked device backend factors this matrix (the Vulkan backend has no factorizations yet)");
+    return -1;
 #endif
 }
 

@@ -5,6 +5,15 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **The Vulkan backend: Adreno and other GPUs through Vulkan compute** (issue 1022, first part). The fourth backend on the accelerator core, and the first whose kernels are MTL5's own.
+  - **The decision:** Vulkan compute, not OpenCL, for the first target, an Arduino Ventuno Q board (Qualcomm QCS8300, Adreno 623, Mesa's Turnip driver). The board runs no Qualcomm OpenCL, and Vulkan carries to Windows on Snapdragon X and Android. Recorded in `docs/architecture/vulkan-backend.md`.
+  - **`-DMTL5_WITH_VULKAN=ON`** builds `MTL5::vulkan`, a static library from `src/mtl5_vulkan.cpp`, with the GLSL shaders in `src/vulkan/` compiled to SPIR-V by glslc and embedded; linking it defines `MTL5_HAS_VULKAN`. Builds without it are unchanged.
+  - **`runtime::vulkan`** in `include/mtl/interface/vulkan_runtime.hpp`: `device<runtime::vulkan>` and `shared<runtime::vulkan>` (host-visible, mapped), named by a buffer and a byte offset. On an integrated GPU shared memory is the GPU's own, so nothing is copied. `MTL5_VULKAN_DEVICE` picks the device.
+  - **`mult` on the GPU** for `dense2D<float>` (and `dense_vector<float>`) operands all in Vulkan memory, in every orientation, through MTL5's `sgemm` and `sgemv` shaders. `double` takes the host path in shared memory. Factorizations are not on Vulkan yet.
+  - **Tested on the Adreno 623** (gcc and clang), and in CI on Mesa's lavapipe, a CPU implementation of Vulkan, in a new `Linux x64 Vulkan (lavapipe)` lane: the first GPU backend whose tests run in full on hosted Linux runners.
+
 ## [5.28.0] - 2026-12-03
 
 Features since 5.27.0, so it is a minor release: the accelerator core (issue 1017) and three GPU backends on it, Metal (issue 1021), CUDA (issue 1018) and HIP (issue 1019); benchmarks of those backends against the host, with a published comparison page and charts (issue 1034); faster Cholesky on Metal and in LAPACK (issue 1036) and faster row-major LU and QR through LAPACK (issue 1040); and conversion between host-accessible memory spaces (issue 1012). One breaking change: `memory_space::device` and `memory_space::unified` become `memory_space::device<R>` and `memory_space::shared<R>` (issue 1017). They had no allocator, so no stored data is affected. The CUDA and HIP backends are tested in CI to the point of loading, as hosted runners have no NVIDIA or AMD GPU; CUDA has passed on a Jetson Orin, and an AMD GPU run is still to come. MAJOR stays at 5.

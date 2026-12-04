@@ -130,6 +130,14 @@ if(TARGET mtl5_hip)
     mtl5_backend_tests_may_skip(hip ${HIP_SRC})
 endif()
 
+# The Vulkan backend (#1022), only with -DMTL5_WITH_VULKAN=ON, linked to
+# MTL5::vulkan. Each test skips itself on a machine without a Vulkan device.
+if(TARGET mtl5_vulkan)
+    file(GLOB VULKAN_SRC "vulkan/*.cpp")
+    compile_all("true" "vulkan" "Tests/vulkan" "MTL5::vulkan;Catch2::Catch2WithMain" ${VULKAN_SRC})
+    mtl5_backend_tests_may_skip(vulkan ${VULKAN_SRC})
+endif()
+
 file(GLOB SPARSE_SRC "sparse/*.cpp")
 compile_all("true" "sparse" "Tests/sparse" "MTL5::mtl5;Catch2::Catch2WithMain" ${SPARSE_SRC})
 

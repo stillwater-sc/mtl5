@@ -1,0 +1,63 @@
+#version 450
+// MTL5 -- C = A * B in float, for the Vulkan backend (#1022)
+//
+// C is m x n, A is m x k and B is k x n. Each operand is addressed by an
+// element offset and a row and a column stride, so one shader covers every
+// orientation: element (i, j) of a row-major r x c matrix is at
+// offset + i * c + j, and of a column-major one at offset + i + j * r.
+//
+// One workgroup computes one 16 x 16 tile of C, staging 16 x 16 tiles of A and
+// B in shared memory. It has 16 x 8 = 128 invocations, the most Vulkan
+// guarantees (maxComputeWorkGroupInvocations), so each invocation computes two
+// elements of the tile: rows ty and ty + 8 of column tx, and loads two
+// elements of each staged tile. Each element of C sums its products in the
+// order of the inner index.
+layout(local_size_x = 16, local_size_y = 8) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer A_ { float a[]; };
+layout(std430, set = 0, binding = 1) readonly buffer B_ { float b[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer C_ { float c[]; };
+
+layout(push_constant) uniform Shape {
+    uint m, n, k;
+    uint a_off, a_rs, a_cs;
+    uint b_off, b_rs, b_cs;
+    uint c_off, c_rs, c_cs;
+} p;
+
+const uint TILE = 16;
+const uint HALF = 8;
+shared float As[TILE][TILE];
+shared float Bs[TILE][TILE];
+
+float load_a(uint row, uint col) {
+    return (row < p.m && col < p.k) ? a[p.a_off + row * p.a_rs + col * p.a_cs] : 0.0;
+}
+float load_b(uint row, uint col) {
+    return (row < p.k && col < p.n) ? b[p.b_off + row * p.b_rs + col * p.b_cs] : 0.0;
+}
+
+void main() {
+    const uint tx = gl_LocalInvocationID.x;
+    const uint ty = gl_LocalInvocationID.y;
+    const uint row0 = gl_WorkGroupID.y * TILE + ty;   // and row0 + HALF
+    const uint col  = gl_WorkGroupID.x * TILE + tx;
+    float acc0 = 0.0, acc1 = 0.0;
+    for (uint t = 0; t < p.k; t += TILE) {
+        As[ty][tx]        = load_a(row0, t + tx);
+        As[ty + HALF][tx] = load_a(row0 + HALF, t + tx);
+        Bs[ty][tx]        = load_b(t + ty, col);
+        Bs[ty + HALF][tx] = load_b(t + ty + HALF, col);
+        barrier();
+        for (uint l = 0; l < TILE; ++l) {
+            const float bl = Bs[l][tx];
+            acc0 += As[ty][l] * bl;
+            acc1 += As[ty + HALF][l] * bl;
+        }
+        barrier();
+    }
+    if (col < p.n) {
+        if (row0 < p.m) c[p.c_off + row0 * p.c_rs + col * p.c_cs] = acc0;
+        if (row0 + HALF < p.m) c[p.c_off + (row0 + HALF) * p.c_rs + col * p.c_cs] = acc1;
+    }
+}

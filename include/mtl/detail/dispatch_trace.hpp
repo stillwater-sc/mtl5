@@ -49,6 +49,8 @@ enum class path : std::size_t {
     getrs_hip,      ///< interface::hip::getrs, lu_solve on rocSOLVER (#1019)
     potrf_hip,      ///< interface::hip::potrf, cholesky_factor on rocSOLVER (#1019)
     potrs_hip,      ///< interface::hip::potrs, cholesky_solve on rocSOLVER (#1019)
+    gemm_vulkan,    ///< interface::vulkan::gemm, MTL5's sgemm shader (MTL5_HAS_VULKAN, #1022)
+    gemv_vulkan,    ///< interface::vulkan::gemv, MTL5's sgemv shader (#1022)
     count_
 };
 

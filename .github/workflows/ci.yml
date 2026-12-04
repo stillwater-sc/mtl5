@@ -451,6 +451,42 @@ jobs:
       - name: Run (each test skips without a device)
         run: ctest --test-dir build --output-on-failure -R '^hip_'
 
+  # -- Vulkan lane: the Vulkan backend on lavapipe (#1022) -----------------
+  # Builds MTL5::vulkan (src/mtl5_vulkan.cpp and the shaders in src/vulkan/,
+  # compiled by glslc) and runs tests/unit/vulkan on Mesa's lavapipe, a CPU
+  # implementation of Vulkan, so the shaders, the copies and the dispatch run
+  # on every PR. lavapipe is not the target GPU: timing and driver behaviour
+  # are checked on the Adreno board (docs/architecture/vulkan-backend.md).
+  # MTL5_REQUIRE_VULKAN makes the tests fail rather than skip if lavapipe
+  # cannot be found.
+  vulkan:
+    name: Linux x64 Vulkan (lavapipe)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Vulkan loader, headers, glslc and lavapipe
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends libvulkan-dev glslc mesa-vulkan-drivers
+
+      - name: Configure
+        run: >
+          cmake -B build
+          -DCMAKE_CXX_STANDARD=20
+          -DCMAKE_BUILD_TYPE=Release
+          -DMTL5_WITH_VULKAN=ON
+
+      - name: Build the Vulkan library and tests
+        run: cmake --build build --parallel 4 --target mtl5_vulkan vulkan_test_vulkan
+
+      - name: Test
+        env:
+          MTL5_REQUIRE_VULKAN: '1'
+        run: ctest --test-dir build --output-on-failure -R '^vulkan_'
+
   # -- Threaded lane: run the suite with the pool actually multithreaded ----
   # Same Release build as the default job, but ctest runs with
   # MTL5_NUM_THREADS=4 so detail::thread_pool sizes to a real team and the

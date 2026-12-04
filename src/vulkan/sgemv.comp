@@ -1,0 +1,39 @@
+#version 450
+// MTL5 -- y = A * x in float, for the Vulkan backend (#1022)
+//
+// A is m x n, addressed by an element offset and a row and a column stride
+// (see sgemm.comp), x has n elements and y has m.
+//
+// One workgroup of 64 invocations computes one element of y: each invocation
+// sums a strided share of the row, and the 64 partial sums are added in
+// shared memory as a tree. The grid is two-dimensional, so m may exceed the
+// device's limit on workgroups in one dimension.
+layout(local_size_x = 64) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer A_ { float a[]; };
+layout(std430, set = 0, binding = 1) readonly buffer X_ { float x[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer Y_ { float y[]; };
+
+layout(push_constant) uniform Shape {
+    uint m, n;
+    uint a_off, a_rs, a_cs;
+    uint x_off, y_off;
+} p;
+
+const uint WG = 64;
+shared float partial[WG];
+
+void main() {
+    const uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    const uint t = gl_LocalInvocationID.x;
+    float acc = 0.0;
+    if (row < p.m)
+        for (uint j = t; j < p.n; j += WG) acc += a[p.a_off + row * p.a_rs + j * p.a_cs] * x[p.x_off + j];
+    partial[t] = acc;
+    barrier();
+    for (uint s = WG / 2; s > 0; s >>= 1) {
+        if (t < s) partial[t] += partial[t + s];
+        barrier();
+    }
+    if (t == 0 && row < p.m) y[p.y_off + row] = partial[0];
+}
