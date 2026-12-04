@@ -2,7 +2,11 @@
 // mtl5_bench -- the device backends against the host (#1034).
 //
 // Area `accel`, registered only in a build that links a device backend
-// (MTL5_HAS_DEVICE_BACKEND: Metal, CUDA, HIP or Vulkan). Each operation runs at several
+// (MTL5_HAS_DEVICE_BACKEND: Metal, CUDA, HIP or Vulkan), or in the host-only
+// build (MTL5_BENCH_ACCEL_HOST, platform.sh's `cpu` variant), which registers
+// the host rows alone: a machine with no device runtime then measures the
+// same problems on its CPU, as a reference for other machines' GPUs (issue
+// 1034). Each operation runs at several
 // sizes, and at each size in four memory spaces, so one session holds the CPU
 // and the GPU rate of the same problem and the size where the GPU starts to win
 // can be read off it:
@@ -45,21 +49,28 @@
 #include <benchmarks/platform/entries_dense.hpp>
 #include <benchmarks/platform/registry.hpp>
 
-#if defined(MTL5_HAS_DEVICE_BACKEND)
+#if defined(MTL5_HAS_DEVICE_BACKEND) || defined(MTL5_BENCH_ACCEL_HOST)
+#define MTL5_BENCH_HAS_ACCEL 1
 
 namespace mtl::bench::platform::accel {
 
+#if defined(MTL5_HAS_DEVICE_BACKEND)
 using rt = runtime::preferred;
 using dev_space = memory_space::device<rt>;
 using shr_space = memory_space::shared<rt>;
 
 /// The runtime's name, as runtime::preferred::name ("metal", "cuda", "hip", "vulkan").
 inline const char* runtime_name() { return rt::name; }
+#else
+/// The host-only build: no runtime, and only the host rows.
+inline const char* runtime_name() { return "cpu"; }
+#endif
 
 /// The toolkit version of the runtime runtime::preferred selects, as the build
 /// recorded it (benchmarks/CMakeLists.txt), or "". Each backend's is defined
 /// under its own name, so a build linking two backends with
 /// MTL5_PREFERRED_RUNTIME still names the toolkit of the runtime it measures.
+/// A host-only build has none of them, so returns "".
 inline std::string toolkit() {
 #if defined(MTL5_HAS_METAL) && defined(MTL5_BENCH_TOOLKIT_METAL)
     if constexpr (std::is_same_v<rt, runtime::metal>) return MTL5_BENCH_TOOLKIT_METAL;
@@ -93,7 +104,13 @@ inline std::string host_library() {
 }
 
 /// The device's name, or "" without one.
-inline std::string device_name() { return std::string(rt::device_name()); }
+inline std::string device_name() {
+#if defined(MTL5_HAS_DEVICE_BACKEND)
+    return std::string(rt::device_name());
+#else
+    return {};
+#endif
+}
 
 /// Matrix and vector sizes per class. Each class shares sizes with its
 /// neighbours, so a machine measured at two classes has a common column.
@@ -126,17 +143,18 @@ inline const char* to_string(space s) {
     return "?";
 }
 
-template <typename Space, typename C>
-using in_space_t = decltype(copy_to<Space>(std::declval<const C&>()));
-
 /// Where an operation's operands live while it runs: host memory for `host`
 /// and `copy` (whose run() moves them), the device for `device`, shared memory
 /// for `shared`.
 /// One specialization per space, so a host row never forms a device type.
 template <space S, typename C> struct operand { using type = C; };
+#if defined(MTL5_HAS_DEVICE_BACKEND)
+template <typename Space, typename C>
+using in_space_t = decltype(copy_to<Space>(std::declval<const C&>()));
 template <typename C> struct operand<space::device, C> { using type = in_space_t<dev_space, C>; };
 template <typename C> struct operand<space::copy, C>   { using type = in_space_t<dev_space, C>; };
 template <typename C> struct operand<space::shared, C> { using type = in_space_t<shr_space, C>; };
+#endif
 template <space S, typename C>
 using operand_t = typename operand<S, C>::type;
 
@@ -144,8 +162,10 @@ using operand_t = typename operand<S, C>::type;
 template <space S, typename C>
 operand_t<S, C> place(const C& x) {
     if constexpr (S == space::host) return x;
+#if defined(MTL5_HAS_DEVICE_BACKEND)
     else if constexpr (S == space::shared) return copy_to<shr_space>(x);
     else return copy_to<dev_space>(x);
+#endif
 }
 
 /// The device rows are rates without a ceiling (the probes are the CPU's).
@@ -273,12 +293,17 @@ inline std::string op_name(const char* kernel, std::size_t n, space s) {
     return std::string(kernel) + ".n" + std::to_string(n) + "@" + to_string(s);
 }
 
+#if defined(MTL5_HAS_DEVICE_BACKEND)
 /// Whether the runtime factors a dense2D<T> in its own memory. A backend
 /// without device factorizations (Vulkan, #1022) cannot factor device memory,
 /// and would factor shared memory on the host: both are skipped, not timed.
 template <typename T>
 inline constexpr bool factors_on_device_v =
     interface::device::factor_dispatches_v<void, operand_t<space::device, mat::dense2D<T>>>;
+#else
+template <typename T>
+inline constexpr bool factors_on_device_v = false;   // only the host rows are registered
+#endif
 
 template <typename T, space S>
 void add_space(registry& r, size_class cls, bool device_ok, const std::string& why_not) {
@@ -300,6 +325,7 @@ void add_space(registry& r, size_class cls, bool device_ok, const std::string& w
     }
 }
 
+#if defined(MTL5_HAS_DEVICE_BACKEND)
 template <typename T>
 void add_type(registry& r, size_class cls, bool available) {
     constexpr bool supported = rt::template supports<T>;
@@ -330,7 +356,14 @@ inline void register_all(registry& r, size_class cls) {
     add_type<float>(r, cls, available);
     add_type<double>(r, cls, available);
 }
+#else
+/// The host-only build: the host rows of every operation, size and type.
+inline void register_all(registry& r, size_class cls) {
+    add_space<float, space::host>(r, cls, false, "");
+    add_space<double, space::host>(r, cls, false, "");
+}
+#endif
 
 } // namespace mtl::bench::platform::accel
 
-#endif // MTL5_HAS_DEVICE_BACKEND
+#endif // MTL5_HAS_DEVICE_BACKEND || MTL5_BENCH_ACCEL_HOST

@@ -35,7 +35,10 @@
 #                                are never a default: each builds its backend
 #                                plus the system BLAS/LAPACK when found, and
 #                                runs only the `accel` entries, the device
-#                                against the host at several sizes
+#                                against the host at several sizes. The `cpu`
+#                                variant (issue 1034) runs those entries' host
+#                                rows alone, on a machine with no GPU runtime:
+#                                the reference for other machines' GPUs
 #   --threads LIST               comma list of thread counts (default: 1 and
 #                                the number of online CPUs)
 #   --jobs N                     parallel compile jobs (default: half the CPUs,
@@ -124,7 +127,7 @@ done
 # so every later run has this session's baseline to compare against.
 THREAD_LIST=($(printf '%s\n' "${THREAD_LIST[@]}" | sort -n -u))
 for v in "${VARIANT_LIST[@]}"; do
-    case "$v" in native|native-fast|blas|cuda|metal|hip|vulkan) ;; *) echo "platform.sh: unknown variant '$v'" >&2; exit 2 ;; esac
+    case "$v" in native|native-fast|blas|cpu|cuda|metal|hip|vulkan) ;; *) echo "platform.sh: unknown variant '$v'" >&2; exit 2 ;; esac
 done
 
 # -- CPU pinning (#737) -----------------------------------------------------------
@@ -248,9 +251,14 @@ variant_flags() {   # variant -> cmake args on stdout, one per line
         metal) printf '%s\n' -DMTL5_WITH_METAL=ON -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON ;;
         hip)   printf '%s\n' -DMTL5_WITH_HIP=ON   -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON ;;
         vulkan) printf '%s\n' -DMTL5_WITH_VULKAN=ON -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON ;;
+        # The device benchmark's host rows alone (issue 1034): on a machine with
+        # no GPU runtime, the CPU reference for other machines' GPUs.
+        cpu)   printf '%s\n' -DMTL5_BENCH_ACCEL_HOST=ON -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON ;;
     esac
 }
-is_device_variant() { case "$1" in cuda|metal|hip|vulkan) return 0 ;; esac; return 1; }
+# The variants that run only the accel area: the device builds, and the cpu
+# build of their host rows. Each retries without BLAS/LAPACK where none is found.
+is_device_variant() { case "$1" in cuda|metal|hip|vulkan|cpu) return 0 ;; esac; return 1; }
 
 BUILT=()
 SKIPPED=()

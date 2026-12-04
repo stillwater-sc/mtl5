@@ -31,6 +31,10 @@ CHART_DIR = "img/benchmarks/backends"
 REPO_TREE = "https://github.com/stillwater-sc/mtl5/tree/main/benchmarks/data"
 
 DEVICE_LABELS = ("cuda", "metal", "hip", "vulkan")
+# The host-only accel build (platform.sh --variants cpu): a machine with no GPU
+# runtime, measured on the same problems as the reference for every GPU.
+REFERENCE_LABEL = "cpu"
+REFERENCE_MACHINE = "i7-12700k"
 KERNELS = (("gemm", "gemm (`mult`, C = A B)"), ("gemv", "gemv (`mult`, y = A x)"),
            ("lu", "LU factorization (`lu_factor`)"), ("cholesky", "Cholesky factorization (`cholesky_factor`)"))
 DTYPES = ("f32", "f64")
@@ -58,7 +62,11 @@ def find_runs(data):
     candidates = {}
     for json_path in sorted(Path(data).glob("*/mtl5_bench/*/*.json")):
         m = RUN_RE.match(json_path.name)
-        if not m or m["label"] not in DEVICE_LABELS:
+        if not m or m["label"] not in DEVICE_LABELS + (REFERENCE_LABEL,):
+            continue
+        # Only the reference machine's host-only runs: another machine's cpu
+        # run would be a second CPU among the GPUs.
+        if m["label"] == REFERENCE_LABEL and json_path.parents[2].name != REFERENCE_MACHINE:
             continue
         key = (json_path.parents[2].name, m["label"])
         candidates.setdefault(key, []).append(((json_path.parent.name, int(m["t"])), json_path))
@@ -141,13 +149,20 @@ def cell_text(cell, bold):
     return f"**{t}**" if bold else t
 
 
-def crossover(run, kernel, dtype, space, sizes):
+def is_reference(run):
+    return run["label"] == REFERENCE_LABEL
+
+
+def crossover(run, kernel, dtype, space, sizes, host=None):
     """The smallest measured n from which `space` beats host at every larger
-    size, or None. A size where either side failed its check, or was not
-    measured, settles nothing, so no crossover is claimed across it."""
+    size, or None. `host` is the results whose host rows to beat: the run's
+    own by default, or the reference machine's. A size where either side
+    failed its check, or was not measured, settles nothing, so no crossover is
+    claimed across it."""
+    host = run["results"] if host is None else host
     first = None
     for n in sizes:
-        h = run["results"].get((kernel, dtype, n, "host"))
+        h = host.get((kernel, dtype, n, "host"))
         d = run["results"].get((kernel, dtype, n, space))
         if h is None and d is None:
             continue   # a size this run does not have (another machine's column)
@@ -159,18 +174,43 @@ def crossover(run, kernel, dtype, space, sizes):
     return first
 
 
-def any_win(run, kernel, dtype, space, sizes):
+def any_win(run, kernel, dtype, space, sizes, host=None):
     """Whether `space` beats host, both checked, at any measured size."""
+    host = run["results"] if host is None else host
     for n in sizes:
-        h = run["results"].get((kernel, dtype, n, "host"), {})
+        h = host.get((kernel, dtype, n, "host"), {})
         d = run["results"].get((kernel, dtype, n, space), {})
         if "gflops" in h and "gflops" in d and d["gflops"] > h["gflops"]:
             return True
     return False
 
 
+def ordered_keys(runs):
+    """The reference first, then the device runs by machine and runtime."""
+    return sorted(runs, key=lambda k: (not is_reference(runs[k]), k))
+
+
+def win_text(run, kernel, dtype, sizes, host=None):
+    """'in device memory from n = 512 on; with the copies at no size measured',
+    or '' when the run has no device or copy rate."""
+    res = run["results"]
+    parts = []
+    for s, what in (("device", "in device memory"), ("copy", "with the copies")):
+        if not any("gflops" in res.get((kernel, dtype, n, s), {}) for n in sizes):
+            continue
+        n0 = crossover(run, kernel, dtype, s, sizes, host)
+        if n0:
+            parts.append(f"{what} from n = {n0} on")
+        elif any_win(run, kernel, dtype, s, sizes, host):
+            # A win that a larger size does not keep (or cannot confirm).
+            parts.append(f"{what} at some sizes, with no crossover that holds to the largest size")
+        else:
+            parts.append(f"{what} at no size measured")
+    return "; ".join(parts)
+
+
 def table(runs, kernel, dtype):
-    keys = [k for k in sorted(runs) if any(kk[0] == kernel and kk[1] == dtype for kk in runs[k]["results"])]
+    keys = [k for k in ordered_keys(runs) if any(kk[0] == kernel and kk[1] == dtype for kk in runs[k]["results"])]
     if not keys:
         return []
     sizes = sorted({kk[2] for k in keys for kk in runs[k]["results"] if kk[0] == kernel and kk[1] == dtype})
@@ -196,25 +236,20 @@ def table(runs, kernel, dtype):
                 # A space with nothing measured is a note, not a row of n/a.
                 unmeasured.setdefault(next(c["skipped"] for c in row if c is not None), []).append(s)
                 continue
-            cells = [cell_text(c, fastest.get(n) == s) for c, n in zip(row, sizes)]
-            lines.append(f"| {run['machine']} | {run['label']} | {s} | " + " | ".join(cells) + " |")
+            # The reference has one space, so bolding its fastest says nothing.
+            cells = [cell_text(c, fastest.get(n) == s and not is_reference(run)) for c, n in zip(row, sizes)]
+            who = f"{run['machine']} (reference)" if is_reference(run) else run["machine"]
+            lines.append(f"| {who} | {run['label']} | {s} | " + " | ".join(cells) + " |")
         for reason, spaces in unmeasured.items():
             names = spaces[0] if len(spaces) == 1 else ", ".join(spaces[:-1]) + " and " + spaces[-1]
             notes.append(f"**{run['machine']}, {run['label']}:** {names} not measured ({reason}).")
-        parts = []
-        for s, what in (("device", "in device memory"), ("copy", "with the copies")):
-            if not any("gflops" in res.get((kernel, dtype, n, s), {}) for n in sizes):
-                continue
-            n0 = crossover(run, kernel, dtype, s, sizes)
-            if n0:
-                parts.append(f"{what} from n = {n0} on")
-            elif any_win(run, kernel, dtype, s, sizes):
-                # A win that a larger size does not keep (or cannot confirm).
-                parts.append(f"{what} at some sizes, with no crossover that holds to the largest size")
-            else:
-                parts.append(f"{what} at no size measured")
-        if parts:
-            notes.append(f"**{run['machine']}, {run['label']}:** the GPU beats the host " + "; ".join(parts) + ".")
+        own = win_text(run, kernel, dtype, sizes)
+        if own:
+            notes.append(f"**{run['machine']}, {run['label']}:** the GPU beats the host {own}.")
+        ref = next((runs[r] for r in keys if is_reference(runs[r])), None)
+        vs_ref = win_text(run, kernel, dtype, sizes, ref["results"]) if ref and ref is not run else ""
+        if vs_ref:
+            notes.append(f"**{run['machine']}, {run['label']}:** the GPU beats the {ref['machine']}'s CPU {vs_ref}.")
     out = lines + [""]
     if notes:
         out += [f"- {n}" for n in notes] + [""]
@@ -238,6 +273,7 @@ CHART_SPACES = (("host", "", "CPU (host memory)"),
                 ("device", "8 5", "GPU, device memory"),
                 ("copy", "2 4", "GPU, with the copies"))
 INK, INK2, GRID, SURFACE = "#191919", "#666666", "#e6e6e6", "#ffffff"
+REFERENCE_COLOR = "#4d4d4d"   # the reference CPU: a neutral, not a series hue
 
 
 def esc(t):
@@ -254,15 +290,22 @@ def chart(runs, kernel, dtype, title):
     sizes = sorted({kk[2] for k in keys for kk in runs[k]["results"] if kk[0] == kernel and kk[1] == dtype})
     # One colour per machine, however many runtimes it ran; a machine with
     # more than one names the runtime in its labels.
-    machines = sorted({runs[k]["machine"] for k in runs})
-    colors = {k: CHART_COLORS[machines.index(runs[k]["machine"]) % len(CHART_COLORS)] for k in runs}
+    # The reference machine is drawn in the neutral ink, outside the
+    # categorical slots, so adding it repaints no GPU machine.
+    machines = sorted({runs[k]["machine"] for k in runs if not is_reference(runs[k])})
+    colors = {k: REFERENCE_COLOR if is_reference(runs[k])
+              else CHART_COLORS[machines.index(runs[k]["machine"]) % len(CHART_COLORS)] for k in runs}
+    if any(is_reference(runs[k]) for k in runs):
+        machines = sorted({runs[k]["machine"] for k in runs if is_reference(runs[k])}) + machines
     several = {m for m in machines if sum(runs[k]["machine"] == m for k in runs) > 1}
 
     def who(k):
         r = runs[k]
+        if is_reference(r):
+            return f'{r["machine"]} (reference)'
         return f'{r["machine"]} ({r["label"]})' if r["machine"] in several else r["machine"]
     series = []   # (key, space, dash, label, [(n, gflops) or None per size])
-    for k in keys:
+    for k in ordered_keys({k: runs[k] for k in keys}):
         res = runs[k]["results"]
         for space, dash, _ in CHART_SPACES:
             pts = [res.get((kernel, dtype, n, space), {}).get("gflops") for n in sizes]
@@ -360,7 +403,8 @@ def chart(runs, kernel, dtype, title):
         if not mine:
             continue
         o.append(f'<rect x="{lx}" y="{ly - 9}" width="12" height="12" rx="2" fill="{colors[mine[0]]}"/>')
-        label = f'{m} (' + ", ".join(runs[k]["label"] for k in mine) + ")"
+        label = f'{m} (' + ", ".join(runs[k]["label"] for k in mine) + (", reference" if any(
+            is_reference(runs[k]) for k in mine) else "") + ")"
         o.append(f'<text x="{lx + 18}" y="{ly + 1}" font-size="12" fill="{INK}">{esc(label)}</text>')
         lx += 26 + 7 * len(label)
     ly, lx = H - 20, L
@@ -378,7 +422,7 @@ def chart(runs, kernel, dtype, title):
 def provenance(runs):
     lines = ["| machine | runtime | device | toolkit | host library | threads | class | commit | session |",
              "|---|---|---|---|---|---:|---|---|---|"]
-    for k in sorted(runs):
+    for k in ordered_keys(runs):
         r = runs[k]
         sc = r["sidecar"]
         # accel_host_library names the library even where MTL5 cannot name the
@@ -386,7 +430,9 @@ def provenance(runs):
         host_lib = sc.get("accel_host_library") or sc.get("blas_vendor") or "MTL5 generic"
         url = f"{REPO_TREE}/{r['machine_dir']}/mtl5_bench/{r['session']}"
         lines.append("| " + " | ".join([
-            r["machine"], r["label"], sc.get("accel_device", "?"), sc.get("accel_toolkit", "?"), host_lib,
+            f"{r['machine']} (reference)" if is_reference(r) else r["machine"], r["label"],
+            sc.get("accel_device") or ("—" if is_reference(r) else "?"),
+            sc.get("accel_toolkit") or ("—" if is_reference(r) else "?"), host_lib,
             str(r["threads"]), r["cls"], f"`{sc.get('git_commit', '?')[:12]}`", f"[{r['session']}]({url})",
         ]) + " |")
     return lines + [""]
@@ -425,6 +471,13 @@ point in a chart opened on its own shows its value.
 - **n/a** marks a size the runtime was not run at (a space with no size run,
   such as Metal's `f64`, is a note under its table); **FAIL** a result that failed its check; **—** a result that passed its
   check but has no rate. A size with any of these settles no crossover.
+
+The **reference** row is the i7-12700K's CPU on the same problems
+(`benchmarks/platform.sh --variants cpu`, the host rows alone: the machine has
+no GPU runtime). Under each table, a note gives the size from which each GPU
+beats its own CPU, and a second the size from which it beats the reference.
+[Unified-memory CPUs against the i7-12700K](unified-memory-cpus.md) compares
+the CPUs.
 
 To add a machine, run a device variant there and publish the session
 (`benchmarks/README.md`), then rerun this script.

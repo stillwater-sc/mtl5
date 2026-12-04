@@ -58,6 +58,17 @@ if(TARGET mtl5_vulkan)
     target_compile_definitions(mtl5_bench PRIVATE "MTL5_BENCH_TOOLKIT_VULKAN=\"Vulkan headers ${Vulkan_VERSION}\"")
 endif()
 
+# The host-only accel build (issue 1034): the `accel` area's host rows (gemm,
+# gemv, LU and Cholesky at the device benchmark's sizes) without a device
+# backend, so a machine with no GPU runtime measures the same problems as a
+# reference for other machines' GPUs. platform.sh turns this on for its `cpu`
+# variant, which also links BLAS/LAPACK.
+option(MTL5_BENCH_ACCEL_HOST
+       "mtl5_bench: register the accel area's host rows without a device backend" OFF)
+if(MTL5_BENCH_ACCEL_HOST)
+    target_compile_definitions(mtl5_bench PRIVATE MTL5_BENCH_ACCEL_HOST)
+endif()
+
 # Reference entries for the direct solvers (#810, benchmarks/platform/
 # entries_direct.hpp): CHOLMOD and MKL PARDISO, each where it is found and
 # listed as skipped where it is not. platform.sh turns this on for its blas

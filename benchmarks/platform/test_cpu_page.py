@@ -1,0 +1,134 @@
+#!/usr/bin/env python3
+"""Tests for cpu_page.py (issue 1034). Standard library only; run directly:
+
+    python3 benchmarks/platform/test_cpu_page.py
+"""
+import contextlib
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import cpu_page  # noqa: E402
+
+GEMM = ("blas3", "gemm", "f64")
+LU = ("factor", "lu", "f64")
+
+
+def write_run(data, machine, session, label, threads, rates, cls="medium", failed=(), sidecar=None,
+              probes=None):
+    """rates: {(area, op, dtype): gflops}; failed: {(area, op, dtype)}."""
+    d = data / machine / "mtl5_bench" / session
+    d.mkdir(parents=True, exist_ok=True)
+    results = [{"area": a, "op": o, "dtype": t, "shape": "512x512x512", "gflops": g,
+                "check": {"ok": (a, o, t) not in failed}} for (a, o, t), g in rates.items()]
+    (d / f"{label}-t{threads}.json").write_text(json.dumps({
+        "schema": "mtl5-bench/1", "label": label, "machine": "CPU brand", "class": cls,
+        "probes": probes or {"fma_peak_f64_gflops": 10.0 * threads, "fma_peak_f32_gflops": 20.0 * threads,
+                             "bandwidth_gbytes_per_s": 40.0},
+        "results": results,
+    }))
+    sc = {"git_commit": "0123456789abcdef", "blas_vendor": "openblas", "blas_vendor_threads": str(threads),
+          "clock_policy": "governor performance"}
+    sc.update(sidecar or {})
+    (d / f"{label}-t{threads}.json.sysinfo").write_text("".join(f"{k}={v}\n" for k, v in sc.items()))
+
+
+def write_session(data, machine, session, threads, scale, **kw):
+    """Every CPU variant at 1 and `threads` threads; rates scale with `scale`
+    and the thread count, so ratios are easy to predict."""
+    for label in cpu_page.VARIANTS:
+        for t in (1, threads):
+            write_run(data, machine, session, label, t, {GEMM: scale * t, LU: scale * t / 2}, **kw)
+
+
+class CpuPage(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data = Path(self.tmp.name) / "data"
+        self.data.mkdir()
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def page(self):
+        return cpu_page.render(cpu_page.find_sessions(self.data))
+
+    def test_missing_reference(self):
+        write_session(self.data, "jetson-orin", "20260101T000000Z", 6, 1.0)
+        self.assertIn("is missing", self.page())
+
+    def test_ratio_to_the_reference(self):
+        write_session(self.data, "i7-12700k", "20260101T000000Z", 8, 10.0)
+        write_session(self.data, "jetson-orin", "20260101T000000Z", 6, 2.0)
+        page = self.page()
+        # 1 thread: 2 / 10 = 0.2. All cores: 2 * 6 / (10 * 8) = 0.15.
+        row = next(l for l in page.splitlines() if l.startswith("| jetson-orin | 0."))
+        self.assertEqual(row, "| jetson-orin | 0.20 | 0.20 | 0.20 | 0.15 | 0.15 | 0.15 |")
+
+    def test_newest_medium_session_with_every_variant(self):
+        write_session(self.data, "i7-12700k", "20260101T000000Z", 8, 10.0)
+        write_session(self.data, "jetson-orin", "20260101T000000Z", 6, 2.0)
+        # Newer, but a large-class session: its problems differ, so it is not compared.
+        write_session(self.data, "jetson-orin", "20260201T000000Z", 6, 5.0, cls="large")
+        # Newer still, but without the blas variant.
+        for label in ("native", "native-fast"):
+            for t in (1, 6):
+                write_run(self.data, "jetson-orin", "20260301T000000Z", label, t, {GEMM: 9.0})
+        s = cpu_page.find_sessions(self.data)
+        self.assertEqual(s["jetson-orin"]["session"], "20260101T000000Z")
+        self.assertEqual(s["jetson-orin"]["threads"], 6)
+
+    def test_failed_check_and_bold(self):
+        write_session(self.data, "i7-12700k", "20260101T000000Z", 8, 10.0)
+        for label, g in (("native", 1.0), ("native-fast", 3.0), ("blas", 2.0)):
+            for t in (1, 4):
+                write_run(self.data, "arduino-ventuno-q", "20260101T000000Z", label, t, {GEMM: g * t, LU: 1.0},
+                          failed={LU} if label == "blas" else ())
+        page = self.page()
+        gemm = page.split("## gemm, f64")[1].split("##")[0]
+        self.assertIn("| arduino-ventuno-q | 1.00 | **3.00** | 2.00 | 4.00 | **12.0** | 8.00 |", gemm)
+        lu = page.split("## LU, f64")[1].split("##")[0]
+        self.assertIn("FAIL", lu)
+        # A failed operation is left out of the mean, and counted.
+        self.assertIn("(1 left out)", page)
+
+    def test_mixed_commits_are_flagged(self):
+        write_session(self.data, "i7-12700k", "20260101T000000Z", 8, 10.0)
+        write_session(self.data, "jetson-orin", "20260101T000000Z", 6, 2.0, sidecar={"git_commit": "fedcba"})
+        self.assertIn("different commits", self.page())
+
+    def test_unpinned_clocks_are_preliminary(self):
+        write_session(self.data, "i7-12700k", "20260101T000000Z", 8, 10.0)
+        write_session(self.data, "mac-mini-m2", "20260101T000000Z", 8, 5.0,
+                      sidecar={"clock_policy": "not applied (macOS)", "blas_vendor": "", "os_name": "macOS"})
+        row = next(l for l in self.page().splitlines() if l.startswith("| mac-mini-m2 | Apple"))
+        self.assertIn("not pinned (preliminary)", row)
+        # blas_vendor is empty for Accelerate; the page names it.
+        self.assertIn("| Accelerate |", row)
+
+    def test_uncapped_blas_is_flagged(self):
+        write_session(self.data, "i7-12700k", "20260101T000000Z", 8, 10.0)
+        write_session(self.data, "jetson-orin", "20260101T000000Z", 6, 2.0)
+        self.assertNotIn("not single-threaded", self.page())
+        write_session(self.data, "mac-mini-m2", "20260101T000000Z", 8, 5.0, sidecar={"blas_vendor_threads": "0"})
+        self.assertIn("**mac-mini-m2: the blas build's 1-thread runs are not single-threaded.**", self.page())
+
+    def test_check_mode(self):
+        out = Path(self.tmp.name) / "page.md"
+        write_session(self.data, "i7-12700k", "20260101T000000Z", 8, 10.0)
+        write_session(self.data, "jetson-orin", "20260101T000000Z", 6, 2.0)
+        args = ["--data", str(self.data), "--out", str(out)]
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(cpu_page.main(args + ["--check"]), 1)
+            self.assertEqual(cpu_page.main(args), 0)
+            self.assertEqual(cpu_page.main(args + ["--check"]), 0)
+            write_session(self.data, "jetson-orin", "20260301T000000Z", 6, 3.0)
+            self.assertEqual(cpu_page.main(args + ["--check"]), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

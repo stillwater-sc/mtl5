@@ -93,6 +93,7 @@ export default defineConfig({
             { slug: 'benchmarks/run-contract' },
             { slug: 'benchmarks/tracking' },
             { slug: 'benchmarks/backends' },
+            { slug: 'benchmarks/unified-memory-cpus' },
             {
               label: 'Across the machines',
               items: [
