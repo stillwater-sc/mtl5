@@ -587,3 +587,43 @@ TEST_CASE("vulkan: the C entry points zero the result for an empty inner dimensi
     for (std::size_t i = 0; i < 4; ++i) CHECK(back(i) == 0.0f);
     CHECK(back(4) == 5.0f);   // beyond y: untouched
 }
+
+namespace {
+// Parameter bundles derived from the library's, as a program might write them
+// (review of #1047): dispatch admits them, so the aliasing path must compile.
+struct derived_mat_params : mat::parameters<tag::col_major> {
+    using memory_space = ::mtl::memory_space::device<::mtl::runtime::vulkan>;
+};
+struct derived_vec_params : vec::parameters<> {
+    using memory_space = ::mtl::memory_space::device<::mtl::runtime::vulkan>;
+};
+} // namespace
+
+TEST_CASE("vulkan: results with derived parameter bundles (review of #1047)", "[vulkan][1022]") {
+    using DM = mat::dense2D<float, derived_mat_params>;
+    using DV = vec::dense_vector<float, derived_vec_params>;
+    STATIC_REQUIRE(interface::vulkan::gemm_dispatches_v<void, mat_in<dev>, mat_in<dev>, DM>);
+    STATIC_REQUIRE(interface::vulkan::gemv_dispatches_v<void, mat_in<dev>, vec_in<dev>, DV>);
+    require_vulkan();
+    const auto A = filled<tag::row_major>(3, 3, 1);
+    mat::dense2D<float> ref(3, 3);
+    mult(A, A, ref);
+    const auto dA = copy_to<dev>(A);
+    DM C(3, 3);
+    interface::vulkan::gemm(dA, dA, C);
+    // to_host rebinds only the library's own bundles: read back through a
+    // device matrix of the same orientation.
+    mat_in<dev, tag::col_major> C2(3, 3);
+    copy(C, C2);
+    const auto hC = to_host(C2);
+    for (std::size_t i = 0; i < 3; ++i)
+        for (std::size_t j = 0; j < 3; ++j) CHECK(std::abs(hC(i, j) - ref(i, j)) <= 1e-4f);
+    DV y(3);
+    interface::vulkan::gemv(dA, copy_to<dev>(vec::dense_vector<float>{1.0f, 0.0f, -1.0f}), y);
+    vec::dense_vector<float> yref(3);
+    mult(A, vec::dense_vector<float>{1.0f, 0.0f, -1.0f}, yref);
+    vec_in<dev> y2(3);
+    copy(y, y2);
+    const auto hy = to_host(y2);
+    for (std::size_t i = 0; i < 3; ++i) CHECK(std::abs(hy(i) - yref(i)) <= 1e-4f);
+}

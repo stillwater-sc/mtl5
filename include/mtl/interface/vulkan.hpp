@@ -94,19 +94,26 @@ operand_view operand(const M& A) {
     return {h.object, h.offset, cm ? c : r, cm ? r : c, cm};
 }
 
-/// The type of a temporary for a result M: M itself, but in Vulkan device
-/// memory, which always allocates. A result may be borrowed from a space that
-/// does not (caller-owned buffers); the temporary keeps its orientation, index
-/// base and size type, so mtl::copy moves it back by buffer handle.
+/// The type of a temporary for a result M: M's value type, orientation, index
+/// base and size type, in Vulkan device memory, which always allocates, with
+/// heap storage and run-time dimensions. A result may be borrowed from a space
+/// that does not allocate (caller-owned buffers); mtl::copy moves the
+/// temporary back by buffer handle. It is built from the parameter bundle's
+/// aliases, so a bundle derived from mat::parameters or vec::parameters, which
+/// dispatch admits, works too.
 template <typename M>
 struct temporary_of;
-template <typename V, typename O, typename I, typename D, typename S, typename Z, typename Space>
-struct temporary_of<mat::dense2D<V, mat::parameters<O, I, D, S, Z, Space>>> {
-    using type = mat::dense2D<V, mat::parameters<O, I, D, S, Z, memory_space::device<runtime::vulkan>>>;
+template <typename V, typename P>
+struct temporary_of<mat::dense2D<V, P>> {
+    using type = mat::dense2D<V, mat::parameters<typename P::orientation, typename P::index_type,
+                                                 mat::non_fixed::dimensions, tag::on_heap, typename P::size_type,
+                                                 memory_space::device<runtime::vulkan>>>;
 };
-template <typename V, typename O, typename D, typename S, typename Z, typename Space>
-struct temporary_of<vec::dense_vector<V, vec::parameters<O, D, S, Z, Space>>> {
-    using type = vec::dense_vector<V, vec::parameters<O, D, S, Z, memory_space::device<runtime::vulkan>>>;
+template <typename V, typename P>
+struct temporary_of<vec::dense_vector<V, P>> {
+    using type = vec::dense_vector<V, vec::parameters<typename P::orientation, vec::non_fixed::dimension,
+                                                      tag::on_heap, typename P::size_type,
+                                                      memory_space::device<runtime::vulkan>>>;
 };
 template <typename M>
 using temporary_of_t = typename temporary_of<M>::type;

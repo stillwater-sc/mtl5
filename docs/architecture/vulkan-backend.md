@@ -159,7 +159,7 @@ MTL5_REQUIRE_VULKAN=1 ctest --test-dir build-clang -R '^vulkan_' --output-on-fai
 MTL5_VULKAN_DEVICE=1 MTL5_REQUIRE_VULKAN=1 build-gcc/tests/unit/vulkan_test_vulkan
 ```
 
-On 2026-12-03 all 18 test cases (212 assertions) passed on the Adreno 623 and on the board's lavapipe, with gcc 13.3 and clang 18.
+On 2026-12-03 all 19 test cases (226 assertions) passed on the Adreno 623 and on the board's lavapipe, with gcc 13.3 and clang 18.
 
 ## Not done yet
 
