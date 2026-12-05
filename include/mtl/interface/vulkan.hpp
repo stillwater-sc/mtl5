@@ -23,7 +23,8 @@
 //
 // Operations (part 1, synchronous):
 //   - mult(A, B, C) for dense2D<float> operands all in Vulkan memory, any mix
-//     of orientations, through src/vulkan/sgemm.comp;
+//     of orientations, through src/vulkan/sgemm.comp, or sgemm_staged.comp
+//     when neither B's columns nor A's rows are adjacent in memory;
 //   - mult(A, x, y) for a dense2D<float> and dense_vector<float>s all in
 //     Vulkan memory, through src/vulkan/sgemv.comp.
 // Factorizations do not run on Vulkan yet: lu_factor and cholesky_factor on
