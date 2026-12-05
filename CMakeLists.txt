@@ -219,7 +219,9 @@ if(MTL5_NATIVE_ARCH AND NOT MSVC)
     # That gives up predication and gathers, not width: these cores' SVE is 128
     # bits, except V1's 256. Flags that fix the length (-msve-vector-bits=N)
     # define __ARM_FEATURE_SVE_BITS and keep SVE.
-    if(MTL5_WITH_HIGHWAY AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+    # The probe runs with or without Highway: the GCC 13 warning below concerns
+    # every scalable-SVE build, and only the Highway target choice needs it on.
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
         include(CheckCXXSourceCompiles)
         set(_mtl5_saved_flags "${CMAKE_REQUIRED_FLAGS}")
         set(CMAKE_REQUIRED_FLAGS "${MTL5_NATIVE_ARCH_FLAGS}")
@@ -246,7 +248,9 @@ if(MTL5_NATIVE_ARCH AND NOT MSVC)
                     "into std::terminate on some CPUs (issue 1016). Use GCC 14 or later, or add "
                     "-msve-vector-bits=<bits> to MTL5_NATIVE_ARCH_FLAGS.")
             endif()
-            if(MTL5_NATIVE_SCALABLE_SVE)
+            if(NOT MTL5_WITH_HIGHWAY)
+                # No Highway targets to choose.
+            elseif(MTL5_NATIVE_SCALABLE_SVE)
                 message(WARNING
                     "MTL5_NATIVE_ARCH: '${MTL5_NATIVE_ARCH_FLAGS}' enables scalable SVE, and "
                     "MTL5_NATIVE_SCALABLE_SVE=ON keeps Highway's scalable target. "
