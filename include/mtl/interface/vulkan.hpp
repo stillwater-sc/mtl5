@@ -279,12 +279,12 @@ inline constexpr bool solve_dispatches_v =
 /// run on the GPU when LAPACK is linked; below them the host factors a copy
 /// with LAPACK. On the Adreno 623 the GPU did not catch up with OpenBLAS on
 /// the board's four Cortex-A78C cores at any order its 128 MiB buffers allow
-/// (LU 28 against 41 GFLOP/s at n = 4096, Cholesky 19 against 51; see
+/// (LU 31 against 41 GFLOP/s at n = 4096, Cholesky 21 against 51; see
 /// docs/architecture/vulkan-backend.md), so by default the host always
 /// factors when LAPACK is linked. A program on a GPU that wins sets them to
 /// the order where it does; a test sets them to 0. Without LAPACK the GPU
 /// factors at every order: MTL5's generic factorizations are slower (LU 4.3
-/// GFLOP/s at n = 2048 on the board, against the GPU's 16). Each is read once
+/// GFLOP/s at n = 2048 on the board, against the GPU's 17). Each is read once
 /// per call.
 inline std::size_t lu_gpu_min_order       = std::numeric_limits<std::size_t>::max();
 inline std::size_t cholesky_gpu_min_order = std::numeric_limits<std::size_t>::max();

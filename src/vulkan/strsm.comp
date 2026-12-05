@@ -1,0 +1,70 @@
+#version 450
+// MTL5 -- L X = B by forward substitution, in place, for the Vulkan
+// factorizations (#1022)
+//
+// L is kb x kb lower triangular (with a unit diagonal when `unit`, which is
+// then not read), B is kb x w and is overwritten by X. Each is addressed by
+// an element offset and a row and a column stride, as in sgemm.comp, so B may
+// be a transposed view: the Cholesky block column L21 = A21 L11^-T is solved
+// as L11 L21^T = A21^T. L and B may lie in one buffer, in disjoint parts.
+//
+// Forward substitution, not a product with L's inverse: an explicit inverse
+// can lose all accuracy where the substitution does not (L = [[1, 0, 0],
+// [-1, 1, 0], [-1, -1, 1]], a factor partial pivoting allows, and
+// B = [2^23, 1, -2^24]^T, whose last entry the inverse rounds to 0 instead of
+// 1).
+//
+// Each workgroup solves 16 columns of B, with one invocation per row (kb is at
+// most 128, the widest panel), each holding its row of those columns in
+// registers. Row by row, the invocation of row i finishes X(i, .), dividing by
+// L(i, i), and shares it; every later row r then subtracts L(r, i) X(i, .).
+// Each X(r, j) is B(r, j) minus the products in the order of i, then divided
+// by L(r, r): the sums of a column-by-column substitution, in parallel over
+// the rows. One invocation per column, re-reading the column through B's
+// read-write binding, ran the factorizations at half their speed on the
+// Adreno 623.
+layout(local_size_x = 128) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer L_ { float l[]; };
+layout(std430, set = 0, binding = 2) buffer B_ { float b[]; };
+
+layout(push_constant) uniform Shape {
+    uint kb, w;
+    uint l_off, l_rs, l_cs;
+    uint b_off, b_rs, b_cs;
+    uint unit;
+} p;
+
+const uint CW = 16;   // columns per workgroup
+shared float xi[CW];
+
+void main() {
+    const uint r = gl_LocalInvocationID.x;
+    const uint c0 = gl_WorkGroupID.x * CW;
+    const bool row_ok = r < p.kb;
+    float v[CW];
+    for (uint c = 0; c < CW; ++c) {
+        const uint j = c0 + c;
+        v[c] = row_ok && j < p.w ? b[p.b_off + r * p.b_rs + j * p.b_cs] : 0.0;
+    }
+    for (uint i = 0; i < p.kb; ++i) {
+        if (r == i) {
+            if (p.unit == 0u) {
+                const float d = l[p.l_off + i * p.l_rs + i * p.l_cs];
+                for (uint c = 0; c < CW; ++c) v[c] /= d;
+            }
+            for (uint c = 0; c < CW; ++c) xi[c] = v[c];
+        }
+        barrier();
+        if (row_ok && r > i) {
+            const float lri = l[p.l_off + r * p.l_rs + i * p.l_cs];
+            for (uint c = 0; c < CW; ++c) v[c] -= lri * xi[c];
+        }
+        barrier();
+    }
+    if (row_ok)
+        for (uint c = 0; c < CW; ++c) {
+            const uint j = c0 + c;
+            if (j < p.w) b[p.b_off + r * p.b_rs + j * p.b_cs] = v[c];
+        }
+}

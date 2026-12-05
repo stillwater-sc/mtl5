@@ -952,6 +952,38 @@ TEST_CASE("vulkan: lu_factor and cholesky_factor run blocked on the GPU, across 
     }
 }
 
+TEST_CASE("vulkan: LU solves the block row by substitution, not by L11's inverse (review)", "[vulkan][1022]") {
+    // A panel of 3 columns whose L11 is [[1, 0, 0], [-1, 1, 0], [-1, -1, 1]],
+    // which partial pivoting allows, and a block row [2^23, 1, -2^24]^T.
+    // Substitution gives U(2, 3) = 1 exactly; a product with L11's inverse,
+    // [[1, 0, 0], [1, 1, 0], [2, 1, 1]], sums 2^24 + 1 - 2^24 and gets 0.
+    require_vulkan();
+    const factor_setup setup(3);
+    auto check = [](auto A) {
+        const float big = 8388608.0f;   // 2^23
+        const float rows[4][4] = {{1, 0, 0, big}, {-1, 1, 0, 1}, {-1, -1, 1, -2 * big}, {0, 0, 0, 1}};
+        for (std::size_t i = 0; i < 4; ++i)
+            for (std::size_t j = 0; j < 4; ++j) A(i, j) = rows[i][j];
+        auto dA = copy_to<dev>(A);
+        std::vector<std::size_t> piv;
+        REQUIRE(lu_factor(dA, piv) == 0);
+        const auto F = to_host(dA);
+        CHECK(piv == std::vector<std::size_t>{0, 1, 2, 3});
+        CHECK(F(2, 3) == 1.0f);
+        CHECK(F(3, 3) == 1.0f);
+#if !defined(MTL5_HAS_LAPACK)
+        // MTL5's own LU substitutes too, so the factors agree exactly. (With
+        // LAPACK linked, OpenBLAS's getrf also gets 0 for U(2, 3).)
+        auto ref = A;
+        std::vector<std::size_t> ref_piv;
+        REQUIRE(lu_factor(ref, ref_piv) == 0);
+        CHECK(close(F, ref, 0.0f));
+#endif
+    };
+    check(mat_in<memory_space::host, tag::row_major>(4, 4));
+    check(mat_in<memory_space::host, tag::col_major>(4, 4));
+}
+
 TEST_CASE("vulkan: a failed factorization returns the host's code and factor", "[vulkan][1022]") {
     require_vulkan();
     const factor_setup setup(8);

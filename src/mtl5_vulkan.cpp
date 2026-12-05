@@ -136,8 +136,8 @@ struct gemv_shape {
     std::uint32_t a_off, a_rs, a_cs;
     std::uint32_t x_off, y_off;
 };
-/// The push constants of saxpy2d.comp and srowperm.comp, the factorizations'
-/// helpers.
+/// The push constants of saxpy2d.comp, srowperm.comp and strsm.comp, the
+/// factorizations' helpers.
 struct axpy_shape {
     std::uint32_t m, n;
     std::uint32_t x_off, x_rs, x_cs;
@@ -150,6 +150,12 @@ struct rowperm_shape {
     std::uint32_t a_off, a_rs, a_cs;
     std::uint32_t rows_off, count;
     std::uint32_t skip_begin, skip_end;
+};
+struct trsm_shape {
+    std::uint32_t kb, w;
+    std::uint32_t l_off, l_rs, l_cs;
+    std::uint32_t b_off, b_rs, b_cs;
+    std::uint32_t unit;
 };
 
 /// The instance, the chosen device and its queue, and the compute pipelines,
@@ -175,11 +181,13 @@ struct context {
     VkPipeline                       gemm_pipeline[2][3] = {};
     VkPipelineLayout                 gemv_layout = VK_NULL_HANDLE;
     VkPipeline                       gemv_pipeline = VK_NULL_HANDLE;
-    // The factorizations' helpers: saxpy2d.comp and srowperm.comp.
+    // The factorizations' helpers: saxpy2d.comp, srowperm.comp and strsm.comp.
     VkPipelineLayout                 axpy_layout = VK_NULL_HANDLE;
     VkPipeline                       axpy_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 rowperm_layout = VK_NULL_HANDLE;
     VkPipeline                       rowperm_pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout                 trsm_layout = VK_NULL_HANDLE;
+    VkPipeline                       trsm_pipeline = VK_NULL_HANDLE;
     std::mutex                       mutex;   // the queue, cmd, fence and descriptor pool
     // Set when the device is lost (VK_ERROR_DEVICE_LOST from a submission or
     // a wait). Nothing is submitted from then on; buffers may still be freed,
@@ -454,6 +462,9 @@ std::string context::init() {
     if (std::string e = make_pipeline(mtl5_vulkan_srowperm_spv, sizeof(mtl5_vulkan_srowperm_spv), sizeof(rowperm_shape),
                                       rowperm_layout, rowperm_pipeline); !e.empty())
         return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_strsm_spv, sizeof(mtl5_vulkan_strsm_spv), sizeof(trsm_shape),
+                                      trsm_layout, trsm_pipeline); !e.empty())
+        return e;
     return {};
 }
 
@@ -465,11 +476,13 @@ void context::teardown() {
         vkDestroyPipeline(device, gemv_pipeline, nullptr);
         vkDestroyPipeline(device, axpy_pipeline, nullptr);
         vkDestroyPipeline(device, rowperm_pipeline, nullptr);
+        vkDestroyPipeline(device, trsm_pipeline, nullptr);
         for (auto& row : gemm_pipeline)
             for (VkPipeline p : row) vkDestroyPipeline(device, p, nullptr);
         vkDestroyPipelineLayout(device, gemv_layout, nullptr);
         vkDestroyPipelineLayout(device, axpy_layout, nullptr);
         vkDestroyPipelineLayout(device, rowperm_layout, nullptr);
+        vkDestroyPipelineLayout(device, trsm_layout, nullptr);
         for (auto& row : gemm_layout)
             for (VkPipelineLayout l : row) vkDestroyPipelineLayout(device, l, nullptr);
         vkDestroyDescriptorPool(device, descriptors, nullptr);
@@ -485,6 +498,8 @@ void context::teardown() {
     axpy_layout    = VK_NULL_HANDLE;
     rowperm_pipeline = VK_NULL_HANDLE;
     rowperm_layout   = VK_NULL_HANDLE;
+    trsm_pipeline  = VK_NULL_HANDLE;
+    trsm_layout    = VK_NULL_HANDLE;
     for (int i = 0; i < 2; ++i)
         for (int j = 0; j < 3; ++j) {
             gemm_pipeline[i][j] = VK_NULL_HANDLE;
@@ -1045,6 +1060,21 @@ int rowperm_locked(strided a, std::size_t n, const allocation* rows, std::size_t
                            what);
 }
 
+/// L X = B in place by forward substitution, through strsm.comp: L kb x kb
+/// lower triangular (unit diagonal when `unit`), B kb x w, kb at most
+/// widest_panel. The caller holds the mutex.
+int trsm_locked(std::size_t kb, std::size_t w, strided l, bool unit, strided b, const char* what) {
+    if (kb == 0 || w == 0) return 0;
+    const std::size_t gx = (w + 15) / 16;
+    if (gx > ctx().props.limits.maxComputeWorkGroupCount[0])
+        return fail(unsupported, std::string(what) + ": the block needs more workgroups than the device allows");
+    const auto u32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
+    const trsm_shape shape{u32(kb), u32(w), u32(l.off), u32(l.rs), u32(l.cs), u32(b.off), u32(b.rs), u32(b.cs),
+                           unit ? 1u : 0u};
+    const allocation* const buffers[3] = {l.a, l.a, b.a};
+    return dispatch_locked(ctx().trsm_pipeline, ctx().trsm_layout, buffers, &shape, sizeof shape, u32(gx), 1, what);
+}
+
 /// Copy the rows x cols block of `m` at (r0, c0) to the host as row-major
 /// (`to_device` false), or from the host into it. Through the mapped address
 /// when there is one, else through a staging buffer, one copy region per line
@@ -1178,21 +1208,22 @@ std::size_t panel_lu(panel P, std::size_t c0, std::size_t nc, std::uint32_t* piv
 ///      (panel_lu);
 ///   2. srowperm.comp makes the same interchanges in the other columns, as
 ///      one permutation of the rows they touch;
-///   3. U12 = L11^-1 A12, as W = (-L11^-1) A12 by sgemm, then A12 = -W by
-///      saxpy2d.comp: the host inverts the small unit triangle L11;
-///   4. A22 += L21 * W, which is A22 - L21 U12, by sgemm with ACCUMULATE.
+///   3. U12 = L11^-1 A12 by forward substitution (strsm.comp), in place;
+///   4. A22 += (-L21) U12, which is A22 - L21 U12, by sgemm's UPDATE build,
+///      with -L21 uploaded from the host's panel to scratch, where its rows
+///      are adjacent: from A, whose rows are n apart, the update ran slower.
 /// Stops at the first pivot that is zero or NaN, with *status its 1-based
 /// index; the caller then has the host factor the input. The caller holds the
 /// mutex.
 int sgetrf_locked(strided A, std::size_t n, std::uint32_t* piv, float* diag, int* status, const char* what) {
     const std::size_t nb = panel_width(n);
-    // Scratch: S (nb x nb), W (nb x n) and L21 (n x nb) in floats, then the
-    // rows a panel's interchanges move (2 * most_moved_rows uint32).
-    const std::size_t s_off = 0, w_off = nb * nb, l_off = w_off + nb * n, r_off = l_off + n * nb;
+    // Scratch: -L21 (n x nb) in floats, then the rows a panel's interchanges
+    // move (2 * most_moved_rows uint32).
+    const std::size_t l_off = 0, r_off = n * nb;
     allocation* scratch = new_allocation((r_off + 2 * most_moved_rows) * sizeof(float), role::device, what);
     if (scratch == nullptr) return last_code;
     const allocation_owner owner{scratch};
-    std::vector<float> P, S(nb * nb);
+    std::vector<float> P, negl;
     std::vector<std::uint32_t> local(nb), where, moved;
     for (std::size_t k = 0; k < n; k += nb) {
         const std::size_t kb = std::min(nb, n - k), rows = n - k;
@@ -1225,30 +1256,15 @@ int sgetrf_locked(strided A, std::size_t n, std::uint32_t* piv, float* diag, int
         }
         const std::size_t w = n - k - kb;
         if (w == 0) continue;
-        // S = -L11^-1. X = L11^-1 is unit lower triangular, column by column:
-        // X(i, j) = -sum over p in [j, i) of L(i, p) X(p, j), which is the sum
-        // of L(i, p) S(p, j), and S(i, j) = -X(i, j).
-        std::fill(S.begin(), S.end(), 0.0f);
-        for (std::size_t j = 0; j < kb; ++j) {
-            S[j * kb + j] = -1.0f;
-            for (std::size_t i = j + 1; i < kb; ++i) {
-                float sum = 0.0f;
-                for (std::size_t p = j; p < i; ++p) sum += P[i * kb + p] * S[p * kb + j];
-                S[i * kb + j] = -sum;
-            }
-        }
-        if (int rc = write_locked(scratch, s_off * sizeof(float), S.data(), kb * kb * sizeof(float), what); rc != 0)
+        if (int rc = trsm_locked(kb, w, at(A, k, k), true, at(A, k, k + kb), what); rc != 0) return rc;
+        negl.resize(w * kb);
+        for (std::size_t e = 0; e < w * kb; ++e) negl[e] = -P[kb * kb + e];
+        if (int rc = write_locked(scratch, l_off * sizeof(float), negl.data(), w * kb * sizeof(float), what); rc != 0)
             return rc;
-        // L21 also goes to scratch, where its rows are adjacent: the update
-        // reads it once per tile of A22, and from A, whose rows are n apart,
-        // that ran at a third of the speed on the Adreno 623.
-        if (int rc = write_locked(scratch, l_off * sizeof(float), P.data() + kb * kb, w * kb * sizeof(float), what);
+        if (int rc = sgemm_locked(w, w, kb, {scratch, l_off, kb, 1}, at(A, k, k + kb), at(A, k + kb, k + kb), true,
+                                  what);
             rc != 0)
             return rc;
-        const strided s{scratch, s_off, kb, 1}, wv{scratch, w_off, w, 1}, l21{scratch, l_off, kb, 1};
-        if (int rc = sgemm_locked(kb, w, kb, s, at(A, k, k + kb), wv, false, what); rc != 0) return rc;
-        if (int rc = axpy_locked(kb, w, wv, at(A, k, k + kb), -1.0f, 0.0f, whole, what); rc != 0) return rc;
-        if (int rc = sgemm_locked(w, w, kb, l21, wv, at(A, k + kb, k + kb), true, what); rc != 0) return rc;
     }
     *status = 0;
     return 0;
@@ -1266,16 +1282,17 @@ std::size_t cholesky_update_rows(std::size_t w) {
 /// Cholesky, A = L * L^T with L in the lower triangle of A, blocked and
 /// right-looking. For each panel of nb columns:
 ///   1. the host factors the diagonal block, L11;
-///   2. L21 = A21 L11^-T, as W = A21 (-L11^-T) by sgemm, then A21 = -W by
-///      saxpy2d.comp: the host inverts L11;
+///   2. L21 = A21 L11^-T by forward substitution (strsm.comp), in place, as
+///      L11 L21^T = A21^T; saxpy2d.comp then writes W = -L21 and L21^T to
+///      scratch, where their elements are adjacent;
 ///   3. A22 += W L21^T, which is A22 - L21 L21^T, by sgemm with UPDATE, in
 ///      at most 4 blocks of rows (cholesky_update_blocks), each from the
 ///      first column of A22 through its own diagonal block. Only the lower
 ///      triangle is needed: the blocks do 1 + 1/blocks times its work, where
 ///      the whole square would do twice; and each block is one submission,
 ///      about a millisecond on the Adreno, where the triangle alone would
-///      take one per diagonal block. L21^T goes to scratch with its columns
-///      adjacent, so the update runs sgemm.comp, not the staged shader.
+///      take one per diagonal block. With L21^T's columns adjacent, the
+///      update runs sgemm.comp, not the staged shader.
 /// The updates write above the diagonal too, so at the end the upper
 /// triangle is copied back from `upper`, which holds the input's
 /// (saxpy2d.comp, above the diagonal).
@@ -1283,12 +1300,12 @@ std::size_t cholesky_update_rows(std::size_t w) {
 /// with *status its 1-based index. The caller holds the mutex.
 int spotrf_locked(strided A, strided upper, std::size_t n, float* diag, int* status, const char* what) {
     const std::size_t nb = panel_width(n);
-    // Scratch, in floats: S (nb x nb), W (n x nb), L21^T (nb x n).
-    const std::size_t s_off = 0, w_off = nb * nb, t_off = w_off + n * nb;
+    // Scratch, in floats: W = -L21 (n x nb), L21^T (nb x n).
+    const std::size_t w_off = 0, t_off = n * nb;
     allocation* scratch = new_allocation((t_off + nb * n) * sizeof(float), role::device, what);
     if (scratch == nullptr) return last_code;
     const allocation_owner owner{scratch};
-    std::vector<float> H(nb * nb), S(nb * nb);
+    std::vector<float> H(nb * nb);
     for (std::size_t k = 0; k < n; k += nb) {
         const std::size_t kb = std::min(nb, n - k);
         if (int rc = block_locked(A, k, k, kb, kb, H.data(), false, what); rc != 0) return rc;
@@ -1311,26 +1328,10 @@ int spotrf_locked(strided A, strided upper, std::size_t n, float* diag, int* sta
         if (int rc = block_locked(A, k, k, kb, kb, H.data(), true, what); rc != 0) return rc;
         const std::size_t w = n - k - kb;
         if (w == 0) continue;
-        // S = -L11^-T. X = L11^-1 is lower triangular, column by column:
-        // X(j, j) = 1 / L(j, j), and X(i, j) = -(sum over p in [j, i) of
-        // L(i, p) X(p, j)) / L(i, i). S(r, c) = -X(c, r), so X(p, j) is
-        // -S(j, p) and S(j, i) = -X(i, j).
-        std::fill(S.begin(), S.end(), 0.0f);
-        for (std::size_t j = 0; j < kb; ++j) {
-            const float xjj = 1.0f / H[j * kb + j];
-            S[j * kb + j] = -xjj;
-            for (std::size_t i = j + 1; i < kb; ++i) {
-                float sum = H[i * kb + j] * xjj;   // p = j
-                for (std::size_t p = j + 1; p < i; ++p) sum += H[i * kb + p] * -S[j * kb + p];
-                S[j * kb + i] = sum / H[i * kb + i];   // -X(i, j)
-            }
-        }
-        if (int rc = write_locked(scratch, s_off * sizeof(float), S.data(), kb * kb * sizeof(float), what); rc != 0)
-            return rc;
-        const strided s{scratch, s_off, kb, 1}, wv{scratch, w_off, kb, 1}, lt{scratch, t_off, w, 1};
-        if (int rc = sgemm_locked(w, kb, kb, at(A, k + kb, k), s, wv, false, what); rc != 0) return rc;
-        if (int rc = axpy_locked(w, kb, wv, at(A, k + kb, k), -1.0f, 0.0f, whole, what); rc != 0) return rc;
-        if (int rc = axpy_locked(kb, w, transposed(wv), lt, -1.0f, 0.0f, whole, what); rc != 0) return rc;
+        const strided a21 = at(A, k + kb, k), wv{scratch, w_off, kb, 1}, lt{scratch, t_off, w, 1};
+        if (int rc = trsm_locked(kb, w, at(A, k, k), false, transposed(a21), what); rc != 0) return rc;
+        if (int rc = axpy_locked(w, kb, a21, wv, -1.0f, 0.0f, whole, what); rc != 0) return rc;
+        if (int rc = axpy_locked(kb, w, transposed(a21), lt, 1.0f, 0.0f, whole, what); rc != 0) return rc;
         const std::size_t block = cholesky_update_rows(w);
         for (std::size_t r = 0; r < w; r += block) {
             const std::size_t rr = std::min(block, w - r);

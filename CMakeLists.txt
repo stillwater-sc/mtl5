@@ -770,10 +770,10 @@ if(MTL5_WITH_VULKAN)
     # Each entry is <embedded name>:<source>[:<macro>]. The sgemm shaders are
     # also built with ACCUMULATE, for the later parts of a long inner index,
     # and with UPDATE (C += A * B), for the factorizations' trailing updates.
-    # saxpy2d and srowperm serve the blocked LU and Cholesky.
+    # saxpy2d, srowperm and strsm serve the blocked LU and Cholesky.
     foreach(entry sgemm:sgemm sgemm_acc:sgemm:ACCUMULATE sgemm_staged:sgemm_staged
                   sgemm_staged_acc:sgemm_staged:ACCUMULATE sgemm_upd:sgemm:UPDATE
-                  sgemm_staged_upd:sgemm_staged:UPDATE sgemv:sgemv saxpy2d:saxpy2d srowperm:srowperm)
+                  sgemm_staged_upd:sgemm_staged:UPDATE sgemv:sgemv saxpy2d:saxpy2d srowperm:srowperm strsm:strsm)
         string(REPLACE ":" ";" _parts "${entry}")
         list(GET _parts 0 _name)
         list(GET _parts 1 shader)

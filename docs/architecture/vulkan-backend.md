@@ -97,7 +97,7 @@ float c00 = sC(0, 0);                     // read in place
   - **`sgemm.comp`** reads `A` and `B` straight from their buffers, with no shared memory. It is the fast one when `B`'s columns are adjacent in memory: the 16 invocations of a row then read 16 adjacent elements of `B`.
   - **`sgemm_staged.comp`** stages 8 steps of `B` at a time in shared memory, loaded along whichever of its dimensions is adjacent. It runs only when `B`'s columns are not adjacent and `A`'s rows are not either.
   - **The choice:** a product whose `B` has adjacent columns runs `sgemm.comp`. One whose `A` has adjacent rows instead is computed as `Cᵀ = Bᵀ Aᵀ`, which has that form, and the shader writes `C` through its transposed strides. The rest run `sgemm_staged.comp`. `mtl5_vulkan_sgemm_staged_submissions` counts those, for tests.
-  - **Three builds of each:** as is, with `C` `writeonly`; with `ACCUMULATE`, where each sum starts from the value in `C`, for the later parts of a long inner index; and with `UPDATE`, `C += A B` with the sums formed from 0 and added to `C` at the end, for the factorizations' trailing updates: about 50 GFLOP/s on such an update, where `ACCUMULATE` ran at 45.
+  - **Three builds of each:** as is, with `C` `writeonly`; with `ACCUMULATE`, where each sum starts from the value in `C`, for the later parts of a long inner index; and with `UPDATE`, `C += A B` with the sums formed from 0 and added to `C` at the end, as BLAS's `sgemm` with `beta = 1` rounds, for the factorizations' trailing updates: about 50 GFLOP/s on such an update, where `ACCUMULATE` ran at 45.
   - **`C` is read through a second binding.** The two builds that read `C` take it from binding 3, the same buffer bound `readonly`, and write it through binding 2, still `writeonly`. Read and written through one read-write binding, the Adreno ran them at 24 to 26 GFLOP/s, against 57 for the plain build.
 - **`sgemv`:** one workgroup of 64 invocations computes one element of `y`. Each invocation sums a strided share of the row, and the partial sums are added as a tree.
 - **Speed of `sgemm`,** on the Adreno 623 (issue 1022, second part). The first shader, with a 16 × 16 tile and two elements of `C` per invocation, ran at about 17 GFLOP/s. A standalone harness timed variants at n = 1024 with all operands row-major:
@@ -123,28 +123,28 @@ float c00 = sC(0, 0);                     // read in place
 - **LU:**
   1. **The host factors the panel** (rows k to n), with partial pivoting, recursively: each half of the panel's columns is factored and applied to the other half as a small triangular solve and product. The panel then stays in cache, where a column at a time sweeps all of it once per column. On unified memory the panel is read in place; on a discrete GPU it moves through a staging buffer.
   2. **`srowperm.comp`** makes the panel's interchanges in the other columns, in one pass: their net effect permutes at most 256 rows, which each workgroup moves through shared memory, 8 columns at a time.
-  3. **The block row,** U12 = L11⁻¹ A12. The host inverts the small unit triangle L11, and sgemm forms W = (−L11⁻¹) A12; `saxpy2d.comp` writes A12 = −W.
-  4. **The trailing update,** A22 += L21 W, which is A22 − L21 U12: sgemm's `UPDATE` build, with L21 uploaded from the host's panel, where its rows are adjacent.
+  3. **The block row,** U12 = L11⁻¹ A12, by forward substitution in place (`strsm.comp`, one invocation per column). Not as a product with L11's inverse, which can lose all accuracy where the substitution does not: with L11 = [[1, 0, 0], [−1, 1, 0], [−1, −1, 1]], which partial pivoting allows, and a column [2²³, 1, −2²⁴], the inverse rounds the last entry of U to 0 instead of 1.
+  4. **The trailing update,** A22 += (−L21) U12: sgemm's `UPDATE` build, with −L21 uploaded from the host's panel to scratch, where its rows are adjacent.
 - **Cholesky:**
   1. **The host factors the diagonal block,** L11.
-  2. **The block column,** L21 = A21 L11⁻ᵀ, as W = A21 (−L11⁻ᵀ) by sgemm, then A21 = −W.
-  3. **The trailing update,** A22 += W L21ᵀ, in up to 4 blocks of rows, each from A22's first column through its own diagonal block: 1 + 1/blocks times the work of the lower triangle, where the whole square would be twice, in a few submissions, at about a millisecond each on the Adreno. L21ᵀ is written to scratch with its columns adjacent, so the update runs `sgemm.comp`.
-  4. **The upper triangle** is overwritten by those blocks, so it is copied back at the end from the input's copy (`saxpy2d.comp`, above the diagonal), and the factorization leaves it as it was, as the host's does.
+  2. **The block column,** L21 = A21 L11⁻ᵀ, by forward substitution in place, as L11 L21ᵀ = A21ᵀ (`strsm.comp` on a transposed view). `saxpy2d.comp` then writes W = −L21 and L21ᵀ to scratch, where their elements are adjacent.
+  3. **The trailing update,** A22 += W L21ᵀ, in up to 4 blocks of rows, each from A22's first column through its own diagonal block: 1 + 1/blocks times the work of the lower triangle, where the whole square would be twice, in a few submissions, at about a millisecond each on the Adreno. With L21ᵀ's columns adjacent, the update runs `sgemm.comp`.
+  4. **The upper triangle** is overwritten by those blocks, so it is copied back at the end from the input's copy (`saxpy2d.comp`, above the diagonal, a plain load and store), and the factorization leaves it as it was, as the host's does.
 
 **Speed** on the Adreno 623, `mtl5_bench`'s `accel` area, in device memory, GFLOP/s:
 
 | | n = 1024 | 2048 | 4096 |
 |---|---:|---:|---:|
-| LU on the GPU | 6.1 | 16.0 | 28.0 |
+| LU on the GPU | 7.1 | 17.4 | 31.1 |
 | LU, MTL5's generic host routine | 5.2 | 4.3 | 3.9 |
 | LU, OpenBLAS on the four Cortex-A78C cores | 25.1 | 33.8 | 41.1 |
-| Cholesky on the GPU | 4.8 | 12.7 | 19.1 |
+| Cholesky on the GPU | 4.1 | 12.3 | 20.6 |
 | Cholesky, MTL5's generic host routine | 2.3 | 2.3 | 2.2 |
 | Cholesky, OpenBLAS | 32.2 | 40.8 | 50.7 |
 
 - **Against OpenBLAS the GPU does not win** at any order the 128 MiB buffers allow (n ≤ 5792). So with LAPACK linked, `lu_gpu_min_order` and `cholesky_gpu_min_order` default to the largest `std::size_t`, and the host factors. A program on a GPU that wins sets them to the order where it does. `mtl5_bench` sets them to 0, so its device rows time the GPU in a LAPACK build too.
-- **Without LAPACK the GPU always factors.** Below n = 512 the two are within a few milliseconds of each other, and a matrix of one panel (n ≤ 128) is factored on the host in any case; the GPU path's fixed cost shows most in Cholesky at n = 128, 1.4 ms against the host's 0.4. From n = 512 the GPU is faster, and at n = 2048 and 4096 4 to 9 times faster.
-- **What it took, at n = 2048:** the first version ran LU at 11 GFLOP/s and Cholesky at 4. The read-write binding of `C` halved the update's speed (above); a column-at-a-time panel spent 260 ms on the host where the recursive one spends about 100; a sequential swap shader took 5 ms per panel; and a Cholesky update by many blocks of rows took two submissions and a masked add per block.
+- **Without LAPACK the GPU always factors.** Below n = 512 the two are within a few milliseconds of each other, and a matrix of one panel (n ≤ 128) is factored on the host in any case; the GPU path's fixed cost shows most in Cholesky at n = 128, 1.4 ms against the host's 0.4. From n = 512 the GPU is faster, and at n = 2048 and 4096 4 to 10 times faster.
+- **What it took, at n = 2048:** the first version ran LU at 11 GFLOP/s and Cholesky at 4. The read-write binding of `C` halved the update's speed (above); a column-at-a-time panel spent 260 ms on the host where the recursive one spends about 100; a sequential swap shader took 5 ms per panel; and a Cholesky update by many blocks of rows took two submissions and a masked add per block. `strsm.comp` first solved one column per invocation, reading the solved elements back through `B`'s read-write binding, which halved both factorizations again; it now gives each row an invocation, which keeps its row of 16 columns in registers, and adds the products in the same order.
 - **The panel width** is 128, the fastest overall: with 64, LU at n = 4096 ran at 16 GFLOP/s, and with 96 at 22, where Cholesky was within the run-to-run spread. `mtl5_vulkan_set_factor_block` changes it, for tests, up to 128, the most `srowperm.comp` allows.
 
 ### Limits

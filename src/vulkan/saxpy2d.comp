@@ -6,12 +6,14 @@
 // a column stride, as in sgemm.comp. `part` limits it to part of the block:
 // 0 all of it, 1 the elements on and below the diagonal (j <= i), 2 those
 // strictly above it (j > i). With beta = 0, Y is not read, so whatever it held
-// (a NaN included) does not reach the result. The blocked factorizations use
-// it with beta = 0:
-//   - alpha = -1: Y = -X, to write back a block the triangular solve computed
-//     negated;
+// (a NaN included) does not reach the result. alpha = 1 copies X and
+// alpha = -1 flips its sign, without a multiplication, which a Vulkan
+// implementation may let flush a subnormal to zero. The blocked
+// factorizations use it with beta = 0:
+//   - alpha = -1 and 1: -L21 and L21^T, the operands of Cholesky's trailing
+//     update, in scratch where their elements are adjacent;
 //   - alpha = 1, part = 2: Y = X above the diagonal, to put back the upper
-//     triangle that Cholesky's trailing updates overwrote.
+//     triangle that Cholesky's trailing updates overwrote, exactly.
 // One invocation per element, in 16 x 8 workgroups (128 invocations, the
 // most Vulkan guarantees).
 layout(local_size_x = 16, local_size_y = 8) in;
@@ -32,7 +34,8 @@ void main() {
     const uint j = gl_GlobalInvocationID.x;
     if (i >= p.m || j >= p.n) return;
     if ((p.part == 1u && j > i) || (p.part == 2u && j <= i)) return;
-    const float v = p.alpha * x[p.x_off + i * p.x_rs + j * p.x_cs];
+    const float xv = x[p.x_off + i * p.x_rs + j * p.x_cs];
+    const float v = p.alpha == 1.0 ? xv : p.alpha == -1.0 ? -xv : p.alpha * xv;
     const uint at = p.y_off + i * p.y_rs + j * p.y_cs;
     y[at] = p.beta == 0.0 ? v : p.beta * y[at] + v;
 }
