@@ -24,6 +24,14 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Fixed
 
+- **The intermittent `op_test_sylvester` abort in CI was GCC 13 on one of the ARM runners' two CPU types** (issue 1016). The test throws the `std::overflow_error` it expects, but the program called `std::terminate`: the unwinder lost the return address one frame above the throw.
+  - **Why it was intermittent:** GitHub's `ubuntu-24.04-arm` pool mixes Neoverse N2 (CPU part 0xd49) with a second CPU type (0xd84). A diagnostic workflow showed the abort deterministic on 0xd84, 1500 of 1500 runs, and absent on N2. Each CI job just landed on one or the other.
+  - **What triggers it:** g++-13 code built for scalable SVE, under `-march=native`, the expanded feature list, or `-march=armv9-a`. Removing SVE, fixing the vector length (`-msve-vector-bits=128`, as the SVE2_128 lane does), or building with g++-14 or clang-18 gave 0 aborts on 0xd84. Pointer authentication, branch protection and the optimisation level made no difference.
+  - **g++-14 is no way out there:** g++-14.2 with `-march=native` on 0xd84 emits `whilewr p15.d,wzr,wzr` for `test_ell_matrix.cpp`, which the assembler rejects.
+  - **The fix:** the two `-march=native` ARM lanes build with g++-14 and `--param=vect-max-version-for-alias-checks=0`, which turns off the vectorizer's runtime alias checks that emit the `whilewr`. With it, g++-14 passed the whole suite (341 tests) on 0xd84. clang-18 has neither fault, but Highway treats scalable SVE2 as broken before Clang 22, so it cannot cover the scalable lane.
+  - **The warning:** `MTL5_NATIVE_ARCH` now warns, with or without Highway, when GCC below 14 builds for scalable SVE. It names Clang, GCC 14 or later, or `-msve-vector-bits` as the way out.
+  - **For users:** an application built with GCC 13 for scalable SVE may see a thrown exception terminate the program on such CPUs, whatever library it uses.
+
 - **A large `mult` on Vulkan no longer loses the GPU** (issue 1022). The Adreno 623's driver resets a job that runs for about a second, so an `sgemm` of n = 2048 or more (1.4 s on its GPU) lost the device and disabled the backend. `sgemm` now splits C into row blocks of about 1 GFLOP (at least one 16-row tile), each its own submission. Found by the first Vulkan benchmark session on the board.
 
 ### Changed

@@ -219,7 +219,9 @@ if(MTL5_NATIVE_ARCH AND NOT MSVC)
     # That gives up predication and gathers, not width: these cores' SVE is 128
     # bits, except V1's 256. Flags that fix the length (-msve-vector-bits=N)
     # define __ARM_FEATURE_SVE_BITS and keep SVE.
-    if(MTL5_WITH_HIGHWAY AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
+    # The probe runs with or without Highway: the GCC 13 warning below concerns
+    # every scalable-SVE build, and only the Highway target choice needs it on.
+    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
         include(CheckCXXSourceCompiles)
         set(_mtl5_saved_flags "${CMAKE_REQUIRED_FLAGS}")
         set(CMAKE_REQUIRED_FLAGS "${MTL5_NATIVE_ARCH_FLAGS}")
@@ -232,7 +234,27 @@ if(MTL5_NATIVE_ARCH AND NOT MSVC)
             int main() { return 0; }" MTL5_NATIVE_ARCH_SCALABLE_SVE)
         set(CMAKE_REQUIRED_FLAGS "${_mtl5_saved_flags}")
         if(MTL5_NATIVE_ARCH_SCALABLE_SVE)
-            if(MTL5_NATIVE_SCALABLE_SVE)
+            # GCC 13 code built for scalable SVE can make a C++ exception call
+            # std::terminate instead of reaching its handler (issue 1016). On
+            # GitHub's ubuntu-24.04-arm runners with CPU part 0xd84, every run
+            # of op_test_sylvester aborted, under -march=native or
+            # -march=armv9-a. The same build ran cleanly on Neoverse N2
+            # (0xd49), and so did builds without SVE, with a fixed vector
+            # length, from GCC 14 or from Clang 18. GCC 14.2 has its own fault
+            # with -march=native there: it emits an SVE2 `whilewr` the
+            # assembler rejects.
+            if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 14)
+                message(WARNING
+                    "MTL5_NATIVE_ARCH: '${MTL5_NATIVE_ARCH_FLAGS}' enables scalable SVE, and GCC "
+                    "${CMAKE_CXX_COMPILER_VERSION} code built for it can turn a thrown exception "
+                    "into std::terminate on some CPUs (issue 1016). Use Clang; or GCC 14 or later "
+                    "(GCC 14.2 also needs --param=vect-max-version-for-alias-checks=0 there, or it "
+                    "emits an SVE2 whilewr the assembler rejects); or add -msve-vector-bits=<bits> "
+                    "to MTL5_NATIVE_ARCH_FLAGS.")
+            endif()
+            if(NOT MTL5_WITH_HIGHWAY)
+                # No Highway targets to choose.
+            elseif(MTL5_NATIVE_SCALABLE_SVE)
                 message(WARNING
                     "MTL5_NATIVE_ARCH: '${MTL5_NATIVE_ARCH_FLAGS}' enables scalable SVE, and "
                     "MTL5_NATIVE_SCALABLE_SVE=ON keeps Highway's scalable target. "
