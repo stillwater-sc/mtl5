@@ -79,7 +79,7 @@ float c00 = sC(0, 0);                     // read in place
 
 | Call | Operands | Runs as |
 |---|---|---|
-| `mult(A, B, C)` | `dense2D<float>`, all in Vulkan memory | `src/vulkan/sgemm.comp` |
+| `mult(A, B, C)` | `dense2D<float>`, all in Vulkan memory | `src/vulkan/sgemm.comp`, or `src/vulkan/sgemm_staged.comp` when neither B's columns nor A's rows are adjacent in memory (see the kernels below) |
 | `mult(A, x, y)` | `dense2D<float>` and `dense_vector<float>`, all in Vulkan memory | `src/vulkan/sgemv.comp` |
 
 - **`float` only.** The shaders compute in `float`, and most Adreno GPUs have no FP64, so `supports<double>` is false. A `double` (or custom-typed) container in shared memory takes the host routines; in device memory it does not compile. A non-default `Accumulator` (#585) never reaches the GPU either.
@@ -117,7 +117,7 @@ float c00 = sC(0, 0);                     // read in place
 - **Buffer size.** Each operand's whole buffer is bound, so a buffer larger than the device's `maxStorageBufferRange` cannot be used: 128 MiB on the Adreno 623, a 5792 × 5792 `float` matrix. Such a call throws `std::runtime_error`.
 - **32-bit indices.** Sizes and offsets are passed to the shaders as 32-bit integers, which that limit already bounds.
 - **Long GPU jobs.** A GPU driver resets a job that runs too long: on the Adreno 623 under the `msm` driver, one dispatch of about a second loses the device (n = 1792 `sgemm` took 0.91 s and passed, n = 2048 at 1.4 s did not). So `sgemm` splits a product into submissions that aim at 4 GFLOP each, about 70 ms there when the tiles fill the GPU, and 0.15 to 0.25 s for a single tile. The smallest submission, one row of tiles and one step of k, can exceed that: for a product more than about 31 million columns wide, which the buffer limit below allows only for k = 1 (128 MiB holds 33.5 million floats). The device must still accept that many workgroups (`maxComputeWorkGroupCount`); a product that needs more is refused with `std::runtime_error`.
-  - **The work is counted as the shader does it.** Every invocation of a 64 × 128 tile runs all its steps of the inner index, even past the edge of `C`, so a row of tiles costs 2 · 64 · (n rounded up to 128) FLOPs per step. A 1 × k times k × 1 product is one workgroup running k steps, about 0.6 µs each on the Adreno: k = 2²² (4,194,304) would be one job of about 2.5 s.
+  - **The work is counted as the shader does it.** Every invocation of a 64 × 128 tile runs all its steps of the inner index, even past the edge of `C`, so a row of tiles costs 2 · 64 · (w rounded up to 128) FLOPs per step, where w is the width of the product the shader writes: C's columns, or C's rows when it writes Cᵀ (a column-major C, or the transposed form above). A 1 × k times k × 1 product is one workgroup running k steps, about 0.6 µs each on the Adreno: k = 2²² (4,194,304) would be one job of about 2.5 s.
   - **Blocks of rows** in whole tiles, as many as fit the budget, shared out evenly so the last block is not a sliver.
   - **Parts of the inner index** when one row of tiles is already over the budget: k is split into the fewest equal parts that fit. Each part after the first runs the shader built with `ACCUMULATE`, which starts each sum from the value in `C`, so the products are added in the same order and the result has the same bits as from one submission. The common case keeps its `writeonly` `C`, which was about 5% faster.
   - `mtl5_vulkan_set_dispatch_budget` changes the budget and `mtl5_vulkan_sgemm_submissions` counts the submissions, for tests.
