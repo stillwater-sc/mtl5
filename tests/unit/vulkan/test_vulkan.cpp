@@ -1296,6 +1296,24 @@ TEST_CASE("vulkan: a matrix the shaders cannot bind is factored on the host, unt
     CHECK(piv == ref_piv);
     CHECK(close(to_host(dA), ref, 0.0f));   // the host's factor, exactly
 
+    // An order whose n * n needs more than 32 bits takes the same path:
+    // status -1, before anything is read, rather than an error the wrapper
+    // would throw (review of #1067). The buffer passed is small; it is never
+    // touched.
+    {
+        auto small = copy_to<dev>(A);
+        const auto h = small.data();
+        std::vector<std::uint32_t> piv(1);
+        std::vector<float> diag(1);
+        int status = 0;
+        CHECK(mtl5_vulkan_sgetrf(0, 70000, h.object, h.offset, piv.data(), diag.data(), &status) == 0);
+        CHECK(status == -1);
+        status = 0;
+        CHECK(mtl5_vulkan_spotrf(1, 70000, h.object, h.offset, h.object, h.offset, diag.data(), &status) == 0);
+        CHECK(status == -1);
+        CHECK(close(to_host(small), A, 0.0f));
+    }
+
     const auto S = spd<tag::col_major>(n);
     auto sref = S;
     REQUIRE(cholesky_factor(sref) == 0);

@@ -1587,15 +1587,21 @@ std::size_t mtl5_vulkan_set_factor_block(std::size_t nb) {
 /// diag receives U's diagonal. *status is 0 on success, the 1-based index
 /// of the first pivot that is zero or NaN, where the factorization stopped
 /// and A is partly factored, or -1 when the shaders cannot bind A's buffer
-/// (maxStorageBufferRange), and A is unchanged. See sgetrf_locked.
+/// (maxStorageBufferRange) or address it with 32-bit indices, and A is
+/// unchanged. See sgetrf_locked.
 int mtl5_vulkan_sgetrf(int col_major, std::size_t n, void* a, std::size_t a_off, std::uint32_t* piv, float* diag,
                        int* status) {
     if (!ready()) return not_ready("mtl5_vulkan_sgetrf");
     *status = 0;
     if (n == 0) return 0;
+    // The shaders index in 32 bits, so they cannot address such a matrix, and
+    // the device could not bind its buffer either: as for an unbindable one,
+    // A is left unchanged for the host routine.
     if (n > std::numeric_limits<std::uint32_t>::max() / n || !fits_u32({a_off / 4 + n * n}) ||
-        n >= static_cast<std::size_t>(std::numeric_limits<int>::max()))
-        return fail(unsupported, "mtl5_vulkan_sgetrf: a size or offset exceeds 32 bits");
+        n >= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        *status = -1;
+        return 0;
+    }
     std::lock_guard<std::mutex> lock(ctx().mutex);
     if (ctx().lost.load()) return not_ready("mtl5_vulkan_sgetrf");   // lost while waiting for the lock
     return sgetrf_locked(square(a, a_off / 4, n, col_major != 0), n, piv, diag, status, "mtl5_vulkan_sgetrf");
@@ -1609,16 +1615,22 @@ int mtl5_vulkan_sgetrf(int col_major, std::size_t n, void* a, std::size_t a_off,
 /// receives L's diagonal. *status is 0 on success, the 1-based index of
 /// the first diagonal entry that is not positive (or NaN), where the
 /// factorization stopped, with the upper triangle not yet restored, or -1
-/// when the shaders cannot bind A's buffer, and A is unchanged. See
+/// when the shaders cannot bind A's buffer or address it with 32-bit
+/// indices, and A is unchanged. See
 /// spotrf_locked.
 int mtl5_vulkan_spotrf(int col_major, std::size_t n, void* a, std::size_t a_off, const void* upper,
                        std::size_t upper_off, float* diag, int* status) {
     if (!ready()) return not_ready("mtl5_vulkan_spotrf");
     *status = 0;
     if (n == 0) return 0;
+    // The shaders index in 32 bits, so they cannot address such a matrix, and
+    // the device could not bind its buffer either: as for an unbindable one,
+    // A is left unchanged for the host routine.
     if (n > std::numeric_limits<std::uint32_t>::max() / n || !fits_u32({a_off / 4 + n * n, upper_off / 4 + n * n}) ||
-        n >= static_cast<std::size_t>(std::numeric_limits<int>::max()))
-        return fail(unsupported, "mtl5_vulkan_spotrf: a size or offset exceeds 32 bits");
+        n >= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        *status = -1;
+        return 0;
+    }
     std::lock_guard<std::mutex> lock(ctx().mutex);
     if (ctx().lost.load()) return not_ready("mtl5_vulkan_spotrf");   // lost while waiting for the lock
     return spotrf_locked(square(a, a_off / 4, n, col_major != 0), square(upper, upper_off / 4, n, col_major != 0), n,
