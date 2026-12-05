@@ -232,6 +232,20 @@ if(MTL5_NATIVE_ARCH AND NOT MSVC)
             int main() { return 0; }" MTL5_NATIVE_ARCH_SCALABLE_SVE)
         set(CMAKE_REQUIRED_FLAGS "${_mtl5_saved_flags}")
         if(MTL5_NATIVE_ARCH_SCALABLE_SVE)
+            # GCC 13 code built for scalable SVE can make a C++ exception call
+            # std::terminate instead of reaching its handler (issue 1016). On
+            # GitHub's ubuntu-24.04-arm runners with CPU part 0xd84, every run
+            # of op_test_sylvester aborted, under -march=native or
+            # -march=armv9-a. The same build ran cleanly on Neoverse N2
+            # (0xd49), and so did builds without SVE, with a fixed vector
+            # length, or from GCC 14.
+            if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" AND CMAKE_CXX_COMPILER_VERSION VERSION_LESS 14)
+                message(WARNING
+                    "MTL5_NATIVE_ARCH: '${MTL5_NATIVE_ARCH_FLAGS}' enables scalable SVE, and GCC "
+                    "${CMAKE_CXX_COMPILER_VERSION} code built for it can turn a thrown exception "
+                    "into std::terminate on some CPUs (issue 1016). Use GCC 14 or later, or add "
+                    "-msve-vector-bits=<bits> to MTL5_NATIVE_ARCH_FLAGS.")
+            endif()
             if(MTL5_NATIVE_SCALABLE_SVE)
                 message(WARNING
                     "MTL5_NATIVE_ARCH: '${MTL5_NATIVE_ARCH_FLAGS}' enables scalable SVE, and "

@@ -751,19 +751,23 @@ jobs:
               -mcpu=neoverse-n2 -msve-vector-bits=128
               -DMTL5_TEST_EXPECT_HWY_TARGET=HWY_SVE2_128
             require_sve_vl_bytes: 16
-          - name: Linux ARM64 Highway native, NEON_BF16 (g++-13)
+          # The native lanes use g++-14: g++-13 code built for scalable SVE
+          # turned a thrown exception into std::terminate on the runners with
+          # CPU part 0xd84, which the pool mixes with Neoverse N2, so
+          # op_test_sylvester aborted whenever a job landed on one (issue 1016).
+          - name: Linux ARM64 Highway native, NEON_BF16 (g++-14)
             os: ubuntu-24.04-arm
             lane: native
-            cc: gcc-13
-            cxx: g++-13
+            cc: gcc-14
+            cxx: g++-14
             cxx_flags: -DMTL5_TEST_EXPECT_HWY_TARGET=HWY_NEON_BF16
             cmake_args: -DMTL5_NATIVE_ARCH=ON
             require_sve2: true
-          - name: Linux ARM64 Highway native, scalable SVE2 kept (g++-13)
+          - name: Linux ARM64 Highway native, scalable SVE2 kept (g++-14)
             os: ubuntu-24.04-arm
             lane: native-scalable
-            cc: gcc-13
-            cxx: g++-13
+            cc: gcc-14
+            cxx: g++-14
             cxx_flags: -DMTL5_TEST_EXPECT_HWY_TARGET=HWY_SVE2
             cmake_args: -DMTL5_NATIVE_ARCH=ON -DMTL5_NATIVE_SCALABLE_SVE=ON
             require_sve2: true

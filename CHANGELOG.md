@@ -24,6 +24,12 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Fixed
 
+- **The intermittent `op_test_sylvester` abort in CI was GCC 13 on one of the ARM runners' two CPU types** (issue 1016). The test throws the `std::overflow_error` it expects, but the program called `std::terminate`: the unwinder lost the return address one frame above the throw.
+  - **Why it was intermittent:** GitHub's `ubuntu-24.04-arm` pool mixes Neoverse N2 (CPU part 0xd49) with a second CPU type (0xd84). A diagnostic workflow showed the abort deterministic on 0xd84, 1500 of 1500 runs, and absent on N2. Each CI job just landed on one or the other.
+  - **What triggers it:** g++-13 code built for scalable SVE, under `-march=native`, the expanded feature list, or `-march=armv9-a`. Removing SVE, or building with g++-14, gave 0 aborts on 0xd84. Pointer authentication, branch protection and the optimisation level made no difference. The SVE2_128 lane fixes the vector length (`-msve-vector-bits=128`) and never aborted.
+  - **The fix:** the two `-march=native` ARM lanes build with g++-14. `MTL5_NATIVE_ARCH` now warns when GCC below 14 builds for scalable SVE, and names GCC 14 or `-msve-vector-bits` as the way out.
+  - **For users:** an application built with GCC 13 for scalable SVE may see a thrown exception terminate the program on such CPUs, whatever library it uses.
+
 - **A large `mult` on Vulkan no longer loses the GPU** (issue 1022). The Adreno 623's driver resets a job that runs for about a second, so an `sgemm` of n = 2048 or more (1.4 s on its GPU) lost the device and disabled the backend. `sgemm` now splits C into row blocks of about 1 GFLOP (at least one 16-row tile), each its own submission. Found by the first Vulkan benchmark session on the board.
 
 ### Changed
