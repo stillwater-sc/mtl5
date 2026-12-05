@@ -29,10 +29,13 @@ layout(std430, set = 0, binding = 1) readonly buffer B_ { float b[]; };
 // are still added in the order of the inner index and the result is the
 // same as from one submission. A separate build keeps the common case free
 // of the read: C as writeonly ran about 5% faster on the Adreno 623.
-#ifdef ACCUMULATE
-layout(std430, set = 0, binding = 2) buffer C_ { float c[]; };
-#else
 layout(std430, set = 0, binding = 2) writeonly buffer C_ { float c[]; };
+#if defined(ACCUMULATE) || defined(UPDATE)
+// The same buffer as C, bound again for reading (see the descriptor set
+// layout in mtl5_vulkan.cpp): through one read-write binding, C cost the
+// Adreno 623 more than half of this shader's speed. Each element is read
+// before the same invocation writes it.
+layout(std430, set = 0, binding = 3) readonly buffer CR_ { float cr[]; };
 #endif
 
 layout(push_constant) uniform Shape {
@@ -64,7 +67,7 @@ void main() {
         for (uint j = 0; j < RN; ++j) {
 #ifdef ACCUMULATE
             const uint row = row0 + i * TY, col = col0 + j * TX;
-            acc[i][j] = (row < p.m && col < p.n) ? c[p.c_off + row * p.c_rs + col * p.c_cs] : 0.0;
+            acc[i][j] = (row < p.m && col < p.n) ? cr[p.c_off + row * p.c_rs + col * p.c_cs] : 0.0;
 #else
             acc[i][j] = 0.0;
 #endif
@@ -82,7 +85,14 @@ void main() {
         if (row >= p.m) break;
         for (uint j = 0; j < RN; ++j) {
             const uint col = col0 + j * TX;
-            if (col < p.n) c[p.c_off + row * p.c_rs + col * p.c_cs] = acc[i][j];
+            if (col < p.n) {
+                const uint at = p.c_off + row * p.c_rs + col * p.c_cs;
+#ifdef UPDATE
+                c[at] = cr[at] + acc[i][j];
+#else
+                c[at] = acc[i][j];
+#endif
+            }
         }
     }
 }

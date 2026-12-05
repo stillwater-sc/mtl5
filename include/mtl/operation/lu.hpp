@@ -260,7 +260,9 @@ void lu_solve(const M& LU, const std::vector<typename M::size_type>& pivot,
 
 #ifdef MTL5_HAS_DEVICE_BACKEND
     if constexpr (interface::device::solve_dispatches_v<Accumulator, M, VecX, VecB>) {
-        interface::device::getrs(LU, pivot, x, b);
+        interface::device::getrs(LU, pivot, x, b, [](const auto& H, const auto& p, auto& hx, const auto& hb) {
+            lu_solve(H, p, hx, hb);
+        });
         return;
     }
 #endif
@@ -400,7 +402,9 @@ template <typename Accumulator = void, typename M, typename VecX, typename VecB>
     requires (interface::device::solve_dispatches_v<Accumulator, M, VecX, VecB>
               && !(FieldMatrix<M> && Vector<VecX> && Vector<VecB>))
 void lu_solve(const M& LU, const std::vector<typename M::size_type>& pivot, VecX& x, const VecB& b) {
-    interface::device::getrs(LU, pivot, x, b);
+    interface::device::getrs(LU, pivot, x, b, [](const auto& H, const auto& p, auto& hx, const auto& hb) {
+        lu_solve(H, p, hx, hb);
+    });
 }
 #endif
 

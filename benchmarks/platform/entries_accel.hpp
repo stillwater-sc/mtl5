@@ -295,8 +295,9 @@ inline std::string op_name(const char* kernel, std::size_t n, space s) {
 
 #if defined(MTL5_HAS_DEVICE_BACKEND)
 /// Whether the runtime factors a dense2D<T> in its own memory. A backend
-/// without device factorizations (Vulkan, #1022) cannot factor device memory,
-/// and would factor shared memory on the host: both are skipped, not timed.
+/// without device factorizations cannot factor device memory, and would
+/// factor shared memory on the host: both are skipped, not timed. Every
+/// backend factors since Vulkan's (#1022); the test stays for the next one.
 template <typename T>
 inline constexpr bool factors_on_device_v =
     interface::device::factor_dispatches_v<void, operand_t<space::device, mat::dense2D<T>>>;
@@ -353,6 +354,16 @@ void add_type(registry& r, size_class cls, bool available) {
 /// The ids depend on the class (the sizes do), so registration takes it.
 inline void register_all(registry& r, size_class cls) {
     const bool available = rt::available();
+#if defined(MTL5_HAS_VULKAN) && defined(MTL5_HAS_LAPACK)
+    // With LAPACK linked, Vulkan hands every order to the host by default:
+    // on the Adreno 623 the GPU never caught up with OpenBLAS (#1022). The
+    // device rows are for the GPU, so they time its factorizations; the host
+    // rows time LAPACK.
+    if constexpr (std::is_same_v<rt, runtime::vulkan>) {
+        interface::vulkan::lu_gpu_min_order       = 0;
+        interface::vulkan::cholesky_gpu_min_order = 0;
+    }
+#endif
     add_type<float>(r, cls, available);
     add_type<double>(r, cls, available);
 }

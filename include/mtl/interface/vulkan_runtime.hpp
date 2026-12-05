@@ -9,6 +9,7 @@
 #if defined(MTL5_HAS_VULKAN)
 
 #include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <new>
 #include <stdexcept>
@@ -43,6 +44,11 @@ int         mtl5_vulkan_sgemm(int trans_a, int trans_b, std::size_t m, std::size
 int         mtl5_vulkan_sgemv(int trans_a, std::size_t m, std::size_t n,
                               const void* a, std::size_t a_off, std::size_t a_rows, std::size_t a_cols,
                               const void* x, std::size_t x_off, void* y, std::size_t y_off);
+std::size_t mtl5_vulkan_set_factor_block(std::size_t nb);
+int         mtl5_vulkan_sgetrf(int col_major, std::size_t n, void* a, std::size_t a_off, std::uint32_t* piv,
+                               float* diag, int* status);
+int         mtl5_vulkan_spotrf(int col_major, std::size_t n, void* a, std::size_t a_off, const void* upper,
+                               std::size_t upper_off, float* diag, int* status);
 }
 
 namespace mtl::runtime {
