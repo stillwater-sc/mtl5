@@ -8,6 +8,7 @@
 // routine factor that copy instead: the return code and the contents of A are
 // then exactly the host's.
 #include <cstddef>
+#include <type_traits>
 #include <vector>
 
 #include <mtl/memory/copy.hpp>
@@ -20,11 +21,16 @@ namespace mtl::interface::detail {
 /// (0 on success). When status is nonzero, or rejects(d) holds for a diagonal
 /// entry d, host_factor(H) factors a host copy of src, which is written back
 /// to A, and its code is returned; otherwise 0.
-template <typename M, typename Factor, typename Reject, typename HostFactor>
+///
+/// src is of type Saved, by default A's own type; a backend whose A may be
+/// borrowed from a space that does not allocate names an owning type of the
+/// same layout.
+template <typename Saved = void, typename M, typename Factor, typename Reject, typename HostFactor>
 int factor_or_fall_back(M& A, Factor&& factor, Reject&& rejects, HostFactor&& host_factor) {
     using value_type = typename M::value_type;
+    using S          = std::conditional_t<std::is_void_v<Saved>, M, Saved>;
     const auto n = static_cast<std::size_t>(A.num_rows());
-    M src(A.num_rows(), A.num_cols());
+    S src(A.num_rows(), A.num_cols());
     ::mtl::copy(A, src);
     std::vector<value_type> diag(n);
     int status = 0;

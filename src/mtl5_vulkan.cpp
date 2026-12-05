@@ -64,7 +64,7 @@ enum code : int {
 
 /// Fault injection, for tests of the failure paths (mtl5_vulkan_inject_fault):
 /// the next call at the armed site fails as described there, once.
-enum fault : int { no_fault = 0, fault_allocate_memory = 1, fault_reset_fences = 2 };
+enum fault : int { no_fault = 0, fault_allocate_memory = 1, fault_reset_fences = 2, fault_unbindable = 3 };
 std::atomic<int> armed_fault{no_fault};
 bool take_fault(fault f) {
     int expected = f;
@@ -1230,6 +1230,18 @@ std::size_t panel_lu(panel P, std::size_t c0, std::size_t nc, std::uint32_t* piv
     return panel_lu(P, c1, n2, piv, diag);
 }
 
+/// Whether the shaders can bind buffers of these sizes, in bytes: a binding
+/// covers a whole buffer, and the device caps it (maxStorageBufferRange,
+/// 128 MiB on the Adreno 623). A factorization checks before it changes A,
+/// so a matrix the shaders cannot bind goes to the host routine untouched.
+/// Fault site 3 makes the next check fail, for tests.
+bool bindable(std::initializer_list<std::size_t> bytes) {
+    if (take_fault(fault_unbindable)) return false;
+    for (std::size_t b : bytes)
+        if (b > ctx().props.limits.maxStorageBufferRange) return false;
+    return true;
+}
+
 /// LU with partial pivoting, P * A = L * U, blocked and right-looking. For
 /// each panel of nb columns:
 ///   1. the host factors the panel (rows k .. n), interchanging its rows
@@ -1248,6 +1260,10 @@ int sgetrf_locked(strided A, std::size_t n, std::uint32_t* piv, float* diag, int
     // Scratch: -L21 (n x nb) in floats, then the rows a panel's interchanges
     // move (2 * most_moved_rows uint32).
     const std::size_t l_off = 0, r_off = n * nb;
+    if (!bindable({static_cast<std::size_t>(A.a->size), (r_off + 2 * most_moved_rows) * sizeof(float)})) {
+        *status = -1;
+        return 0;
+    }
     allocation* scratch = new_allocation((r_off + 2 * most_moved_rows) * sizeof(float), role::device, what);
     if (scratch == nullptr) return last_code;
     const allocation_owner owner{scratch};
@@ -1330,6 +1346,11 @@ int spotrf_locked(strided A, strided upper, std::size_t n, float* diag, int* sta
     const std::size_t nb = panel_width(n);
     // Scratch, in floats: W = -L21 (n x nb), L21^T (nb x n).
     const std::size_t w_off = 0, t_off = n * nb;
+    if (!bindable({static_cast<std::size_t>(A.a->size), static_cast<std::size_t>(upper.a->size),
+                   (t_off + nb * n) * sizeof(float)})) {
+        *status = -1;
+        return 0;
+    }
     allocation* scratch = new_allocation((t_off + nb * n) * sizeof(float), role::device, what);
     if (scratch == nullptr) return last_code;
     const allocation_owner owner{scratch};
@@ -1390,8 +1411,9 @@ int mtl5_vulkan_last_error_code() { return last_code; }
 
 /// For tests of the failure paths: the next call at `site` fails, once.
 /// 1: the next memory allocation runs out of device memory on every memory
-/// type it tries. 2: the next fence reset returns VK_ERROR_UNKNOWN. 0
-/// disarms. Returns the site armed before.
+/// type it tries. 2: the next fence reset returns VK_ERROR_UNKNOWN.
+/// 3: the next factorization finds A's buffer too large for the shaders to
+/// bind. 0 disarms. Returns the site armed before.
 int mtl5_vulkan_inject_fault(int site) { return armed_fault.exchange(site); }
 
 /// For tests: the floating-point operations one sgemm submission aims to
@@ -1562,9 +1584,10 @@ std::size_t mtl5_vulkan_set_factor_block(std::size_t nb) {
 /// LU with partial pivoting of the n x n matrix A, in place: L (unit lower)
 /// below the diagonal, U on and above it, row-major unless col_major. Offsets
 /// are in bytes. piv[i] (0-based) is the row interchanged with row i, and
-/// diag receives U's diagonal. *status is 0 on success, or the 1-based index
+/// diag receives U's diagonal. *status is 0 on success, the 1-based index
 /// of the first pivot that is zero or NaN, where the factorization stopped
-/// and A is partly factored. See sgetrf_locked.
+/// and A is partly factored, or -1 when the shaders cannot bind A's buffer
+/// (maxStorageBufferRange), and A is unchanged. See sgetrf_locked.
 int mtl5_vulkan_sgetrf(int col_major, std::size_t n, void* a, std::size_t a_off, std::uint32_t* piv, float* diag,
                        int* status) {
     if (!ready()) return not_ready("mtl5_vulkan_sgetrf");
@@ -1583,9 +1606,10 @@ int mtl5_vulkan_sgetrf(int col_major, std::size_t n, void* a, std::size_t a_off,
 /// Offsets are in bytes. The trailing updates overwrite A's upper triangle,
 /// so on success it is copied from the matrix `upper` names, n x n in the
 /// same order: a copy of the input, so the upper triangle is as it was. diag
-/// receives L's diagonal. *status is 0 on success, or the 1-based index of
+/// receives L's diagonal. *status is 0 on success, the 1-based index of
 /// the first diagonal entry that is not positive (or NaN), where the
-/// factorization stopped, with the upper triangle not yet restored. See
+/// factorization stopped, with the upper triangle not yet restored, or -1
+/// when the shaders cannot bind A's buffer, and A is unchanged. See
 /// spotrf_locked.
 int mtl5_vulkan_spotrf(int col_major, std::size_t n, void* a, std::size_t a_off, const void* upper,
                        std::size_t upper_off, float* diag, int* status) {

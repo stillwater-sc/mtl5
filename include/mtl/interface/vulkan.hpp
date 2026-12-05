@@ -34,18 +34,21 @@
 //     mtl5_vulkan_sgetrf and mtl5_vulkan_spotrf). With LAPACK linked, the
 //     host factors orders below lu_gpu_min_order and cholesky_gpu_min_order,
 //     which by default is every order;
-//   - lu_solve and cholesky_solve with the factor or a vector in device
-//     memory: the host solves copies of them, with MTL5's own routines, and
-//     the solution is copied back. A triangular solve of one vector is a
-//     sequence of dependent steps, which a GPU runs no faster than the copy
-//     costs. In shared memory the host solves in place, as for host memory.
+//   - lu_solve and cholesky_solve with the factor and both vectors in Vulkan
+//     memory, at least one of them in device memory: the host solves copies
+//     of them, with MTL5's own routines, and the solution is copied back. A
+//     triangular solve of one vector is a sequence of dependent steps, which
+//     a GPU runs no faster than the copy costs. With all three in shared
+//     memory the host solves in place, as for host memory.
 //
 // A factorization works on A in place, with a device copy of A kept for the
 // fallback: when a pivot is zero or NaN (LU), or a diagonal entry not
 // positive (Cholesky), the host routine factors that copy instead, so the
-// return code and the contents of A are the host's (device_fallback.hpp). The
-// pivots are the host's convention, which is also LAPACK's: row i was
-// interchanged with row pivot[i].
+// return code and the contents of A are the host's (device_fallback.hpp). So
+// it does when A's buffer is larger than the shaders can bind
+// (maxStorageBufferRange), before the GPU has changed A. The pivots are the
+// host's convention, which is also LAPACK's: row i was interchanged with row
+// pivot[i].
 //
 // The shaders compute in float, so supports<double> is false and double
 // operands never reach them. A double container in shared Vulkan memory takes
@@ -291,10 +294,44 @@ inline std::size_t cholesky_gpu_min_order = std::numeric_limits<std::size_t>::ma
 
 namespace detail {
 
+/// The type of a host copy of a container C: C's value type, orientation,
+/// index base and size type, in host memory, with heap storage and run-time
+/// dimensions. Built from the parameter bundle's aliases, as temporary_of is,
+/// so a bundle derived from mat::parameters or vec::parameters, which
+/// dispatch admits, works too; to_host rebinds only the library's own.
+template <typename C>
+struct host_of;
+template <typename V, typename P>
+struct host_of<mat::dense2D<V, P>> {
+    using type = mat::dense2D<V, mat::parameters<typename P::orientation, typename P::index_type,
+                                                 mat::non_fixed::dimensions, tag::on_heap, typename P::size_type,
+                                                 memory_space::host>>;
+};
+template <typename V, typename P>
+struct host_of<vec::dense_vector<V, P>> {
+    using type = vec::dense_vector<V, vec::parameters<typename P::orientation, vec::non_fixed::dimension,
+                                                      tag::on_heap, typename P::size_type, memory_space::host>>;
+};
+template <typename C>
+using host_of_t = typename host_of<C>::type;
+
+template <typename V, typename P>
+host_of_t<mat::dense2D<V, P>> on_host(const mat::dense2D<V, P>& A) {
+    host_of_t<mat::dense2D<V, P>> H(A.num_rows(), A.num_cols());
+    ::mtl::copy(A, H);
+    return H;
+}
+template <typename V, typename P>
+host_of_t<vec::dense_vector<V, P>> on_host(const vec::dense_vector<V, P>& x) {
+    host_of_t<vec::dense_vector<V, P>> h(x.size());
+    ::mtl::copy(x, h);
+    return h;
+}
+
 /// The host routine on a host copy of A, written back to A.
 template <typename M, typename HostFactor, typename... Args>
 int factor_on_host(M& A, HostFactor&& host_factor, Args&... args) {
-    auto H = ::mtl::to_host(A);
+    auto H = on_host(A);
     const int info = host_factor(H, args...);
     ::mtl::copy(H, A);
     return info;
@@ -319,9 +356,11 @@ int getrf(M& A, std::vector<Size>& pivot, HostFactor&& host_factor) {
 #endif
     std::vector<std::uint32_t> piv(n);
     bool on_host = false;
-    const int info = ::mtl::interface::detail::factor_or_fall_back(
+    // The input is kept in Vulkan device memory, which always allocates: A
+    // may be borrowed from a space that does not.
+    const int info = ::mtl::interface::detail::factor_or_fall_back<detail::temporary_of_t<M>>(
         A,
-        [&](const M&, float* diag, int& status) {
+        [&](const auto&, float* diag, int& status) {
             const auto h = A.data();
             runtime::vulkan::check(
                 mtl5_vulkan_sgetrf(detail::col_major_v<M>, n, h.object, h.offset, piv.data(), diag, &status));
@@ -350,9 +389,9 @@ int potrf(M& A, HostFactor&& host_factor) {
         return detail::factor_on_host(A, host_factor);
     }
 #endif
-    return ::mtl::interface::detail::factor_or_fall_back(
+    return ::mtl::interface::detail::factor_or_fall_back<detail::temporary_of_t<M>>(
         A,
-        [&](const M& src, float* diag, int& status) {
+        [&](const auto& src, float* diag, int& status) {
             // src is the input, from which the upper triangle is restored.
             const auto h = A.data();
             const auto u = src.data();
@@ -374,9 +413,9 @@ void getrs(const M& F, const std::vector<Size>& pivot, VX& x, const VB& b, HostS
     if (n == 0) return;
     for (std::size_t i = 0; i < n; ++i)
         if (static_cast<std::size_t>(pivot[i]) >= n) throw std::invalid_argument("lu_solve: a pivot is out of range");
-    const auto H  = ::mtl::to_host(F);
-    const auto hb = ::mtl::to_host(b);
-    auto hx = hb;   // a host vector of the right type and size
+    const auto H  = detail::on_host(F);
+    const auto hb = detail::on_host(b);
+    detail::host_of_t<VX> hx(n);   // x's orientation, which copy needs; b's may differ
     host_solve(H, pivot, hx, hb);
     ::mtl::copy(hx, x);
 }
@@ -390,9 +429,9 @@ void potrs(const M& F, VX& x, const VB& b, HostSolve&& host_solve) {
     if (x.size() != n || b.size() != n)
         throw std::invalid_argument("cholesky_solve: the factor and vectors differ in size");
     if (n == 0) return;
-    const auto H  = ::mtl::to_host(F);
-    const auto hb = ::mtl::to_host(b);
-    auto hx = hb;
+    const auto H  = detail::on_host(F);
+    const auto hb = detail::on_host(b);
+    detail::host_of_t<VX> hx(n);
     host_solve(H, hx, hb);
     ::mtl::copy(hx, x);
 }

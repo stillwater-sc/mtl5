@@ -1189,3 +1189,119 @@ TEST_CASE("vulkan: factorization edges", "[vulkan][1022]") {
     }
 #endif
 }
+
+TEST_CASE("vulkan: factorizations of borrowed and derived-bundle matrices (review)", "[vulkan][1022]") {
+    // Dispatch admits a matrix borrowed from a space that does not allocate,
+    // and parameter bundles derived from the library's: the saved input and
+    // the host copies must be types that allocate (review of #1067).
+    using B  = borrowed_vulkan_space;
+    using DM = mat::dense2D<float, derived_mat_params>;
+    using DV = vec::dense_vector<float, derived_vec_params>;
+    STATIC_REQUIRE(interface::vulkan::factor_dispatches_v<void, mat_in<B>>);
+    STATIC_REQUIRE(interface::vulkan::factor_dispatches_v<void, DM>);
+    STATIC_REQUIRE(interface::vulkan::solve_dispatches_v<void, DM, DV, DV>);
+    require_vulkan();
+    const factor_setup setup(8);
+    const std::size_t n = 20;
+    SECTION("borrowed") {
+        const auto A = nonsymmetric<tag::row_major>(n);
+        auto ref = A;
+        std::vector<std::size_t> ref_piv;
+        REQUIRE(lu_factor(ref, ref_piv) == 0);
+        vec_in<dev> pool(n * n);
+        mat_in<B> bA(n, n, pool.data());
+        copy(copy_to<dev>(A), bA);
+        std::vector<std::size_t> piv;
+        REQUIRE(lu_factor(bA, piv) == 0);
+        CHECK(piv == ref_piv);
+        CHECK(close_rel(to_host(bA), ref, 1e-4f));
+
+        const auto S = spd<tag::row_major>(n);
+        auto sref = S;
+        REQUIRE(cholesky_factor(sref) == 0);
+        copy(copy_to<dev>(S), bA);
+        REQUIRE(cholesky_factor(bA) == 0);
+        CHECK(close_rel(to_host(bA), sref, 1e-4f));
+    }
+    SECTION("derived parameter bundles, through the factorizations and the solves") {
+        const auto A = spd<tag::col_major>(n);
+        auto ref = A;
+        REQUIRE(cholesky_factor(ref) == 0);
+        vec::dense_vector<float> ref_x(n);
+        cholesky_solve(ref, ref_x, rhs(n));
+        DM dA(n, n);
+        copy(copy_to<dev>(A), dA);
+        REQUIRE(cholesky_factor(dA) == 0);
+        DV b(n), x(n);
+        copy(copy_to<dev>(rhs(n)), b);
+        cholesky_solve(dA, x, b);
+        vec_in<dev> x2(n);
+        copy(x, x2);
+        const auto hx = to_host(x2);
+        for (std::size_t i = 0; i < n; ++i) CHECK(std::abs(hx(i) - ref_x(i)) <= 1e-4f);
+
+        DM dL(n, n);
+        copy(copy_to<dev>(A), dL);
+        std::vector<std::size_t> piv;
+        REQUIRE(lu_factor(dL, piv) == 0);
+        lu_solve(dL, piv, x, b);
+        copy(x, x2);
+        const auto hy = to_host(x2);
+        for (std::size_t i = 0; i < n; ++i) CHECK(std::abs(hy(i) - ref_x(i)) <= 1e-4f);
+    }
+    SECTION("x and b of different orientations") {
+        using row_vec = vec::dense_vector<float, vec::parameters<tag::row_major, vec::non_fixed::dimension,
+                                                                 tag::on_heap, std::size_t, dev>>;
+        const auto A = spd<tag::row_major>(n);
+        auto ref = A;
+        REQUIRE(cholesky_factor(ref) == 0);
+        vec::dense_vector<float> ref_x(n);
+        cholesky_solve(ref, ref_x, rhs(n));
+        auto dA = copy_to<dev>(A);
+        REQUIRE(cholesky_factor(dA) == 0);
+        const auto b = copy_to<dev>(rhs(n));   // column-oriented
+        row_vec x(n);
+        cholesky_solve(dA, x, b);
+        const auto hx = interface::vulkan::detail::on_host(x);
+        for (std::size_t i = 0; i < n; ++i) CHECK(std::abs(hx(i) - ref_x(i)) <= 1e-4f);
+    }
+}
+
+TEST_CASE("vulkan: a matrix the shaders cannot bind is factored on the host, untouched first (review)", "[vulkan][1022]") {
+    // A buffer larger than maxStorageBufferRange cannot be bound; the
+    // factorization finds out before it changes A, and the host factors it.
+    // Fault site 3 stands in for such a buffer.
+    require_vulkan();
+    const factor_setup setup(8);
+    const std::size_t n = 20;
+    const auto A = nonsymmetric<tag::row_major>(n);
+    {
+        auto dA = copy_to<dev>(A);
+        std::vector<std::uint32_t> piv(n);
+        std::vector<float> diag(n);
+        int status = 0;
+        const auto h = dA.data();
+        mtl5_vulkan_inject_fault(3);
+        REQUIRE(mtl5_vulkan_sgetrf(0, n, h.object, h.offset, piv.data(), diag.data(), &status) == 0);
+        CHECK(status == -1);
+        CHECK(close(to_host(dA), A, 0.0f));   // unchanged
+    }
+    auto ref = A;
+    std::vector<std::size_t> ref_piv;
+    REQUIRE(lu_factor(ref, ref_piv) == 0);
+    auto dA = copy_to<dev>(A);
+    std::vector<std::size_t> piv;
+    mtl5_vulkan_inject_fault(3);
+    REQUIRE(lu_factor(dA, piv) == 0);
+    CHECK(piv == ref_piv);
+    CHECK(close(to_host(dA), ref, 0.0f));   // the host's factor, exactly
+
+    const auto S = spd<tag::col_major>(n);
+    auto sref = S;
+    REQUIRE(cholesky_factor(sref) == 0);
+    auto dS = copy_to<dev>(S);
+    mtl5_vulkan_inject_fault(3);
+    REQUIRE(cholesky_factor(dS) == 0);
+    CHECK(close(to_host(dS), sref, 0.0f));
+    CHECK(mtl5_vulkan_inject_fault(0) == 0);   // each fault was taken
+}
