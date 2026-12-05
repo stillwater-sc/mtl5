@@ -1,19 +1,12 @@
 # TEMPORARY diagnostic for issue 1016 -- not for merge.
 #
-# op_test_sylvester sometimes calls std::terminate on an exception the test
-# expects, only on the ARM64 Highway lanes built with -march=native and
-# g++-13. This job runs the test binary many times per build, each build
-# changing one factor, to see which factor the aborts follow:
-#
-#   gcc13-native       the failing lanes' configuration
-#   gcc13-native-nopac the same with -mbranch-protection=none (no return-address signing)
-#   gcc13-n2           -mcpu=neoverse-n2, as the SVE2_128 lane, which has never aborted
-#   gcc14-native       a newer GCC and libgcc
-#   clang18-native     another compiler (libgcc's unwinder still)
-#
-# The failing configuration also runs with ASLR off (setarch -R), since the
-# binary and its inputs are the same in every run and only per-process state
-# (address layout, pointer-authentication keys) varies.
+# Iteration 2 found the abort is deterministic on runners with CPU part 0xd84
+# (500 of 500 runs) and absent on 0xd49 (Neoverse N2), for g++-13 with
+# -march=native. There g++-13 expands -march=native to an armv8-a feature
+# list, where on N2 it gives -mcpu=neoverse-n2. Iteration 3 narrows which part
+# of that expansion breaks the unwinding: on a 0xd84 runner, one job builds
+# op_test_sylvester in several variants and runs each 20 times. Jobs that land
+# on another CPU stop early.
 name: diag-1016
 
 on:
@@ -25,68 +18,57 @@ permissions:
   contents: read
 
 jobs:
-  loop:
-    name: ${{ matrix.name }} ${{ matrix.copy }}
+  narrow:
+    name: narrow ${{ matrix.copy }}
     runs-on: ubuntu-24.04-arm
     strategy:
       fail-fast: false
       matrix:
-        # Iteration 2: eight copies of the failing configuration, to sample
-        # the runner pool's CPU types (0xd49 Neoverse N2 and 0xd84 seen so far).
         copy: [1, 2, 3, 4, 5, 6, 7, 8]
-        name: [gcc13-native]
-        cc: [gcc-13]
-        cxx: [g++-13]
-        arch: [-march=native]
     steps:
+      - name: CPU
+        id: cpu
+        run: |
+          part=$(grep -m1 'CPU part' /proc/cpuinfo | awk '{print $4}')
+          echo "part=$part" >> "$GITHUB_OUTPUT"
+          echo "CPU part $part"
+          if [ "$part" = 0xd84 ]; then
+            for c in g++-13 g++-14; do
+              echo "$c -march=native: $(echo 'int main(){}' | $c -march=native -x c++ -E -v - 2>&1 | grep -oE '\-m(cpu|arch)=[^ ]*' | head -1)"
+            done
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.cpu.outputs.part == '0xd84'
         with:
           persist-credentials: false
 
-      - name: Toolchain and CPU
-        env:
-          CXX_BIN: ${{ matrix.cxx }}
+      - name: Build and run the variants
+        if: steps.cpu.outputs.part == '0xd84'
         run: |
-          command -v "$CXX_BIN" || { sudo apt-get update && sudo apt-get install -y "$CXX_BIN"; }
-          sudo apt-get update -q > /dev/null && sudo apt-get install -y -q gdb > /dev/null
-          "$CXX_BIN" --version | head -1
-          grep -m1 '^Features' /proc/cpuinfo
-          grep -m1 'CPU part' /proc/cpuinfo
-          echo "-march=native expands to:"
-          echo 'int main(){}' | "$CXX_BIN" -march=native -x c++ -E -v - 2>&1 | grep -oE '\-m(cpu|arch)=[^ ]*' | head -2 || true
-          echo "default branch protection:"
-          "$CXX_BIN" -Q --help=target 2>/dev/null | grep -i branch-protection || echo "(not reported)"
-
-      - name: Configure and build op_test_sylvester
-        env:
-          ARCH: ${{ matrix.arch }}
-        run: |
-          cmake -B build -DCMAKE_CXX_STANDARD=20 \
-            -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
-            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="$ARCH" \
-            -DMTL5_WITH_HIGHWAY=ON -DMTL5_NATIVE_FAST_GEMM=ON > configure.log
-          cmake --build build --parallel 4 --target op_test_sylvester > build.log
-          bin=$(find build -type f -name op_test_sylvester -perm -u+x -print -quit)
-          echo "BIN=$bin" >> "$GITHUB_ENV"
-          echo "return-address signing instructions (paciasp / hint #25) in the binary:"
-          objdump -d "$bin" | grep -cE 'paciasp|hint\s+#0x19' || true
-
-      - name: Run 500 times
-        run: |
-          ulimit -c unlimited
-          sudo sysctl -q kernel.core_pattern="$PWD/core.%p"
-          aborts=0
-          for i in $(seq 1 500); do
-            if ! "$BIN" > run.log 2>&1; then
-              aborts=$((aborts + 1))
-              if [ $aborts -eq 1 ]; then
-                echo "first abort at run $i:"; head -5 run.log
-                core=$(ls core.* 2>/dev/null | head -1)
-                if [ -n "$core" ]; then
-                  gdb -q -batch -ex 'bt 40' -ex 'info registers pc lr sp' "$BIN" "$core" 2>&1 | tail -60
-                fi
-              fi
-              rm -f core.*
+          base=$(echo 'int main(){}' | g++-13 -march=native -x c++ -E -v - 2>&1 | grep -oE '\-march=[^ ]*' | head -1 | sed 's/^-march=//')
+          echo "g++-13 native = $base"
+          nopauth=$(echo "$base" | sed 's/+pauth//')
+          nosve=$(echo "$base" | sed -E 's/\+sve2-[a-z0-9]+//g')
+          variant() {   # name cxx flags...
+            local name=$1 cxx=$2; shift 2
+            local dir="build-$name"
+            if ! cmake -B "$dir" -DCMAKE_CXX_STANDARD=20 -DCMAKE_CXX_COMPILER="$cxx" \
+                 -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="$*" \
+                 -DMTL5_WITH_HIGHWAY=ON -DMTL5_NATIVE_FAST_GEMM=ON > "$dir.cfg.log" 2>&1 ||
+               ! cmake --build "$dir" --parallel 4 --target op_test_sylvester > "$dir.build.log" 2>&1; then
+              echo "RESULT $name: build failed"; tail -5 "$dir.build.log" "$dir.cfg.log"; return
             fi
-          done
-          echo "RESULT ${{ matrix.name }} ${{ matrix.copy }} part=$(grep -m1 'CPU part' /proc/cpuinfo | awk '{print $4}'): $aborts aborts in 500 runs"
+            local bin aborts=0
+            bin=$(find "$dir" -type f -name op_test_sylvester -perm -u+x -print -quit)
+            for i in $(seq 1 20); do "$bin" > /dev/null 2>&1 || aborts=$((aborts + 1)); done
+            echo "RESULT $name ($*): $aborts aborts in 20 runs"
+          }
+          variant g13-native          g++-13 -march=native
+          variant g13-expansion       g++-13 "-march=$base"
+          variant g13-no-pauth        g++-13 "-march=$nopauth"
+          variant g13-no-sve2-ext     g++-13 "-march=$nosve"
+          variant g13-native-nobp     g++-13 -march=native -mbranch-protection=none
+          variant g13-native-O1       g++-13 -march=native -O1
+          variant g13-armv9           g++-13 -march=armv9-a
+          variant g14-native          g++-14 -march=native
