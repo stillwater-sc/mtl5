@@ -46,7 +46,8 @@ jobs:
       - name: Build and run the variants
         if: steps.cpu.outputs.part == '0xd84'
         run: |
-          base=$(echo 'int main(){}' | g++-13 -march=native -x c++ -E -v - 2>&1 | grep -oE '\-march=[^ ]*' | head -1 | sed 's/^-march=//')
+          set +e
+          base=$(echo 'int main(){}' | g++-13 -march=native -x c++ -E -v - 2>&1 | grep -oE '\-march=[^ ]*' | head -1 | sed "s/^-march=//; s/'//g")
           echo "g++-13 native = $base"
           nopauth=$(echo "$base" | sed 's/+pauth//')
           nosve=$(echo "$base" | sed -E 's/\+sve2-[a-z0-9]+//g')
