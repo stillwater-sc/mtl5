@@ -38,6 +38,10 @@ void main() {
         const uint t = e / COLS, c = e % COLS, col = col0 + c;
         if (moves(col)) held[t][c] = a[p.a_off + rows[p.rows_off + t] * p.a_rs + col * p.a_cs];
     }
+    // Every read of A comes before any write: another invocation's
+    // destination row may be this one's source. barrier() alone orders
+    // shared memory; memoryBarrierBuffer() orders the buffer accesses too.
+    memoryBarrierBuffer();
     barrier();
     for (uint e = tid; e < p.count * COLS; e += gl_WorkGroupSize.x) {
         const uint t = e / COLS, c = e % COLS, col = col0 + c;

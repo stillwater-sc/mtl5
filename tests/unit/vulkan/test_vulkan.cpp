@@ -909,6 +909,39 @@ void check_cholesky(std::size_t n) {
     CHECK(ok);
 }
 
+// The GPU factorizations' own status on a copy of A, before any host
+// fallback: through lu_factor and cholesky_factor, a case the GPU got wrong
+// could pass, finished by the host.
+template <typename M>
+int gpu_lu_status(const M& A, std::vector<std::uint32_t>* piv_out = nullptr) {
+    using O = typename M::orientation;
+    const std::size_t n = A.num_rows();
+    auto dA = copy_to<dev>(A);
+    std::vector<std::uint32_t> piv(n);
+    std::vector<float> diag(n);
+    int status = -1;
+    const auto h = dA.data();
+    REQUIRE(mtl5_vulkan_sgetrf(std::is_same_v<O, tag::col_major> ? 1 : 0, n, h.object, h.offset, piv.data(),
+                               diag.data(), &status) == 0);
+    if (piv_out != nullptr) *piv_out = piv;
+    return status;
+}
+
+template <typename M>
+int gpu_cholesky_status(const M& A) {
+    using O = typename M::orientation;
+    const std::size_t n = A.num_rows();
+    auto dA = copy_to<dev>(A);
+    const auto input = copy_to<dev>(A);
+    std::vector<float> diag(n);
+    int status = -1;
+    const auto h = dA.data();
+    const auto u = input.data();
+    REQUIRE(mtl5_vulkan_spotrf(std::is_same_v<O, tag::col_major> ? 1 : 0, n, h.object, h.offset, u.object, u.offset,
+                               diag.data(), &status) == 0);
+    return status;
+}
+
 template <typename Space>
 void check_both(std::size_t n) {
     check_lu<Space, tag::row_major>(n);
@@ -964,6 +997,9 @@ TEST_CASE("vulkan: LU solves the block row by substitution, not by L11's inverse
         const float rows[4][4] = {{1, 0, 0, big}, {-1, 1, 0, 1}, {-1, -1, 1, -2 * big}, {0, 0, 0, 1}};
         for (std::size_t i = 0; i < 4; ++i)
             for (std::size_t j = 0; j < 4; ++j) A(i, j) = rows[i][j];
+        std::vector<std::uint32_t> gpu_piv;
+        REQUIRE(gpu_lu_status(A, &gpu_piv) == 0);   // the GPU itself factors it
+        CHECK(gpu_piv == std::vector<std::uint32_t>{0, 1, 2, 3});
         auto dA = copy_to<dev>(A);
         std::vector<std::size_t> piv;
         REQUIRE(lu_factor(dA, piv) == 0);
@@ -996,6 +1032,7 @@ TEST_CASE("vulkan: a failed factorization returns the host's code and factor", "
         std::vector<std::size_t> ref_piv;
         const int ref_info = lu_factor(ref, ref_piv);
         REQUIRE(ref_info != 0);
+        CHECK(gpu_lu_status(A) == 21);   // the GPU reaches the third panel and stops there
         auto dA = copy_to<dev>(A);
         std::vector<std::size_t> piv;
         CHECK(lu_factor(dA, piv) == ref_info);
@@ -1007,8 +1044,12 @@ TEST_CASE("vulkan: a failed factorization returns the host's code and factor", "
         for (std::size_t j = 0; j < 12; ++j) A(1, j) = std::nanf("");
         auto ref = A;
         std::vector<std::size_t> ref_piv;
+        // MTL5's own LU stops at the NaN; a LAPACK build may not report it.
         const int ref_info = lu_factor(ref, ref_piv);
+#if !defined(MTL5_HAS_LAPACK)
         REQUIRE(ref_info != 0);
+#endif
+        CHECK(gpu_lu_status(A) != 0);
         auto dA = copy_to<dev>(A);
         std::vector<std::size_t> piv;
         CHECK(lu_factor(dA, piv) == ref_info);
@@ -1020,6 +1061,7 @@ TEST_CASE("vulkan: a failed factorization returns the host's code and factor", "
                 auto ref = A;
                 const int ref_info = cholesky_factor(ref);
                 REQUIRE(ref_info == 26);
+                CHECK(gpu_cholesky_status(A) == 26);   // the GPU reaches the fourth panel
                 auto dA = copy_to<dev>(A);
                 CHECK(cholesky_factor(dA) == ref_info);
                 CHECK(close(to_host(dA), ref, 0.0f));
@@ -1039,8 +1081,27 @@ TEST_CASE("vulkan: a failed factorization returns the host's code and factor", "
 #if !defined(MTL5_HAS_LAPACK)
         REQUIRE(ref_info == 5);
 #endif
+        CHECK(gpu_cholesky_status(A) == 5);
         auto dA = copy_to<dev>(A);
         CHECK(cholesky_factor(dA) == ref_info);
+    }
+    SECTION("Cholesky's diagonal block in the host's order: the sum, then the subtraction (review)") {
+        // Row 17 below an identity: sixteen entries 2^-13 and one 1 - 2^-24,
+        // with 1 on the diagonal. The sum of the squares is 1 + 2^-23, so the
+        // pivot is -2^-23 and the matrix is not positive definite.
+        // Subtracting the squares one by one rounds each 2^-26 away and leaves
+        // 2^-23, which passes.
+        const factor_setup wide(0);   // one panel
+        mat_in<memory_space::host, tag::row_major> A(18, 18);
+        for (std::size_t i = 0; i < 17; ++i) A(i, i) = 1.0f;
+        for (std::size_t j = 0; j < 16; ++j) A(17, j) = A(j, 17) = 1.0f / 8192.0f;
+        A(17, 16) = A(16, 17) = 1.0f - 1.0f / 16777216.0f;
+        A(17, 17) = 1.0f;
+        CHECK(gpu_cholesky_status(A) == 18);
+#if !defined(MTL5_HAS_LAPACK)
+        auto ref = A;
+        CHECK(cholesky_factor(ref) == 18);
+#endif
     }
 }
 
@@ -1094,6 +1155,12 @@ TEST_CASE("vulkan: factorization edges", "[vulkan][1022]") {
         mat_in<dev> G(3, 3);
         std::vector<std::size_t> bad = {0, 7, 2};
         CHECK_THROWS_AS(lu_solve(G, bad, x, b), std::invalid_argument);
+        // A square factor with valid pivots, and one vector of the wrong length.
+        vec_in<dev> short_x(2), short_b(2);
+        CHECK_THROWS_AS(lu_solve(G, piv, x, short_b), std::invalid_argument);
+        CHECK_THROWS_AS(lu_solve(G, piv, short_x, b), std::invalid_argument);
+        CHECK_THROWS_AS(cholesky_solve(G, x, short_b), std::invalid_argument);
+        CHECK_THROWS_AS(cholesky_solve(G, short_x, b), std::invalid_argument);
     }
     SECTION("which operands reach the backend") {
         STATIC_REQUIRE(!interface::vulkan::factor_dispatches_v<double, mat_in<shrd>>);

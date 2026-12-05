@@ -221,7 +221,7 @@ private:
     std::string init();
     std::string choose_device();
     std::string make_pipeline(const unsigned char* spv, std::size_t bytes, std::uint32_t push_bytes,
-                              VkPipelineLayout& layout, VkPipeline& pipeline);
+                              VkPipelineLayout& layout, VkPipeline& pipeline, bool c_aliased = false);
 };
 
 bool has_instance_extension(const char* name) {
@@ -295,13 +295,41 @@ std::string context::choose_device() {
     return "no Vulkan device with a compute queue";
 }
 
+/// The SPIR-V words of an sgemm build that adds to C, with the variables
+/// bound at 2 (C, written) and 3 (C, read) decorated Aliased. The host binds
+/// one buffer to both (see the descriptor set layout in init), and SPIR-V
+/// lets a compiler assume that variables without Aliased do not overlap.
+/// GLSL cannot say Aliased, so it is added here: after each OpDecorate
+/// <id> Binding 2 or 3 of descriptor set 0, an OpDecorate <id> Aliased. The
+/// decorations sit together before the types, where one more is valid.
+std::vector<std::uint32_t> with_c_aliased(std::vector<std::uint32_t> words) {
+    constexpr std::uint32_t op_decorate = 71, binding = 33, aliased = 20;
+    std::vector<std::uint32_t> out;
+    out.reserve(words.size() + 6);
+    out.insert(out.end(), words.begin(), words.begin() + std::min<std::size_t>(5, words.size()));   // header
+    for (std::size_t i = 5; i < words.size();) {
+        const std::uint32_t count = words[i] >> 16, op = words[i] & 0xffffu;
+        if (count == 0 || i + count > words.size()) return words;   // malformed: leave it to the driver
+        out.insert(out.end(), words.begin() + static_cast<std::ptrdiff_t>(i),
+                   words.begin() + static_cast<std::ptrdiff_t>(i + count));
+        if (op == op_decorate && count == 4 && words[i + 2] == binding && (words[i + 3] == 2 || words[i + 3] == 3)) {
+            out.push_back((3u << 16) | op_decorate);
+            out.push_back(words[i + 1]);
+            out.push_back(aliased);
+        }
+        i += count;
+    }
+    return out;
+}
+
 std::string context::make_pipeline(const unsigned char* spv, std::size_t bytes, std::uint32_t push_bytes,
-                                   VkPipelineLayout& layout, VkPipeline& pipeline) {
+                                   VkPipelineLayout& layout, VkPipeline& pipeline, bool c_aliased) {
     // pCode must be 4-byte aligned: copy the embedded bytes into words.
     std::vector<std::uint32_t> words((bytes + 3) / 4);
     std::memcpy(words.data(), spv, bytes);
+    if (c_aliased) words = with_c_aliased(std::move(words));
     VkShaderModuleCreateInfo smi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    smi.codeSize = bytes;
+    smi.codeSize = words.size() * sizeof(std::uint32_t);
     smi.pCode    = words.data();
     VkShaderModule module = VK_NULL_HANDLE;
     if (vkCreateShaderModule(device, &smi, nullptr, &module) != VK_SUCCESS) return "vkCreateShaderModule failed";
@@ -450,7 +478,7 @@ std::string context::init() {
     for (int staged = 0; staged < 2; ++staged)
         for (int acc = 0; acc < 3; ++acc)
             if (std::string e = make_pipeline(gemm_spv[staged][acc].spv, gemm_spv[staged][acc].bytes, sizeof(gemm_shape),
-                                              gemm_layout[staged][acc], gemm_pipeline[staged][acc]);
+                                              gemm_layout[staged][acc], gemm_pipeline[staged][acc], acc != 0);
                 !e.empty())
                 return e;
     if (std::string e = make_pipeline(mtl5_vulkan_sgemv_spv, sizeof(mtl5_vulkan_sgemv_spv), sizeof(gemv_shape),
@@ -1309,9 +1337,13 @@ int spotrf_locked(strided A, strided upper, std::size_t n, float* diag, int* sta
     for (std::size_t k = 0; k < n; k += nb) {
         const std::size_t kb = std::min(nb, n - k);
         if (int rc = block_locked(A, k, k, kb, kb, H.data(), false, what); rc != 0) return rc;
+        // In the order of the host's cholesky_factor (tag::subtract_sum): each
+        // sum of products is formed, then subtracted. Subtracting term by
+        // term can round a diagonal entry that should fail to a positive one.
         for (std::size_t j = 0; j < kb; ++j) {
-            float d = H[j * kb + j];
-            for (std::size_t p = 0; p < j; ++p) d -= H[j * kb + p] * H[j * kb + p];
+            float sq = 0.0f;
+            for (std::size_t p = 0; p < j; ++p) sq += H[j * kb + p] * H[j * kb + p];
+            const float d = H[j * kb + j] - sq;
             if (!(d > 0.0f)) {   // not positive, or NaN
                 *status = static_cast<int>(k + j + 1);
                 return 0;
@@ -1320,9 +1352,9 @@ int spotrf_locked(strided A, strided upper, std::size_t n, float* diag, int* sta
             H[j * kb + j] = l;
             diag[k + j] = l;
             for (std::size_t i = j + 1; i < kb; ++i) {
-                float t = H[i * kb + j];
-                for (std::size_t p = 0; p < j; ++p) t -= H[i * kb + p] * H[j * kb + p];
-                H[i * kb + j] = t / l;
+                float t = 0.0f;
+                for (std::size_t p = 0; p < j; ++p) t += H[i * kb + p] * H[j * kb + p];
+                H[i * kb + j] = (H[i * kb + j] - t) / l;
             }
         }
         if (int rc = block_locked(A, k, k, kb, kb, H.data(), true, what); rc != 0) return rc;
