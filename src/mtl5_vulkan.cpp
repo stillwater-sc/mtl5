@@ -31,6 +31,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -63,7 +64,7 @@ enum code : int {
 
 /// Fault injection, for tests of the failure paths (mtl5_vulkan_inject_fault):
 /// the next call at the armed site fails as described there, once.
-enum fault : int { no_fault = 0, fault_allocate_memory = 1, fault_reset_fences = 2 };
+enum fault : int { no_fault = 0, fault_allocate_memory = 1, fault_reset_fences = 2, fault_unbindable = 3 };
 std::atomic<int> armed_fault{no_fault};
 bool take_fault(fault f) {
     int expected = f;
@@ -135,6 +136,27 @@ struct gemv_shape {
     std::uint32_t a_off, a_rs, a_cs;
     std::uint32_t x_off, y_off;
 };
+/// The push constants of saxpy2d.comp, srowperm.comp and strsm.comp, the
+/// factorizations' helpers.
+struct axpy_shape {
+    std::uint32_t m, n;
+    std::uint32_t x_off, x_rs, x_cs;
+    std::uint32_t y_off, y_rs, y_cs;
+    float         alpha, beta;
+    std::uint32_t part;
+};
+struct rowperm_shape {
+    std::uint32_t n;
+    std::uint32_t a_off, a_rs, a_cs;
+    std::uint32_t rows_off, count;
+    std::uint32_t skip_begin, skip_end;
+};
+struct trsm_shape {
+    std::uint32_t kb, w;
+    std::uint32_t l_off, l_rs, l_cs;
+    std::uint32_t b_off, b_rs, b_cs;
+    std::uint32_t unit;
+};
 
 /// The instance, the chosen device and its queue, and the compute pipelines,
 /// created once. `error` is empty when all of it succeeded.
@@ -152,12 +174,20 @@ struct context {
     VkFence                          fence  = VK_NULL_HANDLE;
     VkDescriptorSetLayout            set_layout = VK_NULL_HANDLE;
     VkDescriptorPool                 descriptors = VK_NULL_HANDLE;
-    // The sgemm shaders, indexed [staged][accumulate]: sgemm.comp and
-    // sgemm_staged.comp, each built as is and with ACCUMULATE.
-    VkPipelineLayout                 gemm_layout[2][2] = {};
-    VkPipeline                       gemm_pipeline[2][2] = {};
+    // The sgemm shaders, indexed [staged][build]: sgemm.comp and
+    // sgemm_staged.comp, each built as is, with ACCUMULATE and with UPDATE
+    // (see gemm_build).
+    VkPipelineLayout                 gemm_layout[2][3] = {};
+    VkPipeline                       gemm_pipeline[2][3] = {};
     VkPipelineLayout                 gemv_layout = VK_NULL_HANDLE;
     VkPipeline                       gemv_pipeline = VK_NULL_HANDLE;
+    // The factorizations' helpers: saxpy2d.comp, srowperm.comp and strsm.comp.
+    VkPipelineLayout                 axpy_layout = VK_NULL_HANDLE;
+    VkPipeline                       axpy_pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout                 rowperm_layout = VK_NULL_HANDLE;
+    VkPipeline                       rowperm_pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout                 trsm_layout = VK_NULL_HANDLE;
+    VkPipeline                       trsm_pipeline = VK_NULL_HANDLE;
     std::mutex                       mutex;   // the queue, cmd, fence and descriptor pool
     // Set when the device is lost (VK_ERROR_DEVICE_LOST from a submission or
     // a wait). Nothing is submitted from then on; buffers may still be freed,
@@ -191,7 +221,7 @@ private:
     std::string init();
     std::string choose_device();
     std::string make_pipeline(const unsigned char* spv, std::size_t bytes, std::uint32_t push_bytes,
-                              VkPipelineLayout& layout, VkPipeline& pipeline);
+                              VkPipelineLayout& layout, VkPipeline& pipeline, bool c_aliased = false);
 };
 
 bool has_instance_extension(const char* name) {
@@ -265,13 +295,41 @@ std::string context::choose_device() {
     return "no Vulkan device with a compute queue";
 }
 
+/// The SPIR-V words of an sgemm build that adds to C, with the variables
+/// bound at 2 (C, written) and 3 (C, read) decorated Aliased. The host binds
+/// one buffer to both (see the descriptor set layout in init), and SPIR-V
+/// lets a compiler assume that variables without Aliased do not overlap.
+/// GLSL cannot say Aliased, so it is added here: after each OpDecorate
+/// <id> Binding 2 or 3 of descriptor set 0, an OpDecorate <id> Aliased. The
+/// decorations sit together before the types, where one more is valid.
+std::vector<std::uint32_t> with_c_aliased(std::vector<std::uint32_t> words) {
+    constexpr std::uint32_t op_decorate = 71, binding = 33, aliased = 20;
+    std::vector<std::uint32_t> out;
+    out.reserve(words.size() + 6);
+    out.insert(out.end(), words.begin(), words.begin() + std::min<std::size_t>(5, words.size()));   // header
+    for (std::size_t i = 5; i < words.size();) {
+        const std::uint32_t count = words[i] >> 16, op = words[i] & 0xffffu;
+        if (count == 0 || i + count > words.size()) return words;   // malformed: leave it to the driver
+        out.insert(out.end(), words.begin() + static_cast<std::ptrdiff_t>(i),
+                   words.begin() + static_cast<std::ptrdiff_t>(i + count));
+        if (op == op_decorate && count == 4 && words[i + 2] == binding && (words[i + 3] == 2 || words[i + 3] == 3)) {
+            out.push_back((3u << 16) | op_decorate);
+            out.push_back(words[i + 1]);
+            out.push_back(aliased);
+        }
+        i += count;
+    }
+    return out;
+}
+
 std::string context::make_pipeline(const unsigned char* spv, std::size_t bytes, std::uint32_t push_bytes,
-                                   VkPipelineLayout& layout, VkPipeline& pipeline) {
+                                   VkPipelineLayout& layout, VkPipeline& pipeline, bool c_aliased) {
     // pCode must be 4-byte aligned: copy the embedded bytes into words.
     std::vector<std::uint32_t> words((bytes + 3) / 4);
     std::memcpy(words.data(), spv, bytes);
+    if (c_aliased) words = with_c_aliased(std::move(words));
     VkShaderModuleCreateInfo smi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-    smi.codeSize = bytes;
+    smi.codeSize = words.size() * sizeof(std::uint32_t);
     smi.pCode    = words.data();
     VkShaderModule module = VK_NULL_HANDLE;
     if (vkCreateShaderModule(device, &smi, nullptr, &module) != VK_SUCCESS) return "vkCreateShaderModule failed";
@@ -379,19 +437,23 @@ std::string context::init() {
     if (vkCreateFence(device, &fci, nullptr, &new_fence) != VK_SUCCESS) return "vkCreateFence failed";
     fence = new_fence;
 
-    // Three storage buffers, bound by every operation: the two operands and the result.
-    VkDescriptorSetLayoutBinding bindings[3];
-    for (std::uint32_t i = 0; i < 3; ++i)
+    // Four storage buffers, bound by every operation: the two operands, the
+    // result, and the result again as binding 3, through which the sgemm
+    // builds that add to C read it. Read and written through one read-write
+    // binding, C cost the Adreno 623 more than half the speed of sgemm (26
+    // GFLOP/s against 57): its binding 2 stays writeonly.
+    VkDescriptorSetLayoutBinding bindings[4];
+    for (std::uint32_t i = 0; i < 4; ++i)
         bindings[i] = {i, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_COMPUTE_BIT, nullptr};
     VkDescriptorSetLayoutCreateInfo dli{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    dli.bindingCount = 3;
+    dli.bindingCount = 4;
     dli.pBindings    = bindings;
     VkDescriptorSetLayout new_set_layout = VK_NULL_HANDLE;
     if (vkCreateDescriptorSetLayout(device, &dli, nullptr, &new_set_layout) != VK_SUCCESS)
         return "vkCreateDescriptorSetLayout failed";
     set_layout = new_set_layout;
     // Operations hold the mutex from allocating a set to freeing it, so one set at a time.
-    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 3};
+    VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4};
     VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dpi.flags         = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
     dpi.maxSets       = 1;
@@ -407,18 +469,29 @@ std::string context::init() {
     const struct {
         const unsigned char* spv;
         std::size_t          bytes;
-    } gemm_spv[2][2] = {{{mtl5_vulkan_sgemm_spv, sizeof(mtl5_vulkan_sgemm_spv)},
-                         {mtl5_vulkan_sgemm_acc_spv, sizeof(mtl5_vulkan_sgemm_acc_spv)}},
+    } gemm_spv[2][3] = {{{mtl5_vulkan_sgemm_spv, sizeof(mtl5_vulkan_sgemm_spv)},
+                         {mtl5_vulkan_sgemm_acc_spv, sizeof(mtl5_vulkan_sgemm_acc_spv)},
+                         {mtl5_vulkan_sgemm_upd_spv, sizeof(mtl5_vulkan_sgemm_upd_spv)}},
                         {{mtl5_vulkan_sgemm_staged_spv, sizeof(mtl5_vulkan_sgemm_staged_spv)},
-                         {mtl5_vulkan_sgemm_staged_acc_spv, sizeof(mtl5_vulkan_sgemm_staged_acc_spv)}}};
+                         {mtl5_vulkan_sgemm_staged_acc_spv, sizeof(mtl5_vulkan_sgemm_staged_acc_spv)},
+                         {mtl5_vulkan_sgemm_staged_upd_spv, sizeof(mtl5_vulkan_sgemm_staged_upd_spv)}}};
     for (int staged = 0; staged < 2; ++staged)
-        for (int acc = 0; acc < 2; ++acc)
+        for (int acc = 0; acc < 3; ++acc)
             if (std::string e = make_pipeline(gemm_spv[staged][acc].spv, gemm_spv[staged][acc].bytes, sizeof(gemm_shape),
-                                              gemm_layout[staged][acc], gemm_pipeline[staged][acc]);
+                                              gemm_layout[staged][acc], gemm_pipeline[staged][acc], acc != 0);
                 !e.empty())
                 return e;
     if (std::string e = make_pipeline(mtl5_vulkan_sgemv_spv, sizeof(mtl5_vulkan_sgemv_spv), sizeof(gemv_shape),
                                       gemv_layout, gemv_pipeline); !e.empty())
+        return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_saxpy2d_spv, sizeof(mtl5_vulkan_saxpy2d_spv), sizeof(axpy_shape),
+                                      axpy_layout, axpy_pipeline); !e.empty())
+        return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_srowperm_spv, sizeof(mtl5_vulkan_srowperm_spv), sizeof(rowperm_shape),
+                                      rowperm_layout, rowperm_pipeline); !e.empty())
+        return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_strsm_spv, sizeof(mtl5_vulkan_strsm_spv), sizeof(trsm_shape),
+                                      trsm_layout, trsm_pipeline); !e.empty())
         return e;
     return {};
 }
@@ -429,9 +502,15 @@ std::string context::init() {
 void context::teardown() {
     if (device != VK_NULL_HANDLE) {
         vkDestroyPipeline(device, gemv_pipeline, nullptr);
+        vkDestroyPipeline(device, axpy_pipeline, nullptr);
+        vkDestroyPipeline(device, rowperm_pipeline, nullptr);
+        vkDestroyPipeline(device, trsm_pipeline, nullptr);
         for (auto& row : gemm_pipeline)
             for (VkPipeline p : row) vkDestroyPipeline(device, p, nullptr);
         vkDestroyPipelineLayout(device, gemv_layout, nullptr);
+        vkDestroyPipelineLayout(device, axpy_layout, nullptr);
+        vkDestroyPipelineLayout(device, rowperm_layout, nullptr);
+        vkDestroyPipelineLayout(device, trsm_layout, nullptr);
         for (auto& row : gemm_layout)
             for (VkPipelineLayout l : row) vkDestroyPipelineLayout(device, l, nullptr);
         vkDestroyDescriptorPool(device, descriptors, nullptr);
@@ -441,10 +520,16 @@ void context::teardown() {
         vkDestroyDevice(device, nullptr);
     }
     if (instance != VK_NULL_HANDLE) vkDestroyInstance(instance, nullptr);
-    gemv_pipeline = VK_NULL_HANDLE;
-    gemv_layout   = VK_NULL_HANDLE;
+    gemv_pipeline  = VK_NULL_HANDLE;
+    gemv_layout    = VK_NULL_HANDLE;
+    axpy_pipeline  = VK_NULL_HANDLE;
+    axpy_layout    = VK_NULL_HANDLE;
+    rowperm_pipeline = VK_NULL_HANDLE;
+    rowperm_layout   = VK_NULL_HANDLE;
+    trsm_pipeline  = VK_NULL_HANDLE;
+    trsm_layout    = VK_NULL_HANDLE;
     for (int i = 0; i < 2; ++i)
-        for (int j = 0; j < 2; ++j) {
+        for (int j = 0; j < 3; ++j) {
             gemm_pipeline[i][j] = VK_NULL_HANDLE;
             gemm_layout[i][j]   = VK_NULL_HANDLE;
         }
@@ -832,10 +917,11 @@ int dispatch_locked(VkPipeline pipeline, VkPipelineLayout layout, const allocati
         VkDescriptorSet s;
         ~set_owner() { vkFreeDescriptorSets(c.device, c.descriptors, 1, &s); }
     } owner{c, set};
-    VkDescriptorBufferInfo info[3];
-    VkWriteDescriptorSet writes[3];
-    for (std::uint32_t i = 0; i < 3; ++i) {
-        info[i]   = {buffers[i]->buffer, 0, VK_WHOLE_SIZE};
+    // Binding 3 is the result again (see the descriptor set layout in init).
+    VkDescriptorBufferInfo info[4];
+    VkWriteDescriptorSet writes[4];
+    for (std::uint32_t i = 0; i < 4; ++i) {
+        info[i]   = {buffers[i < 3 ? i : 2]->buffer, 0, VK_WHOLE_SIZE};
         writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         writes[i].dstSet          = set;
         writes[i].dstBinding      = i;
@@ -843,7 +929,7 @@ int dispatch_locked(VkPipeline pipeline, VkPipelineLayout layout, const allocati
         writes[i].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         writes[i].pBufferInfo     = &info[i];
     }
-    vkUpdateDescriptorSets(c.device, 3, writes, 0, nullptr);
+    vkUpdateDescriptorSets(c.device, 4, writes, 0, nullptr);
     const int rc = submit(what, [&](VkCommandBuffer cb) {
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
@@ -860,6 +946,458 @@ void strides(bool trans, std::size_t cols, std::size_t& rs, std::size_t& cs) {
     cs = trans ? cols : 1;
 }
 
+/// A matrix operand as the shaders address it: element (i, j) is element
+/// off + i * rs + j * cs of the allocation's buffer, counted in floats.
+struct strided {
+    const allocation* a;
+    std::size_t       off, rs, cs;
+};
+
+/// The builds of each sgemm shader, the second index of gemm_pipeline:
+///   - store: C = A * B, with C writeonly;
+///   - accumulate (ACCUMULATE): each sum starts from the value in C, so a
+///     product split along k into parts adds its products in the order of
+///     the inner index, with the same bits as one submission;
+///   - update (UPDATE): C += A * B, the sums of products formed from 0 and
+///     added to C at the end. The factorizations' trailing updates use it:
+///     on the Adreno 623 it ran at 59 GFLOP/s where ACCUMULATE, which reads
+///     C before the inner loop, ran at 24.
+enum gemm_build : int { store = 0, accumulate = 1, update = 2 };
+
+/// C (m x n) = A (m x k) * B (k x n), or C += A * B when `add`, on strided
+/// operands. k is not 0. The caller holds the mutex and has checked that
+/// every offset and stride fits 32 bits.
+int sgemm_locked(std::size_t m, std::size_t n, std::size_t k, strided a, strided b, strided c, bool add,
+                 const char* what) {
+    // The product the shader computes: X (rows x cols) = Y * Z, each operand
+    // an element offset and a row and a column stride. sgemm.comp reads B
+    // directly and is the fast one when B's columns are adjacent (b_cs == 1).
+    // When they are not but A's rows are, C^T = B^T * A^T has that form, and
+    // the shader writes C through its transposed strides. Otherwise
+    // sgemm_staged.comp stages B through shared memory.
+    const bool swap   = b.cs != 1 && a.rs == 1;
+    const bool staged = b.cs != 1 && !swap;
+    const std::size_t rows = swap ? n : m, cols = swap ? m : n;
+    const strided y = swap ? strided{b.a, b.off, b.cs, b.rs} : a;
+    const strided z = swap ? strided{a.a, a.off, a.cs, a.rs} : b;
+    const strided x = swap ? strided{c.a, c.off, c.cs, c.rs} : c;
+    const allocation* const buffers[3] = {y.a, z.a, x.a};
+    const std::size_t gx = (cols + gemm_tile_cols - 1) / gemm_tile_cols;
+    const std::size_t gy = (rows + gemm_tile_rows - 1) / gemm_tile_rows;
+    const auto& limits = ctx().props.limits;
+    if (gx > limits.maxComputeWorkGroupCount[0] || gy > limits.maxComputeWorkGroupCount[1])
+        return fail(unsupported, std::string(what) + ": the product needs more workgroups than the device allows");
+    // The work of a submission is counted as the shader does it: every
+    // invocation of a 64 x 128 tile runs the whole inner loop, even past the
+    // edges of X, so a row of tiles costs 2 * 64 * (cols rounded up to 128)
+    // FLOPs per step of the inner index. That, not the product's own FLOPs,
+    // is what a driver's time limit sees: a 1 x k times k x 1 product is one
+    // workgroup that runs all k steps (about 0.6 us each on the Adreno 623).
+    //
+    // Each submission stays within the dispatch budget (see
+    // dispatch_budget_flops), in two ways:
+    // - Parts of the inner index. When one row of tiles over all of k
+    //   exceeds the budget, k is split into the fewest equal parts that fit,
+    //   at least one step each. Each part after the first runs the shader
+    //   built with ACCUMULATE, which continues the sums the earlier parts
+    //   left in X, so the products are still added in the order of the inner
+    //   index.
+    // - Blocks of rows of X, in whole tiles, as many tiles as fit the budget
+    //   for one part, at least one. The rows are shared out evenly over the
+    //   blocks, so the last is not a sliver that leaves most of the GPU idle.
+    // A budget that is not positive (or NaN) gives the smallest submissions:
+    // one row of tiles and one step of k. Each quotient is bounded before it
+    // is converted, since a huge budget would not fit std::size_t.
+    const double budget    = dispatch_budget_flops.load();
+    const double step_cost = 2.0 * static_cast<double>(gemm_tile_rows) * static_cast<double>(gx * gemm_tile_cols);
+    const double steps_fit = budget / step_cost;   // steps of k that one row of tiles may take
+    const std::size_t parts = steps_fit >= static_cast<double>(k) ? std::size_t{1}
+                            : !(steps_fit >= 1.0)                 ? k
+                                                                  : (k - 1) / static_cast<std::size_t>(steps_fit) + 1;
+    const std::size_t part      = (k - 1) / parts + 1;   // steps of k per submission
+    const double      tiles_fit = budget / (step_cost * static_cast<double>(part));
+    const std::size_t most_tiles = tiles_fit >= static_cast<double>(gy) ? gy
+                                 : !(tiles_fit >= 1.0)                  ? std::size_t{1}
+                                                                        : static_cast<std::size_t>(tiles_fit);
+    const std::size_t blocks = (gy - 1) / most_tiles + 1;
+    const std::size_t block  = ((gy - 1) / blocks + 1) * gemm_tile_rows;   // rows of X per submission
+    const auto u32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
+    for (std::size_t r0 = 0; r0 < rows; r0 += block) {
+        const std::size_t mb = std::min(block, rows - r0);
+        for (std::size_t k0 = 0; k0 < k; k0 += part) {
+            const std::size_t kb = std::min(part, k - k0);
+            const gemm_shape shape{u32(mb), u32(cols), u32(kb),
+                                   u32(y.off + r0 * y.rs + k0 * y.cs), u32(y.rs), u32(y.cs),
+                                   u32(z.off + k0 * z.rs), u32(z.rs), u32(z.cs),
+                                   u32(x.off + r0 * x.rs), u32(x.rs), u32(x.cs)};
+            // A later part of a product continues the sums in X; every part
+            // of an update adds to X.
+            const int acc = add ? update : k0 != 0 ? accumulate : store;
+            const int rc = dispatch_locked(ctx().gemm_pipeline[staged][acc], ctx().gemm_layout[staged][acc], buffers,
+                                           &shape, sizeof shape, u32(gx),
+                                           u32((mb - 1) / gemm_tile_rows + 1), what);
+            if (rc != 0) return rc;
+            sgemm_submissions.fetch_add(1);
+            if (staged) sgemm_staged_submissions.fetch_add(1);
+        }
+    }
+    return 0;
+}
+
+/// Which elements of a block saxpy2d.comp writes.
+enum part : std::uint32_t { whole = 0, on_and_below = 1, above = 2 };
+
+/// Y (m x n) = beta * Y + alpha * X through saxpy2d.comp, on `which` part of
+/// the block. The caller holds the mutex.
+int axpy_locked(std::size_t m, std::size_t n, strided x, strided y, float alpha, float beta, part which,
+                const char* what) {
+    if (m == 0 || n == 0) return 0;
+    const std::size_t gx = (n + 15) / 16, gy = (m + 7) / 8;
+    const auto& limits = ctx().props.limits;
+    if (gx > limits.maxComputeWorkGroupCount[0] || gy > limits.maxComputeWorkGroupCount[1])
+        return fail(unsupported, std::string(what) + ": the block needs more workgroups than the device allows");
+    const auto u32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
+    const axpy_shape shape{u32(m), u32(n), u32(x.off), u32(x.rs), u32(x.cs), u32(y.off), u32(y.rs), u32(y.cs),
+                           alpha, beta, which};
+    const allocation* const buffers[3] = {x.a, x.a, y.a};
+    return dispatch_locked(ctx().axpy_pipeline, ctx().axpy_layout, buffers, &shape, sizeof shape, u32(gx), u32(gy),
+                           what);
+}
+
+/// The rows srowperm.comp moves at most: two panels of the widest allowed.
+constexpr std::size_t most_moved_rows = 256;
+/// The widest panel a factorization takes (see mtl5_vulkan_set_factor_block):
+/// an LU panel's interchanges move at most twice its width of rows.
+constexpr std::size_t widest_panel = most_moved_rows / 2;
+
+/// Row dst[t] of A receives what row src[t] held, t < count, in every column
+/// of A's n columns but [skip_begin, skip_end), through srowperm.comp. The
+/// rows are uint32 in `rows` from element rows_off: src[count], then
+/// dst[count]. The caller holds the mutex.
+int rowperm_locked(strided a, std::size_t n, const allocation* rows, std::size_t rows_off, std::size_t count,
+                   std::size_t skip_begin, std::size_t skip_end, const char* what) {
+    if (count == 0 || n == 0) return 0;
+    const std::size_t gx = (n + 7) / 8;
+    if (gx > ctx().props.limits.maxComputeWorkGroupCount[0])
+        return fail(unsupported, std::string(what) + ": the matrix needs more workgroups than the device allows");
+    const auto u32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
+    const rowperm_shape shape{u32(n), u32(a.off), u32(a.rs), u32(a.cs), u32(rows_off), u32(count),
+                              u32(skip_begin), u32(skip_end)};
+    const allocation* const buffers[3] = {rows, rows, a.a};
+    return dispatch_locked(ctx().rowperm_pipeline, ctx().rowperm_layout, buffers, &shape, sizeof shape, u32(gx), 1,
+                           what);
+}
+
+/// L X = B in place by forward substitution, through strsm.comp: L kb x kb
+/// lower triangular (unit diagonal when `unit`), B kb x w, kb at most
+/// widest_panel. The caller holds the mutex.
+int trsm_locked(std::size_t kb, std::size_t w, strided l, bool unit, strided b, const char* what) {
+    if (kb == 0 || w == 0) return 0;
+    const std::size_t gx = (w + 15) / 16;
+    if (gx > ctx().props.limits.maxComputeWorkGroupCount[0])
+        return fail(unsupported, std::string(what) + ": the block needs more workgroups than the device allows");
+    const auto u32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
+    const trsm_shape shape{u32(kb), u32(w), u32(l.off), u32(l.rs), u32(l.cs), u32(b.off), u32(b.rs), u32(b.cs),
+                           unit ? 1u : 0u};
+    const allocation* const buffers[3] = {l.a, l.a, b.a};
+    return dispatch_locked(ctx().trsm_pipeline, ctx().trsm_layout, buffers, &shape, sizeof shape, u32(gx), 1, what);
+}
+
+/// Copy the rows x cols block of `m` at (r0, c0) to the host as row-major
+/// (`to_device` false), or from the host into it. Through the mapped address
+/// when there is one, else through a staging buffer, one copy region per line
+/// along m's adjacent dimension (rs or cs is 1). The caller holds the mutex.
+int block_locked(strided m, std::size_t r0, std::size_t c0, std::size_t rows, std::size_t cols, float* h,
+                 bool to_device, const char* what) {
+    if (rows == 0 || cols == 0) return 0;
+    auto* a = const_cast<allocation*>(m.a);
+    const std::size_t base = m.off + r0 * m.rs + c0 * m.cs;
+    if (a->mapped != nullptr) {
+        float* p = static_cast<float*>(a->mapped) + base;
+        for (std::size_t i = 0; i < rows; ++i)
+            for (std::size_t j = 0; j < cols; ++j) {
+                float& e = p[i * m.rs + j * m.cs];
+                if (to_device) e = h[i * cols + j];
+                else h[i * cols + j] = e;
+            }
+        return 0;
+    }
+    if (m.cs != 1 && m.rs != 1) return fail(unsupported, std::string(what) + ": neither dimension is adjacent");
+    const bool by_rows = m.cs == 1;
+    const std::size_t lines = by_rows ? rows : cols, len = by_rows ? cols : rows;
+    const std::size_t stride = by_rows ? m.rs : m.cs;
+    allocation* staging = new_allocation(rows * cols * sizeof(float), role::staging, what);
+    if (staging == nullptr) return last_code;
+    const allocation_owner owner{staging};
+    float* s = static_cast<float*>(staging->mapped);
+    // The staging buffer holds the block line by line: element (i, j) is
+    // s[i * cols + j] by rows, s[j * rows + i] by columns.
+    auto at = [&](std::size_t i, std::size_t j) -> float& { return by_rows ? s[i * cols + j] : s[j * rows + i]; };
+    std::vector<VkBufferCopy> regions(lines);
+    for (std::size_t l = 0; l < lines; ++l) {
+        const VkDeviceSize line = l * len * sizeof(float), there = (base + l * stride) * sizeof(float);
+        regions[l] = to_device ? VkBufferCopy{line, there, len * sizeof(float)}
+                               : VkBufferCopy{there, line, len * sizeof(float)};
+    }
+    if (to_device) {
+        for (std::size_t i = 0; i < rows; ++i)
+            for (std::size_t j = 0; j < cols; ++j) at(i, j) = h[i * cols + j];
+        return submit(what, [&](VkCommandBuffer cb) {
+            vkCmdCopyBuffer(cb, staging->buffer, a->buffer, static_cast<std::uint32_t>(lines), regions.data());
+        });
+    }
+    const int rc = submit(what, [&](VkCommandBuffer cb) {
+        vkCmdCopyBuffer(cb, a->buffer, staging->buffer, static_cast<std::uint32_t>(lines), regions.data());
+    });
+    if (rc != 0) return rc;
+    for (std::size_t i = 0; i < rows; ++i)
+        for (std::size_t j = 0; j < cols; ++j) h[i * cols + j] = at(i, j);
+    return 0;
+}
+
+/// The width of the panels of the blocked factorizations; see
+/// mtl5_vulkan_set_factor_block.
+constexpr std::size_t default_panel = 128;
+std::atomic<std::size_t> factor_block{default_panel};
+
+/// The panels a factorization takes: nb wide, at least 1.
+std::size_t panel_width(std::size_t n) {
+    return std::max<std::size_t>(1, std::min(factor_block.load(), n));
+}
+
+/// A's strides: element (i, j) of an n x n matrix at element offset off, in
+/// row-major or column-major order.
+strided square(const void* a, std::size_t off, std::size_t n, bool col_major) {
+    return col_major ? strided{alloc_of(a), off, 1, n} : strided{alloc_of(a), off, n, 1};
+}
+
+/// The element of `m` at (i, j), as an offset: the operand that starts there.
+strided at(strided m, std::size_t i, std::size_t j) { return {m.a, m.off + i * m.rs + j * m.cs, m.rs, m.cs}; }
+
+/// m's transpose.
+strided transposed(strided m) { return {m.a, m.off, m.cs, m.rs}; }
+
+/// A panel on the host: rows x w, row-major with row stride w.
+struct panel {
+    float*      p;
+    std::size_t rows, w;
+    float& operator()(std::size_t i, std::size_t j) const { return p[i * w + j]; }
+};
+
+/// LU with partial pivoting of columns [c0, c0 + nc) of a host panel, rows
+/// c0 .. rows - 1, recursively (Toledo): factor the left half, apply it to
+/// the right half (a triangular solve and an update), factor the right half.
+/// Whole rows of the panel are interchanged, so the left columns already
+/// factored follow too. Each half is narrower, so its work stays in cache,
+/// where a column-at-a-time factorization of a tall panel sweeps all of it
+/// once per column. piv[c] receives the panel row interchanged with row c and
+/// diag[c] the pivot. Returns 0, or the 1-based column of the first pivot that
+/// is zero or NaN, where it stops.
+std::size_t panel_lu(panel P, std::size_t c0, std::size_t nc, std::uint32_t* piv, float* diag) {
+    if (nc <= 8) {
+        for (std::size_t c = c0; c < c0 + nc; ++c) {
+            std::size_t p = c;
+            float best = std::abs(P(c, c));
+            for (std::size_t i = c + 1; i < P.rows; ++i)
+                if (const float v = std::abs(P(i, c)); v > best) { best = v; p = i; }
+            if (!(best > 0.0f)) return c + 1;   // zero or NaN
+            piv[c] = static_cast<std::uint32_t>(p);
+            if (p != c)
+                for (std::size_t j = 0; j < P.w; ++j) std::swap(P(c, j), P(p, j));
+            const float d = P(c, c);
+            diag[c] = d;
+            for (std::size_t i = c + 1; i < P.rows; ++i) {
+                const float l = P(i, c) /= d;
+                for (std::size_t j = c + 1; j < c0 + nc; ++j) P(i, j) -= l * P(c, j);
+            }
+        }
+        return 0;
+    }
+    const std::size_t n1 = nc / 2, n2 = nc - n1, c1 = c0 + n1;
+    if (std::size_t bad = panel_lu(P, c0, n1, piv, diag); bad != 0) return bad;
+    // U12 = L11^-1 A12, in place: rows c0 .. c1 of columns c1 .. c1 + n2.
+    for (std::size_t i = c0 + 1; i < c1; ++i)
+        for (std::size_t p = c0; p < i; ++p) {
+            const float l = P(i, p);
+            for (std::size_t j = c1; j < c1 + n2; ++j) P(i, j) -= l * P(p, j);
+        }
+    // A22 -= L21 U12, row by row, so each row's update reads U12 from cache.
+    for (std::size_t i = c1; i < P.rows; ++i)
+        for (std::size_t p = c0; p < c1; ++p) {
+            const float l = P(i, p);
+            for (std::size_t j = c1; j < c1 + n2; ++j) P(i, j) -= l * P(p, j);
+        }
+    return panel_lu(P, c1, n2, piv, diag);
+}
+
+/// Whether the shaders can bind buffers of these sizes, in bytes: a binding
+/// covers a whole buffer, and the device caps it (maxStorageBufferRange,
+/// 128 MiB on the Adreno 623). A factorization checks before it changes A,
+/// so a matrix the shaders cannot bind goes to the host routine untouched.
+/// Fault site 3 makes the next check fail, for tests.
+bool bindable(std::initializer_list<std::size_t> bytes) {
+    if (take_fault(fault_unbindable)) return false;
+    for (std::size_t b : bytes)
+        if (b > ctx().props.limits.maxStorageBufferRange) return false;
+    return true;
+}
+
+/// LU with partial pivoting, P * A = L * U, blocked and right-looking. For
+/// each panel of nb columns:
+///   1. the host factors the panel (rows k .. n), interchanging its rows
+///      (panel_lu);
+///   2. srowperm.comp makes the same interchanges in the other columns, as
+///      one permutation of the rows they touch;
+///   3. U12 = L11^-1 A12 by forward substitution (strsm.comp), in place;
+///   4. A22 += (-L21) U12, which is A22 - L21 U12, by sgemm's UPDATE build,
+///      with -L21 uploaded from the host's panel to scratch, where its rows
+///      are adjacent: from A, whose rows are n apart, the update ran slower.
+/// Stops at the first pivot that is zero or NaN, with *status its 1-based
+/// index; the caller then has the host factor the input. The caller holds the
+/// mutex.
+int sgetrf_locked(strided A, std::size_t n, std::uint32_t* piv, float* diag, int* status, const char* what) {
+    const std::size_t nb = panel_width(n);
+    // Scratch: -L21 (n x nb) in floats, then the rows a panel's interchanges
+    // move (2 * most_moved_rows uint32).
+    const std::size_t l_off = 0, r_off = n * nb;
+    if (!bindable({static_cast<std::size_t>(A.a->size), (r_off + 2 * most_moved_rows) * sizeof(float)})) {
+        *status = -1;
+        return 0;
+    }
+    allocation* scratch = new_allocation((r_off + 2 * most_moved_rows) * sizeof(float), role::device, what);
+    if (scratch == nullptr) return last_code;
+    const allocation_owner owner{scratch};
+    std::vector<float> P, negl;
+    std::vector<std::uint32_t> local(nb), where, moved;
+    for (std::size_t k = 0; k < n; k += nb) {
+        const std::size_t kb = std::min(nb, n - k), rows = n - k;
+        P.resize(rows * kb);
+        if (int rc = block_locked(A, k, k, rows, kb, P.data(), false, what); rc != 0) return rc;
+        if (const std::size_t bad = panel_lu({P.data(), rows, kb}, 0, kb, local.data(), diag + k); bad != 0) {
+            *status = static_cast<int>(k + bad);
+            return 0;
+        }
+        for (std::size_t c = 0; c < kb; ++c) piv[k + c] = static_cast<std::uint32_t>(k + local[c]);
+        if (int rc = block_locked(A, k, k, rows, kb, P.data(), true, what); rc != 0) return rc;
+        // The interchanges as one permutation: where[i] is the panel row
+        // whose contents row i holds once they are done. Only the rows that
+        // moved (at most 2 * kb) are listed: src, then dst.
+        where.resize(rows);
+        for (std::size_t i = 0; i < rows; ++i) where[i] = static_cast<std::uint32_t>(i);
+        for (std::size_t c = 0; c < kb; ++c) std::swap(where[c], where[local[c]]);
+        moved.clear();
+        for (std::size_t i = 0; i < rows; ++i)
+            if (where[i] != i) moved.push_back(static_cast<std::uint32_t>(k + where[i]));
+        const std::size_t count = moved.size();
+        for (std::size_t i = 0; i < rows; ++i)
+            if (where[i] != i) moved.push_back(static_cast<std::uint32_t>(k + i));
+        if (count != 0 && kb < n) {
+            if (int rc = write_locked(scratch, r_off * sizeof(float), moved.data(),
+                                      moved.size() * sizeof(std::uint32_t), what);
+                rc != 0)
+                return rc;
+            if (int rc = rowperm_locked(A, n, scratch, r_off, count, k, k + kb, what); rc != 0) return rc;
+        }
+        const std::size_t w = n - k - kb;
+        if (w == 0) continue;
+        if (int rc = trsm_locked(kb, w, at(A, k, k), true, at(A, k, k + kb), what); rc != 0) return rc;
+        negl.resize(w * kb);
+        for (std::size_t e = 0; e < w * kb; ++e) negl[e] = -P[kb * kb + e];
+        if (int rc = write_locked(scratch, l_off * sizeof(float), negl.data(), w * kb * sizeof(float), what); rc != 0)
+            return rc;
+        if (int rc = sgemm_locked(w, w, kb, {scratch, l_off, kb, 1}, at(A, k, k + kb), at(A, k + kb, k + kb), true,
+                                  what);
+            rc != 0)
+            return rc;
+    }
+    *status = 0;
+    return 0;
+}
+
+/// The rows of each block of a Cholesky trailing update of order w: up to 4
+/// blocks, fewer for a small update (one per 512 rows), each a whole number
+/// of sgemm tiles (64 rows).
+std::size_t cholesky_update_rows(std::size_t w) {
+    const std::size_t blocks = std::min<std::size_t>(4, std::max<std::size_t>(1, w / 512));
+    const std::size_t rows = (w + blocks - 1) / blocks;
+    return (rows + 63) / 64 * 64;
+}
+
+/// Cholesky, A = L * L^T with L in the lower triangle of A, blocked and
+/// right-looking. For each panel of nb columns:
+///   1. the host factors the diagonal block, L11;
+///   2. L21 = A21 L11^-T by forward substitution (strsm.comp), in place, as
+///      L11 L21^T = A21^T; saxpy2d.comp then writes W = -L21 and L21^T to
+///      scratch, where their elements are adjacent;
+///   3. A22 += W L21^T, which is A22 - L21 L21^T, by sgemm with UPDATE, in
+///      at most 4 blocks of rows (cholesky_update_blocks), each from the
+///      first column of A22 through its own diagonal block. Only the lower
+///      triangle is needed: the blocks do 1 + 1/blocks times its work, where
+///      the whole square would do twice; and each block is one submission,
+///      about a millisecond on the Adreno, where the triangle alone would
+///      take one per diagonal block. With L21^T's columns adjacent, the
+///      update runs sgemm.comp, not the staged shader.
+/// The updates write above the diagonal too, so at the end the upper
+/// triangle is copied back from `upper`, which holds the input's
+/// (saxpy2d.comp, above the diagonal).
+/// Stops at the first diagonal entry that is not positive (NaN included),
+/// with *status its 1-based index. The caller holds the mutex.
+int spotrf_locked(strided A, strided upper, std::size_t n, float* diag, int* status, const char* what) {
+    const std::size_t nb = panel_width(n);
+    // Scratch, in floats: W = -L21 (n x nb), L21^T (nb x n).
+    const std::size_t w_off = 0, t_off = n * nb;
+    if (!bindable({static_cast<std::size_t>(A.a->size), static_cast<std::size_t>(upper.a->size),
+                   (t_off + nb * n) * sizeof(float)})) {
+        *status = -1;
+        return 0;
+    }
+    allocation* scratch = new_allocation((t_off + nb * n) * sizeof(float), role::device, what);
+    if (scratch == nullptr) return last_code;
+    const allocation_owner owner{scratch};
+    std::vector<float> H(nb * nb);
+    for (std::size_t k = 0; k < n; k += nb) {
+        const std::size_t kb = std::min(nb, n - k);
+        if (int rc = block_locked(A, k, k, kb, kb, H.data(), false, what); rc != 0) return rc;
+        // In the order of the host's cholesky_factor (tag::subtract_sum): each
+        // sum of products is formed, then subtracted. Subtracting term by
+        // term can round a diagonal entry that should fail to a positive one.
+        for (std::size_t j = 0; j < kb; ++j) {
+            float sq = 0.0f;
+            for (std::size_t p = 0; p < j; ++p) sq += H[j * kb + p] * H[j * kb + p];
+            const float d = H[j * kb + j] - sq;
+            if (!(d > 0.0f)) {   // not positive, or NaN
+                *status = static_cast<int>(k + j + 1);
+                return 0;
+            }
+            const float l = std::sqrt(d);
+            H[j * kb + j] = l;
+            diag[k + j] = l;
+            for (std::size_t i = j + 1; i < kb; ++i) {
+                float t = 0.0f;
+                for (std::size_t p = 0; p < j; ++p) t += H[i * kb + p] * H[j * kb + p];
+                H[i * kb + j] = (H[i * kb + j] - t) / l;
+            }
+        }
+        if (int rc = block_locked(A, k, k, kb, kb, H.data(), true, what); rc != 0) return rc;
+        const std::size_t w = n - k - kb;
+        if (w == 0) continue;
+        const strided a21 = at(A, k + kb, k), wv{scratch, w_off, kb, 1}, lt{scratch, t_off, w, 1};
+        if (int rc = trsm_locked(kb, w, at(A, k, k), false, transposed(a21), what); rc != 0) return rc;
+        if (int rc = axpy_locked(w, kb, a21, wv, -1.0f, 0.0f, whole, what); rc != 0) return rc;
+        if (int rc = axpy_locked(kb, w, transposed(a21), lt, 1.0f, 0.0f, whole, what); rc != 0) return rc;
+        const std::size_t block = cholesky_update_rows(w);
+        for (std::size_t r = 0; r < w; r += block) {
+            const std::size_t rr = std::min(block, w - r);
+            if (int rc = sgemm_locked(rr, r + rr, kb, at(wv, r, 0), lt, at(A, k + kb + r, k + kb), true, what);
+                rc != 0)
+                return rc;
+        }
+    }
+    if (int rc = axpy_locked(n, n, upper, A, 1.0f, 0.0f, above, what); rc != 0) return rc;
+    *status = 0;
+    return 0;
+}
+
 } // namespace
 
 extern "C" {
@@ -873,8 +1411,9 @@ int mtl5_vulkan_last_error_code() { return last_code; }
 
 /// For tests of the failure paths: the next call at `site` fails, once.
 /// 1: the next memory allocation runs out of device memory on every memory
-/// type it tries. 2: the next fence reset returns VK_ERROR_UNKNOWN. 0
-/// disarms. Returns the site armed before.
+/// type it tries. 2: the next fence reset returns VK_ERROR_UNKNOWN.
+/// 3: the next factorization finds A's buffer too large for the shaders to
+/// bind. 0 disarms. Returns the site armed before.
 int mtl5_vulkan_inject_fault(int site) { return armed_fault.exchange(site); }
 
 /// For tests: the floating-point operations one sgemm submission aims to
@@ -999,82 +1538,10 @@ int mtl5_vulkan_sgemm(int trans_a, int trans_b, std::size_t m, std::size_t n, st
     strides(trans_b != 0, b_cols, b_rs, b_cs);
     if (!fits_u32({m, n, k, a_off / 4, a_cols, b_off / 4, b_cols, c_off / 4}))
         return fail(unsupported, "mtl5_vulkan_sgemm: a size or offset exceeds 32 bits");
-    // The product the shader computes: X (rows x cols) = Y * Z, each operand
-    // an element offset and a row and a column stride. sgemm.comp reads B
-    // directly and is the fast one when B's columns are adjacent (b_cs == 1).
-    // When they are not but A's rows are, C^T = B^T * A^T has that form, and
-    // the shader writes C through its transposed strides. Otherwise
-    // sgemm_staged.comp stages B through shared memory.
-    struct operand {
-        std::size_t off, rs, cs;
-    };
-    const bool swap   = b_cs != 1 && a_rs == 1;
-    const bool staged = b_cs != 1 && !swap;
-    const std::size_t rows = swap ? n : m, cols = swap ? m : n;
-    const operand y = swap ? operand{b_off / 4, b_cs, b_rs} : operand{a_off / 4, a_rs, a_cs};
-    const operand z = swap ? operand{a_off / 4, a_cs, a_rs} : operand{b_off / 4, b_rs, b_cs};
-    const operand x = swap ? operand{c_off / 4, 1, n} : operand{c_off / 4, n, 1};
-    const allocation* const buffers[3] = {alloc_of(swap ? b : a), alloc_of(swap ? a : b), alloc_of(c)};
-    const std::size_t gx = (cols + gemm_tile_cols - 1) / gemm_tile_cols;
-    const std::size_t gy = (rows + gemm_tile_rows - 1) / gemm_tile_rows;
     std::lock_guard<std::mutex> lock(ctx().mutex);
     if (ctx().lost.load()) return not_ready("mtl5_vulkan_sgemm");   // lost while waiting for the lock
-    const auto& limits = ctx().props.limits;
-    if (gx > limits.maxComputeWorkGroupCount[0] || gy > limits.maxComputeWorkGroupCount[1])
-        return fail(unsupported, "mtl5_vulkan_sgemm: the product needs more workgroups than the device allows");
-    // The work of a submission is counted as the shader does it: every
-    // invocation of a 64 x 128 tile runs the whole inner loop, even past the
-    // edges of X, so a row of tiles costs 2 * 64 * (cols rounded up to 128)
-    // FLOPs per step of the inner index. That, not the product's own FLOPs,
-    // is what a driver's time limit sees: a 1 x k times k x 1 product is one
-    // workgroup that runs all k steps (about 0.6 us each on the Adreno 623).
-    //
-    // Each submission stays within the dispatch budget (see
-    // dispatch_budget_flops), in two ways:
-    // - Parts of the inner index. When one row of tiles over all of k
-    //   exceeds the budget, k is split into the fewest equal parts that fit,
-    //   at least one step each. Each part after the first runs the shader
-    //   built with ACCUMULATE, which continues the sums the earlier parts
-    //   left in X, so the products are still added in the order of the inner
-    //   index.
-    // - Blocks of rows of X, in whole tiles, as many tiles as fit the budget
-    //   for one part, at least one. The rows are shared out evenly over the
-    //   blocks, so the last is not a sliver that leaves most of the GPU idle.
-    // A budget that is not positive (or NaN) gives the smallest submissions:
-    // one row of tiles and one step of k. Each quotient is bounded before it
-    // is converted, since a huge budget would not fit std::size_t.
-    const double budget    = dispatch_budget_flops.load();
-    const double step_cost = 2.0 * static_cast<double>(gemm_tile_rows) * static_cast<double>(gx * gemm_tile_cols);
-    const double steps_fit = budget / step_cost;   // steps of k that one row of tiles may take
-    const std::size_t parts = steps_fit >= static_cast<double>(k) ? std::size_t{1}
-                            : !(steps_fit >= 1.0)                 ? k
-                                                                  : (k - 1) / static_cast<std::size_t>(steps_fit) + 1;
-    const std::size_t part      = (k - 1) / parts + 1;   // steps of k per submission
-    const double      tiles_fit = budget / (step_cost * static_cast<double>(part));
-    const std::size_t most_tiles = tiles_fit >= static_cast<double>(gy) ? gy
-                                 : !(tiles_fit >= 1.0)                  ? std::size_t{1}
-                                                                        : static_cast<std::size_t>(tiles_fit);
-    const std::size_t blocks = (gy - 1) / most_tiles + 1;
-    const std::size_t block  = ((gy - 1) / blocks + 1) * gemm_tile_rows;   // rows of X per submission
-    const auto u32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
-    for (std::size_t r0 = 0; r0 < rows; r0 += block) {
-        const std::size_t mb = std::min(block, rows - r0);
-        for (std::size_t k0 = 0; k0 < k; k0 += part) {
-            const std::size_t kb = std::min(part, k - k0);
-            const gemm_shape shape{u32(mb), u32(cols), u32(kb),
-                                   u32(y.off + r0 * y.rs + k0 * y.cs), u32(y.rs), u32(y.cs),
-                                   u32(z.off + k0 * z.rs), u32(z.rs), u32(z.cs),
-                                   u32(x.off + r0 * x.rs), u32(x.rs), u32(x.cs)};
-            const int acc = k0 != 0 ? 1 : 0;   // a later part continues the sums in X
-            const int rc = dispatch_locked(ctx().gemm_pipeline[staged][acc], ctx().gemm_layout[staged][acc], buffers,
-                                           &shape, sizeof shape, u32(gx),
-                                           u32((mb - 1) / gemm_tile_rows + 1), "mtl5_vulkan_sgemm");
-            if (rc != 0) return rc;
-            sgemm_submissions.fetch_add(1);
-            if (staged) sgemm_staged_submissions.fetch_add(1);
-        }
-    }
-    return 0;
+    return sgemm_locked(m, n, k, {alloc_of(a), a_off / 4, a_rs, a_cs}, {alloc_of(b), b_off / 4, b_rs, b_cs},
+                        {alloc_of(c), c_off / 4, n, 1}, false, "mtl5_vulkan_sgemm");
 }
 
 /// y (m) = op(A) * x (n), with op(A) m x n. A is stored row-major as
@@ -1104,6 +1571,70 @@ int mtl5_vulkan_sgemv(int trans_a, std::size_t m, std::size_t n,
     const allocation* const buffers[3] = {alloc_of(a), alloc_of(x), alloc_of(y)};
     return dispatch_locked(ctx().gemv_pipeline, ctx().gemv_layout, buffers, &shape, sizeof shape,
                            static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy), "mtl5_vulkan_sgemv");
+}
+
+/// For tests: the width of the panels of the blocked factorizations
+/// (mtl5_vulkan_sgetrf, mtl5_vulkan_spotrf); returns the previous width. 0
+/// restores the default, 128, which is also the widest allowed: a wider one
+/// is taken as 128. A narrow panel takes a small matrix through many panels.
+std::size_t mtl5_vulkan_set_factor_block(std::size_t nb) {
+    return factor_block.exchange(nb == 0 ? default_panel : std::min(nb, widest_panel));
+}
+
+/// LU with partial pivoting of the n x n matrix A, in place: L (unit lower)
+/// below the diagonal, U on and above it, row-major unless col_major. Offsets
+/// are in bytes. piv[i] (0-based) is the row interchanged with row i, and
+/// diag receives U's diagonal. *status is 0 on success, the 1-based index
+/// of the first pivot that is zero or NaN, where the factorization stopped
+/// and A is partly factored, or -1 when the shaders cannot bind A's buffer
+/// (maxStorageBufferRange) or address it with 32-bit indices, and A is
+/// unchanged. See sgetrf_locked.
+int mtl5_vulkan_sgetrf(int col_major, std::size_t n, void* a, std::size_t a_off, std::uint32_t* piv, float* diag,
+                       int* status) {
+    if (!ready()) return not_ready("mtl5_vulkan_sgetrf");
+    *status = 0;
+    if (n == 0) return 0;
+    // The shaders index in 32 bits, so they cannot address such a matrix, and
+    // the device could not bind its buffer either: as for an unbindable one,
+    // A is left unchanged for the host routine.
+    if (n > std::numeric_limits<std::uint32_t>::max() / n || !fits_u32({a_off / 4 + n * n}) ||
+        n >= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        *status = -1;
+        return 0;
+    }
+    std::lock_guard<std::mutex> lock(ctx().mutex);
+    if (ctx().lost.load()) return not_ready("mtl5_vulkan_sgetrf");   // lost while waiting for the lock
+    return sgetrf_locked(square(a, a_off / 4, n, col_major != 0), n, piv, diag, status, "mtl5_vulkan_sgetrf");
+}
+
+/// Cholesky of the symmetric positive definite n x n matrix A, in place:
+/// A = L * L^T with L in the lower triangle, row-major unless col_major.
+/// Offsets are in bytes. The trailing updates overwrite A's upper triangle,
+/// so on success it is copied from the matrix `upper` names, n x n in the
+/// same order: a copy of the input, so the upper triangle is as it was. diag
+/// receives L's diagonal. *status is 0 on success, the 1-based index of
+/// the first diagonal entry that is not positive (or NaN), where the
+/// factorization stopped, with the upper triangle not yet restored, or -1
+/// when the shaders cannot bind A's buffer or address it with 32-bit
+/// indices, and A is unchanged. See
+/// spotrf_locked.
+int mtl5_vulkan_spotrf(int col_major, std::size_t n, void* a, std::size_t a_off, const void* upper,
+                       std::size_t upper_off, float* diag, int* status) {
+    if (!ready()) return not_ready("mtl5_vulkan_spotrf");
+    *status = 0;
+    if (n == 0) return 0;
+    // The shaders index in 32 bits, so they cannot address such a matrix, and
+    // the device could not bind its buffer either: as for an unbindable one,
+    // A is left unchanged for the host routine.
+    if (n > std::numeric_limits<std::uint32_t>::max() / n || !fits_u32({a_off / 4 + n * n, upper_off / 4 + n * n}) ||
+        n >= static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        *status = -1;
+        return 0;
+    }
+    std::lock_guard<std::mutex> lock(ctx().mutex);
+    if (ctx().lost.load()) return not_ready("mtl5_vulkan_spotrf");   // lost while waiting for the lock
+    return spotrf_locked(square(a, a_off / 4, n, col_major != 0), square(upper, upper_off / 4, n, col_major != 0), n,
+                         diag, status, "mtl5_vulkan_spotrf");
 }
 
 } // extern "C"

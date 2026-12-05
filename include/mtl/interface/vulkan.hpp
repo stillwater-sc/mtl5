@@ -27,9 +27,28 @@
 //     when neither B's columns nor A's rows are adjacent in memory;
 //   - mult(A, x, y) for a dense2D<float> and dense_vector<float>s all in
 //     Vulkan memory, through src/vulkan/sgemv.comp.
-// Factorizations do not run on Vulkan yet: lu_factor and cholesky_factor on
-// shared Vulkan memory take the host path, as host-accessible memory does, and
-// on device memory they do not compile.
+//   - lu_factor and cholesky_factor for a dense2D<float> in Vulkan memory,
+//     blocked: the host factors each narrow panel, and the GPU, through
+//     MTL5's shaders, interchanges the rows, solves the panel's block row or
+//     column and updates the trailing matrix with sgemm (see
+//     mtl5_vulkan_sgetrf and mtl5_vulkan_spotrf). With LAPACK linked, the
+//     host factors orders below lu_gpu_min_order and cholesky_gpu_min_order,
+//     which by default is every order;
+//   - lu_solve and cholesky_solve with the factor and both vectors in Vulkan
+//     memory, at least one of them in device memory: the host solves copies
+//     of them, with MTL5's own routines, and the solution is copied back. A
+//     triangular solve of one vector is a sequence of dependent steps, which
+//     a GPU runs no faster than the copy costs. With all three in shared
+//     memory the host solves in place, as for host memory.
+//
+// A factorization works on A in place, with a device copy of A kept for the
+// fallback: when a pivot is zero or NaN (LU), or a diagonal entry not
+// positive (Cholesky), the host routine factors that copy instead, so the
+// return code and the contents of A are the host's (device_fallback.hpp). So
+// it does when A's buffer is larger than the shaders can bind
+// (maxStorageBufferRange), before the GPU has changed A. The pivots are the
+// host's convention, which is also LAPACK's: row i was interchanged with row
+// pivot[i].
 //
 // The shaders compute in float, so supports<double> is false and double
 // operands never reach them. A double container in shared Vulkan memory takes
@@ -39,9 +58,15 @@
 #if defined(MTL5_HAS_VULKAN)
 
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <type_traits>
+#include <vector>
 
+#include <mtl/detail/dispatch_trace.hpp>
+#include <mtl/detail/pivot_test.hpp>
+#include <mtl/interface/device_fallback.hpp>
 #include <mtl/mat/dense2D.hpp>
 #include <mtl/memory/copy.hpp>
 #include <mtl/memory/memory_space.hpp>
@@ -217,6 +242,198 @@ void gemv(const M& A, const VIn& x, VOut& y) {
     const auto hx = x.data();
     runtime::vulkan::check(mtl5_vulkan_sgemv(a.col_major, m, n, a.object, a.offset, a.stored_rows, a.stored_cols,
                                              hx.object, hx.offset, hy.object, hy.offset));
+}
+
+/// Whether lu_factor<Accumulator>(A, pivot) and cholesky_factor<Accumulator>(A)
+/// run on Vulkan: a dense2D<float> in Vulkan memory, under the default
+/// accumulator.
+template <typename Accumulator, typename M>
+inline constexpr bool factor_dispatches_v = std::is_void_v<Accumulator> && detail::is_vulkan_dense2D_float<M>::value;
+
+namespace detail {
+
+/// Whether a container's elements are out of the host's reach: device memory.
+template <typename T>
+struct in_device_memory : std::false_type {};
+template <typename V, typename P>
+struct in_device_memory<mat::dense2D<V, P>>
+    : std::bool_constant<!::mtl::detail::memory_space_of_t<P>::host_accessible> {};
+template <typename V, typename P>
+struct in_device_memory<vec::dense_vector<V, P>>
+    : std::bool_constant<!::mtl::detail::memory_space_of_t<P>::host_accessible> {};
+
+template <typename M>
+inline constexpr int col_major_v = std::is_same_v<typename M::orientation, tag::col_major> ? 1 : 0;
+
+} // namespace detail
+
+/// Whether lu_solve<Accumulator>(F, pivot, x, b) and
+/// cholesky_solve<Accumulator>(F, x, b) are handed to this backend: all three
+/// in Vulkan memory, at least one of them in device memory. In shared memory
+/// alone the host solves in place, through the host routines.
+template <typename Accumulator, typename M, typename VX, typename VB>
+inline constexpr bool solve_dispatches_v =
+    factor_dispatches_v<Accumulator, M> && detail::is_vulkan_dense_vector_float<VX>::value
+    && detail::is_vulkan_dense_vector_float<VB>::value
+    && (detail::in_device_memory<M>::value || detail::in_device_memory<VX>::value
+        || detail::in_device_memory<VB>::value);
+
+/// The smallest orders at which lu_factor and cholesky_factor on Vulkan memory
+/// run on the GPU when LAPACK is linked; below them the host factors a copy
+/// with LAPACK. On the Adreno 623 the GPU did not catch up with OpenBLAS on
+/// the board's four Cortex-A78C cores at any order its 128 MiB buffers allow
+/// (LU 31 against 41 GFLOP/s at n = 4096, Cholesky 21 against 51; see
+/// docs/architecture/vulkan-backend.md), so by default the host always
+/// factors when LAPACK is linked. A program on a GPU that wins sets them to
+/// the order where it does; a test sets them to 0. Without LAPACK the GPU
+/// factors at every order: MTL5's generic factorizations are slower (LU 4.3
+/// GFLOP/s at n = 2048 on the board, against the GPU's 17). Each is read once
+/// per call.
+inline std::size_t lu_gpu_min_order       = std::numeric_limits<std::size_t>::max();
+inline std::size_t cholesky_gpu_min_order = std::numeric_limits<std::size_t>::max();
+
+namespace detail {
+
+/// The type of a host copy of a container C: C's value type, orientation,
+/// index base and size type, in host memory, with heap storage and run-time
+/// dimensions. Built from the parameter bundle's aliases, as temporary_of is,
+/// so a bundle derived from mat::parameters or vec::parameters, which
+/// dispatch admits, works too; to_host rebinds only the library's own.
+template <typename C>
+struct host_of;
+template <typename V, typename P>
+struct host_of<mat::dense2D<V, P>> {
+    using type = mat::dense2D<V, mat::parameters<typename P::orientation, typename P::index_type,
+                                                 mat::non_fixed::dimensions, tag::on_heap, typename P::size_type,
+                                                 memory_space::host>>;
+};
+template <typename V, typename P>
+struct host_of<vec::dense_vector<V, P>> {
+    using type = vec::dense_vector<V, vec::parameters<typename P::orientation, vec::non_fixed::dimension,
+                                                      tag::on_heap, typename P::size_type, memory_space::host>>;
+};
+template <typename C>
+using host_of_t = typename host_of<C>::type;
+
+template <typename V, typename P>
+host_of_t<mat::dense2D<V, P>> on_host(const mat::dense2D<V, P>& A) {
+    host_of_t<mat::dense2D<V, P>> H(A.num_rows(), A.num_cols());
+    ::mtl::copy(A, H);
+    return H;
+}
+template <typename V, typename P>
+host_of_t<vec::dense_vector<V, P>> on_host(const vec::dense_vector<V, P>& x) {
+    host_of_t<vec::dense_vector<V, P>> h(x.size());
+    ::mtl::copy(x, h);
+    return h;
+}
+
+/// The host routine on a host copy of A, written back to A.
+template <typename M, typename HostFactor, typename... Args>
+int factor_on_host(M& A, HostFactor&& host_factor, Args&... args) {
+    auto H = on_host(A);
+    const int info = host_factor(H, args...);
+    ::mtl::copy(H, A);
+    return info;
+}
+
+} // namespace detail
+
+/// lu_factor for Vulkan memory: P*A = L*U, with L (unit diagonal) below the
+/// diagonal of A and U on and above it. host_factor(H, pivot) is the host
+/// lu_factor, for the fallback described at the top of this header.
+template <typename M, typename Size, typename HostFactor>
+int getrf(M& A, std::vector<Size>& pivot, HostFactor&& host_factor) {
+    const auto n = static_cast<std::size_t>(A.num_rows());
+    if (A.num_cols() != A.num_rows()) throw std::invalid_argument("lu_factor: the matrix is not square");
+    pivot.resize(n);
+    if (n == 0) return 0;
+#if defined(MTL5_HAS_LAPACK)
+    if (n < lu_gpu_min_order) {
+        MTL5_DISPATCH_HIT(getrf_vulkan_host);
+        return detail::factor_on_host(A, host_factor, pivot);
+    }
+#endif
+    std::vector<std::uint32_t> piv(n);
+    bool on_host = false;
+    // The input is kept in Vulkan device memory, which always allocates: A
+    // may be borrowed from a space that does not.
+    const int info = ::mtl::interface::detail::factor_or_fall_back<detail::temporary_of_t<M>>(
+        A,
+        [&](const auto&, float* diag, int& status) {
+            const auto h = A.data();
+            runtime::vulkan::check(
+                mtl5_vulkan_sgetrf(detail::col_major_v<M>, n, h.object, h.offset, piv.data(), diag, &status));
+        },
+        [](float d) { return ::mtl::detail::pivot_unusable(d); },
+        [&](auto& H) {
+            on_host = true;   // the host routine fills pivot itself
+            return host_factor(H, pivot);
+        });
+    if (!on_host)
+        for (std::size_t i = 0; i < n; ++i) pivot[i] = static_cast<Size>(piv[i]);
+    return info;
+}
+
+/// cholesky_factor for Vulkan memory: A = L*L^T, with L in the lower triangle
+/// of A; the upper triangle is left as it was. host_factor(H) is the host
+/// cholesky_factor.
+template <typename M, typename HostFactor>
+int potrf(M& A, HostFactor&& host_factor) {
+    const auto n = static_cast<std::size_t>(A.num_rows());
+    if (A.num_cols() != A.num_rows()) throw std::invalid_argument("cholesky_factor: the matrix is not square");
+    if (n == 0) return 0;
+#if defined(MTL5_HAS_LAPACK)
+    if (n < cholesky_gpu_min_order) {
+        MTL5_DISPATCH_HIT(potrf_vulkan_host);
+        return detail::factor_on_host(A, host_factor);
+    }
+#endif
+    return ::mtl::interface::detail::factor_or_fall_back<detail::temporary_of_t<M>>(
+        A,
+        [&](const auto& src, float* diag, int& status) {
+            // src is the input, from which the upper triangle is restored.
+            const auto h = A.data();
+            const auto u = src.data();
+            runtime::vulkan::check(mtl5_vulkan_spotrf(detail::col_major_v<M>, n, h.object, h.offset, u.object,
+                                                      u.offset, diag, &status));
+        },
+        [](float d) { return !(d > 0.0f); },   // the host's test: a NaN fails it too
+        [&](auto& H) { return host_factor(H); });
+}
+
+/// lu_solve with an operand in Vulkan device memory: host_solve(H, pivot, x,
+/// b), the host lu_solve, on host copies of F and b, and x copied back.
+template <typename M, typename Size, typename VX, typename VB, typename HostSolve>
+void getrs(const M& F, const std::vector<Size>& pivot, VX& x, const VB& b, HostSolve&& host_solve) {
+    const auto n = static_cast<std::size_t>(F.num_rows());
+    if (F.num_cols() != F.num_rows()) throw std::invalid_argument("lu_solve: the factor is not square");
+    if (pivot.size() != n || x.size() != n || b.size() != n)
+        throw std::invalid_argument("lu_solve: the factor, pivots and vectors differ in size");
+    if (n == 0) return;
+    for (std::size_t i = 0; i < n; ++i)
+        if (static_cast<std::size_t>(pivot[i]) >= n) throw std::invalid_argument("lu_solve: a pivot is out of range");
+    const auto H  = detail::on_host(F);
+    const auto hb = detail::on_host(b);
+    detail::host_of_t<VX> hx(n);   // x's orientation, which copy needs; b's may differ
+    host_solve(H, pivot, hx, hb);
+    ::mtl::copy(hx, x);
+}
+
+/// cholesky_solve with an operand in Vulkan device memory, on the host as
+/// getrs is.
+template <typename M, typename VX, typename VB, typename HostSolve>
+void potrs(const M& F, VX& x, const VB& b, HostSolve&& host_solve) {
+    const auto n = static_cast<std::size_t>(F.num_rows());
+    if (F.num_cols() != F.num_rows()) throw std::invalid_argument("cholesky_solve: the factor is not square");
+    if (x.size() != n || b.size() != n)
+        throw std::invalid_argument("cholesky_solve: the factor and vectors differ in size");
+    if (n == 0) return;
+    const auto H  = detail::on_host(F);
+    const auto hb = detail::on_host(b);
+    detail::host_of_t<VX> hx(n);
+    host_solve(H, hx, hb);
+    ::mtl::copy(hx, x);
 }
 
 } // namespace mtl::interface::vulkan

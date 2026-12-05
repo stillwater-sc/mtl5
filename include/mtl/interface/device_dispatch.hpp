@@ -32,13 +32,6 @@
 
 namespace mtl::interface::device {
 
-namespace detail {
-/// False for every M, but dependent on it: a static_assert on it fires only
-/// when the template that holds it is instantiated.
-template <typename M>
-inline constexpr bool no_device_factorization_v = false;
-} // namespace detail
-
 /// Whether mult<Accumulator>(A, B, C) runs on a device backend.
 template <typename Accumulator, typename MA, typename MB, typename MC>
 inline constexpr bool gemm_dispatches_v = false
@@ -74,7 +67,7 @@ inline constexpr bool gemv_dispatches_v = false
     ;
 
 /// Whether lu_factor<Accumulator> and cholesky_factor<Accumulator> on A run on
-/// a device backend. The Vulkan backend has no factorizations yet (#1022).
+/// a device backend.
 template <typename Accumulator, typename M>
 inline constexpr bool factor_dispatches_v = false
 #if defined(MTL5_HAS_METAL)
@@ -85,6 +78,9 @@ inline constexpr bool factor_dispatches_v = false
 #endif
 #if defined(MTL5_HAS_HIP)
     || hip::factor_dispatches_v<Accumulator, M>
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    || vulkan::factor_dispatches_v<Accumulator, M>
 #endif
     ;
 
@@ -100,6 +96,9 @@ inline constexpr bool solve_dispatches_v = false
 #endif
 #if defined(MTL5_HAS_HIP)
     || hip::solve_dispatches_v<Accumulator, M, VX, VB>
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    || vulkan::solve_dispatches_v<Accumulator, M, VX, VB>
 #endif
     ;
 
@@ -181,19 +180,18 @@ int getrf(M& A, std::vector<Size>& pivot, HostFactor&& host_factor) {
         return hip::getrf(A, pivot, host_factor);
     }
 #endif
-#if !defined(MTL5_HAS_METAL) && !defined(MTL5_HAS_CUDA) && !defined(MTL5_HAS_HIP)
-    // Only the Vulkan backend is linked, and it has no factorizations yet
-    // (#1022). lu_factor and cholesky_factor call this only when
-    // factor_dispatches_v holds, which it never does here; a direct call is
-    // rejected rather than reporting a factorization it did not do.
-    static_assert(detail::no_device_factorization_v<M>,
-                  "no linked device backend factors this matrix (the Vulkan backend has no factorizations yet)");
-    return -1;
+#if defined(MTL5_HAS_VULKAN)
+    if constexpr (vulkan::factor_dispatches_v<void, M>) {
+        MTL5_DISPATCH_HIT(getrf_vulkan);
+        return vulkan::getrf(A, pivot, host_factor);
+    }
 #endif
 }
 
-template <typename M, typename Size, typename VX, typename VB>
-void getrs(const M& F, const std::vector<Size>& pivot, VX& x, const VB& b) {
+/// lu_solve on the device; host_solve(H, pivot, x, b) is the host routine,
+/// for a backend that solves on the host (vulkan.hpp).
+template <typename M, typename Size, typename VX, typename VB, typename HostSolve>
+void getrs(const M& F, const std::vector<Size>& pivot, VX& x, const VB& b, HostSolve&& host_solve) {
 #if defined(MTL5_HAS_METAL)
     if constexpr (metal::solve_dispatches_v<void, M, VX, VB>) {
         MTL5_DISPATCH_HIT(getrs_metal);
@@ -212,6 +210,13 @@ void getrs(const M& F, const std::vector<Size>& pivot, VX& x, const VB& b) {
         return hip::getrs(F, pivot, x, b);
     }
 #endif
+#if defined(MTL5_HAS_VULKAN)
+    if constexpr (vulkan::solve_dispatches_v<void, M, VX, VB>) {
+        MTL5_DISPATCH_HIT(getrs_vulkan);
+        return vulkan::getrs(F, pivot, x, b, host_solve);
+    }
+#endif
+    static_cast<void>(host_solve);
 }
 
 /// cholesky_factor on the device; host_factor(H) is the host routine.
@@ -235,19 +240,17 @@ int potrf(M& A, HostFactor&& host_factor) {
         return hip::potrf(A, host_factor);
     }
 #endif
-#if !defined(MTL5_HAS_METAL) && !defined(MTL5_HAS_CUDA) && !defined(MTL5_HAS_HIP)
-    // Only the Vulkan backend is linked, and it has no factorizations yet
-    // (#1022). lu_factor and cholesky_factor call this only when
-    // factor_dispatches_v holds, which it never does here; a direct call is
-    // rejected rather than reporting a factorization it did not do.
-    static_assert(detail::no_device_factorization_v<M>,
-                  "no linked device backend factors this matrix (the Vulkan backend has no factorizations yet)");
-    return -1;
+#if defined(MTL5_HAS_VULKAN)
+    if constexpr (vulkan::factor_dispatches_v<void, M>) {
+        MTL5_DISPATCH_HIT(potrf_vulkan);
+        return vulkan::potrf(A, host_factor);
+    }
 #endif
 }
 
-template <typename M, typename VX, typename VB>
-void potrs(const M& F, VX& x, const VB& b) {
+/// cholesky_solve on the device; host_solve(H, x, b) is the host routine.
+template <typename M, typename VX, typename VB, typename HostSolve>
+void potrs(const M& F, VX& x, const VB& b, HostSolve&& host_solve) {
 #if defined(MTL5_HAS_METAL)
     if constexpr (metal::solve_dispatches_v<void, M, VX, VB>) {
         MTL5_DISPATCH_HIT(potrs_metal);
@@ -266,6 +269,13 @@ void potrs(const M& F, VX& x, const VB& b) {
         return hip::potrs(F, x, b);
     }
 #endif
+#if defined(MTL5_HAS_VULKAN)
+    if constexpr (vulkan::solve_dispatches_v<void, M, VX, VB>) {
+        MTL5_DISPATCH_HIT(potrs_vulkan);
+        return vulkan::potrs(F, x, b, host_solve);
+    }
+#endif
+    static_cast<void>(host_solve);
 }
 
 } // namespace mtl::interface::device

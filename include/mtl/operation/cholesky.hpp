@@ -337,7 +337,7 @@ void cholesky_solve(const M& L, VecX& x, const VecB& b) {
 
 #ifdef MTL5_HAS_DEVICE_BACKEND
     if constexpr (interface::device::solve_dispatches_v<Accumulator, M, VecX, VecB>) {
-        interface::device::potrs(L, x, b);
+        interface::device::potrs(L, x, b, [](const auto& H, auto& hx, const auto& hb) { cholesky_solve(H, hx, hb); });
         return;
     }
 #endif
@@ -527,7 +527,7 @@ template <typename Accumulator = void, typename M, typename VecX, typename VecB>
     requires (interface::device::solve_dispatches_v<Accumulator, M, VecX, VecB>
               && !(FieldMatrix<M> && Vector<VecX> && Vector<VecB>))
 void cholesky_solve(const M& L, VecX& x, const VecB& b) {
-    interface::device::potrs(L, x, b);
+    interface::device::potrs(L, x, b, [](const auto& H, auto& hx, const auto& hb) { cholesky_solve(H, hx, hb); });
 }
 #endif
 

@@ -10,8 +10,10 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <limits>
+#include <stdexcept>
 #include <type_traits>
 #include <vector>
 
@@ -758,4 +760,566 @@ TEST_CASE("vulkan: a product split along k has the same bits as one submission",
     };
     run(tag::row_major{});   // sgemm.comp
     run(tag::col_major{});   // sgemm_staged.comp
+}
+
+// ---- Factorizations (issue 1022) ----------------------------------------
+
+namespace {
+
+// A nonsymmetric matrix whose pivots are well separated: the GPU's blocked LU
+// and the host's must pick the same rows.
+template <typename Orientation>
+mat_in<memory_space::host, Orientation> nonsymmetric(std::size_t n) {
+    mat_in<memory_space::host, Orientation> A(n, n);
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j)
+            A(i, j) = float(int((i * 7 + j * 3) % 5) - 2) + (i == (j + 1) % n ? float(4 * n) : 0.0f);
+    return A;
+}
+
+// A symmetric positive definite matrix: diagonally dominant, with a nonzero
+// upper triangle that the factorization must leave alone.
+template <typename Orientation>
+mat_in<memory_space::host, Orientation> spd(std::size_t n) {
+    mat_in<memory_space::host, Orientation> A(n, n);
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j)
+            A(i, j) = i == j ? float(2 * n) : float(int((i + j) % 3) - 1);
+    return A;
+}
+
+vec::dense_vector<float> rhs(std::size_t n) {
+    vec::dense_vector<float> b(n);
+    for (std::size_t i = 0; i < n; ++i) b(i) = float(int(i % 4) - 1);
+    return b;
+}
+
+// Relative closeness: |x - y| <= tol * (1 + |y|), NaN failing.
+template <typename M1, typename M2>
+bool close_rel(const M1& X, const M2& Y, float tol) {
+    if (X.num_rows() != Y.num_rows() || X.num_cols() != Y.num_cols()) return false;
+    for (std::size_t i = 0; i < X.num_rows(); ++i)
+        for (std::size_t j = 0; j < X.num_cols(); ++j)
+            if (!(std::abs(X(i, j) - Y(i, j)) <= tol * (1.0f + std::abs(Y(i, j))))) return false;
+    return true;
+}
+
+// For one scope: the factorizations' panel width, and the orders from which
+// the GPU factors in a LAPACK build (0: every order), so that small matrices
+// reach the blocked GPU path.
+struct factor_setup {
+    std::size_t block;
+    std::size_t lu    = interface::vulkan::lu_gpu_min_order;
+    std::size_t chol  = interface::vulkan::cholesky_gpu_min_order;
+    explicit factor_setup(std::size_t nb, std::size_t min_order = 0) : block(mtl5_vulkan_set_factor_block(nb)) {
+        interface::vulkan::lu_gpu_min_order       = min_order;
+        interface::vulkan::cholesky_gpu_min_order = min_order;
+    }
+    ~factor_setup() {
+        mtl5_vulkan_set_factor_block(block);
+        interface::vulkan::lu_gpu_min_order       = lu;
+        interface::vulkan::cholesky_gpu_min_order = chol;
+    }
+    factor_setup(const factor_setup&) = delete;
+    factor_setup& operator=(const factor_setup&) = delete;
+};
+
+template <typename Space, typename Orientation>
+void check_lu(std::size_t n) {
+    INFO("n = " << n);
+    const auto A = nonsymmetric<Orientation>(n);
+    auto ref = A;
+    std::vector<std::size_t> ref_piv;
+    REQUIRE(lu_factor(ref, ref_piv) == 0);
+    vec::dense_vector<float> ref_x(n);
+    lu_solve(ref, ref_piv, ref_x, rhs(n));
+
+    // The GPU path itself, before any host fallback: through lu_factor, a GPU
+    // path that always failed would still pass, finished by the host.
+    {
+        auto dA = copy_to<Space>(A);
+        std::vector<std::uint32_t> piv(n);
+        std::vector<float> diag(n);
+        int status = -1;
+        const auto h = dA.data();
+        REQUIRE(mtl5_vulkan_sgetrf(std::is_same_v<Orientation, tag::col_major> ? 1 : 0, n, h.object, h.offset,
+                                   piv.data(), diag.data(), &status) == 0);
+        CHECK(status == 0);
+        bool same_pivots = true;
+        for (std::size_t i = 0; i < n; ++i) same_pivots = same_pivots && piv[i] == ref_piv[i];
+        CHECK(same_pivots);
+        CHECK(close_rel(to_host(dA), ref, 1e-4f));
+    }
+
+    auto dA = copy_to<Space>(A);
+    std::vector<std::size_t> piv;
+    REQUIRE(lu_factor(dA, piv) == 0);
+    CHECK(piv == ref_piv);
+    CHECK(close_rel(to_host(dA), ref, 1e-4f));
+
+    const auto db = copy_to<Space>(rhs(n));
+    vec_in<Space> dx(n);
+    lu_solve(dA, piv, dx, db);
+    const auto x = to_host(dx);
+    bool ok = true;
+    for (std::size_t i = 0; i < n; ++i) ok = ok && std::abs(x(i) - ref_x(i)) <= 1e-4f * (1.0f + std::abs(ref_x(i)));
+    CHECK(ok);
+}
+
+template <typename Space, typename Orientation>
+void check_cholesky(std::size_t n) {
+    INFO("n = " << n);
+    const auto A = spd<Orientation>(n);
+    auto ref = A;
+    REQUIRE(cholesky_factor(ref) == 0);
+    vec::dense_vector<float> ref_x(n);
+    cholesky_solve(ref, ref_x, rhs(n));
+
+    {
+        auto dA = copy_to<Space>(A);
+        const auto input = copy_to<Space>(A);   // the upper triangle is restored from it
+        std::vector<float> diag(n);
+        int status = -1;
+        const auto h = dA.data();
+        const auto u = input.data();
+        REQUIRE(mtl5_vulkan_spotrf(std::is_same_v<Orientation, tag::col_major> ? 1 : 0, n, h.object, h.offset,
+                                   u.object, u.offset, diag.data(), &status) == 0);
+        CHECK(status == 0);
+        const auto F = to_host(dA);
+        bool lower = true, upper = true;
+        for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j < n; ++j) {
+                if (j <= i) lower = lower && std::abs(F(i, j) - ref(i, j)) <= 1e-4f * (1.0f + std::abs(ref(i, j)));
+                else upper = upper && F(i, j) == A(i, j);   // untouched
+            }
+        CHECK(lower);
+        CHECK(upper);
+    }
+
+    auto dA = copy_to<Space>(A);
+    REQUIRE(cholesky_factor(dA) == 0);
+    CHECK(close_rel(to_host(dA), ref, 1e-4f));
+
+    const auto db = copy_to<Space>(rhs(n));
+    vec_in<Space> dx(n);
+    cholesky_solve(dA, dx, db);
+    const auto x = to_host(dx);
+    bool ok = true;
+    for (std::size_t i = 0; i < n; ++i) ok = ok && std::abs(x(i) - ref_x(i)) <= 1e-4f * (1.0f + std::abs(ref_x(i)));
+    CHECK(ok);
+}
+
+// The GPU factorizations' own status on a copy of A, before any host
+// fallback: through lu_factor and cholesky_factor, a case the GPU got wrong
+// could pass, finished by the host.
+template <typename M>
+int gpu_lu_status(const M& A, std::vector<std::uint32_t>* piv_out = nullptr) {
+    using O = typename M::orientation;
+    const std::size_t n = A.num_rows();
+    auto dA = copy_to<dev>(A);
+    std::vector<std::uint32_t> piv(n);
+    std::vector<float> diag(n);
+    int status = -1;
+    const auto h = dA.data();
+    REQUIRE(mtl5_vulkan_sgetrf(std::is_same_v<O, tag::col_major> ? 1 : 0, n, h.object, h.offset, piv.data(),
+                               diag.data(), &status) == 0);
+    if (piv_out != nullptr) *piv_out = piv;
+    return status;
+}
+
+template <typename M>
+int gpu_cholesky_status(const M& A) {
+    using O = typename M::orientation;
+    const std::size_t n = A.num_rows();
+    auto dA = copy_to<dev>(A);
+    const auto input = copy_to<dev>(A);
+    std::vector<float> diag(n);
+    int status = -1;
+    const auto h = dA.data();
+    const auto u = input.data();
+    REQUIRE(mtl5_vulkan_spotrf(std::is_same_v<O, tag::col_major> ? 1 : 0, n, h.object, h.offset, u.object, u.offset,
+                               diag.data(), &status) == 0);
+    return status;
+}
+
+template <typename Space>
+void check_both(std::size_t n) {
+    check_lu<Space, tag::row_major>(n);
+    check_lu<Space, tag::col_major>(n);
+    check_cholesky<Space, tag::row_major>(n);
+    check_cholesky<Space, tag::col_major>(n);
+}
+
+} // namespace
+
+TEST_CASE("vulkan: lu_factor and cholesky_factor run blocked on the GPU, across the panel edges", "[vulkan][1022]") {
+    require_vulkan();
+    namespace dt = detail::dispatch_trace;
+    SECTION("panels 8 wide: one panel, a one-column panel, partial panels") {
+        const factor_setup setup(8);
+        for (std::size_t n : {1u, 7u, 8u, 9u, 17u, 40u}) {
+            check_both<dev>(n);
+            check_both<shrd>(n);
+        }
+    }
+    SECTION("the default panels, with the trailing update split into blocks of rows") {
+        const factor_setup setup(0);
+        dt::reset();
+        for (std::size_t n : {127u, 128u, 129u, 300u, 700u}) {
+            check_both<dev>(n);
+            check_both<shrd>(n);
+        }
+        CHECK(dt::count(dt::path::getrf_vulkan) == 20);
+        CHECK(dt::count(dt::path::potrf_vulkan) == 20);
+        CHECK(dt::count(dt::path::getrf_vulkan_host) == 0);
+        CHECK(dt::count(dt::path::potrf_vulkan_host) == 0);
+        // Device memory solves on the host through copies; shared memory in
+        // place, through the host routines without the backend.
+        CHECK(dt::count(dt::path::getrs_vulkan) == 10);
+        CHECK(dt::count(dt::path::potrs_vulkan) == 10);
+    }
+    SECTION("device memory the host cannot map: the panels move through staging buffers") {
+        const unmapped_device_memory unmapped;
+        const factor_setup setup(8);
+        for (std::size_t n : {9u, 37u}) check_both<dev>(n);
+    }
+}
+
+TEST_CASE("vulkan: LU solves the block row by substitution, not by L11's inverse (review)", "[vulkan][1022]") {
+    // A panel of 3 columns whose L11 is [[1, 0, 0], [-1, 1, 0], [-1, -1, 1]],
+    // which partial pivoting allows, and a block row [2^23, 1, -2^24]^T.
+    // Substitution gives U(2, 3) = 1 exactly; a product with L11's inverse,
+    // [[1, 0, 0], [1, 1, 0], [2, 1, 1]], sums 2^24 + 1 - 2^24 and gets 0.
+    require_vulkan();
+    const factor_setup setup(3);
+    auto check = [](auto A) {
+        const float big = 8388608.0f;   // 2^23
+        const float rows[4][4] = {{1, 0, 0, big}, {-1, 1, 0, 1}, {-1, -1, 1, -2 * big}, {0, 0, 0, 1}};
+        for (std::size_t i = 0; i < 4; ++i)
+            for (std::size_t j = 0; j < 4; ++j) A(i, j) = rows[i][j];
+        std::vector<std::uint32_t> gpu_piv;
+        REQUIRE(gpu_lu_status(A, &gpu_piv) == 0);   // the GPU itself factors it
+        CHECK(gpu_piv == std::vector<std::uint32_t>{0, 1, 2, 3});
+        auto dA = copy_to<dev>(A);
+        std::vector<std::size_t> piv;
+        REQUIRE(lu_factor(dA, piv) == 0);
+        const auto F = to_host(dA);
+        CHECK(piv == std::vector<std::size_t>{0, 1, 2, 3});
+        CHECK(F(2, 3) == 1.0f);
+        CHECK(F(3, 3) == 1.0f);
+#if !defined(MTL5_HAS_LAPACK)
+        // MTL5's own LU substitutes too, so the factors agree exactly. (With
+        // LAPACK linked, OpenBLAS's getrf also gets 0 for U(2, 3).)
+        auto ref = A;
+        std::vector<std::size_t> ref_piv;
+        REQUIRE(lu_factor(ref, ref_piv) == 0);
+        CHECK(close(F, ref, 0.0f));
+#endif
+    };
+    check(mat_in<memory_space::host, tag::row_major>(4, 4));
+    check(mat_in<memory_space::host, tag::col_major>(4, 4));
+}
+
+TEST_CASE("vulkan: a failed factorization returns the host's code and factor", "[vulkan][1022]") {
+    require_vulkan();
+    const factor_setup setup(8);
+    SECTION("a singular matrix in LU, in a later panel") {
+        // A zero column stays exactly zero through the elimination, so the
+        // pivot of column 20 is exactly zero on the host and on the GPU.
+        auto A = nonsymmetric<tag::row_major>(30);
+        for (std::size_t i = 0; i < 30; ++i) A(i, 20) = 0.0f;
+        auto ref = A;
+        std::vector<std::size_t> ref_piv;
+        const int ref_info = lu_factor(ref, ref_piv);
+        REQUIRE(ref_info != 0);
+        CHECK(gpu_lu_status(A) == 21);   // the GPU reaches the third panel and stops there
+        auto dA = copy_to<dev>(A);
+        std::vector<std::size_t> piv;
+        CHECK(lu_factor(dA, piv) == ref_info);
+        CHECK(piv == ref_piv);
+        CHECK(close(to_host(dA), ref, 0.0f));
+    }
+    SECTION("a NaN pivot in LU") {
+        auto A = nonsymmetric<tag::col_major>(12);
+        for (std::size_t j = 0; j < 12; ++j) A(1, j) = std::nanf("");
+        auto ref = A;
+        std::vector<std::size_t> ref_piv;
+        // MTL5's own LU stops at the NaN; a LAPACK build may not report it.
+        const int ref_info = lu_factor(ref, ref_piv);
+#if !defined(MTL5_HAS_LAPACK)
+        REQUIRE(ref_info != 0);
+#endif
+        CHECK(gpu_lu_status(A) != 0);
+        auto dA = copy_to<dev>(A);
+        std::vector<std::size_t> piv;
+        CHECK(lu_factor(dA, piv) == ref_info);
+    }
+    SECTION("an indefinite matrix in Cholesky, in a later panel") {
+        for (bool col : {false, true}) {
+            auto check = [](auto A) {
+                A(25, 25) = -1.0e4f;
+                auto ref = A;
+                const int ref_info = cholesky_factor(ref);
+                REQUIRE(ref_info == 26);
+                CHECK(gpu_cholesky_status(A) == 26);   // the GPU reaches the fourth panel
+                auto dA = copy_to<dev>(A);
+                CHECK(cholesky_factor(dA) == ref_info);
+                CHECK(close(to_host(dA), ref, 0.0f));
+            };
+            if (col) check(spd<tag::col_major>(40));
+            else check(spd<tag::row_major>(40));
+        }
+    }
+    SECTION("a NaN on the diagonal in Cholesky") {
+        auto A = spd<tag::row_major>(10);
+        A(4, 4) = std::nanf("");
+        auto ref = A;
+        // MTL5's own Cholesky stops there (5); OpenBLAS's spotrf, in a LAPACK
+        // build, does not report a NaN. Either way the GPU stops at it and the
+        // host routine factors the input, so the codes agree.
+        const int ref_info = cholesky_factor(ref);
+#if !defined(MTL5_HAS_LAPACK)
+        REQUIRE(ref_info == 5);
+#endif
+        CHECK(gpu_cholesky_status(A) == 5);
+        auto dA = copy_to<dev>(A);
+        CHECK(cholesky_factor(dA) == ref_info);
+    }
+    SECTION("Cholesky's diagonal block in the host's order: the sum, then the subtraction (review)") {
+        // Row 17 below an identity: sixteen entries 2^-13 and one 1 - 2^-24,
+        // with 1 on the diagonal. The sum of the squares is 1 + 2^-23, so the
+        // pivot is -2^-23 and the matrix is not positive definite.
+        // Subtracting the squares one by one rounds each 2^-26 away and leaves
+        // 2^-23, which passes.
+        const factor_setup wide(0);   // one panel
+        mat_in<memory_space::host, tag::row_major> A(18, 18);
+        for (std::size_t i = 0; i < 17; ++i) A(i, i) = 1.0f;
+        for (std::size_t j = 0; j < 16; ++j) A(17, j) = A(j, 17) = 1.0f / 8192.0f;
+        A(17, 16) = A(16, 17) = 1.0f - 1.0f / 16777216.0f;
+        A(17, 17) = 1.0f;
+        CHECK(gpu_cholesky_status(A) == 18);
+#if !defined(MTL5_HAS_LAPACK)
+        auto ref = A;
+        CHECK(cholesky_factor(ref) == 18);
+#endif
+    }
+}
+
+TEST_CASE("vulkan: factorization edges", "[vulkan][1022]") {
+    require_vulkan();
+    SECTION("an empty matrix is factored, and an empty system solved") {
+        mat_in<dev> A(0, 0);
+        std::vector<std::size_t> piv(3);
+        CHECK(lu_factor(A, piv) == 0);
+        CHECK(piv.empty());
+        CHECK(cholesky_factor(A) == 0);
+        vec_in<dev> x(0), b(0);
+        lu_solve(A, piv, x, b);
+        cholesky_solve(A, x, b);
+    }
+    SECTION("x the same vector as b") {
+        const std::size_t n = 20;
+        const factor_setup setup(8);
+        const auto A = spd<tag::row_major>(n);
+        auto ref = A;
+        REQUIRE(cholesky_factor(ref) == 0);
+        vec::dense_vector<float> ref_x(n);
+        cholesky_solve(ref, ref_x, rhs(n));
+        auto dA = copy_to<dev>(A);
+        REQUIRE(cholesky_factor(dA) == 0);
+        auto xb = copy_to<dev>(rhs(n));
+        cholesky_solve(dA, xb, xb);
+        const auto x = to_host(xb);
+        for (std::size_t i = 0; i < n; ++i) CHECK(std::abs(x(i) - ref_x(i)) < 1e-4f);
+
+        auto L = copy_to<dev>(A);
+        std::vector<std::size_t> piv;
+        REQUIRE(lu_factor(L, piv) == 0);
+        auto yb = copy_to<dev>(rhs(n));
+        lu_solve(L, piv, yb, yb);
+        const auto y = to_host(yb);
+        for (std::size_t i = 0; i < n; ++i) CHECK(std::abs(y(i) - ref_x(i)) < 1e-4f);
+    }
+    SECTION("a non-square matrix is rejected") {
+        mat_in<dev> A(2, 3);
+        std::vector<std::size_t> piv;
+        CHECK_THROWS_AS(lu_factor(A, piv), std::invalid_argument);
+        CHECK_THROWS_AS(cholesky_factor(A), std::invalid_argument);
+    }
+    SECTION("the solves reject a non-square factor and mismatched sizes") {
+        mat_in<dev> F(3, 1);
+        std::vector<std::size_t> piv = {0, 1, 2};
+        vec_in<dev> x(3), b(3);
+        CHECK_THROWS_AS(lu_solve(F, piv, x, b), std::invalid_argument);
+        CHECK_THROWS_AS(cholesky_solve(F, x, b), std::invalid_argument);
+        mat_in<dev> G(3, 3);
+        std::vector<std::size_t> bad = {0, 7, 2};
+        CHECK_THROWS_AS(lu_solve(G, bad, x, b), std::invalid_argument);
+        // A square factor with valid pivots, and one vector of the wrong length.
+        vec_in<dev> short_x(2), short_b(2);
+        CHECK_THROWS_AS(lu_solve(G, piv, x, short_b), std::invalid_argument);
+        CHECK_THROWS_AS(lu_solve(G, piv, short_x, b), std::invalid_argument);
+        CHECK_THROWS_AS(cholesky_solve(G, x, short_b), std::invalid_argument);
+        CHECK_THROWS_AS(cholesky_solve(G, short_x, b), std::invalid_argument);
+    }
+    SECTION("which operands reach the backend") {
+        STATIC_REQUIRE(!interface::vulkan::factor_dispatches_v<double, mat_in<shrd>>);
+        STATIC_REQUIRE(interface::vulkan::factor_dispatches_v<void, mat_in<shrd>>);
+        STATIC_REQUIRE(interface::vulkan::factor_dispatches_v<void, mat_in<dev, tag::col_major>>);
+        STATIC_REQUIRE(!interface::vulkan::factor_dispatches_v<void, mat_in<shrd, tag::row_major, double>>);
+        // Solves: device memory anywhere, not shared memory alone.
+        STATIC_REQUIRE(interface::vulkan::solve_dispatches_v<void, mat_in<dev>, vec_in<dev>, vec_in<dev>>);
+        STATIC_REQUIRE(interface::vulkan::solve_dispatches_v<void, mat_in<shrd>, vec_in<shrd>, vec_in<dev>>);
+        STATIC_REQUIRE(!interface::vulkan::solve_dispatches_v<void, mat_in<shrd>, vec_in<shrd>, vec_in<shrd>>);
+    }
+    SECTION("a panel wider than 128 is taken as 128, the widest srowperm.comp allows") {
+        const factor_setup setup(1000);
+        CHECK(mtl5_vulkan_set_factor_block(1000) == 128);
+        check_lu<dev, tag::row_major>(300);
+    }
+#if defined(MTL5_HAS_LAPACK)
+    SECTION("with LAPACK, orders below the minimum are factored on the host") {
+        namespace dt = detail::dispatch_trace;
+        const factor_setup setup(8, 50);
+        dt::reset();
+        check_lu<dev, tag::row_major>(20);
+        check_cholesky<dev, tag::row_major>(20);
+        CHECK(dt::count(dt::path::getrf_vulkan_host) == 1);
+        CHECK(dt::count(dt::path::potrf_vulkan_host) == 1);
+    }
+#endif
+}
+
+TEST_CASE("vulkan: factorizations of borrowed and derived-bundle matrices (review)", "[vulkan][1022]") {
+    // Dispatch admits a matrix borrowed from a space that does not allocate,
+    // and parameter bundles derived from the library's: the saved input and
+    // the host copies must be types that allocate (review of #1067).
+    using B  = borrowed_vulkan_space;
+    using DM = mat::dense2D<float, derived_mat_params>;
+    using DV = vec::dense_vector<float, derived_vec_params>;
+    STATIC_REQUIRE(interface::vulkan::factor_dispatches_v<void, mat_in<B>>);
+    STATIC_REQUIRE(interface::vulkan::factor_dispatches_v<void, DM>);
+    STATIC_REQUIRE(interface::vulkan::solve_dispatches_v<void, DM, DV, DV>);
+    require_vulkan();
+    const factor_setup setup(8);
+    const std::size_t n = 20;
+    SECTION("borrowed") {
+        const auto A = nonsymmetric<tag::row_major>(n);
+        auto ref = A;
+        std::vector<std::size_t> ref_piv;
+        REQUIRE(lu_factor(ref, ref_piv) == 0);
+        vec_in<dev> pool(n * n);
+        mat_in<B> bA(n, n, pool.data());
+        copy(copy_to<dev>(A), bA);
+        std::vector<std::size_t> piv;
+        REQUIRE(lu_factor(bA, piv) == 0);
+        CHECK(piv == ref_piv);
+        CHECK(close_rel(to_host(bA), ref, 1e-4f));
+
+        const auto S = spd<tag::row_major>(n);
+        auto sref = S;
+        REQUIRE(cholesky_factor(sref) == 0);
+        copy(copy_to<dev>(S), bA);
+        REQUIRE(cholesky_factor(bA) == 0);
+        CHECK(close_rel(to_host(bA), sref, 1e-4f));
+    }
+    SECTION("derived parameter bundles, through the factorizations and the solves") {
+        const auto A = spd<tag::col_major>(n);
+        auto ref = A;
+        REQUIRE(cholesky_factor(ref) == 0);
+        vec::dense_vector<float> ref_x(n);
+        cholesky_solve(ref, ref_x, rhs(n));
+        DM dA(n, n);
+        copy(copy_to<dev>(A), dA);
+        REQUIRE(cholesky_factor(dA) == 0);
+        DV b(n), x(n);
+        copy(copy_to<dev>(rhs(n)), b);
+        cholesky_solve(dA, x, b);
+        vec_in<dev> x2(n);
+        copy(x, x2);
+        const auto hx = to_host(x2);
+        for (std::size_t i = 0; i < n; ++i) CHECK(std::abs(hx(i) - ref_x(i)) <= 1e-4f);
+
+        DM dL(n, n);
+        copy(copy_to<dev>(A), dL);
+        std::vector<std::size_t> piv;
+        REQUIRE(lu_factor(dL, piv) == 0);
+        lu_solve(dL, piv, x, b);
+        copy(x, x2);
+        const auto hy = to_host(x2);
+        for (std::size_t i = 0; i < n; ++i) CHECK(std::abs(hy(i) - ref_x(i)) <= 1e-4f);
+    }
+    SECTION("x and b of different orientations") {
+        using row_vec = vec::dense_vector<float, vec::parameters<tag::row_major, vec::non_fixed::dimension,
+                                                                 tag::on_heap, std::size_t, dev>>;
+        const auto A = spd<tag::row_major>(n);
+        auto ref = A;
+        REQUIRE(cholesky_factor(ref) == 0);
+        vec::dense_vector<float> ref_x(n);
+        cholesky_solve(ref, ref_x, rhs(n));
+        auto dA = copy_to<dev>(A);
+        REQUIRE(cholesky_factor(dA) == 0);
+        const auto b = copy_to<dev>(rhs(n));   // column-oriented
+        row_vec x(n);
+        cholesky_solve(dA, x, b);
+        const auto hx = interface::vulkan::detail::on_host(x);
+        for (std::size_t i = 0; i < n; ++i) CHECK(std::abs(hx(i) - ref_x(i)) <= 1e-4f);
+    }
+}
+
+TEST_CASE("vulkan: a matrix the shaders cannot bind is factored on the host, untouched first (review)", "[vulkan][1022]") {
+    // A buffer larger than maxStorageBufferRange cannot be bound; the
+    // factorization finds out before it changes A, and the host factors it.
+    // Fault site 3 stands in for such a buffer.
+    require_vulkan();
+    const factor_setup setup(8);
+    const std::size_t n = 20;
+    const auto A = nonsymmetric<tag::row_major>(n);
+    {
+        auto dA = copy_to<dev>(A);
+        std::vector<std::uint32_t> piv(n);
+        std::vector<float> diag(n);
+        int status = 0;
+        const auto h = dA.data();
+        mtl5_vulkan_inject_fault(3);
+        REQUIRE(mtl5_vulkan_sgetrf(0, n, h.object, h.offset, piv.data(), diag.data(), &status) == 0);
+        CHECK(status == -1);
+        CHECK(close(to_host(dA), A, 0.0f));   // unchanged
+    }
+    auto ref = A;
+    std::vector<std::size_t> ref_piv;
+    REQUIRE(lu_factor(ref, ref_piv) == 0);
+    auto dA = copy_to<dev>(A);
+    std::vector<std::size_t> piv;
+    mtl5_vulkan_inject_fault(3);
+    REQUIRE(lu_factor(dA, piv) == 0);
+    CHECK(piv == ref_piv);
+    CHECK(close(to_host(dA), ref, 0.0f));   // the host's factor, exactly
+
+    // An order whose n * n needs more than 32 bits takes the same path:
+    // status -1, before anything is read, rather than an error the wrapper
+    // would throw (review of #1067). The buffer passed is small; it is never
+    // touched.
+    {
+        auto small = copy_to<dev>(A);
+        const auto h = small.data();
+        std::vector<std::uint32_t> piv(1);
+        std::vector<float> diag(1);
+        int status = 0;
+        CHECK(mtl5_vulkan_sgetrf(0, 70000, h.object, h.offset, piv.data(), diag.data(), &status) == 0);
+        CHECK(status == -1);
+        status = 0;
+        CHECK(mtl5_vulkan_spotrf(1, 70000, h.object, h.offset, h.object, h.offset, diag.data(), &status) == 0);
+        CHECK(status == -1);
+        CHECK(close(to_host(small), A, 0.0f));
+    }
+
+    const auto S = spd<tag::col_major>(n);
+    auto sref = S;
+    REQUIRE(cholesky_factor(sref) == 0);
+    auto dS = copy_to<dev>(S);
+    mtl5_vulkan_inject_fault(3);
+    REQUIRE(cholesky_factor(dS) == 0);
+    CHECK(close(to_host(dS), sref, 0.0f));
+    CHECK(mtl5_vulkan_inject_fault(0) == 0);   // each fault was taken
 }

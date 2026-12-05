@@ -51,6 +51,12 @@ enum class path : std::size_t {
     potrs_hip,      ///< interface::hip::potrs, cholesky_solve on rocSOLVER (#1019)
     gemm_vulkan,    ///< interface::vulkan::gemm, MTL5's sgemm shader (MTL5_HAS_VULKAN, #1022)
     gemv_vulkan,    ///< interface::vulkan::gemv, MTL5's sgemv shader (#1022)
+    getrf_vulkan,   ///< interface::vulkan::getrf, lu_factor blocked on the GPU (#1022)
+    getrf_vulkan_host, ///< interface::vulkan::getrf handing the factorization to host LAPACK (#1022)
+    getrs_vulkan,   ///< interface::vulkan::getrs, lu_solve for device memory, on the host (#1022)
+    potrf_vulkan,   ///< interface::vulkan::potrf, cholesky_factor blocked on the GPU (#1022)
+    potrf_vulkan_host, ///< interface::vulkan::potrf handing the factorization to host LAPACK (#1022)
+    potrs_vulkan,   ///< interface::vulkan::potrs, cholesky_solve for device memory, on the host (#1022)
     count_
 };
 

@@ -1,0 +1,50 @@
+#version 450
+// MTL5 -- the row interchanges of a factored LU panel, applied to the other
+// columns, for the Vulkan factorizations (#1022)
+//
+// A is addressed by an element offset and a row and a column stride, as in
+// sgemm.comp. The host factors a panel of columns [skip_begin, skip_end) with
+// partial pivoting, interchanging the panel's rows as it goes. The net effect
+// of those interchanges is a permutation of at most twice the panel's width
+// of rows, which the host lists as pairs: row dst[t] receives what row src[t]
+// held, for t < count. This shader applies it to every other column of A's n
+// columns, in one pass and without a sequence of dependent swaps.
+//
+// Each workgroup takes 8 columns: it reads the source rows of those columns
+// into shared memory, waits, and writes them to the destination rows. count
+// is at most 256 (two panels of 128).
+layout(local_size_x = 128) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer P_ { uint rows[]; };   // src[count], then dst[count]
+layout(std430, set = 0, binding = 2) buffer A_ { float a[]; };
+
+layout(push_constant) uniform Shape {
+    uint n;
+    uint a_off, a_rs, a_cs;
+    uint rows_off, count;
+    uint skip_begin, skip_end;
+} p;
+
+const uint COLS = 8;
+const uint MOST = 256;
+shared float held[MOST][COLS];   // 8 KiB, within the 16 KiB Vulkan guarantees
+
+bool moves(uint col) { return col < p.n && (col < p.skip_begin || col >= p.skip_end); }
+
+void main() {
+    const uint tid = gl_LocalInvocationID.x;
+    const uint col0 = gl_WorkGroupID.x * COLS;
+    for (uint e = tid; e < p.count * COLS; e += gl_WorkGroupSize.x) {
+        const uint t = e / COLS, c = e % COLS, col = col0 + c;
+        if (moves(col)) held[t][c] = a[p.a_off + rows[p.rows_off + t] * p.a_rs + col * p.a_cs];
+    }
+    // Every read of A comes before any write: another invocation's
+    // destination row may be this one's source. barrier() alone orders
+    // shared memory; memoryBarrierBuffer() orders the buffer accesses too.
+    memoryBarrierBuffer();
+    barrier();
+    for (uint e = tid; e < p.count * COLS; e += gl_WorkGroupSize.x) {
+        const uint t = e / COLS, c = e % COLS, col = col0 + c;
+        if (moves(col)) a[p.a_off + rows[p.rows_off + p.count + t] * p.a_rs + col * p.a_cs] = held[t][c];
+    }
+}
