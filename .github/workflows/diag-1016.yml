@@ -1,0 +1,59 @@
+# TEMPORARY diagnostic for issue 1016 -- not for merge (follow-up to #1059).
+#
+# g++-13 scalable-SVE code aborts op_test_sylvester on CPU part 0xd84, and
+# g++-14 -march=native fixes that but miscompiles test_ell_matrix with SVE2
+# (the assembler rejects `whilewr p15.d,wzr,wzr`). This tries the candidate
+# configurations for the native ARM64 lanes: each builds op_test_sylvester
+# (run 20 times) and mat_test_ell_matrix.
+name: diag-1016
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/diag-1016.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  candidates:
+    name: candidates ${{ matrix.copy }}
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        copy: [1, 2, 3, 4, 5, 6]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and run the candidates
+        run: |
+          set +e
+          part=$(grep -m1 'CPU part' /proc/cpuinfo | awk '{print $4}')
+          echo "CPU part $part"
+          g++-14 --version | head -1; clang++-18 --version | head -1; as --version | head -1
+          variant() {   # name cxx flags...
+            local name=$1 cxx=$2; shift 2
+            local dir="build-$name" res="" aborts=0
+            cmake -B "$dir" -DCMAKE_CXX_STANDARD=20 -DCMAKE_CXX_COMPILER="$cxx" \
+              -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="$*" \
+              -DMTL5_WITH_HIGHWAY=ON -DMTL5_NATIVE_FAST_GEMM=ON > "$dir.cfg.log" 2>&1
+            if cmake --build "$dir" --parallel 4 --target mat_test_ell_matrix > "$dir.ell.log" 2>&1; then
+              res="ell builds"
+            else
+              res="ell FAILS ($(grep -m1 -oE 'Error: [^-]*-- .[a-z]+ [^ ]*' "$dir.ell.log"))"
+            fi
+            if cmake --build "$dir" --parallel 4 --target op_test_sylvester > "$dir.syl.log" 2>&1; then
+              bin=$(find "$dir" -type f -name op_test_sylvester -perm -u+x -print -quit)
+              for i in $(seq 1 20); do "$bin" > /dev/null 2>&1 || aborts=$((aborts + 1)); done
+              res="$res; sylvester $aborts/20 aborts"
+            else
+              res="$res; sylvester build FAILS"
+            fi
+            echo "RESULT part=$part $name ($*): $res"
+          }
+          variant g14-native        g++-14     -march=native
+          variant g14-native-nosve2 g++-14     -march=native+nosve2
+          variant clang18-native    clang++-18 -march=native
+          variant g13-native-vl128  g++-13     -march=native -msve-vector-bits=128
