@@ -27,10 +27,10 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 - **`bench_all` times Level 2 and 3 on row-major operands where MTL5's native-fast path needs them** (issue 1026). `ger`, `symv`, `trmm`, `trsm`, `symm`, `syrk` and `syr2k` built every operand column-major, which missed the SIMD kernels of #724: they take a row-major right-hand side (`trmm`, `trsm`), result (`symm`) or `A` (`symv`, `syrk`, `syr2k`), and `ger`'s own loop runs along rows. `mtl5_bench` and MTL5's default `dense2D` are row-major, so the two harnesses disagreed by an order of magnitude.
   - **Native-fast,** i7-12700K, one thread, n = 1025, before and after: `symm` 5.0 to 67.0 GFLOP/s, `trmm` 5.0 to 51.1, `trsm` 4.7 to 48.5, `ger` 1.5 to 8.7, `symv` 4.9 to 15.7. Against OpenBLAS that is 93%, 76% and 82% for `symm`, `trmm` and `trsm`, in line with `mtl5_bench`'s 92%, 81% and 77%.
-  - **Plain `native`:** `ger` and `symv` gain as well (1.3 to 7.9 and 5.1 to 13.2 GFLOP/s), but `symm`, `trmm` and `trsm` lose about 4 times (5.0 to 1.3 GFLOP/s): MTL5's generic code for those three is faster on column-major operands.
+  - **Plain `native` gains as well:** `ger` 1.3 to 7.6 GFLOP/s, `symv` 5.1 to 12.9, and `symm`, `trmm` and `trsm` about 5 to 14. The entry first said those three lost about 4 times (to 1.3 GFLOP/s). The republished sweep and a rerun of its `native` build (generic, `-O3`) both measure 13.5 to 14.1, so that measurement was wrong.
   - **The BLAS columns** measure the same calls: the BLAS, BLIS and MKL dispatch takes either layout for these (`symm` and `syr2k` need only matching operands). With OpenBLAS the Level 3 rows moved by 0 to 7% between the two builds.
   - **Unchanged:** `trmv` and `trsv`, whose blocked paths take either layout, and the LAPACK suites, which keep column-major operands.
-  - **Sweeps published before this change** (`benchmarks/data/*/blas_sweep_*.csv`) timed the column-major path for these seven operations.
+  - **Sweeps published before this change** (`benchmarks/data/*/blas_sweep_*.csv`) timed the column-major path for these seven operations. The i7-12700K's are republished, measured at 7382907 with the same protocol: pinned to one P-core, one thread, five builds. At n = 1025, native-fast `symm`, `trmm` and `trsm` reach 90%, 69% and 68% of the fastest library, against 7% in the old sweep. The other machines' sweeps still hold the column-major timings.
 
 ## [5.28.0] - 2026-12-03
 
