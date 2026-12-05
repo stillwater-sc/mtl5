@@ -915,11 +915,15 @@ jobs:
           test -f "$hwy/hwy/highway.h"
           # Both binaries are built before either runs.
           # neon is what MTL5_NATIVE_ARCH builds here by default (#720).
+          # The lane's GCC 14 workaround for the whilewr miscompile (issue
+          # 1016) applies here too: this compile does not see the lane's flags.
+          gcc_fix=""
+          case "$CXX_BIN" in g++*) gcc_fix=--param=vect-max-version-for-alias-checks=0 ;; esac
           for v in vla scalar neon; do
             def=""
             [ "$v" = scalar ] && def=-DMTL5_SIMD_NO_SCALABLE_KERNELS
             [ "$v" = neon ] && def=-DHWY_DISABLED_TARGETS=HWY_ALL_SVE
-            "$CXX_BIN" -std=c++20 -O3 -march=native -DMTL5_HAS_HIGHWAY $def \
+            "$CXX_BIN" -std=c++20 -O3 -march=native $gcc_fix -DMTL5_HAS_HIGHWAY $def \
               -Iinclude -I"$hwy" benchmarks/scalable_speedup.cpp -o "build-hwy/speedup-$v"
           done
           # Six rounds, rotating which build runs first, so none always gets
