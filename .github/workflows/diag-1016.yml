@@ -7,7 +7,7 @@
 # 0xd84 runners only, for the two lane candidates:
 #   scalable  g++-14 -march=native, vectorizer alias versioning off
 #             (--param=vect-max-version-for-alias-checks=0), SVE2 kept
-#   neon      clang-18 -march=native, Highway SVE targets disabled (NEON_BF16)
+#   neon      g++-14 -march=native with the same --param, Highway SVE targets disabled (NEON_BF16)
 name: diag-1016
 
 on:
@@ -26,15 +26,15 @@ jobs:
       fail-fast: false
       matrix:
         copy: [1, 2, 3, 4, 5, 6]
-        lane: [scalable, neon]
+        lane: [neon]
         include:
           - lane: scalable
             cxx: g++-14
             flags: -march=native --param=vect-max-version-for-alias-checks=0 -DMTL5_TEST_EXPECT_HWY_TARGET=HWY_SVE2
             cmake_args: -DMTL5_NATIVE_SCALABLE_SVE=ON
           - lane: neon
-            cxx: clang++-18
-            flags: -DMTL5_TEST_EXPECT_HWY_TARGET=HWY_NEON_BF16
+            cxx: g++-14
+            flags: --param=vect-max-version-for-alias-checks=0 -DMTL5_TEST_EXPECT_HWY_TARGET=HWY_NEON_BF16
             cmake_args: ""
     steps:
       - name: CPU
