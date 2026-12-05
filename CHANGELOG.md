@@ -18,6 +18,9 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
   - **Their CPUs:** `docs/benchmarks/unified-memory-cpus.md`, written by `benchmarks/platform/cpu_page.py`. It compares the Ryzen 9 8945HS, Mac mini M2, Jetson Orin and Arduino Ventuno Q CPUs with the i7-12700K: the probes' peaks and bandwidth, a geometric-mean ratio per build, and a table per operation at 1 thread and all cores. The `bench-data` workflow checks it.
   - **Their GPUs:** the backends page gains the i7-12700K's CPU as a reference row in each table and a grey line in each chart, with a note giving the size from which each GPU beats it.
   - **`platform.sh --variants cpu`** measures that reference. It builds `mtl5_bench` with the `accel` area's host rows alone (`-DMTL5_BENCH_ACCEL_HOST=ON`, plus BLAS/LAPACK), so a machine with no GPU runtime runs the device benchmark's problems on its CPU.
+  - **The data:**
+    - **CPU sessions** on all five machines at cba61d3 (#1054). At all cores, the geometric-mean ratio to the i7 is 0.41 for the Ryzen 9 (blas), 0.76 for the Mac mini, 0.19 for the Jetson and 0.21 for the Ventuno. On one core, the Mac mini's native build reaches 0.92 of the i7.
+    - **GPU sessions** at 00be001 (#1056): Metal, CUDA and Vulkan, plus the i7's `cpu` reference. In device memory, the Jetson's and Mac mini's GPUs beat the i7's CPU on gemm f32 from n = 1024; the Adreno's first shaders win at no size. In gemv, LU and Cholesky, no GPU beats the i7 at any size measured.
 
 ### Fixed
 
