@@ -767,14 +767,26 @@ if(MTL5_WITH_VULKAN)
     find_package(Vulkan REQUIRED COMPONENTS glslc)
     set(_mtl5_vk_dir "${CMAKE_CURRENT_BINARY_DIR}/mtl5_vulkan")
     set(_mtl5_vk_spv "")
-    foreach(shader sgemm sgemm_staged sgemv)
+    # Each entry is <embedded name>:<source>[:<macro>]. The sgemm shaders are
+    # also built with ACCUMULATE, for the later parts of a long inner index.
+    foreach(entry sgemm:sgemm sgemm_acc:sgemm:ACCUMULATE sgemm_staged:sgemm_staged
+                  sgemm_staged_acc:sgemm_staged:ACCUMULATE sgemv:sgemv)
+        string(REPLACE ":" ";" _parts "${entry}")
+        list(GET _parts 0 _name)
+        list(GET _parts 1 shader)
+        set(_defs "")
+        list(LENGTH _parts _n)
+        if(_n GREATER 2)
+            list(GET _parts 2 _macro)
+            set(_defs "-D${_macro}")
+        endif()
         set(_src "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/${shader}.comp")
-        set(_spv "${_mtl5_vk_dir}/${shader}.spv")
+        set(_spv "${_mtl5_vk_dir}/${_name}.spv")
         add_custom_command(OUTPUT "${_spv}"
             COMMAND ${CMAKE_COMMAND} -E make_directory "${_mtl5_vk_dir}"
-            COMMAND Vulkan::glslc -O --target-env=vulkan1.0 -o "${_spv}" "${_src}"
+            COMMAND Vulkan::glslc -O --target-env=vulkan1.0 ${_defs} -o "${_spv}" "${_src}"
             DEPENDS "${_src}"
-            COMMENT "Compiling the Vulkan shader ${shader}.comp to SPIR-V"
+            COMMENT "Compiling the Vulkan shader ${shader}.comp ${_defs} to SPIR-V"
             VERBATIM)
         list(APPEND _mtl5_vk_spv "${_spv}")
     endforeach()

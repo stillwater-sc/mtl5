@@ -17,7 +17,18 @@ layout(local_size_x = 16, local_size_y = 8) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer A_ { float a[]; };
 layout(std430, set = 0, binding = 1) readonly buffer B_ { float b[]; };
+// Compiled twice (see CMakeLists.txt): as is, where C is only written and
+// every sum starts at 0, and with ACCUMULATE, where each sum starts from the
+// value in C. The host splits a long inner index into submissions over parts
+// of it, and runs each part after the first with ACCUMULATE, so the products
+// are still added in the order of the inner index and the result is the
+// same as from one submission. A separate build keeps the common case free
+// of the read: C as writeonly ran about 5% faster on the Adreno 623.
+#ifdef ACCUMULATE
+layout(std430, set = 0, binding = 2) buffer C_ { float c[]; };
+#else
 layout(std430, set = 0, binding = 2) writeonly buffer C_ { float c[]; };
+#endif
 
 layout(push_constant) uniform Shape {
     uint m, n, k;
@@ -47,7 +58,14 @@ void main() {
     for (uint i = 0; i < RM; ++i) a_row[i] = p.a_off + min(row0 + i * TY, p.m - 1) * p.a_rs;
     float acc[RM][RN];
     for (uint i = 0; i < RM; ++i)
-        for (uint j = 0; j < RN; ++j) acc[i][j] = 0.0;
+        for (uint j = 0; j < RN; ++j) {
+#ifdef ACCUMULATE
+            const uint row = row0 + i * TY, col = tile_col + tx + j * TX;
+            acc[i][j] = (row < p.m && col < p.n) ? c[p.c_off + row * p.c_rs + col * p.c_cs] : 0.0;
+#else
+            acc[i][j] = 0.0;
+#endif
+        }
     for (uint t = 0; t < p.k; t += BK) {
         for (uint e = tid; e < BK * BN; e += NT) {
             const uint l  = b_down ? e % BK : e / BN;

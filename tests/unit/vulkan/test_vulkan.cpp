@@ -664,16 +664,19 @@ TEST_CASE("vulkan: results with derived parameter bundles (review of #1047)", "[
 
 TEST_CASE("vulkan: a large product runs as row blocks, each its own submission", "[vulkan][1022]") {
     // A GPU driver resets a job that runs too long (about a second on the
-    // Adreno 623), so sgemm splits C into row blocks within a FLOP budget per
-    // submission. A tiny budget splits even a small product into blocks of 64
-    // rows: the result must not change, in either orientation of C, or when
-    // the product is computed as C^T. check_gemm takes m, k, n.
+    // Adreno 623), so sgemm splits a product into submissions within a FLOP
+    // budget: blocks of rows of tiles, and parts of the inner index when one
+    // row of tiles is already too much. The budget counts the work the shader
+    // does: every invocation of a 64 x 128 tile runs all its steps of k, so
+    // a row of tiles costs 2 * 64 * 128 = 16384 FLOPs per step of k and per
+    // 128 columns. The result must not change, in either orientation of C,
+    // or when the product is computed as C^T. check_gemm takes m, k, n.
     require_vulkan();
     struct budget_guard {
         double previous = mtl5_vulkan_set_dispatch_budget(1.0);
         ~budget_guard() { mtl5_vulkan_set_dispatch_budget(previous); }
     } guard;
-    // The number of submissions each product takes, one per row block.
+    // The number of submissions each product takes.
     auto submissions = [](auto&& run) {
         const std::size_t before = mtl5_vulkan_sgemm_submissions();
         run();
@@ -681,22 +684,78 @@ TEST_CASE("vulkan: a large product runs as row blocks, each its own submission",
     };
     using R = tag::row_major;
     using C = tag::col_major;
-    CHECK(submissions([] { check_gemm<dev, R, C, R>(300, 45, 33); }) == 5);   // staged: the last of 44 rows
-    CHECK(submissions([] { check_gemm<dev, C, R, C>(45, 33, 300); }) == 5);   // C^T: blocks of C's columns
+    // 300 x 45 x 33: 5 rows of tiles, one tile across, 16384 * 45 = 737280
+    // FLOPs per row of tiles.
+    mtl5_vulkan_set_dispatch_budget(737280.0);
+    CHECK(submissions([] { check_gemm<dev, R, C, R>(300, 45, 33); }) == 5);   // staged: one row of tiles each
+    CHECK(submissions([] { check_gemm<dev, C, R, C>(45, 45, 300); }) == 5);   // C^T: blocks of C's columns
     CHECK(submissions([] { check_gemm<dev, C, C, R>(33, 45, 300); }) == 5);   // C^T = B^T A^T: blocks of C's columns
-    CHECK(submissions([] { check_gemm<dev, C, C, R>(300, 45, 33); }) == 1);   // ... so 300 rows of C are one block
-    CHECK(submissions([] { check_gemm<shrd, R, R, R>(64, 8, 16); }) == 1);    // exactly one tile
-    // A product within the budget is one block of all its rows, even when
-    // m is not a multiple of the tile (review of #1050); one just over it
-    // splits into tiles. 160 x 9 x 21 is 2 * 160 * 9 * 21 = 60480 FLOPs.
-    mtl5_vulkan_set_dispatch_budget(60480.0);
+    // ... and as C^T, 300 x 45 x 33 is one row of tiles three tiles across,
+    // 3 * 737280 FLOPs: k splits into 3 parts of 15 steps.
+    CHECK(submissions([] { check_gemm<dev, C, C, R>(300, 45, 33); }) == 3);
+    // Two rows of tiles per block: 128, 128 and 44 rows.
+    mtl5_vulkan_set_dispatch_budget(2 * 737280.0);
+    CHECK(submissions([] { check_gemm<dev, R, R, R>(300, 45, 33); }) == 3);
+    // Just under one row of tiles: k in 2 parts (23 and 22 steps), then one
+    // row of tiles per block.
+    mtl5_vulkan_set_dispatch_budget(737279.0);
+    CHECK(submissions([] { check_gemm<dev, R, R, R>(300, 45, 33); }) == 10);
+    CHECK(submissions([] { check_gemm<dev, R, C, R>(300, 45, 33); }) == 10);   // staged
+    CHECK(submissions([] { check_gemm<shrd, R, R, R>(64, 45, 128); }) == 2);   // exactly one tile, k in 2 parts
+    // A product within the budget is one submission, even when m is not a
+    // multiple of the tile (review of #1050); one just over it splits into
+    // blocks. 160 x 9 x 21 is 3 rows of tiles, 3 * 16384 * 9 = 442368 FLOPs.
+    mtl5_vulkan_set_dispatch_budget(442368.0);
     CHECK(submissions([] { check_gemm<dev, R, R, R>(160, 9, 21); }) == 1);
-    mtl5_vulkan_set_dispatch_budget(60479.0);
+    mtl5_vulkan_set_dispatch_budget(442367.0);
     CHECK(submissions([] { check_gemm<dev, R, R, R>(160, 9, 21); }) == 2);   // 128 rows, then 32
-    // A budget far beyond any product is one block, without overflow; one
-    // that is not a number is the smallest block (review of #1050).
+    // A budget far beyond any product is one submission, without overflow;
+    // one that is not a number is the smallest: one row of tiles and one
+    // step of k (review of #1050).
     mtl5_vulkan_set_dispatch_budget(1e300);
     CHECK(submissions([] { check_gemm<dev, R, R, R>(160, 9, 21); }) == 1);
     mtl5_vulkan_set_dispatch_budget(std::numeric_limits<double>::quiet_NaN());
-    CHECK(submissions([] { check_gemm<dev, R, R, R>(160, 9, 21); }) == 3);   // 64, 64 and 32 rows
+    CHECK(submissions([] { check_gemm<dev, R, R, R>(160, 9, 21); }) == 27);   // 3 rows of tiles, 9 steps each
+}
+
+TEST_CASE("vulkan: a product split along k has the same bits as one submission", "[vulkan][1022]") {
+    // Each part of the inner index after the first continues the sums the
+    // earlier parts left in C, so the products are added in the same order
+    // as in one submission. The entries here are not integers, so a sum in
+    // another order would round differently.
+    require_vulkan();
+    struct budget_guard {
+        double previous = mtl5_vulkan_set_dispatch_budget(1e300);
+        ~budget_guard() { mtl5_vulkan_set_dispatch_budget(previous); }
+    } guard;
+    auto run = [](auto orientation_b) {
+        using OB = decltype(orientation_b);
+        const std::size_t m = 70, k = 37, n = 150;
+        mat_in<memory_space::host, tag::row_major> A(m, k);
+        mat_in<memory_space::host, OB> B(k, n);
+        for (std::size_t i = 0; i < m; ++i)
+            for (std::size_t l = 0; l < k; ++l) A(i, l) = float(int((i * 3 + l * 5) % 11) - 5) / 7.0f;
+        for (std::size_t l = 0; l < k; ++l)
+            for (std::size_t j = 0; j < n; ++j) B(l, j) = float(int((l * 7 + j * 2) % 13) - 6) / 3.0f;
+        const auto dA = copy_to<dev>(A);
+        const auto dB = copy_to<dev>(B);
+        mat_in<dev, tag::row_major> whole(m, n), parts(m, n);
+        mtl5_vulkan_set_dispatch_budget(1e300);
+        mult(dA, dB, whole);
+        mtl5_vulkan_set_dispatch_budget(std::numeric_limits<double>::quiet_NaN());   // one step of k per submission
+        mult(dA, dB, parts);
+        const auto hw = to_host(whole);
+        const auto hp = to_host(parts);
+        bool same = true;
+        for (std::size_t i = 0; i < m; ++i)
+            for (std::size_t j = 0; j < n; ++j) same = same && hw(i, j) == hp(i, j);
+        CHECK(same);
+        CHECK(close(hw, [&] {
+            mat_in<memory_space::host, tag::row_major> ref(m, n);
+            mult(A, B, ref);
+            return ref;
+        }(), 1e-3f));
+    };
+    run(tag::row_major{});   // sgemm.comp
+    run(tag::col_major{});   // sgemm_staged.comp
 }
