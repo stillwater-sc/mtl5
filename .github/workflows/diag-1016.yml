@@ -1,0 +1,115 @@
+# TEMPORARY diagnostic for issue 1016 -- not for merge.
+#
+# op_test_sylvester sometimes calls std::terminate on an exception the test
+# expects, only on the ARM64 Highway lanes built with -march=native and
+# g++-13. This job runs the test binary many times per build, each build
+# changing one factor, to see which factor the aborts follow:
+#
+#   gcc13-native       the failing lanes' configuration
+#   gcc13-native-nopac the same with -mbranch-protection=none (no return-address signing)
+#   gcc13-n2           -mcpu=neoverse-n2, as the SVE2_128 lane, which has never aborted
+#   gcc14-native       a newer GCC and libgcc
+#   clang18-native     another compiler (libgcc's unwinder still)
+#
+# The failing configuration also runs with ASLR off (setarch -R), since the
+# binary and its inputs are the same in every run and only per-process state
+# (address layout, pointer-authentication keys) varies.
+name: diag-1016
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/diag-1016.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  loop:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: gcc13-native
+            cc: gcc-13
+            cxx: g++-13
+            arch: -march=native
+          - name: gcc13-native-nopac
+            cc: gcc-13
+            cxx: g++-13
+            arch: -march=native -mbranch-protection=none
+          - name: gcc13-n2
+            cc: gcc-13
+            cxx: g++-13
+            arch: -mcpu=neoverse-n2
+          - name: gcc14-native
+            cc: gcc-14
+            cxx: g++-14
+            arch: -march=native
+          - name: clang18-native
+            cc: clang-18
+            cxx: clang++-18
+            arch: -march=native
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Toolchain and CPU
+        env:
+          CXX_BIN: ${{ matrix.cxx }}
+        run: |
+          command -v "$CXX_BIN" || { sudo apt-get update && sudo apt-get install -y "$CXX_BIN"; }
+          sudo apt-get update -q > /dev/null && sudo apt-get install -y -q gdb > /dev/null
+          "$CXX_BIN" --version | head -1
+          grep -m1 '^Features' /proc/cpuinfo
+          grep -m1 'CPU part' /proc/cpuinfo
+          echo "-march=native expands to:"
+          echo 'int main(){}' | "$CXX_BIN" -march=native -x c++ -E -v - 2>&1 | grep -E 'cc1plus|-target-feature|march|mcpu' | head -3 || true
+          echo "default branch protection:"
+          "$CXX_BIN" -Q --help=target 2>/dev/null | grep -i branch-protection || echo "(not reported)"
+
+      - name: Configure and build op_test_sylvester
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: |
+          cmake -B build -DCMAKE_CXX_STANDARD=20 \
+            -DCMAKE_C_COMPILER=${{ matrix.cc }} -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="$ARCH" \
+            -DMTL5_WITH_HIGHWAY=ON -DMTL5_NATIVE_FAST_GEMM=ON > configure.log
+          cmake --build build --parallel 4 --target op_test_sylvester > build.log
+          bin=$(find build -type f -name op_test_sylvester -perm -u+x -print -quit)
+          echo "BIN=$bin" >> "$GITHUB_ENV"
+          echo "return-address signing instructions (paciasp / hint #25) in the binary:"
+          objdump -d "$bin" | grep -cE 'paciasp|hint\s+#0x19' || true
+
+      - name: Run 1000 times
+        run: |
+          ulimit -c unlimited
+          sudo sysctl -q kernel.core_pattern="$PWD/core.%p"
+          aborts=0
+          for i in $(seq 1 1000); do
+            if ! "$BIN" > run.log 2>&1; then
+              aborts=$((aborts + 1))
+              if [ $aborts -eq 1 ]; then
+                echo "first abort at run $i:"; head -5 run.log
+                core=$(ls core.* 2>/dev/null | head -1)
+                if [ -n "$core" ]; then
+                  gdb -q -batch -ex 'bt 40' -ex 'info registers pc lr sp' "$BIN" "$core" 2>&1 | tail -60
+                fi
+              fi
+              rm -f core.*
+            fi
+          done
+          echo "RESULT ${{ matrix.name }}: $aborts aborts in 1000 runs"
+
+      - name: Run 1000 times with ASLR off
+        if: matrix.name == 'gcc13-native'
+        run: |
+          aborts=0
+          for i in $(seq 1 1000); do
+            setarch "$(uname -m)" -R "$BIN" > run.log 2>&1 || aborts=$((aborts + 1))
+          done
+          echo "RESULT ${{ matrix.name }} (ASLR off): $aborts aborts in 1000 runs"
