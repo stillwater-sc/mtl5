@@ -26,32 +26,18 @@ permissions:
 
 jobs:
   loop:
-    name: ${{ matrix.name }}
+    name: ${{ matrix.name }} ${{ matrix.copy }}
     runs-on: ubuntu-24.04-arm
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - name: gcc13-native
-            cc: gcc-13
-            cxx: g++-13
-            arch: -march=native
-          - name: gcc13-native-nopac
-            cc: gcc-13
-            cxx: g++-13
-            arch: -march=native -mbranch-protection=none
-          - name: gcc13-n2
-            cc: gcc-13
-            cxx: g++-13
-            arch: -mcpu=neoverse-n2
-          - name: gcc14-native
-            cc: gcc-14
-            cxx: g++-14
-            arch: -march=native
-          - name: clang18-native
-            cc: clang-18
-            cxx: clang++-18
-            arch: -march=native
+        # Iteration 2: eight copies of the failing configuration, to sample
+        # the runner pool's CPU types (0xd49 Neoverse N2 and 0xd84 seen so far).
+        copy: [1, 2, 3, 4, 5, 6, 7, 8]
+        name: [gcc13-native]
+        cc: [gcc-13]
+        cxx: [g++-13]
+        arch: [-march=native]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,7 +53,7 @@ jobs:
           grep -m1 '^Features' /proc/cpuinfo
           grep -m1 'CPU part' /proc/cpuinfo
           echo "-march=native expands to:"
-          echo 'int main(){}' | "$CXX_BIN" -march=native -x c++ -E -v - 2>&1 | grep -E 'cc1plus|-target-feature|march|mcpu' | head -3 || true
+          echo 'int main(){}' | "$CXX_BIN" -march=native -x c++ -E -v - 2>&1 | grep -oE '\-m(cpu|arch)=[^ ]*' | head -2 || true
           echo "default branch protection:"
           "$CXX_BIN" -Q --help=target 2>/dev/null | grep -i branch-protection || echo "(not reported)"
 
@@ -85,12 +71,12 @@ jobs:
           echo "return-address signing instructions (paciasp / hint #25) in the binary:"
           objdump -d "$bin" | grep -cE 'paciasp|hint\s+#0x19' || true
 
-      - name: Run 1000 times
+      - name: Run 500 times
         run: |
           ulimit -c unlimited
           sudo sysctl -q kernel.core_pattern="$PWD/core.%p"
           aborts=0
-          for i in $(seq 1 1000); do
+          for i in $(seq 1 500); do
             if ! "$BIN" > run.log 2>&1; then
               aborts=$((aborts + 1))
               if [ $aborts -eq 1 ]; then
@@ -103,13 +89,4 @@ jobs:
               rm -f core.*
             fi
           done
-          echo "RESULT ${{ matrix.name }}: $aborts aborts in 1000 runs"
-
-      - name: Run 1000 times with ASLR off
-        if: matrix.name == 'gcc13-native'
-        run: |
-          aborts=0
-          for i in $(seq 1 1000); do
-            setarch "$(uname -m)" -R "$BIN" > run.log 2>&1 || aborts=$((aborts + 1))
-          done
-          echo "RESULT ${{ matrix.name }} (ASLR off): $aborts aborts in 1000 runs"
+          echo "RESULT ${{ matrix.name }} ${{ matrix.copy }} part=$(grep -m1 'CPU part' /proc/cpuinfo | awk '{print $4}'): $aborts aborts in 500 runs"
