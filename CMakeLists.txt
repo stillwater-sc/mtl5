@@ -247,8 +247,10 @@ if(MTL5_NATIVE_ARCH AND NOT MSVC)
                 message(WARNING
                     "MTL5_NATIVE_ARCH: '${MTL5_NATIVE_ARCH_FLAGS}' enables scalable SVE, and GCC "
                     "${CMAKE_CXX_COMPILER_VERSION} code built for it can turn a thrown exception "
-                    "into std::terminate on some CPUs (issue 1016). Use Clang, or GCC 14 or later, "
-                    "or add -msve-vector-bits=<bits> to MTL5_NATIVE_ARCH_FLAGS.")
+                    "into std::terminate on some CPUs (issue 1016). Use Clang; or GCC 14 or later "
+                    "(GCC 14.2 also needs --param=vect-max-version-for-alias-checks=0 there, or it "
+                    "emits an SVE2 whilewr the assembler rejects); or add -msve-vector-bits=<bits> "
+                    "to MTL5_NATIVE_ARCH_FLAGS.")
             endif()
             if(NOT MTL5_WITH_HIGHWAY)
                 # No Highway targets to choose.
