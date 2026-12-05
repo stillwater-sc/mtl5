@@ -2,16 +2,22 @@
 // MTL5 -- C = A * B in float, for the Vulkan backend (#1022)
 //
 // C is m x n, A is m x k and B is k x n. Each operand is addressed by an
-// element offset and a row and a column stride, so one shader covers every
+// element offset and a row and a column stride, so one shader reads any
 // orientation: element (i, j) of a row-major r x c matrix is at
 // offset + i * c + j, and of a column-major one at offset + i + j * r.
 //
-// One workgroup computes one 16 x 16 tile of C, staging 16 x 16 tiles of A and
-// B in shared memory. It has 16 x 8 = 128 invocations, the most Vulkan
-// guarantees (maxComputeWorkGroupInvocations), so each invocation computes two
-// elements of the tile: rows ty and ty + 8 of column tx, and loads two
-// elements of each staged tile. Each element of C sums its products in the
-// order of the inner index.
+// One workgroup computes a 64 x 128 tile of C with 16 x 8 = 128 invocations,
+// the most Vulkan guarantees (maxComputeWorkGroupInvocations). Each
+// invocation keeps an 8 x 8 block of C in registers: rows ty + 8 i and
+// columns tx + 16 j of the tile. Every step of the inner index loads 8
+// elements of A and 8 of B and makes 64 multiply-adds.
+//
+// A and B are read straight from their buffers, without shared memory. On
+// the Adreno 623 this is the faster design when B's columns are adjacent in
+// memory (b_cs == 1): the 16 invocations of a row then read 16 adjacent
+// elements of B. The host picks sgemm_staged.comp otherwise (see
+// mtl5_vulkan_sgemm). Each element of C sums its products in the order of
+// the inner index.
 layout(local_size_x = 16, local_size_y = 8) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer A_ { float a[]; };
@@ -25,39 +31,40 @@ layout(push_constant) uniform Shape {
     uint c_off, c_rs, c_cs;
 } p;
 
-const uint TILE = 16;
-const uint HALF = 8;
-shared float As[TILE][TILE];
-shared float Bs[TILE][TILE];
-
-float load_a(uint row, uint col) {
-    return (row < p.m && col < p.k) ? a[p.a_off + row * p.a_rs + col * p.a_cs] : 0.0;
-}
-float load_b(uint row, uint col) {
-    return (row < p.k && col < p.n) ? b[p.b_off + row * p.b_rs + col * p.b_cs] : 0.0;
-}
+const uint TX = 16, TY = 8;   // invocations per workgroup, in columns and rows
+const uint RM = 8, RN = 8;    // elements of C per invocation, in rows and columns
+const uint BM = TY * RM;      // 64 rows of C per workgroup
+const uint BN = TX * RN;      // 128 columns of C per workgroup
 
 void main() {
     const uint tx = gl_LocalInvocationID.x;
     const uint ty = gl_LocalInvocationID.y;
-    const uint row0 = gl_WorkGroupID.y * TILE + ty;   // and row0 + HALF
-    const uint col  = gl_WorkGroupID.x * TILE + tx;
-    float acc0 = 0.0, acc1 = 0.0;
-    for (uint t = 0; t < p.k; t += TILE) {
-        As[ty][tx]        = load_a(row0, t + tx);
-        As[ty + HALF][tx] = load_a(row0 + HALF, t + tx);
-        Bs[ty][tx]        = load_b(t + ty, col);
-        Bs[ty + HALF][tx] = load_b(t + ty + HALF, col);
-        barrier();
-        for (uint l = 0; l < TILE; ++l) {
-            const float bl = Bs[l][tx];
-            acc0 += As[ty][l] * bl;
-            acc1 += As[ty + HALF][l] * bl;
-        }
-        barrier();
+    const uint row0 = gl_WorkGroupID.y * BM + ty;
+    const uint col0 = gl_WorkGroupID.x * BN + tx;
+    // Where each row of A and each column of B starts. A row or column past
+    // the edge of C reads the last one instead, so every load is in range;
+    // its products are never written.
+    uint a_row[RM];
+    uint b_col[RN];
+    for (uint i = 0; i < RM; ++i) a_row[i] = p.a_off + min(row0 + i * TY, p.m - 1) * p.a_rs;
+    for (uint j = 0; j < RN; ++j) b_col[j] = p.b_off + min(col0 + j * TX, p.n - 1) * p.b_cs;
+    float acc[RM][RN];
+    for (uint i = 0; i < RM; ++i)
+        for (uint j = 0; j < RN; ++j) acc[i][j] = 0.0;
+    for (uint l = 0; l < p.k; ++l) {
+        float av[RM];
+        float bv[RN];
+        for (uint i = 0; i < RM; ++i) av[i] = a[a_row[i] + l * p.a_cs];
+        for (uint j = 0; j < RN; ++j) bv[j] = b[b_col[j] + l * p.b_rs];
+        for (uint i = 0; i < RM; ++i)
+            for (uint j = 0; j < RN; ++j) acc[i][j] += av[i] * bv[j];
     }
-    if (col < p.n) {
-        if (row0 < p.m) c[p.c_off + row0 * p.c_rs + col * p.c_cs] = acc0;
-        if (row0 + HALF < p.m) c[p.c_off + (row0 + HALF) * p.c_rs + col * p.c_cs] = acc1;
+    for (uint i = 0; i < RM; ++i) {
+        const uint row = row0 + i * TY;
+        if (row >= p.m) break;
+        for (uint j = 0; j < RN; ++j) {
+            const uint col = col0 + j * TX;
+            if (col < p.n) c[p.c_off + row * p.c_rs + col * p.c_cs] = acc[i][j];
+        }
     }
 }

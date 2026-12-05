@@ -91,15 +91,32 @@ float c00 = sC(0, 0);                     // read in place
 
 ### The kernels
 
-- **`sgemm`:** one workgroup computes a 16 × 16 tile of `C`, staging 16 × 16 tiles of `A` and `B` in shared memory. It has 16 × 8 = 128 invocations, the most Vulkan guarantees on every device, so each invocation computes two elements of the tile. Each element sums its products in the order of the inner index.
+- **`sgemm`:** two shaders with one tile. A workgroup of 16 × 8 = 128 invocations, the most Vulkan guarantees on every device, computes a 64 × 128 tile of `C`. Each invocation keeps an 8 × 8 block of `C` in registers, so each step of the inner index loads 8 elements of `A` and 8 of `B` for 64 multiply-adds. Each element sums its products in the order of the inner index.
+  - **`sgemm.comp`** reads `A` and `B` straight from their buffers, with no shared memory. It is the fast one when `B`'s columns are adjacent in memory: the 16 invocations of a row then read 16 adjacent elements of `B`.
+  - **`sgemm_staged.comp`** stages 8 steps of `B` at a time in shared memory, loaded along whichever of its dimensions is adjacent. It runs only when `B`'s columns are not adjacent and `A`'s rows are not either.
+  - **The choice:** a product whose `B` has adjacent columns runs `sgemm.comp`. One whose `A` has adjacent rows instead is computed as `Cᵀ = Bᵀ Aᵀ`, which has that form, and the shader writes `C` through its transposed strides. The rest run `sgemm_staged.comp`. `mtl5_vulkan_sgemm_staged_submissions` counts those, for tests.
 - **`sgemv`:** one workgroup of 64 invocations computes one element of `y`. Each invocation sums a strided share of the row, and the partial sums are added as a tree.
-- **Speed:** both are first versions, written for correctness and every orientation. A probe of the same tiled `sgemm` ran at 12.6 GFLOP/s on the Adreno 623 at n = 2048, which leaves room for register blocking and wider tiles.
+- **Speed of `sgemm`,** on the Adreno 623 (issue 1022, second part). The first shader, with a 16 × 16 tile and two elements of `C` per invocation, ran at about 17 GFLOP/s. A standalone harness timed variants at n = 1024 with all operands row-major:
+
+  | variant | GFLOP/s |
+  |---|---:|
+  | the first shader | 18.5 |
+  | shared-memory tiles, 8 × 4 per invocation | 40 |
+  | no shared memory, 8 × 4 per invocation | 54 |
+  | no shared memory, 8 × 8 per invocation (`sgemm.comp`) | 69 |
+  | the same, 8 × 16 per invocation | 4, presumably register spills |
+  | `vec4` loads along the contiguous dimensions | 52 |
+
+  - **Orientation.** Reading `B` directly is fast only when its columns are adjacent: with `B` column-major it fell to 17 GFLOP/s. Staging `B` in shared memory (`sgemm_staged.comp`) runs 44 to 51 GFLOP/s in every orientation, which is why it covers the case the transposed form cannot.
+  - **The GPU's peak.** A shader of independent multiply-adds runs at about 300 GFLOP/s, so `sgemm.comp` reaches about a quarter of it.
+  - **Through `mult`,** `mtl5_bench`'s `accel` area on device memory: 64 GFLOP/s at n = 1024 and 66 at 2048, against 17.6 and 17.4 before. The board's four Cortex-A78C cores reach 120 and 123 at those sizes with OpenBLAS (the backends page's host row), so the CPU is still the faster one for `sgemm`.
+- **`sgemv`** is a first version, written for correctness and every orientation.
 
 ### Limits
 
 - **Buffer size.** Each operand's whole buffer is bound, so a buffer larger than the device's `maxStorageBufferRange` cannot be used: 128 MiB on the Adreno 623, a 5792 × 5792 `float` matrix. Such a call throws `std::runtime_error`.
 - **32-bit indices.** Sizes and offsets are passed to the shaders as 32-bit integers, which that limit already bounds.
-- **Long GPU jobs.** A GPU driver resets a job that runs too long: on the Adreno 623 under the `msm` driver, one dispatch of about a second loses the device (n = 1792 `sgemm` took 0.91 s and passed, n = 2048 at 1.4 s did not). So `sgemm` splits C into row blocks of about 1 GFLOP each, about 80 ms there, and submits each on its own. A product within the budget is one submission. A block is never smaller than one 16-row tile, so when n · k is so large that 16 rows exceed the budget (n = 8192, k = 4096 is 1.07 GFLOP per tile), each block is one tile and carries more than 1 GFLOP. `mtl5_vulkan_set_dispatch_budget` changes the budget and `mtl5_vulkan_sgemm_submissions` counts the blocks, for tests.
+- **Long GPU jobs.** A GPU driver resets a job that runs too long: on the Adreno 623 under the `msm` driver, one dispatch of about a second loses the device (n = 1792 `sgemm` took 0.91 s and passed, n = 2048 at 1.4 s did not). So `sgemm` splits the product into row blocks of at most 4 GFLOP each, about 70 ms there, and submits each on its own. A product within the budget is one submission; otherwise the rows are shared out evenly over the fewest blocks that fit. A block is never smaller than one 64-row tile, so when n · k is so large that 64 rows exceed the budget, each block is one tile and carries more than 4 GFLOP: at most 4.3 GFLOP, since the buffer limit below bounds n · k. `mtl5_vulkan_set_dispatch_budget` changes the budget and `mtl5_vulkan_sgemm_submissions` counts the blocks, for tests.
 - **Allocations.** Each container is one Vulkan memory allocation. The device caps how many may be live (`maxMemoryAllocationCount`), and the backend keeps the last one for its staging transfers. When a heap runs out, the next compatible memory type is tried. Running out raises `std::bad_alloc`; a backend that cannot run raises `std::runtime_error` with Vulkan's message.
 - **Alignment.** The host addresses shared memory through `vkMapMemory`, whose pointer Vulkan aligns to at least 64 bytes, so shared memory holds types aligned to 64 bytes or less. Device memory has no such limit.
 

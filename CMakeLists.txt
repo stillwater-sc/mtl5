@@ -767,7 +767,7 @@ if(MTL5_WITH_VULKAN)
     find_package(Vulkan REQUIRED COMPONENTS glslc)
     set(_mtl5_vk_dir "${CMAKE_CURRENT_BINARY_DIR}/mtl5_vulkan")
     set(_mtl5_vk_spv "")
-    foreach(shader sgemm sgemv)
+    foreach(shader sgemm sgemm_staged sgemv)
         set(_src "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/${shader}.comp")
         set(_spv "${_mtl5_vk_dir}/${shader}.spv")
         add_custom_command(OUTPUT "${_spv}"

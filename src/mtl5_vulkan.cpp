@@ -76,15 +76,22 @@ bool take_fault(fault f) {
 /// the staging and transfer-command paths a discrete GPU takes.
 std::atomic<bool> map_device_memory{true};
 
+/// The rows and columns of C that one workgroup of sgemm.comp or
+/// sgemm_staged.comp computes.
+constexpr std::size_t gemm_tile_rows = 64;
+constexpr std::size_t gemm_tile_cols = 128;
+
 /// The floating-point operations one sgemm submission aims to carry; a block
-/// is never smaller than one 16-row tile, which may exceed it. A GPU driver
+/// is never smaller than one 64-row tile, which may exceed it. A GPU driver
 /// resets a job that runs too long: the Adreno 623 under the msm driver loses
 /// the device when one dispatch runs for about a second. A large product is
-/// therefore split into row blocks, each its own submission. 1 GFLOP is about
-/// 80 ms on that GPU. mtl5_vulkan_set_dispatch_budget changes it, for tests.
-std::atomic<double> dispatch_budget_flops{1.0e9};
-/// The sgemm submissions completed so far, for tests of the row blocks.
+/// therefore split into row blocks, each its own submission. 4 GFLOP is about
+/// 70 ms on that GPU. mtl5_vulkan_set_dispatch_budget changes it, for tests.
+std::atomic<double> dispatch_budget_flops{4.0e9};
+/// The sgemm submissions completed so far, for tests of the row blocks, and
+/// those of them that ran sgemm_staged.comp, for tests of the shader choice.
 std::atomic<std::size_t> sgemm_submissions{0};
+std::atomic<std::size_t> sgemm_staged_submissions{0};
 
 int fail(int code, const std::string& what) {
     last_error = what;
@@ -112,7 +119,8 @@ struct allocation {
 
 allocation* alloc_of(const void* b) { return static_cast<allocation*>(const_cast<void*>(b)); }
 
-/// The push constants of sgemm.comp and sgemv.comp, in their declaration order.
+/// The push constants of sgemm.comp (and sgemm_staged.comp) and sgemv.comp,
+/// in their declaration order.
 struct gemm_shape {
     std::uint32_t m, n, k;
     std::uint32_t a_off, a_rs, a_cs;
@@ -141,8 +149,10 @@ struct context {
     VkFence                          fence  = VK_NULL_HANDLE;
     VkDescriptorSetLayout            set_layout = VK_NULL_HANDLE;
     VkDescriptorPool                 descriptors = VK_NULL_HANDLE;
-    VkPipelineLayout                 gemm_layout = VK_NULL_HANDLE, gemv_layout = VK_NULL_HANDLE;
-    VkPipeline                       gemm_pipeline = VK_NULL_HANDLE, gemv_pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout                 gemm_layout = VK_NULL_HANDLE, gemm_staged_layout = VK_NULL_HANDLE;
+    VkPipelineLayout                 gemv_layout = VK_NULL_HANDLE;
+    VkPipeline                       gemm_pipeline = VK_NULL_HANDLE, gemm_staged_pipeline = VK_NULL_HANDLE;
+    VkPipeline                       gemv_pipeline = VK_NULL_HANDLE;
     std::mutex                       mutex;   // the queue, cmd, fence and descriptor pool
     // Set when the device is lost (VK_ERROR_DEVICE_LOST from a submission or
     // a wait). Nothing is submitted from then on; buffers may still be freed,
@@ -387,10 +397,13 @@ std::string context::init() {
         return "vkCreateDescriptorPool failed";
     descriptors = new_descriptors;
 
-    // sgemm uses 16 x 8 and sgemv 64 invocations per workgroup, within the 128
-    // that Vulkan guarantees (maxComputeWorkGroupInvocations).
+    // The sgemm shaders use 16 x 8 and sgemv 64 invocations per workgroup,
+    // within the 128 that Vulkan guarantees (maxComputeWorkGroupInvocations).
     if (std::string e = make_pipeline(mtl5_vulkan_sgemm_spv, sizeof(mtl5_vulkan_sgemm_spv), sizeof(gemm_shape),
                                       gemm_layout, gemm_pipeline); !e.empty())
+        return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_sgemm_staged_spv, sizeof(mtl5_vulkan_sgemm_staged_spv),
+                                      sizeof(gemm_shape), gemm_staged_layout, gemm_staged_pipeline); !e.empty())
         return e;
     if (std::string e = make_pipeline(mtl5_vulkan_sgemv_spv, sizeof(mtl5_vulkan_sgemv_spv), sizeof(gemv_shape),
                                       gemv_layout, gemv_pipeline); !e.empty())
@@ -404,8 +417,10 @@ std::string context::init() {
 void context::teardown() {
     if (device != VK_NULL_HANDLE) {
         vkDestroyPipeline(device, gemv_pipeline, nullptr);
+        vkDestroyPipeline(device, gemm_staged_pipeline, nullptr);
         vkDestroyPipeline(device, gemm_pipeline, nullptr);
         vkDestroyPipelineLayout(device, gemv_layout, nullptr);
+        vkDestroyPipelineLayout(device, gemm_staged_layout, nullptr);
         vkDestroyPipelineLayout(device, gemm_layout, nullptr);
         vkDestroyDescriptorPool(device, descriptors, nullptr);
         vkDestroyDescriptorSetLayout(device, set_layout, nullptr);
@@ -414,8 +429,8 @@ void context::teardown() {
         vkDestroyDevice(device, nullptr);
     }
     if (instance != VK_NULL_HANDLE) vkDestroyInstance(instance, nullptr);
-    gemv_pipeline = gemm_pipeline = VK_NULL_HANDLE;
-    gemv_layout = gemm_layout = VK_NULL_HANDLE;
+    gemv_pipeline = gemm_staged_pipeline = gemm_pipeline = VK_NULL_HANDLE;
+    gemv_layout = gemm_staged_layout = gemm_layout = VK_NULL_HANDLE;
     descriptors = VK_NULL_HANDLE;
     set_layout  = VK_NULL_HANDLE;
     fence       = VK_NULL_HANDLE;
@@ -854,6 +869,10 @@ double mtl5_vulkan_set_dispatch_budget(double flops) { return dispatch_budget_fl
 /// one per row block.
 std::size_t mtl5_vulkan_sgemm_submissions() { return sgemm_submissions.load(); }
 
+/// For tests: the sgemm submissions since the process started that ran
+/// sgemm_staged.comp, the shader for a B whose columns are not adjacent.
+std::size_t mtl5_vulkan_sgemm_staged_submissions() { return sgemm_staged_submissions.load(); }
+
 int mtl5_vulkan_available() { return ready() ? 1 : 0; }
 
 const char* mtl5_vulkan_device_name() { return ready() ? ctx().props.deviceName : ""; }
@@ -961,40 +980,63 @@ int mtl5_vulkan_sgemm(int trans_a, int trans_b, std::size_t m, std::size_t n, st
     std::size_t a_rs, a_cs, b_rs, b_cs;
     strides(trans_a != 0, a_cols, a_rs, a_cs);
     strides(trans_b != 0, b_cols, b_rs, b_cs);
-    const std::size_t gx = (n + 15) / 16, gy = (m + 15) / 16;
     if (!fits_u32({m, n, k, a_off / 4, a_cols, b_off / 4, b_cols, c_off / 4}))
         return fail(unsupported, "mtl5_vulkan_sgemm: a size or offset exceeds 32 bits");
+    // The product the shader computes: X (rows x cols) = Y * Z, each operand
+    // an element offset and a row and a column stride. sgemm.comp reads B
+    // directly and is the fast one when B's columns are adjacent (b_cs == 1).
+    // When they are not but A's rows are, C^T = B^T * A^T has that form, and
+    // the shader writes C through its transposed strides. Otherwise
+    // sgemm_staged.comp stages B through shared memory.
+    struct operand {
+        std::size_t off, rs, cs;
+    };
+    const bool swap   = b_cs != 1 && a_rs == 1;
+    const bool staged = b_cs != 1 && !swap;
+    const std::size_t rows = swap ? n : m, cols = swap ? m : n;
+    const operand y = swap ? operand{b_off / 4, b_cs, b_rs} : operand{a_off / 4, a_rs, a_cs};
+    const operand z = swap ? operand{a_off / 4, a_cs, a_rs} : operand{b_off / 4, b_rs, b_cs};
+    const operand x = swap ? operand{c_off / 4, 1, n} : operand{c_off / 4, n, 1};
+    const allocation* const buffers[3] = {alloc_of(swap ? b : a), alloc_of(swap ? a : b), alloc_of(c)};
+    const std::size_t gx = (cols + gemm_tile_cols - 1) / gemm_tile_cols;
+    const std::size_t gy = (rows + gemm_tile_rows - 1) / gemm_tile_rows;
     std::lock_guard<std::mutex> lock(ctx().mutex);
     if (ctx().lost.load()) return not_ready("mtl5_vulkan_sgemm");   // lost while waiting for the lock
     const auto& limits = ctx().props.limits;
     if (gx > limits.maxComputeWorkGroupCount[0] || gy > limits.maxComputeWorkGroupCount[1])
         return fail(unsupported, "mtl5_vulkan_sgemm: the product needs more workgroups than the device allows");
-    // Row blocks of C, each its own submission, each sized to the dispatch
+    // Row blocks of X, each its own submission, each within the dispatch
     // budget (see dispatch_budget_flops). A product within the budget is one
-    // block of all m rows. Otherwise a block is a multiple of the 16-row
-    // tile, at least one tile: when 16 rows already exceed the budget (a very
-    // large n * k), each block is one tile and carries more than the budget.
-    // The quotient is bounded by m before it is converted:
-    // a huge budget would not fit std::size_t. A budget that is not positive
-    // (or NaN) gives the smallest block, one tile of rows.
-    const double per_row = 2.0 * static_cast<double>(n) * static_cast<double>(k);
+    // block of all its rows. Otherwise a block is a multiple of the 64-row
+    // tile, at least one tile: when 64 rows already exceed the budget (a very
+    // large cols * k), each block is one tile and carries more than the
+    // budget. The quotient is bounded by the rows before it is converted: a
+    // huge budget would not fit std::size_t. A budget that is not positive
+    // (or NaN) gives the smallest block, one tile of rows. The rows are then
+    // shared out evenly over that many blocks, in whole tiles, so the last
+    // block is not a sliver that leaves most of the GPU idle.
+    const double per_row = 2.0 * static_cast<double>(cols) * static_cast<double>(k);
     const double q = dispatch_budget_flops.load() / per_row;
-    const std::size_t rows = q >= static_cast<double>(m) ? m
-                           : !(q >= 16.0)               ? std::size_t{16}
-                                                        : static_cast<std::size_t>(q) / 16 * 16;
-    const allocation* const buffers[3] = {alloc_of(a), alloc_of(b), alloc_of(c)};
-    for (std::size_t r0 = 0; r0 < m; r0 += rows) {
-        const std::size_t mb = std::min(rows, m - r0);
-        const gemm_shape shape{static_cast<std::uint32_t>(mb), static_cast<std::uint32_t>(n), static_cast<std::uint32_t>(k),
-                               static_cast<std::uint32_t>(a_off / 4 + r0 * a_rs), static_cast<std::uint32_t>(a_rs),
-                               static_cast<std::uint32_t>(a_cs),
-                               static_cast<std::uint32_t>(b_off / 4), static_cast<std::uint32_t>(b_rs), static_cast<std::uint32_t>(b_cs),
-                               static_cast<std::uint32_t>(c_off / 4 + r0 * n), static_cast<std::uint32_t>(n), 1u};
-        const int rc = dispatch_locked(ctx().gemm_pipeline, ctx().gemm_layout, buffers, &shape, sizeof shape,
-                                       static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>((mb + 15) / 16),
-                                       "mtl5_vulkan_sgemm");
+    constexpr double tile = static_cast<double>(gemm_tile_rows);
+    const std::size_t largest = q >= static_cast<double>(rows) ? rows
+                              : !(q >= tile)                   ? gemm_tile_rows
+                                                               : static_cast<std::size_t>(q / tile) * gemm_tile_rows;
+    const std::size_t blocks = (rows + largest - 1) / largest;
+    const std::size_t block  = ((rows + blocks - 1) / blocks + gemm_tile_rows - 1) / gemm_tile_rows * gemm_tile_rows;
+    const VkPipeline pipeline = staged ? ctx().gemm_staged_pipeline : ctx().gemm_pipeline;
+    const VkPipelineLayout layout = staged ? ctx().gemm_staged_layout : ctx().gemm_layout;
+    const auto u32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
+    for (std::size_t r0 = 0; r0 < rows; r0 += block) {
+        const std::size_t mb = std::min(block, rows - r0);
+        const gemm_shape shape{u32(mb), u32(cols), u32(k),
+                               u32(y.off + r0 * y.rs), u32(y.rs), u32(y.cs),
+                               u32(z.off), u32(z.rs), u32(z.cs),
+                               u32(x.off + r0 * x.rs), u32(x.rs), u32(x.cs)};
+        const int rc = dispatch_locked(pipeline, layout, buffers, &shape, sizeof shape, u32(gx),
+                                       u32((mb + gemm_tile_rows - 1) / gemm_tile_rows), "mtl5_vulkan_sgemm");
         if (rc != 0) return rc;
         sgemm_submissions.fetch_add(1);
+        if (staged) sgemm_staged_submissions.fetch_add(1);
     }
     return 0;
 }

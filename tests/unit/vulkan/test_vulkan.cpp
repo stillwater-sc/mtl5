@@ -229,19 +229,52 @@ TEST_CASE("vulkan: mult of matrices runs on the GPU, in every orientation", "[vu
     check_gemm<dev, R, R, R>(1, 1, 1);
 }
 
-TEST_CASE("vulkan: mult across the shader's 16 x 16 tiles", "[vulkan][1022]") {
-    // Sizes on both sides of the tile edges, and k across several tiles of
-    // the inner loop. The entries are integers in [-3, 3] and k < 100, so
-    // every partial sum is an integer below 2^24: exact in float, whatever
-    // the order of the additions.
+TEST_CASE("vulkan: mult across the shaders' 64 x 128 tiles", "[vulkan][1022]") {
+    // Sizes on both sides of the tile edges (64 rows and 128 columns of the
+    // product the shader computes), and k across several of the staged
+    // shader's 8-step tiles of B, with a partial last one. Each orientation
+    // below names the shader it takes (see the next test). The entries are
+    // integers in [-3, 3] and k < 100, so every partial sum is an integer
+    // below 2^24: exact in float, whatever the order of the additions.
     require_vulkan();
     using R = tag::row_major;
     using C = tag::col_major;
-    check_gemm<dev, R, R, R>(16, 16, 16);
+    // m, k, n
+    check_gemm<dev, R, R, R>(64, 16, 128);    // direct: exactly one tile
+    check_gemm<dev, R, R, R>(65, 33, 129);    // direct: one row and one column over
+    check_gemm<dev, R, R, R>(63, 15, 127);    // direct: one short of a tile
     check_gemm<dev, R, R, R>(17, 15, 33);
-    check_gemm<dev, C, R, C>(33, 47, 17);
-    check_gemm<shrd, R, C, R>(64, 48, 80);
-    check_gemm<dev, C, C, R>(130, 70, 95);
+    check_gemm<dev, R, C, R>(65, 17, 129);    // staged
+    check_gemm<shrd, R, C, R>(64, 80, 48);    // staged
+    check_gemm<dev, R, C, R>(130, 95, 70);    // staged
+    check_gemm<dev, C, C, R>(129, 95, 65);    // C^T = B^T A^T, direct
+    check_gemm<dev, R, R, C>(200, 9, 257);    // C^T, swapped back to C = A B: direct
+    check_gemm<dev, C, R, C>(130, 70, 95);    // direct, as C^T
+    check_gemm<dev, R, C, C>(33, 47, 130);    // staged, as C^T
+}
+
+TEST_CASE("vulkan: each orientation of mult takes the shader meant for it", "[vulkan][1022]") {
+    // sgemm.comp reads B directly and is the faster one when B's columns are
+    // adjacent in memory; when they are not but A's rows are, the backend
+    // computes C^T = B^T A^T instead. Only the remaining case stages B
+    // through shared memory, in sgemm_staged.comp. A column-major C is
+    // computed as C^T to begin with, which swaps the roles of A and B.
+    require_vulkan();
+    using R = tag::row_major;
+    using C = tag::col_major;
+    auto staged = [](auto&& run) {
+        const std::size_t before = mtl5_vulkan_sgemm_staged_submissions();
+        run();
+        return mtl5_vulkan_sgemm_staged_submissions() - before;
+    };
+    CHECK(staged([] { check_gemm<dev, R, R, R>(70, 33, 45); }) == 0);
+    CHECK(staged([] { check_gemm<dev, C, R, R>(70, 33, 45); }) == 0);
+    CHECK(staged([] { check_gemm<dev, C, C, R>(70, 33, 45); }) == 0);   // as C^T = B^T A^T
+    CHECK(staged([] { check_gemm<dev, R, C, R>(70, 33, 45); }) == 1);
+    CHECK(staged([] { check_gemm<dev, C, C, C>(70, 33, 45); }) == 0);
+    CHECK(staged([] { check_gemm<dev, C, R, C>(70, 33, 45); }) == 0);
+    CHECK(staged([] { check_gemm<dev, R, R, C>(70, 33, 45); }) == 0);   // C^T, swapped back to C = A B
+    CHECK(staged([] { check_gemm<dev, R, C, C>(70, 33, 45); }) == 1);
 }
 
 TEST_CASE("vulkan: operands at offsets inside larger buffers", "[vulkan][1022]") {
@@ -632,8 +665,9 @@ TEST_CASE("vulkan: results with derived parameter bundles (review of #1047)", "[
 TEST_CASE("vulkan: a large product runs as row blocks, each its own submission", "[vulkan][1022]") {
     // A GPU driver resets a job that runs too long (about a second on the
     // Adreno 623), so sgemm splits C into row blocks within a FLOP budget per
-    // submission. A tiny budget splits even a small product into blocks of 16
-    // rows: the result must not change, in either orientation of C.
+    // submission. A tiny budget splits even a small product into blocks of 64
+    // rows: the result must not change, in either orientation of C, or when
+    // the product is computed as C^T. check_gemm takes m, k, n.
     require_vulkan();
     struct budget_guard {
         double previous = mtl5_vulkan_set_dispatch_budget(1.0);
@@ -645,20 +679,24 @@ TEST_CASE("vulkan: a large product runs as row blocks, each its own submission",
         run();
         return mtl5_vulkan_sgemm_submissions() - before;
     };
-    CHECK(submissions([] { check_gemm<dev, tag::row_major, tag::col_major, tag::row_major>(70, 33, 45); }) == 5);   // the last of 6 rows
-    CHECK(submissions([] { check_gemm<dev, tag::col_major, tag::row_major, tag::col_major>(45, 33, 70); }) == 5);   // C^T: blocks of C's columns
-    CHECK(submissions([] { check_gemm<shrd, tag::row_major, tag::row_major, tag::row_major>(16, 8, 16); }) == 1);   // exactly one tile
+    using R = tag::row_major;
+    using C = tag::col_major;
+    CHECK(submissions([] { check_gemm<dev, R, C, R>(300, 45, 33); }) == 5);   // staged: the last of 44 rows
+    CHECK(submissions([] { check_gemm<dev, C, R, C>(45, 33, 300); }) == 5);   // C^T: blocks of C's columns
+    CHECK(submissions([] { check_gemm<dev, C, C, R>(33, 45, 300); }) == 5);   // C^T = B^T A^T: blocks of C's columns
+    CHECK(submissions([] { check_gemm<dev, C, C, R>(300, 45, 33); }) == 1);   // ... so 300 rows of C are one block
+    CHECK(submissions([] { check_gemm<shrd, R, R, R>(64, 8, 16); }) == 1);    // exactly one tile
     // A product within the budget is one block of all its rows, even when
     // m is not a multiple of the tile (review of #1050); one just over it
-    // splits into tiles. 40 x 9 x 21 is 2 * 40 * 9 * 21 = 15120 FLOPs.
-    mtl5_vulkan_set_dispatch_budget(15120.0);
-    CHECK(submissions([] { check_gemm<dev, tag::row_major, tag::row_major, tag::row_major>(40, 9, 21); }) == 1);
-    mtl5_vulkan_set_dispatch_budget(15119.0);
-    CHECK(submissions([] { check_gemm<dev, tag::row_major, tag::row_major, tag::row_major>(40, 9, 21); }) == 2);   // 32 rows, then 8
+    // splits into tiles. 160 x 9 x 21 is 2 * 160 * 9 * 21 = 60480 FLOPs.
+    mtl5_vulkan_set_dispatch_budget(60480.0);
+    CHECK(submissions([] { check_gemm<dev, R, R, R>(160, 9, 21); }) == 1);
+    mtl5_vulkan_set_dispatch_budget(60479.0);
+    CHECK(submissions([] { check_gemm<dev, R, R, R>(160, 9, 21); }) == 2);   // 128 rows, then 32
     // A budget far beyond any product is one block, without overflow; one
     // that is not a number is the smallest block (review of #1050).
     mtl5_vulkan_set_dispatch_budget(1e300);
-    CHECK(submissions([] { check_gemm<dev, tag::row_major, tag::row_major, tag::row_major>(40, 9, 21); }) == 1);
+    CHECK(submissions([] { check_gemm<dev, R, R, R>(160, 9, 21); }) == 1);
     mtl5_vulkan_set_dispatch_budget(std::numeric_limits<double>::quiet_NaN());
-    CHECK(submissions([] { check_gemm<dev, tag::row_major, tag::row_major, tag::row_major>(40, 9, 21); }) == 3);
+    CHECK(submissions([] { check_gemm<dev, R, R, R>(160, 9, 21); }) == 3);   // 64, 64 and 32 rows
 }

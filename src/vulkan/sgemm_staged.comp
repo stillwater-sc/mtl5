@@ -1,0 +1,78 @@
+#version 450
+// MTL5 -- C = A * B in float, for the Vulkan backend (#1022), with B staged
+// in shared memory
+//
+// The same contract, tile and register blocks as sgemm.comp: a 64 x 128 tile
+// of C per workgroup of 16 x 8 invocations, an 8 x 8 block of C per
+// invocation. The host uses this shader when B's columns are not adjacent in
+// memory (b_cs != 1), where sgemm.comp's direct loads of B would each touch
+// a different part of memory.
+//
+// The workgroup stages 8 steps of the inner index of B (an 8 x 128 tile) in
+// shared memory, loading it along whichever dimension of B is adjacent in
+// memory, so neighbouring invocations read neighbouring elements. A is read
+// straight from its buffer, as in sgemm.comp. Each element of C sums its
+// products in the order of the inner index.
+layout(local_size_x = 16, local_size_y = 8) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer A_ { float a[]; };
+layout(std430, set = 0, binding = 1) readonly buffer B_ { float b[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer C_ { float c[]; };
+
+layout(push_constant) uniform Shape {
+    uint m, n, k;
+    uint a_off, a_rs, a_cs;
+    uint b_off, b_rs, b_cs;
+    uint c_off, c_rs, c_cs;
+} p;
+
+const uint TX = 16, TY = 8;   // invocations per workgroup, in columns and rows
+const uint RM = 8, RN = 8;    // elements of C per invocation, in rows and columns
+const uint BM = TY * RM;      // 64 rows of C per workgroup
+const uint BN = TX * RN;      // 128 columns of C per workgroup
+const uint BK = 8;            // steps of the inner index per staged tile of B
+const uint NT = TX * TY;
+
+shared float Bs[BK][BN];      // 4 KiB, within the 16 KiB Vulkan guarantees
+
+void main() {
+    const uint tx = gl_LocalInvocationID.x;
+    const uint ty = gl_LocalInvocationID.y;
+    const uint tid = ty * TX + tx;
+    const uint row0 = gl_WorkGroupID.y * BM + ty;
+    const uint tile_col = gl_WorkGroupID.x * BN;
+    // B's inner index is the adjacent one: load the tile down its columns.
+    const bool b_down = p.b_rs == 1u && p.b_cs != 1u;
+    uint a_row[RM];
+    for (uint i = 0; i < RM; ++i) a_row[i] = p.a_off + min(row0 + i * TY, p.m - 1) * p.a_rs;
+    float acc[RM][RN];
+    for (uint i = 0; i < RM; ++i)
+        for (uint j = 0; j < RN; ++j) acc[i][j] = 0.0;
+    for (uint t = 0; t < p.k; t += BK) {
+        for (uint e = tid; e < BK * BN; e += NT) {
+            const uint l  = b_down ? e % BK : e / BN;
+            const uint cl = b_down ? e / BK : e % BN;
+            const uint gl = t + l, gc = tile_col + cl;
+            Bs[l][cl] = (gl < p.k && gc < p.n) ? b[p.b_off + gl * p.b_rs + gc * p.b_cs] : 0.0;
+        }
+        barrier();
+        const uint steps = min(BK, p.k - t);
+        for (uint l = 0; l < steps; ++l) {
+            float av[RM];
+            float bv[RN];
+            for (uint i = 0; i < RM; ++i) av[i] = a[a_row[i] + (t + l) * p.a_cs];
+            for (uint j = 0; j < RN; ++j) bv[j] = Bs[l][tx + j * TX];
+            for (uint i = 0; i < RM; ++i)
+                for (uint j = 0; j < RN; ++j) acc[i][j] += av[i] * bv[j];
+        }
+        barrier();
+    }
+    for (uint i = 0; i < RM; ++i) {
+        const uint row = row0 + i * TY;
+        if (row >= p.m) break;
+        for (uint j = 0; j < RN; ++j) {
+            const uint col = tile_col + tx + j * TX;
+            if (col < p.n) c[p.c_off + row * p.c_rs + col * p.c_cs] = acc[i][j];
+        }
+    }
+}
