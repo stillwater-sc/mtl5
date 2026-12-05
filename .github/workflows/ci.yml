@@ -751,16 +751,26 @@ jobs:
               -mcpu=neoverse-n2 -msve-vector-bits=128
               -DMTL5_TEST_EXPECT_HWY_TARGET=HWY_SVE2_128
             require_sve_vl_bytes: 16
-          # The native lanes use g++-14: g++-13 code built for scalable SVE
-          # turned a thrown exception into std::terminate on the runners with
-          # CPU part 0xd84, which the pool mixes with Neoverse N2, so
-          # op_test_sylvester aborted whenever a job landed on one (issue 1016).
+          # The native lanes use g++-14 with the vectorizer's alias versioning
+          # off (issue 1016). The pool mixes Neoverse N2 (CPU part 0xd49) with
+          # a second CPU (0xd84), where -march=native expands to an armv8-a
+          # feature list:
+          # - g++-13 code built for scalable SVE turns a thrown exception into
+          #   std::terminate there: op_test_sylvester aborted on every run;
+          # - g++-14.2 emits `whilewr p15.d,wzr,wzr` for test_ell_matrix.cpp,
+          #   which the assembler rejects; whilewr comes from the vectorizer's
+          #   runtime alias checks, which the --param turns off;
+          # - clang-18 has neither fault, but Highway treats SVE2 as broken
+          #   before Clang 22, so it cannot cover the scalable lane.
+          # With the --param, g++-14 passed the whole suite on 0xd84.
           - name: Linux ARM64 Highway native, NEON_BF16 (g++-14)
             os: ubuntu-24.04-arm
             lane: native
             cc: gcc-14
             cxx: g++-14
-            cxx_flags: -DMTL5_TEST_EXPECT_HWY_TARGET=HWY_NEON_BF16
+            cxx_flags: >-
+              --param=vect-max-version-for-alias-checks=0
+              -DMTL5_TEST_EXPECT_HWY_TARGET=HWY_NEON_BF16
             cmake_args: -DMTL5_NATIVE_ARCH=ON
             require_sve2: true
           - name: Linux ARM64 Highway native, scalable SVE2 kept (g++-14)
@@ -768,7 +778,9 @@ jobs:
             lane: native-scalable
             cc: gcc-14
             cxx: g++-14
-            cxx_flags: -DMTL5_TEST_EXPECT_HWY_TARGET=HWY_SVE2
+            cxx_flags: >-
+              --param=vect-max-version-for-alias-checks=0
+              -DMTL5_TEST_EXPECT_HWY_TARGET=HWY_SVE2
             cmake_args: -DMTL5_NATIVE_ARCH=ON -DMTL5_NATIVE_SCALABLE_SVE=ON
             require_sve2: true
             measure_scalable: true
