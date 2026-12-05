@@ -1,10 +1,13 @@
 # TEMPORARY diagnostic for issue 1016 -- not for merge (follow-up to #1059).
 #
-# g++-13 scalable-SVE code aborts op_test_sylvester on CPU part 0xd84, and
-# g++-14 -march=native fixes that but miscompiles test_ell_matrix with SVE2
-# (the assembler rejects `whilewr p15.d,wzr,wzr`). This tries the candidate
-# configurations for the native ARM64 lanes: each builds op_test_sylvester
-# (run 20 times) and mat_test_ell_matrix.
+# On CPU part 0xd84: g++-13 scalable-SVE code aborts op_test_sylvester;
+# g++-14 -march=native fails to assemble test_ell_matrix (whilewr with wzr);
+# clang-18 is clean but Highway treats SVE2 as broken before Clang 22. So the
+# scalable-SVE2 lane needs a GCC. This builds and runs the WHOLE suite, on
+# 0xd84 runners only, for the two lane candidates:
+#   scalable  g++-14 -march=native, vectorizer alias versioning off
+#             (--param=vect-max-version-for-alias-checks=0), SVE2 kept
+#   neon      clang-18 -march=native, Highway SVE targets disabled (NEON_BF16)
 name: diag-1016
 
 on:
@@ -16,46 +19,45 @@ permissions:
   contents: read
 
 jobs:
-  candidates:
-    name: candidates ${{ matrix.copy }}
+  suite:
+    name: ${{ matrix.lane }} ${{ matrix.copy }}
     runs-on: ubuntu-24.04-arm
     strategy:
       fail-fast: false
       matrix:
-        copy: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+        copy: [1, 2, 3, 4, 5, 6]
+        lane: [scalable, neon]
+        include:
+          - lane: scalable
+            cxx: g++-14
+            flags: -march=native --param=vect-max-version-for-alias-checks=0 -DMTL5_TEST_EXPECT_HWY_TARGET=HWY_SVE2
+            cmake_args: -DMTL5_NATIVE_SCALABLE_SVE=ON
+          - lane: neon
+            cxx: clang++-18
+            flags: -DMTL5_TEST_EXPECT_HWY_TARGET=HWY_NEON_BF16
+            cmake_args: ""
     steps:
+      - name: CPU
+        id: cpu
+        run: |
+          part=$(grep -m1 'CPU part' /proc/cpuinfo | awk '{print $4}')
+          echo "part=$part" >> "$GITHUB_OUTPUT"; echo "CPU part $part"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.cpu.outputs.part == '0xd84'
         with:
           persist-credentials: false
-      - name: Build and run the candidates
+      - name: Build and test the whole suite
+        if: steps.cpu.outputs.part == '0xd84'
+        env:
+          FLAGS: ${{ matrix.flags }}
         run: |
           set +e
-          part=$(grep -m1 'CPU part' /proc/cpuinfo | awk '{print $4}')
-          echo "CPU part $part"
-          # Only the 0xd84 runners tell the candidates apart (diagnostic 2,
-          # first run: all six on N2 built and ran every candidate cleanly).
-          [ "$part" = 0xd84 ] || exit 0
-          g++-14 --version | head -1; clang++-18 --version | head -1; as --version | head -1
-          variant() {   # name cxx flags...
-            local name=$1 cxx=$2; shift 2
-            local dir="build-$name" res="" aborts=0
-            cmake -B "$dir" -DCMAKE_CXX_STANDARD=20 -DCMAKE_CXX_COMPILER="$cxx" \
-              -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="$*" \
-              -DMTL5_WITH_HIGHWAY=ON -DMTL5_NATIVE_FAST_GEMM=ON > "$dir.cfg.log" 2>&1
-            if cmake --build "$dir" --parallel 4 --target mat_test_ell_matrix > "$dir.ell.log" 2>&1; then
-              res="ell builds"
-            else
-              res="ell FAILS ($(grep -m1 -oE 'Error: [^-]*-- .[a-z]+ [^ ]*' "$dir.ell.log"))"
-            fi
-            if cmake --build "$dir" --parallel 4 --target op_test_sylvester > "$dir.syl.log" 2>&1; then
-              bin=$(find "$dir" -type f -name op_test_sylvester -perm -u+x -print -quit)
-              for i in $(seq 1 20); do "$bin" > /dev/null 2>&1 || aborts=$((aborts + 1)); done
-              res="$res; sylvester $aborts/20 aborts"
-            else
-              res="$res; sylvester build FAILS"
-            fi
-            echo "RESULT part=$part $name ($*): $res"
-          }
-          variant g14-native        g++-14     -march=native
-          variant clang18-native    clang++-18 -march=native
-          variant g13-native-vl128  g++-13     -march=native -msve-vector-bits=128
+          cmake -B build -DCMAKE_CXX_STANDARD=20 -DCMAKE_CXX_COMPILER=${{ matrix.cxx }} \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS="$FLAGS" -DMTL5_WITH_HIGHWAY=ON \
+            -DMTL5_NATIVE_FAST_GEMM=ON -DMTL5_NATIVE_ARCH=ON ${{ matrix.cmake_args }} > cfg.log 2>&1
+          if ! cmake --build build --parallel 4 > build.log 2>&1; then
+            echo "RESULT ${{ matrix.lane }} part=0xd84: BUILD FAILS"; grep -m5 -E "Error|error:" build.log; exit 0
+          fi
+          ctest --test-dir build --output-on-failure -j4 > test.log 2>&1
+          echo "RESULT ${{ matrix.lane }} part=0xd84: $(grep -E 'tests passed|tests failed' test.log)"
+          grep -E "\*\*\*|Failed|aborted" test.log | head -10
