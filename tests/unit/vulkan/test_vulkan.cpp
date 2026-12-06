@@ -978,7 +978,7 @@ TEST_CASE("vulkan: lu_factor and cholesky_factor run blocked on the GPU, across 
         CHECK(dt::count(dt::path::getrs_vulkan) == 10);
         CHECK(dt::count(dt::path::potrs_vulkan) == 10);
     }
-    SECTION("device memory the host cannot map: the GPU copies the panels to and from shared scratch") {
+    SECTION("device memory the host cannot map: the GPU copies the panels to and from mapped scratch") {
         const unmapped_device_memory unmapped;
         const factor_setup setup(8);
         for (std::size_t n : {9u, 37u}) check_both<dev>(n);

@@ -880,10 +880,18 @@ struct allocation_owner {
 /// the buffers the work uses may be freed after it. The caller holds the mutex
 /// for the recorder's whole life.
 struct recorder {
+    /// Room for one more handle before a Vulkan object is created, so the
+    /// push_back after it cannot throw and leak the object; geometrically.
+    template <typename T>
+    static void room_for_one(std::vector<T>& v) {
+        if (v.size() == v.capacity()) v.reserve(2 * v.size() + 8);
+    }
+
     const char*                   what;
     std::vector<VkCommandBuffer>  cbs;      // cbs[i] signals fences[i]
     std::vector<VkFence>          fences;
     std::vector<VkDescriptorPool> pools;
+    std::uint32_t                 pool_used = 0;   // sets taken from pools.back()
     std::size_t                   submitted = 0;   // cbs[0, submitted) were submitted
     std::size_t                   waited    = 0;   // and [0, waited) have completed
     bool                          open      = false;   // cbs.back() is recording
@@ -900,7 +908,14 @@ struct recorder {
         // Nothing submitted may still run when its buffers are freed:
         // wait_fence_locked returns only once the work is complete, the
         // device lost, or else aborts.
-        for (; waited < submitted; ++waited) wait_fence_locked(fences[waited], what);
+        // A device lost meanwhile is recorded before the message is built,
+        // which may fail to allocate: the remaining waits still run.
+        for (; waited < submitted; ++waited) {
+            try {
+                wait_fence_locked(fences[waited], what);
+            } catch (...) {
+            }
+        }
         if (!cbs.empty()) vkFreeCommandBuffers(c.device, c.pool, static_cast<std::uint32_t>(cbs.size()), cbs.data());
         for (VkFence f : fences) vkDestroyFence(c.device, f, nullptr);
         for (VkDescriptorPool p : pools) vkDestroyDescriptorPool(c.device, p, nullptr);
@@ -916,8 +931,8 @@ struct recorder {
             if (int rc = submit(); rc != 0) return rc;
         if (!open) {
             auto& c = ctx();
-            cbs.reserve(cbs.size() + 1);
-            fences.reserve(fences.size() + 1);
+            room_for_one(cbs);
+            room_for_one(fences);
             VkCommandBufferAllocateInfo cba{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
             cba.commandPool        = c.pool;
             cba.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
@@ -945,30 +960,31 @@ struct recorder {
     VkCommandBuffer cb() const { return cbs.back(); }
 
     /// A descriptor set for one dispatch, from pools of 64 sets, freed with
-    /// the recorder: a set may not change while a submission uses it.
+    /// the recorder: a set may not change while a submission uses it. A pool
+    /// is asked only for the sets it still has: Vulkan 1.0 without
+    /// VK_KHR_maintenance1 does not allow asking a full one.
     int descriptor_set(VkDescriptorSet& set) {
         auto& c = ctx();
+        constexpr std::uint32_t sets = 64;
+        if (pools.empty() || pool_used == sets) {
+            VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4 * sets};
+            VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+            dpi.maxSets       = sets;
+            dpi.poolSizeCount = 1;
+            dpi.pPoolSizes    = &size;
+            room_for_one(pools);
+            VkDescriptorPool pool = VK_NULL_HANDLE;
+            if (VkResult r = vkCreateDescriptorPool(c.device, &dpi, nullptr, &pool); r != VK_SUCCESS)
+                return fail_vk(r, what);
+            pools.push_back(pool);   // room made: cannot throw
+            pool_used = 0;
+        }
         VkDescriptorSetAllocateInfo dsa{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        dsa.descriptorPool     = pools.back();
         dsa.descriptorSetCount = 1;
         dsa.pSetLayouts        = &c.set_layout;
-        if (!pools.empty()) {
-            dsa.descriptorPool = pools.back();
-            if (vkAllocateDescriptorSets(c.device, &dsa, &set) == VK_SUCCESS) return 0;
-        }
-        // The last pool is full (VK_ERROR_OUT_OF_POOL_MEMORY, or a
-        // fragmented pool): another one.
-        constexpr std::uint32_t sets = 64;
-        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4 * sets};
-        VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        dpi.maxSets       = sets;
-        dpi.poolSizeCount = 1;
-        dpi.pPoolSizes    = &size;
-        pools.reserve(pools.size() + 1);
-        VkDescriptorPool pool = VK_NULL_HANDLE;
-        if (VkResult r = vkCreateDescriptorPool(c.device, &dpi, nullptr, &pool); r != VK_SUCCESS) return fail_vk(r, what);
-        pools.push_back(pool);
-        dsa.descriptorPool = pool;
         if (VkResult r = vkAllocateDescriptorSets(c.device, &dsa, &set); r != VK_SUCCESS) return fail_vk(r, what);
+        ++pool_used;
         return 0;
     }
 
@@ -1379,9 +1395,10 @@ bool bindable(std::initializer_list<std::size_t> bytes) {
 
 /// The rows x cols block of `m` at (r0, c0) to `y`, or from it, as an exact
 /// copy (saxpy2d.comp with alpha 1, beta 0). The factorizations exchange
-/// panels with the host through `y`, scratch memory both can address: it is
-/// shared memory, cached on the Adreno 623, where the CPU reads A's device
-/// memory (uncached there) at about 230 MB/s. The GPU's copy works for either
+/// panels with the host through `y`, scratch memory both can address: a
+/// mapped buffer with the memory a staging buffer takes, cached on the
+/// Adreno 623, where the CPU reads A's device memory (uncached there) at about
+/// 230 MB/s. The GPU's copy works for either
 /// order of A, and for device memory the host cannot map at all.
 int copy_block_locked(strided m, std::size_t r0, std::size_t c0, std::size_t rows, std::size_t cols, strided y,
                       bool to_m, const char* what) {
@@ -1420,16 +1437,19 @@ int sgetrf_locked(strided A, std::size_t n, std::uint32_t* piv, float* diag, int
         *status = -1;
         return 0;
     }
-    allocation* host = new_allocation(host_bytes, role::shared, what);
-    if (host == nullptr) return last_code;
-    const allocation_owner host_owner{host};
+    // The host's buffer is mapped memory, as a staging buffer is, and takes
+    // the allocation slot kept for one (see new_allocation), as the panel
+    // transfers did before it.
     allocation* scratch = new_allocation(l_bytes, role::device, what);
     if (scratch == nullptr) return last_code;
     const allocation_owner scratch_owner{scratch};
+    allocation* host = new_allocation(host_bytes, role::staging, what);
+    if (host == nullptr) return last_code;
+    const allocation_owner host_owner{host};
     // After the buffers, so that it waits for the GPU before they are freed.
     recorder rec(what);
     const recording_scope scope(rec);
-    float* P = static_cast<float*>(host->mapped);   // shared memory is always mapped
+    float* P = static_cast<float*>(host->mapped);   // a staging buffer is always mapped
     auto* moved = reinterpret_cast<std::uint32_t*>(P + r_off);
     std::vector<std::uint32_t> local(nb), where;
 
@@ -1554,16 +1574,16 @@ int spotrf_locked(strided A, strided upper, std::size_t n, float* diag, int* sta
         *status = -1;
         return 0;
     }
-    allocation* host = new_allocation(host_bytes, role::shared, what);
-    if (host == nullptr) return last_code;
-    const allocation_owner host_owner{host};
     allocation* scratch = new_allocation(scratch_bytes, role::device, what);
     if (scratch == nullptr) return last_code;
     const allocation_owner scratch_owner{scratch};
+    allocation* host = new_allocation(host_bytes, role::staging, what);   // see sgetrf_locked
+    if (host == nullptr) return last_code;
+    const allocation_owner host_owner{host};
     // After the buffers, so that it waits for the GPU before they are freed.
     recorder rec(what);
     const recording_scope scope(rec);
-    float* H = static_cast<float*>(host->mapped);   // shared memory is always mapped
+    float* H = static_cast<float*>(host->mapped);   // a staging buffer is always mapped
 
     std::size_t kb = std::min(nb, n);
     if (int rc = copy_block_locked(A, 0, 0, kb, kb, {host, 0, kb, 1}, false, what); rc != 0) return rc;
