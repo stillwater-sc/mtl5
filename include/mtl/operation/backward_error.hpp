@@ -14,14 +14,16 @@
 // accumulated in double so the yardstick is precision-independent.
 //
 // A NaN or infinite entry in A, x or b (after the conversion to double) gives
-// NaN, never 0, which would read as an exact solution. Data whose norms would
-// overflow or underflow in double is scaled by powers of two first (issue 1064).
+// NaN, never 0, which would read as an exact solution. The data is scaled by
+// powers of two so that no norm overflows and no residual eta can resolve
+// underflows (issue 1064).
 
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <limits>
 #include <stdexcept>
+#include <vector>
 
 #include <mtl/mat/dense2D.hpp>
 #include <mtl/vec/dense_vector.hpp>
@@ -82,28 +84,37 @@ double normwise_backward_error(const mat::dense2D<T, PA>& A,
         return bmax > 0.0 ? 1.0 : 0.0;
 
     // Scale A by 2^sa, x by 2^sx and b by 2^(sa+sx): the residual and the
-    // denominator both scale by 2^(sa+sx), so the ratio is unchanged. The
-    // exponents put the largest entries of A and x in [1, 2), and b's below 2,
-    // so the scaled norms are at most 4n, and the larger of ||A|| ||x|| and
-    // ||b|| is at least 1. A residual small enough to underflow is then below
-    // eta's own resolution: with the dominant term at 1/4 instead, a
-    // residual of 2^-1074 rounded to 0. Each entry is scaled by its own ldexp:
-    // a combined factor could itself round to 0 or overflow. Powers of two
-    // scale exactly, so when every magnitude sits well inside double's range
-    // nothing is scaled, and nothing need be.
+    // denominator both scale by 2^(sa+sx), so the ratio is unchanged, and
+    // powers of two scale exactly. The exponents put the largest entries of A
+    // and x in [2^250, 2^251) and b's below 2^502, so:
+    // - the larger of ||A|| ||x|| and ||b|| is at least 2^500, and the scaled
+    //   norms at most n 2^502, far from overflow;
+    // - a residual that eta can resolve (eta >= 2^-1074) is at least 2^-574,
+    //   a normal number, so the final division rounds once. With the
+    //   dominant term near 1, a subnormal residual rounded twice and could
+    //   give 0 (issue 1064, from CodeRabbit's reviews).
+    // Ordinary data rounds the same way at any power-of-two scale, so its
+    // result is unchanged.
     const int ea = detail::binary_exponent(amax) - 1;   // amax / 2^ea in [1, 2)
     const int ex = detail::binary_exponent(xmax) - 1;
     const int eb = bmax > 0.0 ? detail::binary_exponent(bmax) - 1 : 0;
-    constexpr int safe = 400;   // |e| <= 400: products and sums stay normal and finite
-    int sa = 0, sx = 0;
-    if (std::abs(ea) > safe || std::abs(ex) > safe || std::abs(eb) > safe) {
-        // b dominates A x by 2^d: shrink x further so the scaled b stays below 2.
-        const int d = bmax > 0.0 ? std::max(0, eb - ea - ex) : 0;
-        sa = -ea;
-        sx = -ex - d;
-    }
+    constexpr int target = 250;
+    // b dominates A x by 2^d: shrink x further so the scaled b stays below 2^502.
+    const int d  = bmax > 0.0 ? std::max(0, eb - ea - ex) : 0;
+    const int sa = target - ea;
+    const int sx = target - ex - d;
     const int sb = sa + sx;
-    auto scaled = [](double v, int s) { return s == 0 ? v : std::ldexp(v, s); };
+    // Multiply by 2^s, exact and as cheap as the product it feeds, while 2^s
+    // is a normal double; beyond that each entry takes its own ldexp, since
+    // a combined factor would itself overflow or round to 0.
+    struct power_of_two {
+        int s; double f;
+        explicit power_of_two(int e) : s(e), f(std::abs(e) <= 1000 ? std::ldexp(1.0, e) : 0.0) {}
+        double operator()(double v) const { return f != 0.0 ? v * f : std::ldexp(v, s); }
+    };
+    const power_of_two scale_a(sa), scale_x(sx), scale_b(sb);
+    std::vector<double> xs(n);
+    for (std::size_t j = 0; j < n; ++j) xs[j] = scale_x(static_cast<double>(x[j]));
 
     double rnorm = 0.0;   // ||b - A x||_inf
     double anorm = 0.0;   // ||A||_inf   (max abs row sum)
@@ -112,14 +123,14 @@ double normwise_backward_error(const mat::dense2D<T, PA>& A,
     for (std::size_t i = 0; i < n; ++i) {
         double ax = 0.0, rowsum = 0.0;
         for (std::size_t j = 0; j < n; ++j) {
-            const double aij = scaled(static_cast<double>(A(i, j)), sa);
-            ax     += aij * scaled(static_cast<double>(x[j]), sx);
+            const double aij = scale_a(static_cast<double>(A(i, j)));
+            ax     += aij * xs[j];
             rowsum += std::abs(aij);
         }
-        const double bi = scaled(static_cast<double>(b[i]), sb);
+        const double bi = scale_b(static_cast<double>(b[i]));
         rnorm = std::max(rnorm, std::abs(bi - ax));
         anorm = std::max(anorm, rowsum);
-        xnorm = std::max(xnorm, std::abs(scaled(static_cast<double>(x[i]), sx)));
+        xnorm = std::max(xnorm, std::abs(xs[i]));
         bnorm = std::max(bnorm, std::abs(bi));
     }
     const double denom = anorm * xnorm + bnorm;

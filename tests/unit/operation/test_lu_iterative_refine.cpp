@@ -256,6 +256,18 @@ TEST_CASE("normwise_backward_error scales data whose norms overflow or underflow
         b[0] = std::ldexp(1.0, -1074);
         CHECK(normwise_backward_error(A, x, b) == std::ldexp(1.0, -1074));
     }
+    SECTION("a subnormal eta is rounded once") {
+        // r = 1.25 2^-974 against ||A|| ||x|| = 2.1875 2^100: eta is
+        // 0.571 2^-1074, which rounds to 2^-1074. With the dominant term
+        // scaled near 1, the residual rounded to 2^-1074 first and the
+        // division then gave 0.
+        mat::dense2D<double> A(2, 2);
+        A(0, 0) = 1.75 * std::ldexp(1.0, 1000); A(0, 1) = 0.0;
+        A(1, 0) = 0.0;                          A(1, 1) = std::ldexp(1.0, -74);
+        vec::dense_vector<double> x(2, 0.0), b(2, 0.0);
+        x[1] = 1.25 * std::ldexp(1.0, -900);
+        CHECK(normwise_backward_error(A, x, b) == std::ldexp(1.0, -1074));
+    }
     SECTION("scaling by a power of two leaves eta unchanged") {
         // A wrong solution of a well-scaled system (b is all ones), then the same
         // data with A scaled by 2^sa, x by 2^sx and b by 2^(sa+sx). Every entry
