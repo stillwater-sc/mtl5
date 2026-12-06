@@ -978,7 +978,7 @@ TEST_CASE("vulkan: lu_factor and cholesky_factor run blocked on the GPU, across 
         CHECK(dt::count(dt::path::getrs_vulkan) == 10);
         CHECK(dt::count(dt::path::potrs_vulkan) == 10);
     }
-    SECTION("device memory the host cannot map: the panels move through staging buffers") {
+    SECTION("device memory the host cannot map: the GPU copies the panels to and from shared scratch") {
         const unmapped_device_memory unmapped;
         const factor_setup setup(8);
         for (std::size_t n : {9u, 37u}) check_both<dev>(n);
@@ -1322,4 +1322,177 @@ TEST_CASE("vulkan: a matrix the shaders cannot bind is factored on the host, unt
     REQUIRE(cholesky_factor(dS) == 0);
     CHECK(close(to_host(dS), sref, 0.0f));
     CHECK(mtl5_vulkan_inject_fault(0) == 0);   // each fault was taken
+}
+
+namespace {
+
+// mtl5_vulkan_sgetrf and mtl5_vulkan_spotrf on a device copy of A: the
+// return code, with the factor and pivots in `F` and `piv`.
+template <typename M>
+int gpu_lu(const M& A, M& F, std::vector<std::uint32_t>& piv, int& status) {
+    using O = typename M::orientation;
+    const std::size_t n = A.num_rows();
+    auto dA = copy_to<dev>(A);
+    piv.assign(n, 0);
+    std::vector<float> diag(n);
+    const auto h = dA.data();
+    const int rc = mtl5_vulkan_sgetrf(std::is_same_v<O, tag::col_major> ? 1 : 0, n, h.object, h.offset, piv.data(),
+                                      diag.data(), &status);
+    F = to_host(dA);
+    return rc;
+}
+
+template <typename M>
+int gpu_cholesky(const M& A, M& F, int& status) {
+    using O = typename M::orientation;
+    const std::size_t n = A.num_rows();
+    auto dA = copy_to<dev>(A);
+    const auto input = copy_to<dev>(A);
+    std::vector<float> diag(n);
+    const auto h = dA.data();
+    const auto u = input.data();
+    const int rc = mtl5_vulkan_spotrf(std::is_same_v<O, tag::col_major> ? 1 : 0, n, h.object, h.offset, u.object,
+                                      u.offset, diag.data(), &status);
+    F = to_host(dA);
+    return rc;
+}
+
+struct budget_scope {
+    double previous;
+    explicit budget_scope(double flops) : previous(mtl5_vulkan_set_dispatch_budget(flops)) {}
+    ~budget_scope() { mtl5_vulkan_set_dispatch_budget(previous); }
+    budget_scope(const budget_scope&) = delete;
+    budget_scope& operator=(const budget_scope&) = delete;
+};
+
+} // namespace
+
+TEST_CASE("vulkan: the factorizations batch their dispatches into a few submissions", "[vulkan][1022]") {
+    // Each panel is one submission the host waits for, and one more that runs
+    // while the host factors the next panel. At n = 300 in panels of 128:
+    // LU makes 1 (the first panel to the host) + 2 (panel 0; the rest of its
+    // update) + 1 (panel 1, whose update is all the next panel's columns)
+    // + 1 (the last panel back into A); Cholesky 1 + 1 + 1 + 1, since an
+    // update of fewer than 512 rows is one block, which covers the next
+    // diagonal block. Made one by one, they took dozens of submissions.
+    require_vulkan();
+    const factor_setup setup(0);
+    const std::size_t n = 300;
+    const auto A = nonsymmetric<tag::row_major>(n);
+    const auto S = spd<tag::col_major>(n);
+    auto ref = A;
+    std::vector<std::size_t> ref_piv;
+    REQUIRE(lu_factor(ref, ref_piv) == 0);
+    auto sref = S;
+    REQUIRE(cholesky_factor(sref) == 0);
+
+    auto F = A;
+    std::vector<std::uint32_t> piv;
+    int status = -1;
+    std::size_t before = mtl5_vulkan_submissions();
+    REQUIRE(gpu_lu(A, F, piv, status) == 0);
+    // Less the copies to and from the device, one submission each, or none
+    // when the device memory is mapped: counted from inside the call.
+    const std::size_t lu_submissions = mtl5_vulkan_submissions() - before;
+    CHECK(status == 0);
+    CHECK(close_rel(F, ref, 1e-4f));
+    CHECK(lu_submissions >= 5);
+    CHECK(lu_submissions <= 5 + 3);   // + the copies, at most 3 (in, out, and the zero fill)
+
+    auto G = S;
+    status = -1;
+    before = mtl5_vulkan_submissions();
+    REQUIRE(gpu_cholesky(S, G, status) == 0);
+    const std::size_t cholesky_submissions = mtl5_vulkan_submissions() - before;
+    CHECK(status == 0);
+    CHECK(close_rel(G, sref, 1e-4f));
+    CHECK(cholesky_submissions >= 4);
+    CHECK(cholesky_submissions <= 4 + 6);   // + two matrices' copies
+}
+
+TEST_CASE("vulkan: factorizations with many submissions in flight", "[vulkan][1022]") {
+    // A dispatch budget of one FLOP makes every sgemm dispatch (one row of
+    // tiles, one step of k) a submission of its own, so the update the GPU
+    // runs while the host factors the next panel is many submissions, all in
+    // flight at once.
+    require_vulkan();
+    const factor_setup setup(16);
+    const budget_scope budget(1.0);
+    const std::size_t n = 90;
+    for (bool col : {false, true}) {
+        auto run = [](auto A, auto S) {
+            auto ref = A;
+            std::vector<std::size_t> ref_piv;
+            REQUIRE(lu_factor(ref, ref_piv) == 0);
+            auto F = A;
+            std::vector<std::uint32_t> piv;
+            int status = -1;
+            REQUIRE(gpu_lu(A, F, piv, status) == 0);
+            CHECK(status == 0);
+            bool same_pivots = true;
+            for (std::size_t i = 0; i < piv.size(); ++i) same_pivots = same_pivots && piv[i] == ref_piv[i];
+            CHECK(same_pivots);
+            CHECK(close_rel(F, ref, 1e-4f));
+
+            auto sref = S;
+            REQUIRE(cholesky_factor(sref) == 0);
+            auto G = S;
+            status = -1;
+            REQUIRE(gpu_cholesky(S, G, status) == 0);
+            CHECK(status == 0);
+            CHECK(close_rel(G, sref, 1e-4f));
+        };
+        if (col) run(nonsymmetric<tag::col_major>(n), spd<tag::col_major>(n));
+        else run(nonsymmetric<tag::row_major>(n), spd<tag::row_major>(n));
+    }
+}
+
+TEST_CASE("vulkan: a batched submission that fails, with others in flight", "[vulkan][1022]") {
+    // Fault site 4 fails a factorization's submission (VK_ERROR_UNKNOWN),
+    // after `skips` that succeed: the first, one the host waits for, or one
+    // made while the work before it still runs (a budget of one FLOP makes
+    // each sgemm dispatch a submission). The call reports a Vulkan error, not
+    // memory exhaustion; it waits for what it submitted before it frees its
+    // buffers; and the backend goes on working.
+    require_vulkan();
+    const factor_setup setup(16);
+    const budget_scope budget(1.0);
+    const std::size_t n = 60;
+    const auto A = nonsymmetric<tag::row_major>(n);
+    const auto S = spd<tag::row_major>(n);
+    auto ref = A;
+    std::vector<std::size_t> ref_piv;
+    REQUIRE(lu_factor(ref, ref_piv) == 0);
+    auto sref = S;
+    REQUIRE(cholesky_factor(sref) == 0);
+    for (int skips : {0, 1, 2, 5, 30}) {
+        INFO("skips = " << skips);
+        auto F = A;
+        std::vector<std::uint32_t> piv;
+        int status = -1;
+        mtl5_vulkan_inject_fault_after(4, skips);
+        CHECK(gpu_lu(A, F, piv, status) == 3);
+        CHECK(mtl5_vulkan_last_error_code() == 3);
+        CHECK(mtl5_vulkan_inject_fault(0) == 0);   // taken
+        CHECK(vulkan::available());
+
+        auto G = S;
+        mtl5_vulkan_inject_fault_after(4, skips);
+        CHECK(gpu_cholesky(S, G, status) == 3);
+        CHECK(mtl5_vulkan_inject_fault(0) == 0);
+        CHECK(vulkan::available());
+    }
+    // Through lu_factor the error is an exception; then the backend factors.
+    auto dA = copy_to<dev>(A);
+    std::vector<std::size_t> piv;
+    mtl5_vulkan_inject_fault_after(4, 3);
+    CHECK_THROWS_AS(lu_factor(dA, piv), std::runtime_error);
+    mtl5_vulkan_inject_fault(0);
+    dA = copy_to<dev>(A);
+    REQUIRE(lu_factor(dA, piv) == 0);
+    CHECK(piv == ref_piv);
+    CHECK(close_rel(to_host(dA), ref, 1e-4f));
+    auto dS = copy_to<dev>(S);
+    REQUIRE(cholesky_factor(dS) == 0);
+    CHECK(close_rel(to_host(dS), sref, 1e-4f));
 }

@@ -118,32 +118,44 @@ float c00 = sC(0, 0);                     // read in place
 
 ### The factorizations
 
-`lu_factor` and `cholesky_factor` are blocked and right-looking, in panels of 128 columns (`mtl5_vulkan_sgetrf` and `mtl5_vulkan_spotrf` in `src/mtl5_vulkan.cpp`). The host does the narrow, sequential work: pivot searches and many small steps, which a GPU runs at a submission per step. The GPU does the products, which are most of the FLOPs. For each panel:
+`lu_factor` and `cholesky_factor` are blocked and right-looking, in panels of 128 columns (`mtl5_vulkan_sgetrf` and `mtl5_vulkan_spotrf` in `src/mtl5_vulkan.cpp`). The host does the narrow, sequential work: pivot searches and many small steps, which a GPU runs at a submission per step. The GPU does the products, which are most of the FLOPs.
+
+- **Panels move through cached scratch.** The GPU copies each panel (`saxpy2d.comp`, an exact copy) into a scratch buffer in shared memory, where the host factors it, and copies it back. On the Adreno every memory type is host-visible, and A's device memory is the uncached one, which the CPU reads at about 230 MB/s: reading the panels in place took 37 ms of LU's 330 at n = 2048. Shared memory is cached there. The copy also serves a discrete GPU, whose device memory the host cannot map, and either order of A. Device memory's own policy is unchanged.
+- **One or two submissions per panel.** A recorder in the runtime puts a panel's dispatches, each followed by a barrier, into one command buffer, where each was its own submission and wait (about 0.35 ms each on the Adreno, dozens per panel). A submission still ends where the sgemm work would pass the dispatch budget (see the limits below), so no job runs longer than one sgemm submission did.
+- **Look-ahead.** The first submission of a panel ends with the next panel's columns updated and copied to the host. The second, the rest of the update, runs while the host factors the next panel. On the Adreno the host's panel took about as long as the GPU's update.
+
+For each panel:
 
 - **LU:**
-  1. **The host factors the panel** (rows k to n), with partial pivoting, recursively: each half of the panel's columns is factored and applied to the other half as a small triangular solve and product. The panel then stays in cache, where a column at a time sweeps all of it once per column. On unified memory the panel is read in place; on a discrete GPU it moves through a staging buffer.
+  1. **The host factors the panel** (rows k to n), with partial pivoting, recursively: each half of the panel's columns is factored and applied to the other half as a small triangular solve and product. The panel then stays in cache, where a column at a time sweeps all of it once per column. Except for the first, it does so while the GPU finishes the previous panel's update.
   2. **`srowperm.comp`** makes the panel's interchanges in the other columns, in one pass: their net effect permutes at most 256 rows, which each workgroup moves through shared memory, 8 columns at a time.
-  3. **The block row,** U12 = L11⁻¹ A12, by forward substitution in place (`strsm.comp`, one invocation per column). Not as a product with L11's inverse, which can lose all accuracy where the substitution does not: with L11 = [[1, 0, 0], [−1, 1, 0], [−1, −1, 1]], which partial pivoting allows, and a column [2²³, 1, −2²⁴], the inverse rounds the last entry of U to 0 instead of 1.
-  4. **The trailing update,** A22 += (−L21) U12: sgemm's `UPDATE` build, with −L21 uploaded from the host's panel to scratch, where its rows are adjacent.
+  3. **The block row,** U12 = L11⁻¹ A12, by forward substitution in place (`strsm.comp`): the next panel's columns in the first submission, the others in the second. Not as a product with L11's inverse, which can lose all accuracy where the substitution does not: with L11 = [[1, 0, 0], [−1, 1, 0], [−1, −1, 1]], which partial pivoting allows, and a column [2²³, 1, −2²⁴], the inverse rounds the last entry of U to 0 instead of 1.
+  4. **The trailing update,** A22 += (−L21) U12: sgemm's `UPDATE` build, with −L21 copied from the host's panel to scratch, where its rows are adjacent. The next panel's columns first, then that panel to the host; the rest in the second submission.
 - **Cholesky:**
-  1. **The host factors the diagonal block,** L11, in the order of MTL5's host routine (`tag::subtract_sum`): each sum of products is formed, then subtracted, so a diagonal entry that should fail is not rounded to a positive one.
+  1. **The host factors the diagonal block,** L11, in the order of MTL5's host routine (`tag::subtract_sum`): each sum of products is formed, then subtracted, so a diagonal entry that should fail is not rounded to a positive one. Except for the first, it does so while the GPU finishes the previous panel's update.
   2. **The block column,** L21 = A21 L11⁻ᵀ, by forward substitution in place, as L11 L21ᵀ = A21ᵀ (`strsm.comp` on a transposed view). `saxpy2d.comp` then writes W = −L21 and L21ᵀ to scratch, where their elements are adjacent.
-  3. **The trailing update,** A22 += W L21ᵀ, in up to 4 blocks of rows, each from A22's first column through its own diagonal block: 1 + 1/blocks times the work of the lower triangle, where the whole square would be twice, in a few submissions, at about a millisecond each on the Adreno. With L21ᵀ's columns adjacent, the update runs `sgemm.comp`.
+  3. **The trailing update,** A22 += W L21ᵀ, in up to 4 blocks of rows, each from A22's first column through its own diagonal block: 1 + 1/blocks times the work of the lower triangle, where the whole square would be twice. With L21ᵀ's columns adjacent, the update runs `sgemm.comp`. The first block, which always covers the next diagonal block, ends the first submission, and that block goes to the host; the others are the second.
   4. **The upper triangle** is overwritten by those blocks, so it is copied back at the end from the input's copy (`saxpy2d.comp`, above the diagonal, a plain load and store), and the factorization leaves it as it was, as the host's does.
 
 **Speed** on the Adreno 623, `mtl5_bench`'s `accel` area, in device memory, GFLOP/s:
 
 | | n = 1024 | 2048 | 4096 |
 |---|---:|---:|---:|
-| LU on the GPU | 7.1 | 17.4 | 31.1 |
+| LU on the GPU | 12.5 | 23.5 | 36.0 |
+| LU on the GPU, before batching and look-ahead | 7.1 | 17.4 | 31.1 |
 | LU, MTL5's generic host routine | 5.2 | 4.3 | 3.9 |
-| LU, OpenBLAS on the four Cortex-A78C cores | 25.1 | 33.8 | 41.1 |
-| Cholesky on the GPU | 4.1 | 12.3 | 20.6 |
+| LU, OpenBLAS on the four Cortex-A78C cores | 25.3 | 33.3 | 41.0 |
+| Cholesky on the GPU | 8.9 | 15.5 | 26.3 |
+| Cholesky on the GPU, before batching and look-ahead | 4.1 | 12.3 | 20.6 |
 | Cholesky, MTL5's generic host routine | 2.3 | 2.3 | 2.2 |
-| Cholesky, OpenBLAS | 32.2 | 40.8 | 50.7 |
+| Cholesky, OpenBLAS | 20.7 | 29.9 | 40.5 |
 
-- **Against OpenBLAS the GPU does not win** at any order the 128 MiB buffers allow (n ≤ 5792). So with LAPACK linked, `lu_gpu_min_order` and `cholesky_gpu_min_order` default to the largest `std::size_t`, and the host factors. A program on a GPU that wins sets them to the order where it does. `mtl5_bench` sets them to 0, so its device rows time the GPU in a LAPACK build too.
+The GPU rows and OpenBLAS's come from one run (2026-12-05). An earlier run measured OpenBLAS's Cholesky at 32.2 / 40.8 / 50.7; the generic routines are from that run.
+
+- **Where LU's time goes now,** at n = 2048 (about 220 ms): the host's panels, 91 ms, are the critical path, with the GPU's second submissions done within them; the first submissions take 47 ms; and the first panel and the input's copy (for the host fallback) most of the rest. At n = 4096 the GPU's update is the critical path. Cholesky's host work is small, so its time is the GPU's.
+- **Against OpenBLAS the GPU does not win** at any order the 128 MiB buffers allow (n ≤ 5792), though LU comes within 12% at n = 4096. So with LAPACK linked, `lu_gpu_min_order` and `cholesky_gpu_min_order` default to the largest `std::size_t`, and the host factors. A program on a GPU that wins sets them to the order where it does. `mtl5_bench` sets them to 0, so its device rows time the GPU in a LAPACK build too.
 - **Without LAPACK the GPU always factors.** Below n = 512 the two are within a few milliseconds of each other, and a matrix of one panel (n ≤ 128) is factored on the host in any case; the GPU path's fixed cost shows most in Cholesky at n = 128, 1.4 ms against the host's 0.4. From n = 512 the GPU is faster, and at n = 2048 and 4096 4 to 10 times faster.
+- **What batching and look-ahead took:** the panels' reads from uncached memory, about 0.35 ms per submission, and the host's panel and the GPU's update one after the other. Moving U12's substitution for the columns past the next panel into the second submission gained little: the GPU was then the bound.
 - **What it took, at n = 2048:** the first version ran LU at 11 GFLOP/s and Cholesky at 4. The read-write binding of `C` halved the update's speed (above); a column-at-a-time panel spent 260 ms on the host where the recursive one spends about 100; a sequential swap shader took 5 ms per panel; and a Cholesky update by many blocks of rows took two submissions and a masked add per block. `strsm.comp` first solved one column per invocation, reading the solved elements back through `B`'s read-write binding, which halved both factorizations again; it now gives each row an invocation, which keeps its row of 16 columns in registers, and adds the products in the same order.
 - **A matrix the shaders cannot bind,** a buffer larger than `maxStorageBufferRange`, is found before the GPU changes it, and the host routine factors it, as it did before this backend factored. `mtl5_vulkan_inject_fault(3)` stands in for one, for tests.
 - **Near the edge of definiteness, blocked differs from unblocked.** Within a panel the host forms each sum and then subtracts it, as MTL5's host routine does, but across panels each panel's update is subtracted in turn. A matrix whose last pivot is within rounding of 0 can then pass on the GPU where the unblocked host routine rejects it, or the reverse, as with LAPACK's blocked `spotrf`. Such a matrix is singular at `float` precision either way.
@@ -166,7 +178,7 @@ float c00 = sC(0, 0);                     // read in place
 - **Memory that runs out** raises `std::bad_alloc`: Vulkan's out-of-memory results, the allocation count, or a heap too small. The backend keeps working.
 - **Any other failed Vulkan call** raises `std::runtime_error` from the MTL5 call that made it, with Vulkan's message. The backend keeps working, unless the device was lost.
 - **A lost device** disables the backend: later calls raise `std::runtime_error`, and so does host access to shared memory, whose contents Vulkan no longer guarantees. Pointers taken before the loss must not be used. Containers can still be destroyed, since Vulkan treats a lost device's resources as no longer in use.
-- **Waiting for submitted work.** Every call is synchronous: when it returns, the GPU no longer touches its buffers. If waiting for the work fails, other than by losing the device, the wait is retried, and then the whole device is waited for. If either wait succeeds, the call returns normally. If neither does, the process aborts with a message rather than hand the caller shared memory the GPU might still write; this is the one failure a caller cannot catch.
+- **Waiting for submitted work.** Every call is synchronous: when it returns, the GPU no longer touches its buffers. If waiting for the work fails, other than by losing the device, the wait is retried, and then the whole device is waited for. If either wait succeeds, the call returns normally. If neither does, the process aborts with a message rather than hand the caller shared memory the GPU might still write; this is the one failure a caller cannot catch. A factorization, which lets some submissions run while the host works, waits for all of them before it returns, on failure too.
 - **A borrowed result.** A result in a memory space that does not allocate (caller-owned buffers) works as any other: when it overlaps an operand, the product goes through a temporary in Vulkan device memory and is copied back.
 
 ## Choosing the device
@@ -181,13 +193,14 @@ The backend uses one Vulkan device for the whole process.
 `tests/unit/vulkan/` checks MTL5's host routines against the GPU's results for:
 - **Allocations and copies,** including unaligned byte copies and copies through staging buffers.
 - **Every orientation of `mult`,** at sizes across the shader's tile edges, and operands at offsets inside a larger buffer.
-- **LU and Cholesky** in both orientations, in device and shared memory, across the panel edges (with 8-column panels and the default 128), through the staging path, and against the host routines: the factor, the pivots, the untouched upper triangle, and the solves. The GPU path is also called directly, so a factorization that always fell back to the host would fail. Singular, NaN and indefinite matrices return the host's code and factor.
+- **LU and Cholesky** in both orientations, in device and shared memory, across the panel edges (with 8-column panels and the default 128), in device memory the host does not map, and against the host routines: the factor, the pivots, the untouched upper triangle, and the solves. The GPU path is also called directly, so a factorization that always fell back to the host would fail. Singular, NaN and indefinite matrices return the host's code and factor.
+- **The factorizations' submissions:** how many a factorization makes (`mtl5_vulkan_submissions`), so the batching cannot quietly come undone; factorizations with many submissions in flight at once (a dispatch budget of one FLOP); and a submission that fails after 0 to 30 that succeed (`mtl5_vulkan_inject_fault_after(4, skips)`), which reports a Vulkan error and leaves the backend working.
 - **The edge cases:** empty dimensions and aliasing.
 - **The paths that stay off the GPU:** the host path for `double`, and pinned operands.
 
 A test skips itself on a machine without a Vulkan device, and fails instead when `MTL5_REQUIRE_VULKAN` is set.
 
-- **Failures injected.** `mtl5_vulkan_inject_fault` makes the next memory allocation run out, or the next fence reset fail with `VK_ERROR_UNKNOWN`. The tests check that running out raises `std::bad_alloc`, that any other failure raises `std::runtime_error`, and that the backend keeps working after either.
+- **Failures injected.** `mtl5_vulkan_inject_fault` makes the next memory allocation run out, the next fence reset fail with `VK_ERROR_UNKNOWN`, a factorization find its matrix unbindable, or a factorization's next submission fail; `mtl5_vulkan_inject_fault_after` lets that many calls at the site succeed first. The tests check that running out raises `std::bad_alloc`, that any other failure raises `std::runtime_error`, and that the backend keeps working after either.
 - **Device memory without the mapping.** Device memory is mapped for copies where the device allows it, which on the Adreno and on lavapipe is always. The tests turn that off with `mtl5_vulkan_set_device_mapping(0)`, so the staging-buffer and transfer-command paths a discrete GPU takes run too.
 - **In CI:** GitHub's hosted runners have no GPU, but Mesa's lavapipe implements Vulkan on the CPU. CI's `Linux x64 Vulkan (lavapipe)` lane builds the library and the tests and runs them there on every PR, with `MTL5_REQUIRE_VULKAN` set.
 - **On the board:** lavapipe is not the Adreno. Timing, and how a real driver behaves, are checked on the board.
@@ -225,7 +238,7 @@ On 2026-12-03 all 19 test cases (226 assertions) passed on the Adreno 623 and on
 
 - **Faster shaders:** register blocking, wider tiles, and `sgemv` tuned for each orientation.
 - **A board session on the backends page:** `platform.sh --variants vulkan` runs the device benchmarks; the Arduino board's session follows once this code is on `main`.
-- **Faster factorizations:** submissions that carry several dispatches, and a look-ahead that factors the next panel on the host while the GPU updates. Whether custom number types should reach the GPU overlaps with domain flow on the KPU (#251).
+- **Faster factorizations:** a host panel on several cores, which is LU's critical path at n = 2048; a faster `strsm.comp`; and no copy of the input where the host fallback can do without one. Whether custom number types should reach the GPU overlaps with domain flow on the KPU (#251).
 - **The other Adreno targets:** Windows on Snapdragon X and Android are untested.
 - **macOS through MoltenVK:** the backend enables Vulkan's portability extensions when the loader and device offer them, so MoltenVK's devices are listed and usable, but it has not been run there. Apple GPUs have [the Metal backend](metal-backend.md).
 - **Streams** (`stream<runtime::vulkan>`), so calls can overlap.

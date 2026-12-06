@@ -22,6 +22,8 @@ extern "C" {
 const char* mtl5_vulkan_last_error();
 int         mtl5_vulkan_last_error_code();
 int         mtl5_vulkan_inject_fault(int site);
+int         mtl5_vulkan_inject_fault_after(int site, int skips);
+std::size_t mtl5_vulkan_submissions();
 double      mtl5_vulkan_set_dispatch_budget(double flops);
 std::size_t mtl5_vulkan_sgemm_submissions();
 std::size_t mtl5_vulkan_sgemm_staged_submissions();

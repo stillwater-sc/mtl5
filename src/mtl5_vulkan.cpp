@@ -16,7 +16,10 @@
 //
 // Every function is synchronous: it submits its command buffer and waits for
 // its fence, which is what copy and the operations promise in phase 1 of the
-// design (docs/design/accelerator-backend-architecture.md). One mutex
+// design (docs/design/accelerator-backend-architecture.md). Inside, the
+// factorizations record many dispatches into a few submissions (a recorder)
+// and let the GPU run some while the host works, but they too return only
+// when the GPU is done. One mutex
 // serializes the queue, the command buffer and the descriptor pool, which
 // Vulkan requires to be externally synchronized. Each function returns 0 on
 // success and a nonzero code on failure; mtl5_vulkan_last_error() describes the
@@ -63,10 +66,19 @@ enum code : int {
 };
 
 /// Fault injection, for tests of the failure paths (mtl5_vulkan_inject_fault):
-/// the next call at the armed site fails as described there, once.
-enum fault : int { no_fault = 0, fault_allocate_memory = 1, fault_reset_fences = 2, fault_unbindable = 3 };
+/// the next call at the armed site fails as described there, once; with
+/// mtl5_vulkan_inject_fault_after, the call after `fault_skips` more.
+enum fault : int {
+    no_fault = 0, fault_allocate_memory = 1, fault_reset_fences = 2, fault_unbindable = 3, fault_batch_submit = 4
+};
 std::atomic<int> armed_fault{no_fault};
+std::atomic<int> fault_skips{0};
 bool take_fault(fault f) {
+    if (armed_fault.load() != f) return false;
+    if (fault_skips.load() > 0) {
+        fault_skips.fetch_sub(1);
+        return false;
+    }
     int expected = f;
     return armed_fault.compare_exchange_strong(expected, no_fault);
 }
@@ -94,8 +106,12 @@ constexpr std::size_t gemm_tile_cols = 128;
 std::atomic<double> dispatch_budget_flops{4.0e9};
 /// The sgemm submissions completed so far, for tests of the row blocks, and
 /// those of them that ran sgemm_staged.comp, for tests of the shader choice.
+/// Inside a factorization they are dispatches, which its recorder batches.
 std::atomic<std::size_t> sgemm_submissions{0};
 std::atomic<std::size_t> sgemm_staged_submissions{0};
+/// Every submission to the queue so far, for tests of the factorizations'
+/// batching.
+std::atomic<std::size_t> queue_submissions{0};
 
 int fail(int code, const std::string& what) {
     last_error = what;
@@ -724,7 +740,7 @@ allocation* new_allocation(std::size_t bytes, role kind, const char* what) {
 
 /// Frees a buffer and its memory. The backend is disabled only by
 /// VK_ERROR_DEVICE_LOST (a wait that cannot establish completion aborts, see
-/// wait_locked), and Vulkan treats a lost device's resources as no longer in
+/// wait_fence_locked), and Vulkan treats a lost device's resources as no longer in
 /// use, so freeing is safe then too.
 void release(allocation* a) {
     if (a == nullptr) return;
@@ -756,11 +772,11 @@ void full_barrier(VkCommandBuffer cb) {
 /// error, after which the backend is disabled. If neither wait establishes
 /// completion, returning would hand the caller shared memory the GPU may
 /// still write: that is reported and the process aborted.
-int wait_locked(const char* what) {
+int wait_fence_locked(VkFence fence, const char* what) {
     auto& c = ctx();
     VkResult w = VK_SUCCESS;
     for (int attempt = 0; attempt < 3; ++attempt) {
-        w = vkWaitForFences(c.device, 1, &c.fence, VK_TRUE, std::numeric_limits<std::uint64_t>::max());
+        w = vkWaitForFences(c.device, 1, &fence, VK_TRUE, std::numeric_limits<std::uint64_t>::max());
         if (w == VK_SUCCESS) return 0;
         if (w == VK_ERROR_DEVICE_LOST) {
             mark_lost(what, w);
@@ -778,6 +794,39 @@ int wait_locked(const char* what) {
                  "vkDeviceWaitIdle %d); aborting rather than return memory it may still write\n",
                  what, static_cast<int>(w), static_cast<int>(idle));
     std::abort();
+}
+
+/// Submit the recorded command buffer `cb`, to signal `fence`. The caller
+/// holds the mutex. The submission is made unless fault site 4 is armed and
+/// `fence` is not the context's (a recorder's submission), for tests.
+int queue_submit_locked(VkCommandBuffer cb, VkFence fence, const char* what) {
+    auto& c = ctx();
+    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
+    si.commandBufferCount = 1;
+    si.pCommandBuffers    = &cb;
+    // VK_ERROR_UNKNOWN (-13), as for fault site 2.
+    const VkResult r = fence != c.fence && take_fault(fault_batch_submit) ? static_cast<VkResult>(-13)
+                                                                          : vkQueueSubmit(c.queue, 1, &si, fence);
+    if (r == VK_SUCCESS) {
+        queue_submissions.fetch_add(1);
+        return 0;
+    }
+    if (r == VK_ERROR_DEVICE_LOST) {
+        // Vulkan treats this result like success for whether the work is
+        // pending: wait until the device is idle (or lost) before anything
+        // it may use is freed or handed back, as wait_fence_locked does. The
+        // wait comes first, and nothing before it can throw.
+        const VkResult idle = vkDeviceWaitIdle(c.device);
+        mark_lost(what, r);
+        if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) {
+            std::fprintf(stderr,
+                         "MTL5 Vulkan backend: %s: the device was lost at submission and cannot be "
+                         "waited for (vkDeviceWaitIdle %d); aborting\n",
+                         what, static_cast<int>(idle));
+            std::abort();
+        }
+    }
+    return fail_vk(r, what);
 }
 
 /// Record the commands `record` encodes, submit them and wait. The caller
@@ -802,28 +851,8 @@ int submit(const char* what, Record&& record) {
     record(c.cmd);
     full_barrier(c.cmd);
     if (VkResult r = vkEndCommandBuffer(c.cmd); r != VK_SUCCESS) return fail_vk(r, what);
-    VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
-    si.commandBufferCount = 1;
-    si.pCommandBuffers    = &c.cmd;
-    if (VkResult r = vkQueueSubmit(c.queue, 1, &si, c.fence); r != VK_SUCCESS) {
-        if (r == VK_ERROR_DEVICE_LOST) {
-            // Vulkan treats this result like success for whether the work is
-            // pending: wait until the device is idle (or lost) before anything
-            // it may use is freed or handed back, as wait_locked does. The wait
-            // comes first, and nothing before it can throw.
-            const VkResult idle = vkDeviceWaitIdle(c.device);
-            mark_lost(what, r);
-            if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) {
-                std::fprintf(stderr,
-                             "MTL5 Vulkan backend: %s: the device was lost at submission and cannot be "
-                             "waited for (vkDeviceWaitIdle %d); aborting\n",
-                             what, static_cast<int>(idle));
-                std::abort();
-            }
-        }
-        return fail_vk(r, what);
-    }
-    return wait_locked(what);
+    if (int rc = queue_submit_locked(c.cmd, c.fence, what); rc != 0) return rc;
+    return wait_fence_locked(c.fence, what);
 }
 
 /// Owns an allocation and releases it on every path: a staging buffer for one
@@ -832,6 +861,151 @@ int submit(const char* what, Record&& record) {
 struct allocation_owner {
     allocation* a;
     ~allocation_owner() { release(a); }
+};
+
+/// Records dispatches into command buffers and submits them in a few
+/// submissions, for the factorizations, which would otherwise make one
+/// submission (and wait for it) per dispatch: about 0.35 ms each on the
+/// Adreno 623, and dozens of them per panel. While a recorder is `recording`,
+/// dispatch_locked records into it instead of submitting, and follows each
+/// dispatch with a full barrier, so every command sees the results of those
+/// before it. The barriers also order the submissions after one another,
+/// since a barrier's scopes span all commands in submission order.
+///
+/// A submission ends when the next dispatch would take its work past the
+/// dispatch budget (dispatch_budget_flops: the time a driver allows one job),
+/// or at submit(). Submitted work runs while the host goes on; wait() waits for
+/// all of it. The destructor waits for whatever was submitted before it
+/// frees the command buffers, fences and descriptor pools, on every path, so
+/// the buffers the work uses may be freed after it. The caller holds the mutex
+/// for the recorder's whole life.
+struct recorder {
+    const char*                   what;
+    std::vector<VkCommandBuffer>  cbs;      // cbs[i] signals fences[i]
+    std::vector<VkFence>          fences;
+    std::vector<VkDescriptorPool> pools;
+    std::size_t                   submitted = 0;   // cbs[0, submitted) were submitted
+    std::size_t                   waited    = 0;   // and [0, waited) have completed
+    bool                          open      = false;   // cbs.back() is recording
+    bool                          broken    = false;   // a submission failed: nothing more is recorded
+    double                        flops     = 0;       // in the open command buffer
+
+    explicit recorder(const char* w) : what(w) {}
+    recorder(const recorder&) = delete;
+    recorder& operator=(const recorder&) = delete;
+
+    ~recorder() {
+        auto& c = ctx();
+        if (open) vkEndCommandBuffer(cbs.back());   // never submitted; may be freed recording or ended
+        // Nothing submitted may still run when its buffers are freed:
+        // wait_fence_locked returns only once the work is complete, the
+        // device lost, or else aborts.
+        for (; waited < submitted; ++waited) wait_fence_locked(fences[waited], what);
+        if (!cbs.empty()) vkFreeCommandBuffers(c.device, c.pool, static_cast<std::uint32_t>(cbs.size()), cbs.data());
+        for (VkFence f : fences) vkDestroyFence(c.device, f, nullptr);
+        for (VkDescriptorPool p : pools) vkDestroyDescriptorPool(c.device, p, nullptr);
+    }
+
+    /// Make room for a dispatch of `work` FLOPs (0 for one whose time does
+    /// not matter): submit the open command buffer if the dispatch would take
+    /// it past the budget, and open one if none is.
+    int reserve(double work) {
+        if (broken) return fail(vulkan_error, std::string(what) + ": an earlier submission failed");
+        if (ctx().lost.load()) return not_ready(what);
+        if (open && flops > 0 && !(flops + work <= dispatch_budget_flops.load()))
+            if (int rc = submit(); rc != 0) return rc;
+        if (!open) {
+            auto& c = ctx();
+            cbs.reserve(cbs.size() + 1);
+            fences.reserve(fences.size() + 1);
+            VkCommandBufferAllocateInfo cba{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+            cba.commandPool        = c.pool;
+            cba.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+            cba.commandBufferCount = 1;
+            VkCommandBuffer cb = VK_NULL_HANDLE;
+            if (VkResult r = vkAllocateCommandBuffers(c.device, &cba, &cb); r != VK_SUCCESS) return fail_vk(r, what);
+            VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+            VkFence f = VK_NULL_HANDLE;
+            if (VkResult r = vkCreateFence(c.device, &fci, nullptr, &f); r != VK_SUCCESS) {
+                vkFreeCommandBuffers(c.device, c.pool, 1, &cb);
+                return fail_vk(r, what);
+            }
+            cbs.push_back(cb);       // reserved: cannot throw
+            fences.push_back(f);
+            VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+            begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            if (VkResult r = vkBeginCommandBuffer(cb, &begin); r != VK_SUCCESS) return fail_vk(r, what);
+            open  = true;
+            flops = 0;
+        }
+        flops += work;
+        return 0;
+    }
+
+    VkCommandBuffer cb() const { return cbs.back(); }
+
+    /// A descriptor set for one dispatch, from pools of 64 sets, freed with
+    /// the recorder: a set may not change while a submission uses it.
+    int descriptor_set(VkDescriptorSet& set) {
+        auto& c = ctx();
+        VkDescriptorSetAllocateInfo dsa{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
+        dsa.descriptorSetCount = 1;
+        dsa.pSetLayouts        = &c.set_layout;
+        if (!pools.empty()) {
+            dsa.descriptorPool = pools.back();
+            if (vkAllocateDescriptorSets(c.device, &dsa, &set) == VK_SUCCESS) return 0;
+        }
+        // The last pool is full (VK_ERROR_OUT_OF_POOL_MEMORY, or a
+        // fragmented pool): another one.
+        constexpr std::uint32_t sets = 64;
+        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 4 * sets};
+        VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
+        dpi.maxSets       = sets;
+        dpi.poolSizeCount = 1;
+        dpi.pPoolSizes    = &size;
+        pools.reserve(pools.size() + 1);
+        VkDescriptorPool pool = VK_NULL_HANDLE;
+        if (VkResult r = vkCreateDescriptorPool(c.device, &dpi, nullptr, &pool); r != VK_SUCCESS) return fail_vk(r, what);
+        pools.push_back(pool);
+        dsa.descriptorPool = pool;
+        if (VkResult r = vkAllocateDescriptorSets(c.device, &dsa, &set); r != VK_SUCCESS) return fail_vk(r, what);
+        return 0;
+    }
+
+    /// Submit the open command buffer, if any, without waiting for it.
+    int submit() {
+        if (!open) return 0;
+        if (ctx().lost.load()) return not_ready(what);
+        open = false;
+        broken = true;   // until the submission is made
+        if (VkResult r = vkEndCommandBuffer(cbs.back()); r != VK_SUCCESS) return fail_vk(r, what);
+        if (int rc = queue_submit_locked(cbs.back(), fences.back(), what); rc != 0) return rc;
+        broken = false;
+        submitted = cbs.size();
+        return 0;
+    }
+
+    /// Submit the open command buffer and wait for everything submitted.
+    int wait() {
+        if (int rc = submit(); rc != 0) return rc;
+        for (; waited < submitted; ++waited)
+            if (int rc = wait_fence_locked(fences[waited], what); rc != 0) {
+                ++waited;   // complete or lost: not waited for again
+                return rc;
+            }
+        return 0;
+    }
+};
+
+/// The recorder that dispatch_locked records into, if any (under the mutex).
+recorder* recording = nullptr;
+
+/// Makes `r` the recorder for its scope.
+struct recording_scope {
+    explicit recording_scope(recorder& r) { recording = &r; }
+    ~recording_scope() { recording = nullptr; }
+    recording_scope(const recording_scope&) = delete;
+    recording_scope& operator=(const recording_scope&) = delete;
 };
 
 /// Copy `bytes` bytes between host memory and a buffer, through a mapped
@@ -896,7 +1070,7 @@ bool fits_u32(std::initializer_list<std::size_t> values) {
 /// workgroups. The caller holds the mutex.
 int dispatch_locked(VkPipeline pipeline, VkPipelineLayout layout, const allocation* const (&buffers)[3],
                     const void* push, std::uint32_t push_bytes, std::uint32_t groups_x, std::uint32_t groups_y,
-                    const char* what) {
+                    const char* what, double flops = 0) {
     auto& c = ctx();
     for (const allocation* b : buffers)
         if (b == nullptr) return fail(unsupported, std::string(what) + ": an operand names no buffer");
@@ -905,6 +1079,36 @@ int dispatch_locked(VkPipeline pipeline, VkPipelineLayout layout, const allocati
             return fail(unsupported, std::string(what) + ": an operand's buffer (" + std::to_string(b->size) +
                                " bytes) exceeds the device's maxStorageBufferRange (" +
                                std::to_string(c.props.limits.maxStorageBufferRange) + ")");
+    // Binding 3 is the result again (see the descriptor set layout in init).
+    auto bind = [&](VkDescriptorSet set) {
+        VkDescriptorBufferInfo info[4];
+        VkWriteDescriptorSet writes[4];
+        for (std::uint32_t i = 0; i < 4; ++i) {
+            info[i]   = {buffers[i < 3 ? i : 2]->buffer, 0, VK_WHOLE_SIZE};
+            writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            writes[i].dstSet          = set;
+            writes[i].dstBinding      = i;
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[i].pBufferInfo     = &info[i];
+        }
+        vkUpdateDescriptorSets(c.device, 4, writes, 0, nullptr);
+    };
+    auto record = [&](VkCommandBuffer cb, VkDescriptorSet set) {
+        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
+        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
+        vkCmdPushConstants(cb, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_bytes, push);
+        vkCmdDispatch(cb, groups_x, groups_y, 1);
+    };
+    if (recording != nullptr) {
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        if (int rc = recording->reserve(flops); rc != 0) return rc;
+        if (int rc = recording->descriptor_set(set); rc != 0) return rc;
+        bind(set);
+        record(recording->cb(), set);
+        full_barrier(recording->cb());
+        return 0;
+    }
     VkDescriptorSetAllocateInfo dsa{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
     dsa.descriptorPool     = c.descriptors;
     dsa.descriptorSetCount = 1;
@@ -917,26 +1121,8 @@ int dispatch_locked(VkPipeline pipeline, VkPipelineLayout layout, const allocati
         VkDescriptorSet s;
         ~set_owner() { vkFreeDescriptorSets(c.device, c.descriptors, 1, &s); }
     } owner{c, set};
-    // Binding 3 is the result again (see the descriptor set layout in init).
-    VkDescriptorBufferInfo info[4];
-    VkWriteDescriptorSet writes[4];
-    for (std::uint32_t i = 0; i < 4; ++i) {
-        info[i]   = {buffers[i < 3 ? i : 2]->buffer, 0, VK_WHOLE_SIZE};
-        writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-        writes[i].dstSet          = set;
-        writes[i].dstBinding      = i;
-        writes[i].descriptorCount = 1;
-        writes[i].descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        writes[i].pBufferInfo     = &info[i];
-    }
-    vkUpdateDescriptorSets(c.device, 4, writes, 0, nullptr);
-    const int rc = submit(what, [&](VkCommandBuffer cb) {
-        vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
-        vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
-        vkCmdPushConstants(cb, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_bytes, push);
-        vkCmdDispatch(cb, groups_x, groups_y, 1);
-    });
-    return rc;
+    bind(set);
+    return submit(what, [&](VkCommandBuffer cb) { record(cb, set); });
 }
 
 /// Element strides of a matrix stored row-major as rows x cols, used as op(M):
@@ -1033,9 +1219,10 @@ int sgemm_locked(std::size_t m, std::size_t n, std::size_t k, strided a, strided
             // A later part of a product continues the sums in X; every part
             // of an update adds to X.
             const int acc = add ? update : k0 != 0 ? accumulate : store;
+            const std::size_t tiles = (mb - 1) / gemm_tile_rows + 1;
             const int rc = dispatch_locked(ctx().gemm_pipeline[staged][acc], ctx().gemm_layout[staged][acc], buffers,
-                                           &shape, sizeof shape, u32(gx),
-                                           u32((mb - 1) / gemm_tile_rows + 1), what);
+                                           &shape, sizeof shape, u32(gx), u32(tiles), what,
+                                           step_cost * static_cast<double>(kb) * static_cast<double>(tiles));
             if (rc != 0) return rc;
             sgemm_submissions.fetch_add(1);
             if (staged) sgemm_staged_submissions.fetch_add(1);
@@ -1101,58 +1288,6 @@ int trsm_locked(std::size_t kb, std::size_t w, strided l, bool unit, strided b, 
                            unit ? 1u : 0u};
     const allocation* const buffers[3] = {l.a, l.a, b.a};
     return dispatch_locked(ctx().trsm_pipeline, ctx().trsm_layout, buffers, &shape, sizeof shape, u32(gx), 1, what);
-}
-
-/// Copy the rows x cols block of `m` at (r0, c0) to the host as row-major
-/// (`to_device` false), or from the host into it. Through the mapped address
-/// when there is one, else through a staging buffer, one copy region per line
-/// along m's adjacent dimension (rs or cs is 1). The caller holds the mutex.
-int block_locked(strided m, std::size_t r0, std::size_t c0, std::size_t rows, std::size_t cols, float* h,
-                 bool to_device, const char* what) {
-    if (rows == 0 || cols == 0) return 0;
-    auto* a = const_cast<allocation*>(m.a);
-    const std::size_t base = m.off + r0 * m.rs + c0 * m.cs;
-    if (a->mapped != nullptr) {
-        float* p = static_cast<float*>(a->mapped) + base;
-        for (std::size_t i = 0; i < rows; ++i)
-            for (std::size_t j = 0; j < cols; ++j) {
-                float& e = p[i * m.rs + j * m.cs];
-                if (to_device) e = h[i * cols + j];
-                else h[i * cols + j] = e;
-            }
-        return 0;
-    }
-    if (m.cs != 1 && m.rs != 1) return fail(unsupported, std::string(what) + ": neither dimension is adjacent");
-    const bool by_rows = m.cs == 1;
-    const std::size_t lines = by_rows ? rows : cols, len = by_rows ? cols : rows;
-    const std::size_t stride = by_rows ? m.rs : m.cs;
-    allocation* staging = new_allocation(rows * cols * sizeof(float), role::staging, what);
-    if (staging == nullptr) return last_code;
-    const allocation_owner owner{staging};
-    float* s = static_cast<float*>(staging->mapped);
-    // The staging buffer holds the block line by line: element (i, j) is
-    // s[i * cols + j] by rows, s[j * rows + i] by columns.
-    auto at = [&](std::size_t i, std::size_t j) -> float& { return by_rows ? s[i * cols + j] : s[j * rows + i]; };
-    std::vector<VkBufferCopy> regions(lines);
-    for (std::size_t l = 0; l < lines; ++l) {
-        const VkDeviceSize line = l * len * sizeof(float), there = (base + l * stride) * sizeof(float);
-        regions[l] = to_device ? VkBufferCopy{line, there, len * sizeof(float)}
-                               : VkBufferCopy{there, line, len * sizeof(float)};
-    }
-    if (to_device) {
-        for (std::size_t i = 0; i < rows; ++i)
-            for (std::size_t j = 0; j < cols; ++j) at(i, j) = h[i * cols + j];
-        return submit(what, [&](VkCommandBuffer cb) {
-            vkCmdCopyBuffer(cb, staging->buffer, a->buffer, static_cast<std::uint32_t>(lines), regions.data());
-        });
-    }
-    const int rc = submit(what, [&](VkCommandBuffer cb) {
-        vkCmdCopyBuffer(cb, a->buffer, staging->buffer, static_cast<std::uint32_t>(lines), regions.data());
-    });
-    if (rc != 0) return rc;
-    for (std::size_t i = 0; i < rows; ++i)
-        for (std::size_t j = 0; j < cols; ++j) h[i * cols + j] = at(i, j);
-    return 0;
 }
 
 /// The width of the panels of the blocked factorizations; see
@@ -1242,81 +1377,144 @@ bool bindable(std::initializer_list<std::size_t> bytes) {
     return true;
 }
 
-/// LU with partial pivoting, P * A = L * U, blocked and right-looking. For
-/// each panel of nb columns:
-///   1. the host factors the panel (rows k .. n), interchanging its rows
-///      (panel_lu);
-///   2. srowperm.comp makes the same interchanges in the other columns, as
-///      one permutation of the rows they touch;
-///   3. U12 = L11^-1 A12 by forward substitution (strsm.comp), in place;
-///   4. A22 += (-L21) U12, which is A22 - L21 U12, by sgemm's UPDATE build,
-///      with -L21 uploaded from the host's panel to scratch, where its rows
-///      are adjacent: from A, whose rows are n apart, the update ran slower.
+/// The rows x cols block of `m` at (r0, c0) to `y`, or from it, as an exact
+/// copy (saxpy2d.comp with alpha 1, beta 0). The factorizations exchange
+/// panels with the host through `y`, scratch memory both can address: it is
+/// shared memory, cached on the Adreno 623, where the CPU reads A's device
+/// memory (uncached there) at about 230 MB/s. The GPU's copy works for either
+/// order of A, and for device memory the host cannot map at all.
+int copy_block_locked(strided m, std::size_t r0, std::size_t c0, std::size_t rows, std::size_t cols, strided y,
+                      bool to_m, const char* what) {
+    const strided b = at(m, r0, c0);
+    return to_m ? axpy_locked(rows, cols, y, b, 1.0f, 0.0f, whole, what)
+                : axpy_locked(rows, cols, b, y, 1.0f, 0.0f, whole, what);
+}
+
+/// LU with partial pivoting, P * A = L * U, blocked and right-looking, with a
+/// look-ahead of one panel. The host factors each panel of nb columns (rows
+/// k .. n) in `host`, interchanging its rows (panel_lu). Then, for panel k:
+///   1. one submission, which the host waits for:
+///      - the panel goes back into A;
+///      - srowperm.comp makes its interchanges in the other columns, as one
+///        permutation of the rows they touch;
+///      - -L21 goes to scratch, where its rows are adjacent (from A, whose
+///        rows are n apart, the update ran slower);
+///      - in the next panel's columns only: U12 = L11^-1 A12 by forward
+///        substitution (strsm.comp), in place, and A22 += (-L21) U12 by
+///        sgemm's UPDATE build; then that panel goes to `host`;
+///   2. the same for the other columns is submitted, and while the GPU runs
+///      it, the host factors the next panel; then it waits.
+/// The host's panel took about as long as the GPU's update on the Adreno 623,
+/// and the substitution a third of that: with both off the critical path, LU
+/// ran twice as fast at n = 2048.
 /// Stops at the first pivot that is zero or NaN, with *status its 1-based
 /// index; the caller then has the host factor the input. The caller holds the
 /// mutex.
 int sgetrf_locked(strided A, std::size_t n, std::uint32_t* piv, float* diag, int* status, const char* what) {
     const std::size_t nb = panel_width(n);
-    // Scratch: -L21 (n x nb) in floats, then the rows a panel's interchanges
-    // move (2 * most_moved_rows uint32).
-    const std::size_t l_off = 0, r_off = n * nb;
-    if (!bindable({static_cast<std::size_t>(A.a->size), (r_off + 2 * most_moved_rows) * sizeof(float)})) {
+    // host: the panel (n x nb, row-major), then the rows a panel's
+    // interchanges move (2 * most_moved_rows uint32). scratch: -L21 (n x nb).
+    const std::size_t r_off = n * nb;
+    const std::size_t host_bytes = (r_off + 2 * most_moved_rows) * sizeof(float), l_bytes = n * nb * sizeof(float);
+    if (!bindable({static_cast<std::size_t>(A.a->size), host_bytes, l_bytes})) {
         *status = -1;
         return 0;
     }
-    allocation* scratch = new_allocation((r_off + 2 * most_moved_rows) * sizeof(float), role::device, what);
+    allocation* host = new_allocation(host_bytes, role::shared, what);
+    if (host == nullptr) return last_code;
+    const allocation_owner host_owner{host};
+    allocation* scratch = new_allocation(l_bytes, role::device, what);
     if (scratch == nullptr) return last_code;
-    const allocation_owner owner{scratch};
-    std::vector<float> P, negl;
-    std::vector<std::uint32_t> local(nb), where, moved;
-    for (std::size_t k = 0; k < n; k += nb) {
-        const std::size_t kb = std::min(nb, n - k), rows = n - k;
-        P.resize(rows * kb);
-        if (int rc = block_locked(A, k, k, rows, kb, P.data(), false, what); rc != 0) return rc;
-        if (const std::size_t bad = panel_lu({P.data(), rows, kb}, 0, kb, local.data(), diag + k); bad != 0) {
+    const allocation_owner scratch_owner{scratch};
+    // After the buffers, so that it waits for the GPU before they are freed.
+    recorder rec(what);
+    const recording_scope scope(rec);
+    float* P = static_cast<float*>(host->mapped);   // shared memory is always mapped
+    auto* moved = reinterpret_cast<std::uint32_t*>(P + r_off);
+    std::vector<std::uint32_t> local(nb), where;
+
+    std::size_t kb = std::min(nb, n);
+    if (int rc = copy_block_locked(A, 0, 0, n, kb, {host, 0, kb, 1}, false, what); rc != 0) return rc;
+    if (int rc = rec.wait(); rc != 0) return rc;
+    std::size_t bad = panel_lu({P, n, kb}, 0, kb, local.data(), diag);
+    for (std::size_t k = 0;;) {
+        if (bad != 0) {
             *status = static_cast<int>(k + bad);
             return 0;
         }
+        const std::size_t rows = n - k, w = rows - kb;
         for (std::size_t c = 0; c < kb; ++c) piv[k + c] = static_cast<std::uint32_t>(k + local[c]);
-        if (int rc = block_locked(A, k, k, rows, kb, P.data(), true, what); rc != 0) return rc;
         // The interchanges as one permutation: where[i] is the panel row
         // whose contents row i holds once they are done. Only the rows that
-        // moved (at most 2 * kb) are listed: src, then dst.
+        // moved (at most 2 * kb) are listed: src, then dst. The GPU no longer
+        // reads `host` (the last wait).
         where.resize(rows);
         for (std::size_t i = 0; i < rows; ++i) where[i] = static_cast<std::uint32_t>(i);
         for (std::size_t c = 0; c < kb; ++c) std::swap(where[c], where[local[c]]);
-        moved.clear();
+        std::size_t count = 0;
         for (std::size_t i = 0; i < rows; ++i)
-            if (where[i] != i) moved.push_back(static_cast<std::uint32_t>(k + where[i]));
-        const std::size_t count = moved.size();
-        for (std::size_t i = 0; i < rows; ++i)
-            if (where[i] != i) moved.push_back(static_cast<std::uint32_t>(k + i));
-        if (count != 0 && kb < n) {
-            if (int rc = write_locked(scratch, r_off * sizeof(float), moved.data(),
-                                      moved.size() * sizeof(std::uint32_t), what);
+            if (where[i] != i) moved[count++] = static_cast<std::uint32_t>(k + where[i]);
+        for (std::size_t i = 0, t = 0; i < rows; ++i)
+            if (where[i] != i) moved[count + t++] = static_cast<std::uint32_t>(k + i);
+        if (int rc = copy_block_locked(A, k, k, rows, kb, {host, 0, kb, 1}, true, what); rc != 0) return rc;
+        if (count != 0 && kb < n)
+            if (int rc = rowperm_locked(A, n, host, r_off, count, k, k + kb, what); rc != 0) return rc;
+        if (w == 0) break;
+        const std::size_t next = k + kb, kb2 = std::min(nb, w);
+        if (int rc = trsm_locked(kb, kb2, at(A, k, k), true, at(A, k, next), what); rc != 0) return rc;
+        const strided negl{scratch, 0, kb, 1};
+        if (int rc = axpy_locked(w, kb, {host, kb * kb, kb, 1}, negl, -1.0f, 0.0f, whole, what); rc != 0) return rc;
+        if (int rc = sgemm_locked(w, kb2, kb, negl, at(A, k, next), at(A, next, next), true, what); rc != 0)
+            return rc;
+        if (int rc = copy_block_locked(A, next, next, w, kb2, {host, 0, kb2, 1}, false, what); rc != 0) return rc;
+        if (int rc = rec.wait(); rc != 0) return rc;
+        if (w > kb2) {
+            if (int rc = trsm_locked(kb, w - kb2, at(A, k, k), true, at(A, k, next + kb2), what); rc != 0) return rc;
+            if (int rc = sgemm_locked(w, w - kb2, kb, negl, at(A, k, next + kb2), at(A, next, next + kb2), true,
+                                      what);
                 rc != 0)
                 return rc;
-            if (int rc = rowperm_locked(A, n, scratch, r_off, count, k, k + kb, what); rc != 0) return rc;
+            if (int rc = rec.submit(); rc != 0) return rc;
         }
-        const std::size_t w = n - k - kb;
-        if (w == 0) continue;
-        if (int rc = trsm_locked(kb, w, at(A, k, k), true, at(A, k, k + kb), what); rc != 0) return rc;
-        negl.resize(w * kb);
-        for (std::size_t e = 0; e < w * kb; ++e) negl[e] = -P[kb * kb + e];
-        if (int rc = write_locked(scratch, l_off * sizeof(float), negl.data(), w * kb * sizeof(float), what); rc != 0)
-            return rc;
-        if (int rc = sgemm_locked(w, w, kb, {scratch, l_off, kb, 1}, at(A, k, k + kb), at(A, k + kb, k + kb), true,
-                                  what);
-            rc != 0)
-            return rc;
+        bad = panel_lu({P, w, kb2}, 0, kb2, local.data(), diag + next);   // while the GPU updates
+        if (int rc = rec.wait(); rc != 0) return rc;
+        k  = next;
+        kb = kb2;
     }
+    if (int rc = rec.wait(); rc != 0) return rc;
     *status = 0;
+    return 0;
+}
+
+/// Cholesky of the kb x kb diagonal block H (row-major) on the host, in place,
+/// in the order of the host's cholesky_factor (tag::subtract_sum): each sum of
+/// products is formed, then subtracted. Subtracting term by term can round a
+/// diagonal entry that should fail to a positive one. diag receives L's
+/// diagonal. Returns 0, or the 1-based index of the first diagonal entry that
+/// is not positive (NaN included), where it stops.
+std::size_t cholesky_block(float* H, std::size_t kb, float* diag) {
+    for (std::size_t j = 0; j < kb; ++j) {
+        float sq = 0.0f;
+        for (std::size_t p = 0; p < j; ++p) sq += H[j * kb + p] * H[j * kb + p];
+        const float d = H[j * kb + j] - sq;
+        if (!(d > 0.0f)) return j + 1;   // not positive, or NaN
+        const float l = std::sqrt(d);
+        H[j * kb + j] = l;
+        diag[j] = l;
+        for (std::size_t i = j + 1; i < kb; ++i) {
+            float t = 0.0f;
+            for (std::size_t p = 0; p < j; ++p) t += H[i * kb + p] * H[j * kb + p];
+            H[i * kb + j] = (H[i * kb + j] - t) / l;
+        }
+    }
     return 0;
 }
 
 /// The rows of each block of a Cholesky trailing update of order w: up to 4
 /// blocks, fewer for a small update (one per 512 rows), each a whole number
-/// of sgemm tiles (64 rows).
+/// of sgemm tiles (64 rows). The first block covers the next panel's
+/// diagonal block: it has all w rows, or at least 512 (w / blocks), and a
+/// panel is at most widest_panel (128) wide.
 std::size_t cholesky_update_rows(std::size_t w) {
     const std::size_t blocks = std::min<std::size_t>(4, std::max<std::size_t>(1, w / 512));
     const std::size_t rows = (w + blocks - 1) / blocks;
@@ -1324,76 +1522,85 @@ std::size_t cholesky_update_rows(std::size_t w) {
 }
 
 /// Cholesky, A = L * L^T with L in the lower triangle of A, blocked and
-/// right-looking. For each panel of nb columns:
-///   1. the host factors the diagonal block, L11;
-///   2. L21 = A21 L11^-T by forward substitution (strsm.comp), in place, as
-///      L11 L21^T = A21^T; saxpy2d.comp then writes W = -L21 and L21^T to
-///      scratch, where their elements are adjacent;
-///   3. A22 += W L21^T, which is A22 - L21 L21^T, by sgemm with UPDATE, in
-///      at most 4 blocks of rows (cholesky_update_blocks), each from the
-///      first column of A22 through its own diagonal block. Only the lower
-///      triangle is needed: the blocks do 1 + 1/blocks times its work, where
-///      the whole square would do twice; and each block is one submission,
-///      about a millisecond on the Adreno, where the triangle alone would
-///      take one per diagonal block. With L21^T's columns adjacent, the
-///      update runs sgemm.comp, not the staged shader.
-/// The updates write above the diagonal too, so at the end the upper
-/// triangle is copied back from `upper`, which holds the input's
-/// (saxpy2d.comp, above the diagonal).
+/// right-looking, with a look-ahead of one panel. The host factors each
+/// diagonal block, L11, in `host` (cholesky_block). Then, for panel k:
+///   1. one submission, which the host waits for:
+///      - L11 goes back into A;
+///      - L21 = A21 L11^-T by forward substitution (strsm.comp), in place, as
+///        L11 L21^T = A21^T; saxpy2d.comp then writes W = -L21 and L21^T to
+///        scratch, where their elements are adjacent;
+///      - A22 += W L21^T, which is A22 - L21 L21^T, by sgemm with UPDATE, in
+///        up to 4 blocks of rows (cholesky_update_rows), each from the first
+///        column of A22 through its own diagonal block: the first block here,
+///        and the next diagonal block goes to `host`;
+///   2. the other blocks are submitted, and while the GPU runs them, the host
+///      factors the next diagonal block; then it waits.
+/// Only the lower triangle is needed: the blocks do 1 + 1/blocks times its
+/// work, where the whole square would do twice. With L21^T's columns
+/// adjacent, the update runs sgemm.comp, not the staged shader. The updates
+/// write above the diagonal too, so at the end the upper triangle is copied
+/// back from `upper`, which holds the input's (saxpy2d.comp, above the
+/// diagonal).
 /// Stops at the first diagonal entry that is not positive (NaN included),
 /// with *status its 1-based index. The caller holds the mutex.
 int spotrf_locked(strided A, strided upper, std::size_t n, float* diag, int* status, const char* what) {
     const std::size_t nb = panel_width(n);
-    // Scratch, in floats: W = -L21 (n x nb), L21^T (nb x n).
+    // host: the diagonal block (nb x nb). scratch, in floats: W = -L21
+    // (n x nb), L21^T (nb x n).
     const std::size_t w_off = 0, t_off = n * nb;
-    if (!bindable({static_cast<std::size_t>(A.a->size), static_cast<std::size_t>(upper.a->size),
-                   (t_off + nb * n) * sizeof(float)})) {
+    const std::size_t host_bytes = nb * nb * sizeof(float), scratch_bytes = (t_off + nb * n) * sizeof(float);
+    if (!bindable({static_cast<std::size_t>(A.a->size), static_cast<std::size_t>(upper.a->size), host_bytes,
+                   scratch_bytes})) {
         *status = -1;
         return 0;
     }
-    allocation* scratch = new_allocation((t_off + nb * n) * sizeof(float), role::device, what);
+    allocation* host = new_allocation(host_bytes, role::shared, what);
+    if (host == nullptr) return last_code;
+    const allocation_owner host_owner{host};
+    allocation* scratch = new_allocation(scratch_bytes, role::device, what);
     if (scratch == nullptr) return last_code;
-    const allocation_owner owner{scratch};
-    std::vector<float> H(nb * nb);
-    for (std::size_t k = 0; k < n; k += nb) {
-        const std::size_t kb = std::min(nb, n - k);
-        if (int rc = block_locked(A, k, k, kb, kb, H.data(), false, what); rc != 0) return rc;
-        // In the order of the host's cholesky_factor (tag::subtract_sum): each
-        // sum of products is formed, then subtracted. Subtracting term by
-        // term can round a diagonal entry that should fail to a positive one.
-        for (std::size_t j = 0; j < kb; ++j) {
-            float sq = 0.0f;
-            for (std::size_t p = 0; p < j; ++p) sq += H[j * kb + p] * H[j * kb + p];
-            const float d = H[j * kb + j] - sq;
-            if (!(d > 0.0f)) {   // not positive, or NaN
-                *status = static_cast<int>(k + j + 1);
-                return 0;
-            }
-            const float l = std::sqrt(d);
-            H[j * kb + j] = l;
-            diag[k + j] = l;
-            for (std::size_t i = j + 1; i < kb; ++i) {
-                float t = 0.0f;
-                for (std::size_t p = 0; p < j; ++p) t += H[i * kb + p] * H[j * kb + p];
-                H[i * kb + j] = (H[i * kb + j] - t) / l;
-            }
+    const allocation_owner scratch_owner{scratch};
+    // After the buffers, so that it waits for the GPU before they are freed.
+    recorder rec(what);
+    const recording_scope scope(rec);
+    float* H = static_cast<float*>(host->mapped);   // shared memory is always mapped
+
+    std::size_t kb = std::min(nb, n);
+    if (int rc = copy_block_locked(A, 0, 0, kb, kb, {host, 0, kb, 1}, false, what); rc != 0) return rc;
+    if (int rc = rec.wait(); rc != 0) return rc;
+    std::size_t bad = cholesky_block(H, kb, diag);
+    for (std::size_t k = 0;;) {
+        if (bad != 0) {
+            *status = static_cast<int>(k + bad);
+            return 0;
         }
-        if (int rc = block_locked(A, k, k, kb, kb, H.data(), true, what); rc != 0) return rc;
+        if (int rc = copy_block_locked(A, k, k, kb, kb, {host, 0, kb, 1}, true, what); rc != 0) return rc;
         const std::size_t w = n - k - kb;
-        if (w == 0) continue;
+        if (w == 0) break;
         const strided a21 = at(A, k + kb, k), wv{scratch, w_off, kb, 1}, lt{scratch, t_off, w, 1};
         if (int rc = trsm_locked(kb, w, at(A, k, k), false, transposed(a21), what); rc != 0) return rc;
         if (int rc = axpy_locked(w, kb, a21, wv, -1.0f, 0.0f, whole, what); rc != 0) return rc;
         if (int rc = axpy_locked(kb, w, transposed(a21), lt, 1.0f, 0.0f, whole, what); rc != 0) return rc;
+        const std::size_t next = k + kb, kb2 = std::min(nb, w);
         const std::size_t block = cholesky_update_rows(w);
         for (std::size_t r = 0; r < w; r += block) {
             const std::size_t rr = std::min(block, w - r);
-            if (int rc = sgemm_locked(rr, r + rr, kb, at(wv, r, 0), lt, at(A, k + kb + r, k + kb), true, what);
-                rc != 0)
+            if (int rc = sgemm_locked(rr, r + rr, kb, at(wv, r, 0), lt, at(A, next + r, next), true, what); rc != 0)
                 return rc;
+            if (r == 0) {   // the next diagonal block is updated
+                if (int rc = copy_block_locked(A, next, next, kb2, kb2, {host, 0, kb2, 1}, false, what); rc != 0)
+                    return rc;
+                if (int rc = rec.wait(); rc != 0) return rc;
+            }
         }
+        if (int rc = rec.submit(); rc != 0) return rc;
+        bad = cholesky_block(H, kb2, diag + next);   // while the GPU updates
+        if (int rc = rec.wait(); rc != 0) return rc;
+        k  = next;
+        kb = kb2;
     }
     if (int rc = axpy_locked(n, n, upper, A, 1.0f, 0.0f, above, what); rc != 0) return rc;
+    if (int rc = rec.wait(); rc != 0) return rc;
     *status = 0;
     return 0;
 }
@@ -1413,8 +1620,23 @@ int mtl5_vulkan_last_error_code() { return last_code; }
 /// 1: the next memory allocation runs out of device memory on every memory
 /// type it tries. 2: the next fence reset returns VK_ERROR_UNKNOWN.
 /// 3: the next factorization finds A's buffer too large for the shaders to
-/// bind. 0 disarms. Returns the site armed before.
-int mtl5_vulkan_inject_fault(int site) { return armed_fault.exchange(site); }
+/// bind. 4: the next submission a factorization's recorder makes returns
+/// VK_ERROR_UNKNOWN. 0 disarms. Returns the site armed before.
+int mtl5_vulkan_inject_fault(int site) {
+    fault_skips.store(0);
+    return armed_fault.exchange(site);
+}
+
+/// For tests: as mtl5_vulkan_inject_fault, but the call at `site` that fails
+/// is the one after `skips` more (which succeed). Returns the site armed
+/// before.
+int mtl5_vulkan_inject_fault_after(int site, int skips) {
+    fault_skips.store(skips);
+    return armed_fault.exchange(site);
+}
+
+/// For tests: the submissions to the queue since the process started.
+std::size_t mtl5_vulkan_submissions() { return queue_submissions.load(); }
 
 /// For tests: the floating-point operations one sgemm submission aims to
 /// carry (see dispatch_budget_flops); returns the previous budget. A small
