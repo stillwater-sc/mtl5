@@ -39,6 +39,7 @@
 
 #include <mtl/mat/dense2D.hpp>
 #include <mtl/vec/dense_vector.hpp>
+#include <mtl/operation/backward_error.hpp>
 #include <mtl/operation/lu.hpp>
 
 namespace mtl {
@@ -98,18 +99,20 @@ lu_refine_result lu_iterative_refine(
                                  "zero or NaN pivot at step " + std::to_string(info));
 
     // ||b - A x||_inf, accumulated in double for a precision-independent yardstick.
+    // The norms keep a NaN (detail::max_keep_nan): with std::max a NaN in b gave
+    // an all-NaN x reported with rel_residual 0 (issue 1064).
     auto residual_norm = [&](const RVec& xx) {
         double m = 0.0;
         for (std::size_t i = 0; i < n; ++i) {
             double ax = 0.0;
             for (std::size_t j = 0; j < n; ++j)
                 ax += static_cast<double>(A(i, j)) * static_cast<double>(xx[j]);
-            m = std::max(m, std::abs(static_cast<double>(b[i]) - ax));
+            detail::max_keep_nan(m, std::abs(static_cast<double>(b[i]) - ax));
         }
         return m;
     };
     double bnorm = 0.0;
-    for (std::size_t i = 0; i < n; ++i) bnorm = std::max(bnorm, std::abs(static_cast<double>(b[i])));
+    for (std::size_t i = 0; i < n; ++i) detail::max_keep_nan(bnorm, std::abs(static_cast<double>(b[i])));
 
     // Initial solve x = U \ (L \ b) in Working precision, cast up to Residual.
     {
@@ -139,7 +142,7 @@ lu_refine_result lu_iterative_refine(
         // value used for correction and for convergence is a single quantity.
         double rn = 0.0;
         for (std::size_t i = 0; i < n; ++i)
-            rn = std::max(rn, std::abs(static_cast<double>(r[i])));
+            detail::max_keep_nan(rn, std::abs(static_cast<double>(r[i])));
         if (rn < best_rn) { best_rn = rn; best_x = x; stalls = 0; }
         else              { ++stalls; }
 
@@ -163,7 +166,9 @@ lu_refine_result lu_iterative_refine(
         ++res.iters;
     }
 
-    if (!std::isfinite(best_rn)) best_rn = residual_norm(x);   // max_iter <= 0
+    // No finite residual recorded (max_iter <= 0, or every residual NaN):
+    // measure the iterate that is returned, not the last correction.
+    if (!std::isfinite(best_rn)) best_rn = residual_norm(best_x);
 
     x = best_x;                                                // keep the best iterate
     res.rel_residual = (bnorm > 0.0) ? best_rn / bnorm : best_rn;

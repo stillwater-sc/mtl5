@@ -31,6 +31,10 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Fixed
 
+- **`normwise_backward_error` returned 0, the value for an exact solution, for a NaN or for data at the ends of double's range** (issue 1064). Its header calls it the termination metric for iterative refinement, so a 0 read as converged.
+  - **A NaN or infinite entry** in A, x or b now gives NaN. `std::max(m, v)` returns `m` for a NaN `v`, so the norms had skipped it.
+  - **Overflow and underflow:** ‖A‖∞ = 2e308 overflowed the denominator, and A x = 2⁻¹²⁰⁰ underflowed both terms. The data is now scaled by powers of two, which leaves the ratio unchanged, so that the dominant term is near 2⁵⁰⁰. No norm overflows, and any residual that eta can resolve stays a normal number. Ordinary data gives the same result as before, bit for bit.
+  - **`lu_iterative_refine`** reduced its residual norms the same way: a NaN in b gave an all-NaN x reported with `rel_residual` 0. It now reports NaN. When no residual is finite, it measures the iterate it returns, not the last one.
 - **The intermittent `op_test_sylvester` abort in CI was GCC 13 on one of the ARM runners' two CPU types** (issue 1016). The test throws the `std::overflow_error` it expects, but the program called `std::terminate`: the unwinder lost the return address one frame above the throw.
   - **Why it was intermittent:** GitHub's `ubuntu-24.04-arm` pool mixes Neoverse N2 (CPU part 0xd49) with a second CPU type (0xd84). A diagnostic workflow showed the abort deterministic on 0xd84, 1500 of 1500 runs, and absent on N2. Each CI job just landed on one or the other.
   - **What triggers it:** g++-13 code built for scalable SVE, under `-march=native`, the expanded feature list, or `-march=armv9-a`. Removing SVE, fixing the vector length (`-msve-vector-bits=128`, as the SVE2_128 lane does), or building with g++-14 or clang-18 gave 0 aborts on 0xd84. Pointer authentication, branch protection and the optimisation level made no difference.
