@@ -234,6 +234,17 @@ TEST_CASE("normwise_backward_error scales data whose norms overflow or underflow
         vec::dense_vector<double> x(1, std::ldexp(1.0, -500)), b(1, std::ldexp(1.0, 1000));
         CHECK(normwise_backward_error(A, x, b) == 1.0);
     }
+    SECTION("a zero A or x with a b far below the other factor") {
+        // A x = 0, so r = b and eta = 1; scaling by the nonzero factor alone
+        // would shift b to 0 and report 0.
+        mat::dense2D<double> A(1, 1); A(0, 0) = std::ldexp(1.0, 1000);
+        mat::dense2D<double> Z(1, 1); Z(0, 0) = 0.0;
+        vec::dense_vector<double> zero(1, 0.0), big(1, std::ldexp(1.0, 1000)),
+                                  tiny(1, std::ldexp(1.0, -1000));
+        CHECK(normwise_backward_error(A, zero, tiny) == 1.0);
+        CHECK(normwise_backward_error(Z, big, tiny) == 1.0);
+        CHECK(normwise_backward_error(Z, big, zero) == 0.0);
+    }
     SECTION("scaling by a power of two leaves eta unchanged") {
         // A wrong solution of a well-scaled system (b is all ones), then the same
         // data with A scaled by 2^sa, x by 2^sx and b by 2^(sa+sx). Every entry
@@ -272,4 +283,22 @@ TEST_CASE("lu_iterative_refine reports a NaN residual for a NaN in b", "[operati
     opt.max_iter = 0;                                // the fallback residual keeps it too
     res = lu_iterative_refine<float>(A, b, x, opt);
     CHECK(std::isnan(res.rel_residual));
+}
+
+TEST_CASE("lu_iterative_refine measures the returned iterate when every residual is NaN",
+          "[operation][ir][1064]") {
+    // In float, A(0,0) x0 = 2^200 overflows, so the residual is NaN and the
+    // correction turns x into NaN. The exact double-precision initial solve
+    // (2^100, 2^100) is the iterate returned, and its residual is 0.
+    mat::dense2D<float> A(2, 2);
+    A(0, 0) = std::ldexp(1.0f, 100); A(0, 1) = -std::ldexp(1.0f, 100);
+    A(1, 0) = 0.0f;                  A(1, 1) = 1.0f;
+    vec::dense_vector<float> b(2, 0.0f), x;
+    b[1] = std::ldexp(1.0f, 100);
+    lu_refine_options opt; opt.max_iter = 1;
+    auto res = lu_iterative_refine<double>(A, b, x, opt);
+    REQUIRE(x.size() == 2);
+    CHECK(x[0] == std::ldexp(1.0f, 100));
+    CHECK(x[1] == std::ldexp(1.0f, 100));
+    CHECK(res.rel_residual == 0.0);
 }

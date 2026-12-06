@@ -75,6 +75,11 @@ double normwise_backward_error(const mat::dense2D<T, PA>& A,
     }
     if (!std::isfinite(amax) || !std::isfinite(xmax) || !std::isfinite(bmax))
         return std::numeric_limits<double>::quiet_NaN();
+    // A zero A or x makes A x exactly zero, so r = b and eta = ||b|| / ||b||.
+    // Settled here because the scaling below takes no exponent from a zero
+    // factor and could shift a small b to 0.
+    if (amax == 0.0 || xmax == 0.0)
+        return bmax > 0.0 ? 1.0 : 0.0;
 
     // Scale A by 2^sa, x by 2^sx and b by 2^(sa+sx): the residual and the
     // denominator both scale by 2^(sa+sx), so the ratio is unchanged. The
@@ -84,8 +89,8 @@ double normwise_backward_error(const mat::dense2D<T, PA>& A,
     // entry is scaled by its own ldexp: a combined factor could itself round
     // to 0 or overflow. Powers of two scale exactly, so when every magnitude
     // sits well inside double's range nothing is scaled, and nothing need be.
-    const int ea = amax > 0.0 ? detail::binary_exponent(amax) : 0;
-    const int ex = xmax > 0.0 ? detail::binary_exponent(xmax) : 0;
+    const int ea = detail::binary_exponent(amax);
+    const int ex = detail::binary_exponent(xmax);
     const int eb = bmax > 0.0 ? detail::binary_exponent(bmax) : 0;
     constexpr int safe = 400;   // |e| <= 400: products and sums stay normal and finite
     int sa = 0, sx = 0;

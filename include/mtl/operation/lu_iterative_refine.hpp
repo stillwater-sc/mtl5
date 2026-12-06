@@ -166,7 +166,9 @@ lu_refine_result lu_iterative_refine(
         ++res.iters;
     }
 
-    if (!std::isfinite(best_rn)) best_rn = residual_norm(x);   // max_iter <= 0, or every residual NaN
+    // No finite residual recorded (max_iter <= 0, or every residual NaN):
+    // measure the iterate that is returned, not the last correction.
+    if (!std::isfinite(best_rn)) best_rn = residual_norm(best_x);
 
     x = best_x;                                                // keep the best iterate
     res.rel_residual = (bnorm > 0.0) ? best_rn / bnorm : best_rn;
