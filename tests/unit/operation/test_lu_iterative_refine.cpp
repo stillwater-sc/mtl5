@@ -4,7 +4,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 #include <mtl/mat/dense2D.hpp>
@@ -172,4 +174,102 @@ TEST_CASE("normwise_backward_error rejects ill-formed inputs", "[operation][ir][
     vec::dense_vector<double> good2(2, 1.0), short1(1, 1.0);
     REQUIRE_THROWS_AS(normwise_backward_error(S, short1, good2), std::invalid_argument);
     REQUIRE_THROWS_AS(normwise_backward_error(S, good2, short1), std::invalid_argument);
+}
+
+// -- issue 1064: NaN, overflow and underflow ---------------------------------------
+
+TEST_CASE("normwise_backward_error returns NaN for a non-finite entry", "[operation][ir][nbe][1064]") {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    mat::dense2D<double> I(2, 2);
+    I(0, 0) = 1.0; I(0, 1) = 0.0; I(1, 0) = 0.0; I(1, 1) = 1.0;
+    vec::dense_vector<double> one(2, 1.0);
+
+    SECTION("NaN in x") {
+        vec::dense_vector<double> x(2, nan);
+        CHECK(std::isnan(normwise_backward_error(I, x, one)));
+    }
+    SECTION("NaN in one entry of x") {
+        vec::dense_vector<double> x(2, 1.0); x[1] = nan;
+        CHECK(std::isnan(normwise_backward_error(I, x, one)));
+    }
+    SECTION("NaN in b") {
+        vec::dense_vector<double> b(2, 1.0); b[0] = nan;
+        CHECK(std::isnan(normwise_backward_error(I, one, b)));
+    }
+    SECTION("NaN in A") {
+        mat::dense2D<double> A(I); A(1, 0) = nan;
+        CHECK(std::isnan(normwise_backward_error(A, one, one)));
+    }
+    SECTION("infinity in A, x or b") {
+        mat::dense2D<double> A(I); A(0, 1) = inf;
+        CHECK(std::isnan(normwise_backward_error(A, one, one)));
+        vec::dense_vector<double> v(2, 1.0); v[1] = -inf;
+        CHECK(std::isnan(normwise_backward_error(I, v, one)));
+        CHECK(std::isnan(normwise_backward_error(I, one, v)));
+    }
+}
+
+TEST_CASE("normwise_backward_error scales data whose norms overflow or underflow", "[operation][ir][nbe][1064]") {
+    SECTION("the denominator overflows") {
+        // ||A||_inf = 2e308 overflows; the residual is (1e300, 0).
+        mat::dense2D<double> A(2, 2);
+        A(0, 0) = 1e308; A(0, 1) = -1e308; A(1, 0) = 0.0; A(1, 1) = 1.0;
+        vec::dense_vector<double> x(2, 1.0), b(2, 1.0);
+        b[0] = 1e300;
+        // 1e300 / (2e308 + 1e300), with every term divided by 1e300.
+        const double expected = 1.0 / (2e8 + 1.0);
+        CHECK_THAT(normwise_backward_error(A, x, b), Catch::Matchers::WithinRel(expected, 1e-14));
+    }
+    SECTION("the product underflows") {
+        // A x = 2^-1200 underflows to 0; r = -A x, and eta = |Ax| / (|A| |x|) = 1.
+        mat::dense2D<double> A(1, 1); A(0, 0) = std::ldexp(1.0, -600);
+        vec::dense_vector<double> x(1, std::ldexp(1.0, -600)), b(1, 0.0);
+        CHECK(normwise_backward_error(A, x, b) == 1.0);
+    }
+    SECTION("b far larger than A x") {
+        // b = 2^1000 against A x = 2^-1000: eta = 1 / (1 + 2^-2000) rounds to 1.
+        // Exercises the extra shift of x that keeps the scaled b at or below 1.
+        mat::dense2D<double> A(1, 1); A(0, 0) = std::ldexp(1.0, -500);
+        vec::dense_vector<double> x(1, std::ldexp(1.0, -500)), b(1, std::ldexp(1.0, 1000));
+        CHECK(normwise_backward_error(A, x, b) == 1.0);
+    }
+    SECTION("scaling by a power of two leaves eta unchanged") {
+        // A wrong solution of a well-scaled system (b is all ones), then the same
+        // data with A scaled by 2^sa, x by 2^sx and b by 2^(sa+sx). Every entry
+        // stays exact, but A x becomes subnormal for (-520, -520) and overflows
+        // for (1000, 23). eta must equal the unscaled value, bit for bit.
+        mat::dense2D<double> A; vec::dense_vector<double> b;
+        build_hard(A, b, 6);
+        vec::dense_vector<double> x(6, 0.0);
+        for (std::size_t i = 0; i < 6; ++i) x[i] = 0.1 * double(i + 1);
+        const double eta = normwise_backward_error(A, x, b);
+        REQUIRE(eta > 1e-3);
+        for (auto [sa, sx] : {std::pair{-520, -520}, std::pair{1000, 23}}) {
+            mat::dense2D<double> As(6, 6);
+            vec::dense_vector<double> xs(6, 0.0), bs(6, 0.0);
+            for (std::size_t i = 0; i < 6; ++i) {
+                for (std::size_t j = 0; j < 6; ++j) As(i, j) = std::ldexp(A(i, j), sa);
+                xs[i] = std::ldexp(x[i], sx);
+                bs[i] = std::ldexp(b[i], sa + sx);
+            }
+            INFO("A scaled by 2^" << sa << ", x by 2^" << sx);
+            CHECK(normwise_backward_error(As, xs, bs) == eta);
+        }
+    }
+}
+
+TEST_CASE("lu_iterative_refine reports a NaN residual for a NaN in b", "[operation][ir][1064]") {
+    mat::dense2D<double> A; vec::dense_vector<double> b;
+    build(A, b, 4);
+    b[2] = std::numeric_limits<double>::quiet_NaN();
+    vec::dense_vector<double> x;
+    lu_refine_options opt; opt.rel_tol = 1e-12;
+    auto res = lu_iterative_refine<float>(A, b, x, opt);
+    CHECK(std::isnan(res.rel_residual));
+    CHECK_FALSE(res.converged);
+
+    opt.max_iter = 0;                                // the fallback residual keeps it too
+    res = lu_iterative_refine<float>(A, b, x, opt);
+    CHECK(std::isnan(res.rel_residual));
 }
