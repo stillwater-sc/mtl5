@@ -83,19 +83,21 @@ double normwise_backward_error(const mat::dense2D<T, PA>& A,
 
     // Scale A by 2^sa, x by 2^sx and b by 2^(sa+sx): the residual and the
     // denominator both scale by 2^(sa+sx), so the ratio is unchanged. The
-    // exponents put every scaled entry at or below 1 and the larger of
-    // ||A|| ||x|| and ||b|| near 1, so the scaled norms are at most n and
-    // whatever underflows is below the rounding of the dominant term. Each
-    // entry is scaled by its own ldexp: a combined factor could itself round
-    // to 0 or overflow. Powers of two scale exactly, so when every magnitude
-    // sits well inside double's range nothing is scaled, and nothing need be.
-    const int ea = detail::binary_exponent(amax);
-    const int ex = detail::binary_exponent(xmax);
-    const int eb = bmax > 0.0 ? detail::binary_exponent(bmax) : 0;
+    // exponents put the largest entries of A and x in [1, 2), and b's below 2,
+    // so the scaled norms are at most 4n, and the larger of ||A|| ||x|| and
+    // ||b|| is at least 1. A residual small enough to underflow is then below
+    // eta's own resolution: with the dominant term at 1/4 instead, a
+    // residual of 2^-1074 rounded to 0. Each entry is scaled by its own ldexp:
+    // a combined factor could itself round to 0 or overflow. Powers of two
+    // scale exactly, so when every magnitude sits well inside double's range
+    // nothing is scaled, and nothing need be.
+    const int ea = detail::binary_exponent(amax) - 1;   // amax / 2^ea in [1, 2)
+    const int ex = detail::binary_exponent(xmax) - 1;
+    const int eb = bmax > 0.0 ? detail::binary_exponent(bmax) - 1 : 0;
     constexpr int safe = 400;   // |e| <= 400: products and sums stay normal and finite
     int sa = 0, sx = 0;
     if (std::abs(ea) > safe || std::abs(ex) > safe || std::abs(eb) > safe) {
-        // b dominates A x by 2^d: shrink x further so the scaled b fits too.
+        // b dominates A x by 2^d: shrink x further so the scaled b stays below 2.
         const int d = bmax > 0.0 ? std::max(0, eb - ea - ex) : 0;
         sa = -ea;
         sx = -ex - d;

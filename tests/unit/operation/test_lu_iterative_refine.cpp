@@ -245,6 +245,17 @@ TEST_CASE("normwise_backward_error scales data whose norms overflow or underflow
         CHECK(normwise_backward_error(Z, big, tiny) == 1.0);
         CHECK(normwise_backward_error(Z, big, zero) == 0.0);
     }
+    SECTION("a subnormal residual survives the scaling") {
+        // A x = 0 and r = b = (2^-1074, 0) against ||A|| ||x|| = 1: eta is
+        // 2^-1074. Scaling the factors into [0.5, 1) put the denominator at
+        // 1/4 and shifted b to 0.
+        mat::dense2D<double> A(2, 2);
+        A(0, 0) = std::ldexp(1.0, 1000); A(0, 1) = 0.0; A(1, 0) = 0.0; A(1, 1) = 0.0;
+        vec::dense_vector<double> x(2, 0.0), b(2, 0.0);
+        x[1] = std::ldexp(1.0, -1000);
+        b[0] = std::ldexp(1.0, -1074);
+        CHECK(normwise_backward_error(A, x, b) == std::ldexp(1.0, -1074));
+    }
     SECTION("scaling by a power of two leaves eta unchanged") {
         // A wrong solution of a well-scaled system (b is all ones), then the same
         // data with A scaled by 2^sa, x by 2^sx and b by 2^(sa+sx). Every entry
