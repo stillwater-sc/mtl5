@@ -71,3 +71,9 @@ file(GLOB ZERO_COPY_SRC "zero_copy/*.cpp")
 compile_all("true" "example" "Examples/zero_copy" "MTL5::mtl5" ${ZERO_COPY_SRC})
 find_package(Threads REQUIRED)
 target_link_libraries(example_shared_frame_pipeline PRIVATE Threads::Threads)
+
+# A Vulkan factorization's profile (#1022): run by hand on a device, not
+# registered with CTest.
+if(TARGET MTL5::vulkan)
+    compile_all("false" "example" "Examples/vulkan" "MTL5::vulkan" "vulkan/vulkan_profile.cpp")
+endif()

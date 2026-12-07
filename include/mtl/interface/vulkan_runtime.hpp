@@ -27,6 +27,8 @@ std::size_t mtl5_vulkan_submissions();
 double      mtl5_vulkan_set_dispatch_budget(double flops);
 std::size_t mtl5_vulkan_sgemm_submissions();
 std::size_t mtl5_vulkan_sgemm_staged_submissions();
+int         mtl5_vulkan_profile(int on);
+void        mtl5_vulkan_profile_read(double* gpu_ms, std::size_t* dispatches, double* host_ms);
 const char* mtl5_vulkan_init_error();
 int         mtl5_vulkan_available();
 const char* mtl5_vulkan_device_name();
@@ -153,6 +155,57 @@ private:
             throw std::runtime_error(std::string("runtime::vulkan: ") + mtl5_vulkan_last_error());
         }
         return {b, 0};
+    }
+};
+
+/// The Vulkan backend's profile (#1022): the GPU's time in each dispatch,
+/// from timestamps written before and after it, and the host's time in the
+/// factorizations' panels and waits. start() clears the totals and turns it
+/// on, stop() turns it off, read() takes the totals so far, in milliseconds.
+/// Off, the default, nothing is timed. examples/vulkan/vulkan_profile.cpp
+/// prints a factorization's profile.
+///
+/// A dispatch's time runs from when the commands before it are done (a full
+/// barrier separates them, so that is when it can start) to when it is done.
+/// The time the GPU waits for the host is in no dispatch, so a phase's GPU
+/// time against the host's wait for it shows who waits for whom.
+struct vulkan_profile {
+    /// Where a dispatch ran. `call`: a call of its own (mult, copies).
+    /// Otherwise in a factorization (mtl5_vulkan_sgetrf, mtl5_vulkan_spotrf):
+    /// `lead`, the first panel's copy to the host; `first`, the first phase of
+    /// each panel, which the host waits for; `second`, the rest of its update,
+    /// which runs while the host factors the next panel; `tail`, Cholesky's
+    /// restoring of the upper triangle.
+    enum phase : int { call = 0, lead, first, second, tail, phases };
+    /// The shader a dispatch ran: saxpy2d is the factorizations' copies of
+    /// panels to and from the host, and of -L21 (and Cholesky's L21^T).
+    enum kernel : int { sgemm = 0, sgemm_staged, sgemv, saxpy2d, srowperm, strsm, kernels };
+    /// The host's time in a factorization: its panels (Cholesky's diagonal
+    /// blocks); its waits after a first phase, after a panel (for the second
+    /// phase), and the others (the first panel's copy, and the end); and the
+    /// whole factorization in the backend, without the C++ side's copy of the
+    /// input.
+    enum host_timer : int { panel = 0, wait_first, wait_second, wait_other, factorization, host_timers };
+
+    double      gpu_ms[phases][kernels]     = {};
+    std::size_t dispatches[phases][kernels] = {};
+    double      host_ms[host_timers]        = {};
+
+    /// Throws std::runtime_error where the device's compute queue writes no
+    /// timestamps, or Vulkan is not available.
+    static void start() { vulkan::check(mtl5_vulkan_profile(1)); }
+    static void stop() { mtl5_vulkan_profile(0); }
+    static vulkan_profile read() {
+        vulkan_profile p;
+        mtl5_vulkan_profile_read(&p.gpu_ms[0][0], &p.dispatches[0][0], p.host_ms);
+        return p;
+    }
+
+    /// The GPU's time in a phase, over its kernels.
+    double gpu_total(phase ph) const {
+        double t = 0;
+        for (double k : gpu_ms[ph]) t += k;
+        return t;
     }
 };
 
