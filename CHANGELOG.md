@@ -51,6 +51,9 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Changed
 
+- **The Vulkan LU and `sgemm` are faster** (issue 1022). LU at n = 4096 runs about 3% faster on the Adreno 623.
+  - **`sgemm.comp`** keeps one offset and one step for an invocation's rows of `A` and columns of `B`, where it kept an offset for each: 16 fewer registers, and about 8% faster in a standalone product (75 to 77 GFLOP/s at n = 2048, from 69 to 72). The tuning that did not help is recorded in `docs/architecture/vulkan-backend.md`.
+  - **LU's row interchanges** are made in the next panel's columns in the first phase, which the host waits for, and in the other columns in the second. That cut the first phase's GPU time at n = 4096 from 138 ms to 71. `srowperm.comp` takes a range of columns.
 - **`mult` on Vulkan is about 3.7 times faster on the Adreno 623** (issue 1022, second part). `sgemm` on device memory went from 17.6 to 64 GFLOP/s at n = 1024, and from 17.4 to 66 at n = 2048.
   - **Register blocking:** each invocation keeps an 8 × 8 block of C in registers, and a workgroup of 128 invocations computes a 64 × 128 tile. The first shader computed 2 elements per invocation of a 16 × 16 tile.
   - **No shared memory where it isn't needed:** `sgemm.comp` reads A and B straight from their buffers, which on the Adreno was faster than staging them. It needs B's columns adjacent in memory. When A's rows are adjacent instead, the backend computes Cᵀ = Bᵀ Aᵀ, which has that form. The remaining orientations run a new `sgemm_staged.comp`, which stages B in shared memory along its adjacent dimension, at 44 to 51 GFLOP/s.
