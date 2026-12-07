@@ -28,6 +28,7 @@ double      mtl5_vulkan_set_dispatch_budget(double flops);
 std::size_t mtl5_vulkan_sgemm_submissions();
 std::size_t mtl5_vulkan_sgemm_staged_submissions();
 int         mtl5_vulkan_profile(int on);
+int         mtl5_vulkan_profile_supported();
 void        mtl5_vulkan_profile_read(double* gpu_ms, std::size_t* dispatches, double* host_ms);
 const char* mtl5_vulkan_init_error();
 int         mtl5_vulkan_available();
@@ -195,9 +196,21 @@ struct vulkan_profile {
     /// timestamps, or Vulkan is not available.
     static void start() { vulkan::check(mtl5_vulkan_profile(1)); }
     static void stop() { mtl5_vulkan_profile(0); }
+    /// Whether start() can succeed: the device's compute queue writes
+    /// timestamps.
+    static bool supported() { return mtl5_vulkan_profile_supported() != 0; }
     static vulkan_profile read() {
+        // The C function fills flat arrays, copied into the nested ones here.
+        constexpr int cells = int(phases) * int(kernels);
+        double      gpu[cells]   = {};
+        std::size_t count[cells] = {};
         vulkan_profile p;
-        mtl5_vulkan_profile_read(&p.gpu_ms[0][0], &p.dispatches[0][0], p.host_ms);
+        mtl5_vulkan_profile_read(gpu, count, p.host_ms);
+        for (int ph = 0; ph < phases; ++ph)
+            for (int k = 0; k < kernels; ++k) {
+                p.gpu_ms[ph][k]     = gpu[ph * int(kernels) + k];
+                p.dispatches[ph][k] = count[ph * int(kernels) + k];
+            }
         return p;
     }
 

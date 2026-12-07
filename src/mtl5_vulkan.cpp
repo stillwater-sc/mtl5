@@ -836,6 +836,15 @@ int kernel_of(VkPipeline pipeline);
 /// Adds the time between two timestamps to the totals of `kernel` in `ph`.
 void add_dispatch_time(int ph, int kernel, std::uint64_t t0, std::uint64_t t1);
 
+/// Makes the commands after it wait until a timestamp written before it has
+/// been written: a timestamp at the bottom of the pipe does not hold back a
+/// dispatch that follows it, which could then start before its time does.
+void after_timestamp(VkCommandBuffer cb) {
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
+                         VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+                         nullptr, 0, nullptr);
+}
+
 /// Wait for the submitted work. The calls are synchronous: when one returns,
 /// the GPU no longer touches its buffers, and the host may use shared memory
 /// again. A wait that fails for lack of memory has not established that, so
@@ -1025,6 +1034,7 @@ struct recorder {
         dispatches.push_back({static_cast<std::uint32_t>(p), slot, current_phase, kernel_of(pipeline)});
         ++next_query;
         vkCmdWriteTimestamp(cb(), VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries[p], slot);
+        after_timestamp(cb());
         return 0;
     }
     void end_timing() {
@@ -1040,8 +1050,10 @@ struct recorder {
             std::uint64_t t[2] = {};
             if (VkResult r = vkGetQueryPoolResults(c.device, queries[d.pool], d.slot, 2, sizeof t, t, sizeof t[0],
                                                    VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
-                r != VK_SUCCESS)
+                r != VK_SUCCESS) {
+                if (r == VK_ERROR_DEVICE_LOST) mark_lost(what, r);
                 return fail_vk(r, what);
+            }
             add_dispatch_time(d.phase, d.kernel, t[0], t[1]);
         }
         dispatches.clear();
@@ -1273,6 +1285,7 @@ int dispatch_locked(VkPipeline pipeline, VkPipelineLayout layout, const allocati
     const int rc = submit(what, [&](VkCommandBuffer cb) {
         vkCmdResetQueryPool(cb, c.call_queries, 0, 2);
         vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, c.call_queries, 0);
+        after_timestamp(cb);
         record(cb, set);
         vkCmdWriteTimestamp(cb, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, c.call_queries, 1);
     });
@@ -1280,8 +1293,10 @@ int dispatch_locked(VkPipeline pipeline, VkPipelineLayout layout, const allocati
     std::uint64_t t[2] = {};
     if (VkResult r = vkGetQueryPoolResults(c.device, c.call_queries, 0, 2, sizeof t, t, sizeof t[0],
                                            VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
-        r != VK_SUCCESS)
+        r != VK_SUCCESS) {
+        if (r == VK_ERROR_DEVICE_LOST) mark_lost(what, r);
         return fail_vk(r, what);
+    }
     add_dispatch_time(current_phase, kernel_of(pipeline), t[0], t[1]);
     return 0;
 }
@@ -1594,6 +1609,7 @@ int copy_block_locked(strided m, std::size_t r0, std::size_t c0, std::size_t row
 /// index; the caller then has the host factor the input. The caller holds the
 /// mutex.
 int sgetrf_locked(strided A, std::size_t n, std::uint32_t* piv, float* diag, int* status, const char* what) {
+    const host_scope whole_time(host_factorization);   // first, so it outlives the buffers and the recorder
     const std::size_t nb = panel_width(n);
     // host: the panel (n x nb, row-major), then the rows a panel's
     // interchanges move (2 * most_moved_rows uint32). scratch: -L21 (n x nb).
@@ -1615,7 +1631,6 @@ int sgetrf_locked(strided A, std::size_t n, std::uint32_t* piv, float* diag, int
     // After the buffers, so that it waits for the GPU before they are freed.
     recorder rec(what);
     const recording_scope scope(rec);
-    const host_scope whole_time(host_factorization);
     const phase_scope phase_time(phase_lead);
     // Profiling: rec.wait() and the host's panels, each timed as `which`.
     const auto wait_as = [&](int which) {
@@ -1743,6 +1758,7 @@ std::size_t cholesky_update_rows(std::size_t w) {
 /// Stops at the first diagonal entry that is not positive (NaN included),
 /// with *status its 1-based index. The caller holds the mutex.
 int spotrf_locked(strided A, strided upper, std::size_t n, float* diag, int* status, const char* what) {
+    const host_scope whole_time(host_factorization);   // first, so it outlives the buffers and the recorder
     const std::size_t nb = panel_width(n);
     // host: the diagonal block (nb x nb). scratch, in floats: W = -L21
     // (n x nb), L21^T (nb x n).
@@ -1762,7 +1778,6 @@ int spotrf_locked(strided A, strided upper, std::size_t n, float* diag, int* sta
     // After the buffers, so that it waits for the GPU before they are freed.
     recorder rec(what);
     const recording_scope scope(rec);
-    const host_scope whole_time(host_factorization);
     const phase_scope phase_time(phase_lead);
     float* H = static_cast<float*>(host->mapped);   // a staging buffer is always mapped
     // Profiling: rec.wait() and the host's diagonal blocks, each timed.
@@ -1860,6 +1875,7 @@ std::size_t mtl5_vulkan_submissions() { return queue_submissions.load(); }
 int mtl5_vulkan_profile(int on) {
     if (!ready()) return not_ready("mtl5_vulkan_profile");
     std::lock_guard<std::mutex> lock(ctx().mutex);
+    if (ctx().lost.load()) return not_ready("mtl5_vulkan_profile");   // lost while waiting for the lock
     if (on == 0) {
         profiling = false;
         return 0;
@@ -1884,6 +1900,10 @@ int mtl5_vulkan_profile(int on) {
     profiling = true;
     return 0;
 }
+
+/// Whether mtl5_vulkan_profile can turn profiling on: 1 when the device's
+/// compute queue writes timestamps, else 0 (and 0 without a device).
+int mtl5_vulkan_profile_supported() { return ready() && ctx().timestamp_bits != 0 ? 1 : 0; }
 
 /// The totals since profiling was last turned on, in milliseconds:
 /// gpu_ms[phase * 6 + kernel] and dispatches[phase * 6 + kernel], 30 each,

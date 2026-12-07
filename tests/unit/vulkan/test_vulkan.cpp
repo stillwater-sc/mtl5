@@ -1498,9 +1498,13 @@ TEST_CASE("vulkan: a batched submission that fails, with others in flight", "[vu
 }
 
 namespace {
-// Turns profiling on for its scope, and off after, even on a failure.
+// Turns profiling on for its scope, and off after, even on a failure. A
+// device whose compute queue writes no timestamps skips the section.
 struct profile_scope {
-    profile_scope() { runtime::vulkan_profile::start(); }
+    profile_scope() {
+        if (!runtime::vulkan_profile::supported()) SKIP("the device's compute queue writes no timestamps");
+        runtime::vulkan_profile::start();
+    }
     ~profile_scope() { runtime::vulkan_profile::stop(); }
     profile_scope(const profile_scope&) = delete;
     profile_scope& operator=(const profile_scope&) = delete;

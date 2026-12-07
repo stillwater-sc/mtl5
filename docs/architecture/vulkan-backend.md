@@ -203,7 +203,7 @@ The GPU rows and OpenBLAS's come from one run (2026-12-05). An earlier run measu
   - The phases: `call`, a dispatch of its own (`mult`); and in a factorization, `lead` (the first panel's copy to the host), `first` (each panel's first phase, which the host waits for), `second` (the rest of the update, while the host factors the next panel) and `tail` (Cholesky's restoring of the upper triangle).
 - **The host's time in a factorization:** its panels, its waits after each first phase and after each panel, its other waits, and the whole factorization in the backend.
 - **The cost:** on the Adreno 623 the factorizations ran within their run-to-run spread with it on.
-- **A device whose compute queue writes no timestamps** cannot turn it on: `start()` throws `std::runtime_error`.
+- **A device whose compute queue writes no timestamps** cannot turn it on: `supported()` is false there, and `start()` throws `std::runtime_error`.
 - **`examples/vulkan/vulkan_profile.cpp`** factors random matrices and prints the tables. It is built with `-DMTL5_WITH_VULKAN=ON -DMTL5_BUILD_EXAMPLES=ON` as `example_vulkan_profile`. Its arguments: `[lu|cholesky|both] [n ...]`.
 
 LU on the Adreno 623 (2026-12-06), ms per factorization:
