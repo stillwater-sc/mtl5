@@ -42,11 +42,14 @@ def main() -> None:
     ap.add_argument("--models", type=Path, default=Path("."))
     ap.add_argument("--reps", type=int, default=0, help="timed calls per size (default: 10, or 4 from n = 4096)")
     args = ap.parse_args()
+    if args.reps < 0:
+        ap.error("--reps must be 0 (automatic) or more")
 
     oq, devices = qnn_devices()
     lib = args.lib_dir / BACKENDS[args.backend]
     if not lib.exists():
         lib = Path(oq.get_library_path()).parent / BACKENDS[args.backend]
+    lib = lib.resolve()   # QNN dlopens it: a bare name would search the loader's paths instead
     os.environ.setdefault("ADSP_LIBRARY_PATH", str(lib.parent))   # where HTP's DSP-side libraries are
     opts = {"backend_path": str(lib)}
     if args.backend == "htp":
