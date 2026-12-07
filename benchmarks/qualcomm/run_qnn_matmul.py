@@ -11,8 +11,9 @@ not tell the two apart.)
     python3 run_qnn_matmul.py --backend htp [--models DIR] [n ...]
 
 Prints, per size, the time of one call (inputs in and outputs out included),
-GFLOP/s as 2 n^3 over that time, and the result's largest error relative to
-NumPy's float32 product. HTP runs in FP16 (enable_htp_fp16_precision), as
+GFLOP/s as 2 n^3 over that time, and the result's error against NumPy's
+float32 product: max |C - C_ref| / max |C_ref|, a normwise measure (a single
+small entry can be off by more). HTP runs in FP16 (enable_htp_fp16_precision), as
 the NPU computes floating point; expect relative errors near 1e-3.
 """
 import argparse
@@ -77,7 +78,7 @@ def main() -> None:
         for _ in range(reps):
             sess.run(None, feed)
         ms = (time.perf_counter() - t0) / reps * 1e3
-        print(f"n = {n}: {ms:9.2f} ms  {2 * n**3 / ms / 1e6:8.1f} GFLOP/s  relative error {err:.1e}")
+        print(f"n = {n}: {ms:9.2f} ms  {2 * n**3 / ms / 1e6:8.1f} GFLOP/s  max|err|/max|C| {err:.1e}")
 
 
 if __name__ == "__main__":

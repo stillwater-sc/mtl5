@@ -13,7 +13,9 @@ C = A B with A and B n x n, the operation `sgemm.comp` computes.
 - **`run_qnn_matmul.py`** runs them through Qualcomm's QNN, on the board,
   with onnxruntime's QNN execution provider (`onnxruntime-qnn`). It prints
   each call's time, with the inputs in and the output out, GFLOP/s, and the
-  error relative to NumPy's product.
+  error against NumPy's float32 product: the largest absolute error over all
+  entries divided by the largest magnitude of the product. That is a
+  normwise measure; a single small entry can be off by more.
 
 ```bash
 python3 make_matmul_models.py --out models            # on any machine with onnx
@@ -31,7 +33,7 @@ bundles.
 Arduino's Ubuntu 24.04 image, kernel 6.8.0-1089-qcom, `onnxruntime` 1.31.1
 with `onnxruntime-qnn` 2.5.0.
 
-| n | QNN on the NPU (HTP, FP16, burst) | relative error |
+| n | QNN on the NPU (HTP, FP16, burst) | max abs error / max abs C |
 |---|---:|---:|
 | 1024 | 2.4 ms, 902 GFLOP/s | 5e-4 |
 | 2048 | 12.4 ms, 1387 GFLOP/s | 4e-4 |
