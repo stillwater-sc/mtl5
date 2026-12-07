@@ -1371,8 +1371,10 @@ TEST_CASE("vulkan: the factorizations batch their dispatches into a few submissi
     // Each panel is one submission the host waits for, and one more that runs
     // while the host factors the next panel. At n = 300 in panels of 128:
     // LU makes 1 (the first panel to the host) + 2 (panel 0; the rest of its
-    // update) + 1 (panel 1, whose update is all the next panel's columns)
-    // + 1 (the last panel back into A); Cholesky 1 + 1 + 1 + 1, since an
+    // update and its interchanges in the other columns) + 2 (panel 1, whose
+    // update is all the next panel's columns; its interchanges in the
+    // columns to its left) + 1 (the last panel back into A); Cholesky
+    // 1 + 1 + 1 + 1, since an
     // update of fewer than 512 rows is one block, which covers the next
     // diagonal block. Made one by one, they took dozens of submissions.
     require_vulkan();
@@ -1386,22 +1388,36 @@ TEST_CASE("vulkan: the factorizations batch their dispatches into a few submissi
     auto sref = S;
     REQUIRE(cholesky_factor(sref) == 0);
 
-    auto F = A;
-    std::vector<std::uint32_t> piv;
-    int status = -1;
-    std::size_t before = mtl5_vulkan_submissions();
-    REQUIRE(gpu_lu(A, F, piv, status) == 0);
-    // Less the copies to and from the device, one submission each, or none
-    // when the device memory is mapped: counted from inside the call.
-    const std::size_t lu_submissions = mtl5_vulkan_submissions() - before;
-    CHECK(status == 0);
-    CHECK(close_rel(F, ref, 1e-4f));
-    CHECK(lu_submissions >= 5);
-    CHECK(lu_submissions <= 5 + 3);   // + the copies, at most 3 (in, out, and the zero fill)
+    // The copies to and from the device are one submission each, or none
+    // when the device memory is mapped: counted from inside the call. LU runs
+    // both ways, so a device that maps its memory checks the bound a device
+    // that does not would reach.
+    const auto lu_submissions = [&] {
+        auto F = A;
+        std::vector<std::uint32_t> piv;
+        int status = -1;
+        const std::size_t before = mtl5_vulkan_submissions();
+        REQUIRE(gpu_lu(A, F, piv, status) == 0);
+        const std::size_t count = mtl5_vulkan_submissions() - before;
+        CHECK(status == 0);
+        CHECK(close_rel(F, ref, 1e-4f));
+        return count;
+    };
+    const std::size_t lu_mapped = lu_submissions();
+    CHECK(lu_mapped >= 6);
+    CHECK(lu_mapped <= 6 + 3);   // + the copies, at most 3 (in, out, and the zero fill)
+    std::size_t lu_unmapped = 0;
+    {
+        const unmapped_device_memory unmapped;
+        lu_unmapped = lu_submissions();
+    }
+    CAPTURE(lu_mapped, lu_unmapped);
+    CHECK(lu_unmapped >= 6);
+    CHECK(lu_unmapped <= 6 + 3);
 
     auto G = S;
-    status = -1;
-    before = mtl5_vulkan_submissions();
+    int status = -1;
+    std::size_t before = mtl5_vulkan_submissions();
     REQUIRE(gpu_cholesky(S, G, status) == 0);
     const std::size_t cholesky_submissions = mtl5_vulkan_submissions() - before;
     CHECK(status == 0);
@@ -1558,11 +1574,14 @@ TEST_CASE("vulkan: profiling times each dispatch by kernel and phase", "[vulkan]
 
     SECTION("LU: the dispatches of each phase, at n = 300 in panels of 128") {
         // Panels at 0, 128 and 256. Each panel's first phase copies it back
-        // (saxpy2d), interchanges the rows (srowperm: the matrix pivots in
-        // every column), and, but for the last, solves (strsm), writes -L21
-        // (saxpy2d), updates (sgemm) and copies the next panel to the host
-        // (saxpy2d). Only panel 0's update reaches past the next panel: one
-        // strsm and one sgemm in the second phase.
+        // (saxpy2d), interchanges the rows in the next panel's columns
+        // (srowperm: the matrix pivots in every column; the last panel's in
+        // the columns to its left), and, but for the last, solves (strsm),
+        // writes -L21 (saxpy2d), updates (sgemm) and copies the next panel to
+        // the host (saxpy2d). The second phase interchanges the rows in the
+        // other columns: panel 0's right of the next panel, panel 1's left of
+        // it. Only panel 0's update reaches past the next panel: one strsm and
+        // one sgemm in the second phase.
         const profile_scope on;
         auto F = nonsymmetric<tag::row_major>(n);
         std::vector<std::uint32_t> piv;
@@ -1575,6 +1594,7 @@ TEST_CASE("vulkan: profiling times each dispatch by kernel and phase", "[vulkan]
         CHECK(p.dispatches[vp::first][vp::srowperm] == 3);
         CHECK(p.dispatches[vp::first][vp::strsm] == 2);
         CHECK(p.dispatches[vp::first][vp::sgemm] == 2);
+        CHECK(p.dispatches[vp::second][vp::srowperm] == 2);
         CHECK(p.dispatches[vp::second][vp::strsm] == 1);
         CHECK(p.dispatches[vp::second][vp::sgemm] == 1);
         CHECK(p.dispatches[vp::second][vp::saxpy2d] == 0);

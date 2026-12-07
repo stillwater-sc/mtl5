@@ -94,13 +94,13 @@ float c00 = sC(0, 0);                     // read in place
 ### The kernels
 
 - **`sgemm`:** two shaders with one tile. A workgroup of 16 × 8 = 128 invocations, the most Vulkan guarantees on every device, computes a 64 × 128 tile of `C`. Each invocation keeps an 8 × 8 block of `C` in registers, so each step of the inner index loads 8 elements of `A` and 8 of `B` for 64 multiply-adds. Each element sums its products in the order of the inner index.
-  - **`sgemm.comp`** reads `A` and `B` straight from their buffers, with no shared memory. It is the fast one when `B`'s columns are adjacent in memory: the 16 invocations of a row then read 16 adjacent elements of `B`.
+  - **`sgemm.comp`** reads `A` and `B` straight from their buffers, with no shared memory. It is the fast one when `B`'s columns are adjacent in memory: the 16 invocations of a row then read 16 adjacent elements of `B`. Each invocation keeps one offset and one step for its rows of `A` and for its columns of `B`, where an offset for each took 16 more registers; a row or column past the edge of `C` reads at most the operand's last element. That ran about 8% faster on the Adreno (below).
   - **`sgemm_staged.comp`** stages 8 steps of `B` at a time in shared memory, loaded along whichever of its dimensions is adjacent. It runs only when `B`'s columns are not adjacent and `A`'s rows are not either.
   - **The choice:** a product whose `B` has adjacent columns runs `sgemm.comp`. One whose `A` has adjacent rows instead is computed as `Cᵀ = Bᵀ Aᵀ`, which has that form, and the shader writes `C` through its transposed strides. The rest run `sgemm_staged.comp`. `mtl5_vulkan_sgemm_staged_submissions` counts those, for tests.
   - **Three builds of each:** as is, with `C` `writeonly`; with `ACCUMULATE`, where each sum starts from the value in `C`, for the later parts of a long inner index; and with `UPDATE`, `C += A B` with the sums formed from 0 and added to `C` at the end, as BLAS's `sgemm` with `beta = 1` rounds, for the factorizations' trailing updates: about 50 GFLOP/s on such an update, where `ACCUMULATE` ran at 45.
   - **`C` is read through a second binding.** The two builds that read `C` take it from binding 3, the same buffer bound `readonly`, and write it through binding 2, still `writeonly`. Read and written through one read-write binding, the Adreno ran them at 24 to 26 GFLOP/s, against 57 for the plain build. SPIR-V lets a compiler assume that two variables without the `Aliased` decoration do not overlap, and GLSL cannot say `Aliased`, so the backend adds it to both variables when it loads those builds; it cost nothing on the Adreno.
 - **`sgemv`:** one workgroup of 64 invocations computes one element of `y`. Each invocation sums a strided share of the row, and the partial sums are added as a tree.
-- **Speed of `sgemm`,** on the Adreno 623 (issue 1022, second part). The first shader, with a 16 × 16 tile and two elements of `C` per invocation, ran at about 17 GFLOP/s. A standalone harness timed variants at n = 1024 with all operands row-major:
+- **Speed of `sgemm`,** on the Adreno 623 (issue 1022, second part and later). The first shader, with a 16 × 16 tile and two elements of `C` per invocation, ran at about 17 GFLOP/s. A standalone harness timed variants at n = 1024 with all operands row-major:
 
   | variant | GFLOP/s |
   |---|---:|
@@ -113,6 +113,24 @@ float c00 = sC(0, 0);                     // read in place
 
   - **Orientation.** Reading `B` directly is fast only when its columns are adjacent: with `B` column-major it fell to 17 GFLOP/s. Staging `B` in shared memory (`sgemm_staged.comp`) runs 44 to 51 GFLOP/s in every orientation, which is why it covers the case the transposed form cannot.
   - **The GPU's peak.** A shader of independent multiply-adds runs at about 300 GFLOP/s, so `sgemm.comp` reaches about a quarter of it.
+  - **Tuned further on 2026-12-07,** with a standalone harness timing a dispatch by GPU timestamps, all operands row-major, n = 2048 unless noted:
+
+    | variant of `sgemm.comp` | GFLOP/s | registers (vec4), waves |
+    |---|---:|---|
+    | as it was | 69 to 72 | 32, 4 |
+    | `A` and `B` read as texel buffers (`texelFetch`) | 71 | |
+    | running offsets in place of `l * a_cs`, `l * b_rs` | 66 | |
+    | the next step's operands loaded before this step's products | 45 | 48, 2 |
+    | one offset and one step for the rows and the columns (now `sgemm.comp`) | 75 to 77 | 32, 4 |
+    | the same, with `B` read as `vec4`, four adjacent columns | 64 | 32, 4 |
+    | the same, 16 × 8 invocations of 8 × 4, or 16 × 16 of 4 × 8 | 66 to 68 | 16, 8 |
+    | the same, 8 × 12 or 12 × 8 per invocation | 44 | 48, 2 |
+    | the same, other workgroup shapes of 8 × 8 per invocation | 61 to 74 | 32, 4 |
+
+    - **Mesa's compiler already reads storage buffers through the texture path** (`isam`), which is why texel buffers changed nothing.
+    - **Registers set the waves:** 32 vec4 registers allow 4 waves, 48 allow 2, 16 allow 8. Loading ahead or a bigger block per invocation costs waves faster than it saves loads.
+    - **More waves did not help either:** with 8 waves and a 4 × 8 block, each step reads 12 elements for 32 products, against 16 for 64, and it ran slower. Whatever bounds it, latency, the texture cache's bandwidth, or both, every variant without shared memory landed between 61 and 77 GFLOP/s.
+    - **In LU's trailing updates** (the `UPDATE` build) the gain was smaller: their GPU time at n = 4096 went from 761 to 727 ms.
   - **Through `mult`,** `mtl5_bench`'s `accel` area on device memory: 64 GFLOP/s at n = 1024 and 66 at 2048, against 17.6 and 17.4 before. The board's four Cortex-A78C cores reach 120 and 123 at those sizes with OpenBLAS (the backends page's host row), so the CPU is still the faster one for `sgemm`.
 - **`sgemv`** is a first version, written for correctness and every orientation.
 
@@ -128,7 +146,7 @@ For each panel:
 
 - **LU:**
   1. **The host factors the panel** (rows k to n), with partial pivoting, recursively: each half of the panel's columns is factored and applied to the other half as a small triangular solve and product. The panel then stays in cache, where a column at a time sweeps all of it once per column. Except for the first, it does so while the GPU finishes the previous panel's update.
-  2. **`srowperm.comp`** makes the panel's interchanges in the other columns, in one pass: their net effect permutes at most 256 rows, which each workgroup moves through shared memory, 8 columns at a time.
+  2. **`srowperm.comp`** makes the panel's interchanges in the other columns, in one pass per range of columns: their net effect permutes at most 256 rows, which each workgroup moves through shared memory, 8 columns at a time. The next panel's columns are done in the first phase, which the host waits for; the columns left of the panel and right of the next one in the second. The last panel's are all done at once.
   3. **The block row,** U12 = L11⁻¹ A12, by forward substitution in place (`strsm.comp`): the next panel's columns in the first phase, the others in the second. Not as a product with L11's inverse, which can lose all accuracy where the substitution does not: with L11 = [[1, 0, 0], [−1, 1, 0], [−1, −1, 1]], which partial pivoting allows, and a column [2²³, 1, −2²⁴], the inverse rounds the last entry of U to 0 instead of 1.
   4. **The trailing update,** A22 += (−L21) U12: sgemm's `UPDATE` build, with −L21 copied from the host's panel to scratch, where its rows are adjacent. The next panel's columns first, then that panel to the host; the rest in the second phase.
 - **Cholesky:**
@@ -224,9 +242,27 @@ LU on the Adreno 623 (2026-12-06), ms per factorization:
 | **the call, with the C++ side's copy of the input** | **219** | **1183** |
 
 - **The second phase is the bound,** as the host's waits showed: its GPU time exceeds the panel's, and the host waits for the difference.
-- **The interchanges are half the first phase.** `srowperm.comp` takes 1 to 2 ms per panel. It moves the panel's rows in all n columns, where only the next panel's columns are needed before the host can go on.
+- **The interchanges were half the first phase.** `srowperm.comp` took 1 to 2 ms per panel. It moved the panel's rows in all n columns, where only the next panel's columns are needed before the host can go on. It now does those first and the rest in the second phase (below).
 - **The host waits about 1.5 ms longer per panel** than the first phase's dispatches take: 24 ms in all at n = 2048, 53 at 4096. That is the submission, the wait, and whatever the GPU does between dispatches.
 - **Cholesky at n = 4096:** its first phases take 179 ms on the GPU, 85 of them in `strsm.comp`, and the host waits 232 ms for them. Its second phases take 446 ms, all `sgemm`.
+
+With the interchanges split between the phases and the faster `sgemm.comp` (2026-12-07), LU at n = 4096:
+
+| | before | after |
+|---|---:|---:|
+| **first phases, GPU** | **138** | **71** |
+| `srowperm.comp` | 68 | 3.5 |
+| **the host's wait after a first phase** | **191** | **131** |
+| **second phases, GPU** | **828** | **858** |
+| `sgemm` | 762 | 727 |
+| `srowperm.comp` | – | 65 |
+| `strsm.comp` | 66 | 66 |
+| **the host's wait after a panel** | **665** | **699** |
+| **the call** | **1177 to 1196** | **1146 to 1167** |
+
+- **The call is about 3% faster** at n = 4096, alternating runs of each build. At n = 2048 the two were within their run-to-run spread.
+- **The split alone gained nothing:** the interchanges' 65 ms moved into the second phase, which is the bound. The gain is `sgemm.comp`'s, and the split makes a faster second phase count in full: the host now waits 131 ms for first phases where it waited 191.
+- **`srowperm.comp` moves about 4 GB/s:** 31 panels of 256 rows by 4096 columns, read and written, in 65 ms. Workgroups of 16 columns ran 4 times slower (16 KiB of shared memory each), and of 4 columns 1.4 times slower.
 
 ## Choosing the device
 
@@ -283,16 +319,19 @@ On 2026-12-03 all 19 test cases (226 assertions) passed on the Adreno 623 and on
 
 ## Not done yet
 
-- **Faster shaders:** register blocking, wider tiles, and `sgemv` tuned for each orientation.
+- **Faster shaders:** `sgemm` past the 61 to 77 GFLOP/s that every variant without shared memory reached (bigger blocks per invocation and wider tiles cost waves; see "Speed of `sgemm`"), and `sgemv` tuned for each orientation.
 - **A board session on the backends page:** `platform.sh --variants vulkan` runs the device benchmarks; the Arduino board's session follows once this code is on `main`.
 - **Faster factorizations, on the GPU side,** since the GPU is LU's bound. The profile (above) sets the order:
   1. **A shorter first phase.** The host waits for it after every panel.
-     - **LU's interchanges** in the next panel's columns only, the rest in the second phase: `srowperm.comp` is half of the first phase.
+     - **Done: LU's interchanges** in the next panel's columns only, the rest in the second phase (2026-12-07, above). It pays only as the second phase gets faster.
      - **The 1.5 ms per panel** between the first phase's dispatches and the host's wait: find where it goes.
      - **A faster `strsm.comp`:** 85 of Cholesky's 179 ms of first phases at n = 4096, and 66 ms of LU's second phases.
      - **A kernel for the narrow update:** a 128-column product fills few of `sgemm`'s 64 × 128 tiles. 43 ms of LU's first phases at n = 4096.
      - **Barriers only where a dispatch reads what an earlier one wrote:** the recorder puts a full barrier after every dispatch, so independent steps cannot overlap.
-  2. **A faster second phase:** `sgemm`'s register blocking from the first item. Its trailing updates are most of the GPU's time from n = 2048 up.
+  2. **A faster second phase.** Its trailing updates are most of the GPU's time from n = 2048 up.
+     - **`sgemm`:** fewer registers gained 8% (2026-12-07, above), and every variant without shared memory stayed between 61 and 77 GFLOP/s. A real gain needs another design: shared-memory tiles laid out for the Adreno, or subgroup operations to share loads.
+     - **The interchanges** at about 4 GB/s: a gather into scratch and a scatter back, each coalesced along the rows, in place of one pass through shared memory. 65 ms at n = 4096.
+     - **`strsm.comp`** in the second phase, 66 ms at n = 4096.
   3. **No copy of the input** where the host fallback can do without one.
 
   Whether custom number types should reach the GPU overlaps with domain flow on the KPU (#251).
