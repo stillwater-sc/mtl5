@@ -163,7 +163,7 @@ struct axpy_shape {
     std::uint32_t part;
 };
 struct rowperm_shape {
-    std::uint32_t n;
+    std::uint32_t col_begin, col_end;
     std::uint32_t a_off, a_rs, a_cs;
     std::uint32_t rows_off, count;
     std::uint32_t skip_begin, skip_end;
@@ -1454,18 +1454,19 @@ constexpr std::size_t most_moved_rows = 256;
 /// an LU panel's interchanges move at most twice its width of rows.
 constexpr std::size_t widest_panel = most_moved_rows / 2;
 
-/// Row dst[t] of A receives what row src[t] held, t < count, in every column
-/// of A's n columns but [skip_begin, skip_end), through srowperm.comp. The
-/// rows are uint32 in `rows` from element rows_off: src[count], then
-/// dst[count]. The caller holds the mutex.
-int rowperm_locked(strided a, std::size_t n, const allocation* rows, std::size_t rows_off, std::size_t count,
-                   std::size_t skip_begin, std::size_t skip_end, const char* what) {
-    if (count == 0 || n == 0) return 0;
-    const std::size_t gx = (n + 7) / 8;
+/// Row dst[t] of A receives what row src[t] held, t < count, in the columns
+/// [col_begin, col_end) of A but [skip_begin, skip_end), through
+/// srowperm.comp. The rows are uint32 in `rows` from element rows_off:
+/// src[count], then dst[count]. The caller holds the mutex.
+int rowperm_locked(strided a, std::size_t col_begin, std::size_t col_end, const allocation* rows,
+                   std::size_t rows_off, std::size_t count, std::size_t skip_begin, std::size_t skip_end,
+                   const char* what) {
+    if (count == 0 || col_end <= col_begin) return 0;
+    const std::size_t gx = (col_end - col_begin + 7) / 8;
     if (gx > ctx().props.limits.maxComputeWorkGroupCount[0])
         return fail(unsupported, std::string(what) + ": the matrix needs more workgroups than the device allows");
     const auto u32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
-    const rowperm_shape shape{u32(n), u32(a.off), u32(a.rs), u32(a.cs), u32(rows_off), u32(count),
+    const rowperm_shape shape{u32(col_begin), u32(col_end), u32(a.off), u32(a.rs), u32(a.cs), u32(rows_off), u32(count),
                               u32(skip_begin), u32(skip_end)};
     const allocation* const buffers[3] = {rows, rows, a.a};
     return dispatch_locked(ctx().rowperm_pipeline, ctx().rowperm_layout, buffers, &shape, sizeof shape, u32(gx), 1,
@@ -1593,15 +1594,19 @@ int copy_block_locked(strided m, std::size_t r0, std::size_t c0, std::size_t row
 /// k .. n) in `host`, interchanging its rows (panel_lu). Then, for panel k:
 ///   1. one submission, which the host waits for:
 ///      - the panel goes back into A;
-///      - srowperm.comp makes its interchanges in the other columns, as one
-///        permutation of the rows they touch;
+///      - srowperm.comp makes its interchanges in the next panel's columns,
+///        as one permutation of the rows they touch;
 ///      - -L21 goes to scratch, where its rows are adjacent (from A, whose
 ///        rows are n apart, the update ran slower);
 ///      - in the next panel's columns only: U12 = L11^-1 A12 by forward
 ///        substitution (strsm.comp), in place, and A22 += (-L21) U12 by
 ///        sgemm's UPDATE build; then that panel goes to `host`;
-///   2. the same for the other columns is submitted, and while the GPU runs
-///      it, the host factors the next panel; then it waits.
+///   2. the interchanges in the columns left of panel k and right of the
+///      next panel, and the substitution and update in the latter, are
+///      submitted, and while the GPU runs them, the host factors the next
+///      panel; then it waits.
+/// The interchanges were half of the first phase's GPU time when they covered
+/// all n columns (the profile, 2026-12-06).
 /// The host's panel took about as long as the GPU's update on the Adreno 623,
 /// and the substitution a third of that: with both off the critical path, LU
 /// ran twice as fast at n = 2048.
@@ -1670,10 +1675,14 @@ int sgetrf_locked(strided A, std::size_t n, std::uint32_t* piv, float* diag, int
         for (std::size_t i = 0, t = 0; i < rows; ++i)
             if (where[i] != i) moved[count + t++] = static_cast<std::uint32_t>(k + i);
         if (int rc = copy_block_locked(A, k, k, rows, kb, {host, 0, kb, 1}, true, what); rc != 0) return rc;
-        if (count != 0 && kb < n)
-            if (int rc = rowperm_locked(A, n, host, r_off, count, k, k + kb, what); rc != 0) return rc;
-        if (w == 0) break;
+        if (w == 0) {   // the last panel: its interchanges in the columns to its left
+            if (int rc = rowperm_locked(A, 0, k, host, r_off, count, 0, 0, what); rc != 0) return rc;
+            break;
+        }
         const std::size_t next = k + kb, kb2 = std::min(nb, w);
+        // The interchanges in the next panel's columns now, the others in the
+        // second phase: the host waits only for these.
+        if (int rc = rowperm_locked(A, next, next + kb2, host, r_off, count, 0, 0, what); rc != 0) return rc;
         if (int rc = trsm_locked(kb, kb2, at(A, k, k), true, at(A, k, next), what); rc != 0) return rc;
         const strided negl{scratch, 0, kb, 1};
         if (int rc = axpy_locked(w, kb, {host, kb * kb, kb, 1}, negl, -1.0f, 0.0f, whole, what); rc != 0) return rc;
@@ -1682,14 +1691,17 @@ int sgetrf_locked(strided A, std::size_t n, std::uint32_t* piv, float* diag, int
         if (int rc = copy_block_locked(A, next, next, w, kb2, {host, 0, kb2, 1}, false, what); rc != 0) return rc;
         if (int rc = wait_as(host_wait_first); rc != 0) return rc;
         current_phase = phase_second;
+        // The interchanges in the columns to the left of this panel and
+        // right of the next one. `moved` stays as it is until the next wait.
+        if (int rc = rowperm_locked(A, 0, n, host, r_off, count, k, next + kb2, what); rc != 0) return rc;
         if (w > kb2) {
             if (int rc = trsm_locked(kb, w - kb2, at(A, k, k), true, at(A, k, next + kb2), what); rc != 0) return rc;
             if (int rc = sgemm_locked(w, w - kb2, kb, negl, at(A, k, next + kb2), at(A, next, next + kb2), true,
                                       what);
                 rc != 0)
                 return rc;
-            if (int rc = rec.submit(); rc != 0) return rc;
         }
+        if (int rc = rec.submit(); rc != 0) return rc;
         bad = panel(w, kb2, diag + next);   // while the GPU updates
         if (int rc = wait_as(host_wait_second); rc != 0) return rc;
         k  = next;

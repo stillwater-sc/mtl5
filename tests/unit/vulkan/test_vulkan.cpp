@@ -1558,11 +1558,14 @@ TEST_CASE("vulkan: profiling times each dispatch by kernel and phase", "[vulkan]
 
     SECTION("LU: the dispatches of each phase, at n = 300 in panels of 128") {
         // Panels at 0, 128 and 256. Each panel's first phase copies it back
-        // (saxpy2d), interchanges the rows (srowperm: the matrix pivots in
-        // every column), and, but for the last, solves (strsm), writes -L21
-        // (saxpy2d), updates (sgemm) and copies the next panel to the host
-        // (saxpy2d). Only panel 0's update reaches past the next panel: one
-        // strsm and one sgemm in the second phase.
+        // (saxpy2d), interchanges the rows in the next panel's columns
+        // (srowperm: the matrix pivots in every column; the last panel's in
+        // the columns to its left), and, but for the last, solves (strsm),
+        // writes -L21 (saxpy2d), updates (sgemm) and copies the next panel to
+        // the host (saxpy2d). The second phase interchanges the rows in the
+        // other columns: panel 0's right of the next panel, panel 1's left of
+        // it. Only panel 0's update reaches past the next panel: one strsm and
+        // one sgemm in the second phase.
         const profile_scope on;
         auto F = nonsymmetric<tag::row_major>(n);
         std::vector<std::uint32_t> piv;
@@ -1575,6 +1578,7 @@ TEST_CASE("vulkan: profiling times each dispatch by kernel and phase", "[vulkan]
         CHECK(p.dispatches[vp::first][vp::srowperm] == 3);
         CHECK(p.dispatches[vp::first][vp::strsm] == 2);
         CHECK(p.dispatches[vp::first][vp::sgemm] == 2);
+        CHECK(p.dispatches[vp::second][vp::srowperm] == 2);
         CHECK(p.dispatches[vp::second][vp::strsm] == 1);
         CHECK(p.dispatches[vp::second][vp::sgemm] == 1);
         CHECK(p.dispatches[vp::second][vp::saxpy2d] == 0);
