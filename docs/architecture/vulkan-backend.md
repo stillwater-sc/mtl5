@@ -152,7 +152,18 @@ For each panel:
 
 The GPU rows and OpenBLAS's come from one run (2026-12-05). An earlier run measured OpenBLAS's Cholesky at 32.2 / 40.8 / 50.7; the generic routines are from that run.
 
-- **Where LU's time goes now,** at n = 2048 (about 220 ms): the host's panels, 91 ms, are the critical path, with the GPU's second phases done within them; the first phases take 47 ms; and the first panel and the input's copy (for the host fallback) most of the rest. At n = 4096 the GPU's update is the critical path. Cholesky's host work is small, so its time is the GPU's.
+- **Where LU's time goes now:** the GPU is the bound from n = 2048 up. Timers around the host's waits, per factorization (2026-12-06, a random matrix):
+
+  | n | LU | the host's panels | the host waits for a second phase | the host waits for a first phase |
+  |---|---:|---:|---:|---:|
+  | 1024 | 45 ms | 15 ms | 3 ms | 14 ms |
+  | 2048 | 205 ms | 67 ms | 58 ms | 53 ms |
+  | 4096 | 1180 ms | 253 ms | 645 ms | 191 ms |
+
+  - **After each panel the host waits for the GPU:** its second phase, the trailing update, is still running. A faster panel would gain nothing from n = 2048 up, and at n = 1024 at most the 11 ms the panels add.
+  - **The first phases,** which the host must wait for, are about a quarter of the run.
+  - **An earlier count** (2026-12-05) put the panels on the critical path at n = 2048. It timed the panels but not the waits after them.
+  - **Cholesky's host work is small,** so its time is the GPU's.
 - **Against OpenBLAS the GPU does not win** at any order the 128 MiB buffers allow (n ≤ 5792), though LU comes within 12% at n = 4096. So with LAPACK linked, `lu_gpu_min_order` and `cholesky_gpu_min_order` default to the largest `std::size_t`, and the host factors. A program on a GPU that wins sets them to the order where it does. `mtl5_bench` sets them to 0, so its device rows time the GPU in a LAPACK build too.
 - **Without LAPACK the GPU always factors.** Below n = 512 the two are within a few milliseconds of each other, and a matrix of one panel (n ≤ 128) is factored on the host in any case; the GPU path's fixed cost shows most in Cholesky at n = 128, 1.4 ms against the host's 0.4. From n = 512 the GPU is faster, and at n = 2048 and 4096 4 to 10 times faster.
 - **What batching and look-ahead took:** the panels' reads from uncached memory, about 0.35 ms per submission, and the host's panel and the GPU's update one after the other. Moving U12's substitution for the columns past the next panel into the second phase gained little: the GPU was then the bound.
@@ -238,7 +249,22 @@ On 2026-12-03 all 19 test cases (226 assertions) passed on the Adreno 623 and on
 
 - **Faster shaders:** register blocking, wider tiles, and `sgemv` tuned for each orientation.
 - **A board session on the backends page:** `platform.sh --variants vulkan` runs the device benchmarks; the Arduino board's session follows once this code is on `main`.
-- **Faster factorizations:** a host panel on several cores, which is LU's critical path at n = 2048; a faster `strsm.comp`; and no copy of the input where the host fallback can do without one. Whether custom number types should reach the GPU overlaps with domain flow on the KPU (#251).
+- **Faster factorizations, on the GPU side,** since the GPU is LU's bound (above). In order:
+  1. **Time each dispatch** with timestamp queries, to split each phase into its `sgemm`, `strsm.comp`, copies and interchanges. The timers so far see only the host's waits.
+  2. **A shorter first phase.** The host waits for it after every panel. It copies the panel back, applies its interchanges, and solves, updates and copies the next panel's 128 columns. Candidates:
+     - a kernel for the narrow update: a 128-column product fills few of `sgemm`'s 64 × 128 tiles;
+     - barriers only where a dispatch reads what an earlier one wrote: the recorder puts a full barrier after every dispatch, so independent steps cannot overlap;
+     - the copy back and the interchanges in one dispatch.
+  3. **A faster second phase:** a faster `strsm.comp` (51 of 330 ms in the first profile, before look-ahead), and `sgemm`'s register blocking from the first item.
+  4. **No copy of the input** where the host fallback can do without one.
+
+  Whether custom number types should reach the GPU overlaps with domain flow on the KPU (#251).
+- **Not planned: a host panel on several cores.** Measured on the board on 2026-12-06 with MTL5's thread pool (`MTL5_NUM_THREADS`), splitting the panel's trailing rows across threads:
+  - **Unpinned, it ran the panel 2 to 5 times slower.** The QCS8300 has four Cortex-A78C and four Cortex-A55 cores, and the A55s run this code about 7 times slower. An even split leaves the fast cores waiting for them.
+  - **Pinned to the four A78Cs, it gained 4% at 2048 rows and 22% at 4096.** About 40% of the panel is the column-by-column work within its leaves, which stays serial.
+  - **The panel is not the bound** from n = 2048 up (above).
+
+  It is worth measuring again if the GPU side gets about twice as fast, which would put the panel back on the critical path.
 - **The other Adreno targets:** Windows on Snapdragon X and Android are untested.
 - **macOS through MoltenVK:** the backend enables Vulkan's portability extensions when the loader and device offer them, so MoltenVK's devices are listed and usable, but it has not been run there. Apple GPUs have [the Metal backend](metal-backend.md).
 - **Streams** (`stream<runtime::vulkan>`), so calls can overlap.

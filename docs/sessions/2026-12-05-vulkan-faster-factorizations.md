@@ -65,6 +65,7 @@ Timers in a scratch copy of the runtime, LU at n = 2048, 330 ms in all:
 
 LU at n = 2048, about 220 ms:
 - **The host's panels:** 91 ms, now the critical path. The GPU's second phases finish within them.
+  - **Corrected on 2026-12-06:** the panels are not the critical path. Timers around the host's waits show the GPU's second phase still running after each panel, 58 ms in all at n = 2048. See `2026-12-06-vulkan-host-panel-threads.md`.
 - **The first phases:** 47 ms.
 - **Most of the rest:** the first panel, and the input's copy that the host fallback keeps.
 
@@ -93,7 +94,7 @@ At n = 4096 the GPU's update is the critical path. Cholesky's host work is small
 ## Next
 
 - **Faster factorizations, still:**
-  - a host panel on several cores, LU's critical path at n = 2048;
+  - a host panel on several cores, LU's critical path at n = 2048 (measured and dropped on 2026-12-06: not the critical path, see `2026-12-06-vulkan-host-panel-threads.md`);
   - a faster `strsm.comp`;
   - no copy of the input where the host fallback can do without one.
 - **Issue 1022:** Windows on Snapdragon X and Android remain, deferred for want of devices.
