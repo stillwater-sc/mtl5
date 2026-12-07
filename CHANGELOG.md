@@ -7,6 +7,10 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Added
 
+- **Profiling for the Vulkan backend** (issue 1022). `runtime::vulkan_profile` times every dispatch on the GPU with timestamp queries, totalled by shader and by factorization phase, and the host's panels and waits in the factorizations. It is off by default and costs nothing then. On the Adreno 623 it ran within the run-to-run spread when on.
+  - **The C functions** under it are `mtl5_vulkan_profile` and `mtl5_vulkan_profile_read`.
+  - **`examples/vulkan/vulkan_profile.cpp`** prints a factorization's profile.
+  - **What it found:** the second phase's `sgemm` bounds LU from n = 2048 up. In the first phase, which the host waits for, LU's row interchanges (`srowperm.comp`) take half the GPU's time, and Cholesky's `strsm.comp` about half. The order of the next steps in `docs/architecture/vulkan-backend.md` follows from it.
 - **The Vulkan backend: Adreno and other GPUs through Vulkan compute** (issue 1022, first part). The fourth backend on the accelerator core, and the first whose kernels are MTL5's own.
   - **The decision:** Vulkan compute, not OpenCL, for the first target, an Arduino Ventuno Q board (Qualcomm QCS8300, Adreno 623, Mesa's Turnip driver). The board runs no Qualcomm OpenCL, and Vulkan carries to Windows on Snapdragon X and Android. Recorded in `docs/architecture/vulkan-backend.md`.
   - **`-DMTL5_WITH_VULKAN=ON`** builds `MTL5::vulkan`, a static library from `src/mtl5_vulkan.cpp`, with the GLSL shaders in `src/vulkan/` compiled to SPIR-V by glslc and embedded; linking it defines `MTL5_HAS_VULKAN`. Builds without it are unchanged.

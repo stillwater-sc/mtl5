@@ -1496,3 +1496,137 @@ TEST_CASE("vulkan: a batched submission that fails, with others in flight", "[vu
     REQUIRE(cholesky_factor(dS) == 0);
     CHECK(close_rel(to_host(dS), sref, 1e-4f));
 }
+
+namespace {
+// Turns profiling on for its scope, and off after, even on a failure. A
+// device whose compute queue writes no timestamps skips the section.
+struct profile_scope {
+    profile_scope() {
+        if (!runtime::vulkan_profile::supported()) SKIP("the device's compute queue writes no timestamps");
+        runtime::vulkan_profile::start();
+    }
+    ~profile_scope() { runtime::vulkan_profile::stop(); }
+    profile_scope(const profile_scope&) = delete;
+    profile_scope& operator=(const profile_scope&) = delete;
+};
+
+using vp = runtime::vulkan_profile;
+
+bool all_times_valid(const vp& p) {
+    for (int ph = 0; ph < vp::phases; ++ph)
+        for (int k = 0; k < vp::kernels; ++k) {
+            // Written so that a NaN fails. A kernel with no dispatches has no time.
+            if (!(p.gpu_ms[ph][k] >= 0.0)) return false;
+            if (p.dispatches[ph][k] == 0 && p.gpu_ms[ph][k] != 0.0) return false;
+        }
+    for (double t : p.host_ms)
+        if (!(t >= 0.0)) return false;
+    return true;
+}
+} // namespace
+
+TEST_CASE("vulkan: profiling times each dispatch by kernel and phase", "[vulkan][1022]") {
+    require_vulkan();
+    const factor_setup setup(0);
+    const std::size_t n = 300;
+
+    SECTION("off by default: nothing is counted") {
+        const vp before = vp::read();
+        auto F = nonsymmetric<tag::row_major>(n);
+        std::vector<std::uint32_t> piv;
+        int status = -1;
+        REQUIRE(gpu_lu(nonsymmetric<tag::row_major>(n), F, piv, status) == 0);
+        const vp after = vp::read();
+        bool unchanged = true;
+        for (int ph = 0; ph < vp::phases; ++ph)
+            for (int k = 0; k < vp::kernels; ++k)
+                unchanged = unchanged && after.dispatches[ph][k] == before.dispatches[ph][k] &&
+                            after.gpu_ms[ph][k] == before.gpu_ms[ph][k];
+        for (int t = 0; t < vp::host_timers; ++t) unchanged = unchanged && after.host_ms[t] == before.host_ms[t];
+        CHECK(unchanged);
+    }
+
+    SECTION("a product of its own is one sgemm dispatch in the call phase") {
+        const profile_scope on;
+        check_gemm<dev, tag::row_major, tag::row_major, tag::row_major>(70, 90, 130);
+        const vp p = vp::read();
+        CHECK(p.dispatches[vp::call][vp::sgemm] == 1);
+        CHECK(p.gpu_ms[vp::call][vp::sgemm] > 0.0);
+        CHECK(all_times_valid(p));
+        CHECK(p.host_ms[vp::factorization] == 0.0);
+    }
+
+    SECTION("LU: the dispatches of each phase, at n = 300 in panels of 128") {
+        // Panels at 0, 128 and 256. Each panel's first phase copies it back
+        // (saxpy2d), interchanges the rows (srowperm: the matrix pivots in
+        // every column), and, but for the last, solves (strsm), writes -L21
+        // (saxpy2d), updates (sgemm) and copies the next panel to the host
+        // (saxpy2d). Only panel 0's update reaches past the next panel: one
+        // strsm and one sgemm in the second phase.
+        const profile_scope on;
+        auto F = nonsymmetric<tag::row_major>(n);
+        std::vector<std::uint32_t> piv;
+        int status = -1;
+        REQUIRE(gpu_lu(nonsymmetric<tag::row_major>(n), F, piv, status) == 0);
+        CHECK(status == 0);
+        const vp p = vp::read();
+        CHECK(p.dispatches[vp::lead][vp::saxpy2d] == 1);
+        CHECK(p.dispatches[vp::first][vp::saxpy2d] == 7);
+        CHECK(p.dispatches[vp::first][vp::srowperm] == 3);
+        CHECK(p.dispatches[vp::first][vp::strsm] == 2);
+        CHECK(p.dispatches[vp::first][vp::sgemm] == 2);
+        CHECK(p.dispatches[vp::second][vp::strsm] == 1);
+        CHECK(p.dispatches[vp::second][vp::sgemm] == 1);
+        CHECK(p.dispatches[vp::second][vp::saxpy2d] == 0);
+        CHECK(p.dispatches[vp::tail][vp::saxpy2d] == 0);
+        CHECK(p.dispatches[vp::call][vp::sgemm] == 0);
+        CHECK(p.gpu_total(vp::first) > 0.0);
+        CHECK(p.gpu_total(vp::second) > 0.0);
+        CHECK(all_times_valid(p));
+        CHECK(p.host_ms[vp::panel] > 0.0);
+        CHECK(p.host_ms[vp::factorization] >= p.host_ms[vp::panel] + p.host_ms[vp::wait_first]);
+    }
+
+    SECTION("Cholesky: the dispatches of each phase, at n = 300 in panels of 128") {
+        // Each panel's first phase copies L11 back (saxpy2d), and, but for
+        // the last, solves for L21 (strsm), writes -L21 and L21^T (saxpy2d
+        // twice), updates in one block of rows (sgemm), and copies the next
+        // diagonal block to the host (saxpy2d). The tail restores the upper
+        // triangle (saxpy2d).
+        const profile_scope on;
+        const auto S = spd<tag::row_major>(n);
+        auto G = S;
+        int status = -1;
+        REQUIRE(gpu_cholesky(S, G, status) == 0);
+        CHECK(status == 0);
+        const vp p = vp::read();
+        CHECK(p.dispatches[vp::lead][vp::saxpy2d] == 1);
+        CHECK(p.dispatches[vp::first][vp::saxpy2d] == 9);
+        CHECK(p.dispatches[vp::first][vp::strsm] == 2);
+        CHECK(p.dispatches[vp::first][vp::sgemm] == 2);
+        CHECK(p.gpu_total(vp::second) == 0.0);
+        CHECK(p.dispatches[vp::tail][vp::saxpy2d] == 1);
+        CHECK(all_times_valid(p));
+        CHECK(p.host_ms[vp::panel] > 0.0);
+    }
+
+    SECTION("turning it on again clears the totals; many dispatches between waits") {
+        // A dispatch budget of one FLOP makes many sgemm dispatches, more than
+        // one query pool holds, before the host waits.
+        const budget_scope budget(1.0);
+        {
+            const profile_scope on;
+            check_gemm<dev, tag::row_major, tag::row_major, tag::row_major>(70, 90, 130);
+        }
+        const profile_scope on;
+        CHECK(vp::read().dispatches[vp::call][vp::sgemm] == 0);
+        auto F = nonsymmetric<tag::row_major>(n);
+        std::vector<std::uint32_t> piv;
+        int status = -1;
+        REQUIRE(gpu_lu(nonsymmetric<tag::row_major>(n), F, piv, status) == 0);
+        const vp p = vp::read();
+        CHECK(p.dispatches[vp::second][vp::sgemm] > 64);
+        CHECK(p.dispatches[vp::first][vp::srowperm] == 3);
+        CHECK(all_times_valid(p));
+    }
+}

@@ -192,6 +192,42 @@ The GPU rows and OpenBLAS's come from one run (2026-12-05). An earlier run measu
 - **Waiting for submitted work.** Every call is synchronous: when it returns, the GPU no longer touches its buffers. If waiting for the work fails, other than by losing the device, the wait is retried, and then the whole device is waited for. If either wait succeeds, the call returns normally. If neither does, the process aborts with a message rather than hand the caller shared memory the GPU might still write; this is the one failure a caller cannot catch. A factorization, which lets some submissions run while the host works, waits for all of them before it returns, on failure too.
 - **A borrowed result.** A result in a memory space that does not allocate (caller-owned buffers) works as any other: when it overlaps an operand, the product goes through a temporary in Vulkan device memory and is copied back.
 
+### Profiling
+
+`runtime::vulkan_profile` (in `vulkan_runtime.hpp`) times where a call's time goes. Profiling is off by default, and costs nothing then.
+
+- **Turning it on:** `start()` clears the totals and turns it on, `stop()` turns it off, and `read()` returns the totals in milliseconds. The C functions under it are `mtl5_vulkan_profile` and `mtl5_vulkan_profile_read`.
+- **The GPU's time in each dispatch,** from two timestamps, totalled by shader and by phase:
+  - The first timestamp is written when the commands before the dispatch are done. A full barrier separates them, so that is when the dispatch can start. The second is written when it is done.
+  - The time the GPU waits for the host is in no dispatch.
+  - The phases: `call`, a dispatch of its own (`mult`); and in a factorization, `lead` (the first panel's copy to the host), `first` (each panel's first phase, which the host waits for), `second` (the rest of the update, while the host factors the next panel) and `tail` (Cholesky's restoring of the upper triangle).
+- **The host's time in a factorization:** its panels, its waits after each first phase and after each panel, its other waits, and the whole factorization in the backend.
+- **The cost:** on the Adreno 623 the factorizations ran within their run-to-run spread with it on.
+- **A device whose compute queue writes no timestamps** cannot turn it on: `supported()` is false there, and `start()` throws `std::runtime_error`.
+- **`examples/vulkan/vulkan_profile.cpp`** factors random matrices and prints the tables. It is built with `-DMTL5_WITH_VULKAN=ON -DMTL5_BUILD_EXAMPLES=ON` as `example_vulkan_profile`. Its arguments: `[lu|cholesky|both] [n ...]`.
+
+LU on the Adreno 623 (2026-12-06), ms per factorization:
+
+| | n = 2048 | n = 4096 |
+|---|---:|---:|
+| **first phases, GPU** | **35** | **138** |
+| `srowperm.comp` (the interchanges) | 16 | 68 |
+| `sgemm`, the next panel's columns | 11 | 43 |
+| `saxpy2d.comp` (the panel copies, -L21) | 6 | 22 |
+| `strsm.comp` | 3 | 5 |
+| **the host's wait after a first phase** | **59** | **191** |
+| **second phases, GPU** | **100** | **828** |
+| `sgemm` | 85 | 762 |
+| `strsm.comp` | 15 | 66 |
+| **the host's panels** | **72** | **221** |
+| **the host's wait after a panel** | **52** | **665** |
+| **the call, with the C++ side's copy of the input** | **219** | **1183** |
+
+- **The second phase is the bound,** as the host's waits showed: its GPU time exceeds the panel's, and the host waits for the difference.
+- **The interchanges are half the first phase.** `srowperm.comp` takes 1 to 2 ms per panel. It moves the panel's rows in all n columns, where only the next panel's columns are needed before the host can go on.
+- **The host waits about 1.5 ms longer per panel** than the first phase's dispatches take: 24 ms in all at n = 2048, 53 at 4096. That is the submission, the wait, and whatever the GPU does between dispatches.
+- **Cholesky at n = 4096:** its first phases take 179 ms on the GPU, 85 of them in `strsm.comp`, and the host waits 232 ms for them. Its second phases take 446 ms, all `sgemm`.
+
 ## Choosing the device
 
 The backend uses one Vulkan device for the whole process.
@@ -249,14 +285,15 @@ On 2026-12-03 all 19 test cases (226 assertions) passed on the Adreno 623 and on
 
 - **Faster shaders:** register blocking, wider tiles, and `sgemv` tuned for each orientation.
 - **A board session on the backends page:** `platform.sh --variants vulkan` runs the device benchmarks; the Arduino board's session follows once this code is on `main`.
-- **Faster factorizations, on the GPU side,** since the GPU is LU's bound (above). In order:
-  1. **Time each dispatch** with timestamp queries, to split each phase into its `sgemm`, `strsm.comp`, copies and interchanges. The timers so far see only the host's waits.
-  2. **A shorter first phase.** The host waits for it after every panel. It copies the panel back, applies its interchanges, and solves, updates and copies the next panel's 128 columns. Candidates:
-     - a kernel for the narrow update: a 128-column product fills few of `sgemm`'s 64 × 128 tiles;
-     - barriers only where a dispatch reads what an earlier one wrote: the recorder puts a full barrier after every dispatch, so independent steps cannot overlap;
-     - the copy back and the interchanges in one dispatch.
-  3. **A faster second phase:** a faster `strsm.comp` (51 of 330 ms in the first profile, before look-ahead), and `sgemm`'s register blocking from the first item.
-  4. **No copy of the input** where the host fallback can do without one.
+- **Faster factorizations, on the GPU side,** since the GPU is LU's bound. The profile (above) sets the order:
+  1. **A shorter first phase.** The host waits for it after every panel.
+     - **LU's interchanges** in the next panel's columns only, the rest in the second phase: `srowperm.comp` is half of the first phase.
+     - **The 1.5 ms per panel** between the first phase's dispatches and the host's wait: find where it goes.
+     - **A faster `strsm.comp`:** 85 of Cholesky's 179 ms of first phases at n = 4096, and 66 ms of LU's second phases.
+     - **A kernel for the narrow update:** a 128-column product fills few of `sgemm`'s 64 × 128 tiles. 43 ms of LU's first phases at n = 4096.
+     - **Barriers only where a dispatch reads what an earlier one wrote:** the recorder puts a full barrier after every dispatch, so independent steps cannot overlap.
+  2. **A faster second phase:** `sgemm`'s register blocking from the first item. Its trailing updates are most of the GPU's time from n = 2048 up.
+  3. **No copy of the input** where the host fallback can do without one.
 
   Whether custom number types should reach the GPU overlaps with domain flow on the KPU (#251).
 - **Not planned: a host panel on several cores.** Measured on the board on 2026-12-06 with MTL5's thread pool (`MTL5_NUM_THREADS`), splitting the panel's trailing rows across threads:
