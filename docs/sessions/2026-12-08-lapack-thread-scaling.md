@@ -49,8 +49,9 @@
 - **The Ryzen 9 keeps OpenBLAS as its `blas` build, explained by the notes** (the maintainer,
   2026-12-08). Switching to MKL or to single-threaded LAPACK would change what that column measures
   on one machine only.
-- **Issue 1063 stays open.** The PR relates to it and does not close it. One experiment from the
-  issue was not run: OpenBLAS on Linux on the same machine (WSL gave no output over ssh).
+- **Issue 1063 was closed with the notes** (the maintainer, after the merge). One experiment from
+  the issue was not run: OpenBLAS on Linux on the same machine. The Ryzen machines are Windows-only
+  boxes, so that comparison is not available; the i7-12700K is the Linux x86 reference.
 - **The Ryzen 9 was cleaned up** after the runs: the working clone, the results folder (its data is
   in the repository) and the helper scripts were removed, and the Balanced power scheme is active.
 
@@ -96,7 +97,5 @@
 
 ## Next
 
-- **Issue 1063:** close it with the notes, or run OpenBLAS on Linux on the Ryzen 9 (WSL or a Linux
-  boot) to separate the Windows thread server from the Zen 4 cores.
 - **The older Windows sidecars** recorded `cpu_affinity` from `ProcessorCount` as well. Those runs
   are pinned (their `bench_cpus` says so), but their counts read 16. They were left as they are.
