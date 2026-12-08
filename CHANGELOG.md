@@ -7,7 +7,7 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Added
 
-- **A Qualcomm reference for the Vulkan backend's board** (issue 1022). `benchmarks/qualcomm/` runs a one-op MatMul through Qualcomm's QNN on the Arduino Ventuno Q, with onnxruntime's QNN provider. On the Hexagon NPU, in FP16, it reached 902 GFLOP/s at n = 1024 and 1621 at n = 4096. QNN's GPU backend does not start on the board's image, which has the upstream `msm` driver and Mesa rather than Qualcomm's KGSL driver.
+- **A Qualcomm reference for the Vulkan backend's board** (issue 1022). `benchmarks/qualcomm/` runs a one-op MatMul through Qualcomm's QNN on the Arduino Ventuno Q, with onnxruntime's QNN provider. On the Hexagon NPU, in FP16, it reached 902 GFLOP/s at n = 1024 and 1621 at n = 4096. QNN's GPU backend does not start on the board's image, which has the upstream `msm` driver and Mesa rather than Qualcomm's KGSL driver. `run_aihub_matmul.py` runs the same models on Qualcomm AI Hub's hosted copy of the board, which has Qualcomm's own GPU stack: its NPU matched ours, and QNN on the GPU reached 6 to 12 GFLOP/s in FP32, against 64 to 77 for `sgemm.comp` under Mesa, with B an input or a weight.
 - **Profiling for the Vulkan backend** (issue 1022). `runtime::vulkan_profile` times every dispatch on the GPU with timestamp queries, totalled by shader and by factorization phase, and the host's panels and waits in the factorizations. It is off by default and costs nothing then. On the Adreno 623 it ran within the run-to-run spread when on.
   - **The C functions** under it are `mtl5_vulkan_profile` and `mtl5_vulkan_profile_read`.
   - **`examples/vulkan/vulkan_profile.cpp`** prints a factorization's profile.
