@@ -137,7 +137,7 @@ try {
                 # $env:NO_GATE = '1' records the gates without enforcing them.
                 $global:LASTEXITCODE = 0   # preflight sets it only when it fails
                 $preflight = @(& (Join-Path $PSScriptRoot 'preflight.ps1') -Threads $tmax -Repo $root `
-                                   -ReportOnly:($env:NO_GATE -eq '1') -IgnorePath $out 2>$null)
+                                   -ReportOnly:($env:NO_GATE -eq '1') -IgnorePath $out)
                 $gate = $LASTEXITCODE
                 if ($gate -ne 0) {
                     $rc = -1

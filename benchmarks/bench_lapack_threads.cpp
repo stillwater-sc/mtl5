@@ -39,6 +39,8 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cerrno>
+#include <climits>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -76,12 +78,15 @@ std::vector<int> parse_ints(const std::string& s) {
     std::string tok;
     while (std::getline(ss, tok, ',')) {
         if (tok.empty()) continue;
-        const int x = std::atoi(tok.c_str());
-        if (x <= 0) {
+        // The whole token, in range: atoi would read "4junk" as 4.
+        char* end = nullptr;
+        errno = 0;
+        const long x = std::strtol(tok.c_str(), &end, 10);
+        if (end == tok.c_str() || *end != '\0' || errno == ERANGE || x <= 0 || x > INT_MAX) {
             std::fprintf(stderr, "bench_lapack_threads: '%s' is not a positive integer\n", tok.c_str());
             std::exit(2);
         }
-        v.push_back(x);
+        v.push_back(static_cast<int>(x));
     }
     if (v.empty()) {
         std::fprintf(stderr, "bench_lapack_threads: '%s' needs at least one value\n", s.c_str());
@@ -251,7 +256,15 @@ int main(int argc, char** argv) {
         if (!std::strcmp(argv[i], "--ops")) ops = parse_words(need("--ops"));
         else if (!std::strcmp(argv[i], "--sizes")) sizes = parse_ints(need("--sizes"));
         else if (!std::strcmp(argv[i], "--threads")) threads = parse_ints(need("--threads"));
-        else if (!std::strcmp(argv[i], "--reps")) reps = std::max(1, std::atoi(need("--reps").c_str()));
+        else if (!std::strcmp(argv[i], "--reps")) {
+            const std::string v = need("--reps");
+            const std::vector<int> r = parse_ints(v);
+            if (r.size() != 1) {
+                std::fprintf(stderr, "bench_lapack_threads: --reps '%s' is not one positive integer\n", v.c_str());
+                return 2;
+            }
+            reps = r.front();
+        }
         else if (!std::strcmp(argv[i], "--min-time")) {
             const std::string v = need("--min-time");
             char* end = nullptr;

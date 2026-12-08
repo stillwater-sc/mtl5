@@ -310,6 +310,10 @@ if(MTL5_BUILD_TESTS AND MTL5_WITH_BLAS AND MTL5_WITH_LAPACK)
              COMMAND bench_lapack_threads --label "a,b" --ops gemm --sizes 8 --threads 1)
     set_tests_properties(bench_lapack_threads_label_with_comma PROPERTIES
                          PASS_REGULAR_EXPRESSION "holds a comma")
+    add_test(NAME bench_lapack_threads_trailing_junk
+             COMMAND bench_lapack_threads --threads 4junk --ops gemm --sizes 8)
+    set_tests_properties(bench_lapack_threads_trailing_junk PROPERTIES
+                         PASS_REGULAR_EXPRESSION "is not a positive integer")
     add_test(NAME bench_lapack_threads_min_time_inf
              COMMAND bench_lapack_threads --min-time inf --ops gemm --sizes 8 --threads 1)
     set_tests_properties(bench_lapack_threads_min_time_inf PROPERTIES

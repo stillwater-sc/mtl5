@@ -124,10 +124,12 @@ the same problem. A negative entry means the 8-thread call is faster.
 
 An LU of order 512 takes 2.7 ms on one Zen 4 core, so 4.7 ms of extra time per
 call is more than the work it divides. The extra time grows with n at 256 and
-512, so it is not a single fixed wake-up per call. A factorization hands the
-team one panel and one update per block column, and each of those hand-offs
-pays the cost. A BLAS-3 call of the same order is one hand-off, which is why
-`dgemm` and `dtrsm` scale where the factorizations do not. The i7 runs the same
+512, so it is not a single fixed wake-up per call. A likely explanation, not
+isolated here (no trace or profile attributes the time): a factorization hands
+the team one panel and one update per block column, and each of those
+hand-offs pays a cost on this build that a BLAS-3 call of the same order, one
+hand-off, pays once. That would explain why `dgemm` and `dtrsm` scale where the
+factorizations do not. The i7 runs the same
 blocked algorithms, through OpenBLAS's pthreads thread server, and every
 8-thread call at 512 except the SVD's is faster than its 1-thread call.
 
@@ -135,9 +137,11 @@ blocked algorithms, through OpenBLAS's pthreads thread server, and every
 
 Issue 1063 named three candidate causes:
 
-1. **OpenBLAS's threaded LAPACK on Windows: confirmed.** Every arm loses at 256
-   and 512 and recovers with n, as a per-hand-off overhead does. MKL on the
-   same cores and under the same clock policy scales from n = 256.
+1. **OpenBLAS's threaded LAPACK on Windows: confirmed as the source.** Every
+   arm loses at 256 and 512 and recovers with n, as a per-call overhead that
+   grows more slowly than the work does. MKL on the same cores and under the
+   same clock policy scales from n = 256. Which part of OpenBLAS's threading
+   pays the cost (the hand-offs above are the hypothesis) is not isolated.
 2. **The affinity mask: ruled out.** The pinned, all-CPU and unpinned arms
    dip alike: LU at 512 is 0.36, 0.32 and 0.32. Placement matters elsewhere:
    with every logical CPU available, `dgemm` at 8 threads falls from 433 to
@@ -149,8 +153,8 @@ Issue 1063 named three candidate causes:
    LU and Cholesky are about twice as fast at 8 threads at every n, and
    Cholesky at 1 thread is up to 54% faster (at 256, less as n grows). The 8-thread calls still lose to
    1 thread at 256 and 512, and QR, the eigensolver and the SVD do not change.
-   The kernel's blocking makes the factorizations' hand-offs more costly, but
-   it does not cause the dip.
+   The kernel choice makes the 8-thread factorizations slower, perhaps through
+   its blocking (not isolated), but it does not cause the dip.
 
 The Windows thread server and the Zen 4 cores are not separated here: no Linux
 runs on this machine (WSL was not available over the session's ssh). MKL
