@@ -233,6 +233,16 @@ MKL is installed from the `mkl-devel` wheel rather than the oneAPI installer
 same version the Linux page used (2026.1); only the packaging differs. It is
 linked through the single-dynamic-library dispatcher `mkl_rt.lib`.
 
+**This OpenBLAS's factorizations are slower on 8 threads than on 1 below
+n ≈ 1024.** At 8 threads, `getrf`, `potrf`, `geqrf`, `syev` and `gesdd` take
+milliseconds longer per call than at 1 thread. The medium card's 256 and 512
+cannot amortize that, so the `blas` build's 8-thread factorization rates fall
+below its 1-thread ones. MKL on this machine scales at every size. OpenBLAS on
+the i7 scales at the card's sizes, and in the sweep stays at or above 0.88 of
+its 1-thread rate (against 0.15 here). Thread placement does not cause it. Forcing the
+Haswell kernels speeds up LU and Cholesky but does not remove it. See [LAPACK thread scaling on
+Windows](lapack-thread-scaling.md) (issue 1063).
+
 ### Register-tile sweep
 
 No tile clears the noise, so AVX-512 keeps 6×16: see the [register-tile sweep](register-tile-sweep.md#ryzen-9-8945hs-no-tile-clears-the-noise-so-avx-512-keeps-616) page.
