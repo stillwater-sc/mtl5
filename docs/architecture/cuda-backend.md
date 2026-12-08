@@ -88,8 +88,13 @@ MTL5_REQUIRE_CUDA=1 ctest --test-dir build -R '^cuda_' --output-on-failure
 
 A self-hosted runner on such a machine (a cloud GPU instance or the Jetson) would turn the lane into a GPU lane by setting `MTL5_REQUIRE_CUDA`.
 
+**On a GPU:** the tests passed on a Jetson Orin Nano on 2026-12-02, at c42321f: JetPack 6.2.1, CUDA 12.6, GCC 11.4, aarch64. 15 of 16 test cases and all 411 assertions passed. The tests check the dispatch trace, so the operations ran on the GPU, not on the host fallback. The one skip is the per-device handle test, which needs two CUDA devices.
+
 ## Not done yet
 
-- **A GPU run.** The tests have run against a host emulation of the CUDA APIs and in CI to the skip, not yet on an NVIDIA GPU.
+Tracked in issue 1087.
+
+- **A discrete NVIDIA card.** The Orin's shared memory is the same physical memory on both sides. On a discrete card the driver migrates pages between the card and the host, and that path has not run.
+- **Two or more GPUs**, for the skipped per-device handle test.
 - **Eigenvalues and the SVD** through cuSOLVER (`syevd`, `gesvd`), and complex element types.
 - **Streams** (`stream<runtime::cuda>`), several right-hand sides per solve, and cuSPARSE for sparse matrices.
