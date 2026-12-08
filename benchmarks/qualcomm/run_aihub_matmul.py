@@ -45,9 +45,9 @@ def main() -> None:
     ap.add_argument("--device", default="Arduino VENTUNO Q")
     ap.add_argument("--units", nargs="+", choices=["gpu", "npu", "cpu"], default=["gpu", "npu"])
     ap.add_argument("--runtime", default="qnn_dlc", help="AI Hub's --target_runtime (qnn_dlc, tflite, onnx, ...)")
-    ap.add_argument("--compile-options", default="", help="more AI Hub compile options, e.g. "
-                    "'--qnn_options default_graph_gpu_precision=FLOAT16'")
-    ap.add_argument("--profile-options", default="", help="more AI Hub inference options")
+    ap.add_argument("--compile-options", default="", help="more AI Hub compile options")
+    ap.add_argument("--profile-options", default="", help="more AI Hub inference options, e.g. "
+                    "'--qnn_options default_graph_gpu_precision=FLOAT16' (ignored as a compile option)")
     ap.add_argument("--weight-b", action="store_true", help="B a weight in the model, A the only input")
     ap.add_argument("--check", nargs="*", type=int, default=[1024], help="sizes whose result is checked")
     args = ap.parse_args()
@@ -57,7 +57,7 @@ def main() -> None:
     for unit in args.units:
         for n in args.sizes:
             stem = f"matmul_weight_{n}" if args.weight_b else f"matmul_{n}"
-            tag = f"{stem} {unit} {args.runtime} {args.compile_options}".rstrip()
+            tag = f"{stem} {unit} {args.runtime} {args.compile_options} {args.profile_options}".rstrip()
             run_opts = f"--compute_unit {unit} {args.profile_options}".rstrip()
             compiled = hub.submit_compile_job(
                 str(args.models / f"{stem}.onnx"), device, name=tag,
