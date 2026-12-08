@@ -5,6 +5,15 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ## [Unreleased]
 
+## [5.29.0] - 2026-12-08
+
+Features since 5.28.0, so it is a minor release. The main one is a fourth GPU backend on the accelerator core: Vulkan compute, for the Adreno and other GPUs, and the first with MTL5's own shaders (issue 1022). It covers `mult` and the blocked LU and Cholesky, and has GPU timestamp profiling. On the Adreno 623, `sgemm` is about 3.7 times faster than the first version. Also:
+- the device benchmarks on Vulkan, and Qualcomm's QNN and AI Hub as reference points for the board;
+- the unified-memory CPUs compared with the i7-12700K (issue 1034);
+- an explanation of why the Ryzen 9's OpenBLAS factorizations slow down on 8 threads (issue 1063).
+
+The fixes: `normwise_backward_error` with NaN and extreme data (issue 1064), the intermittent ARM64 CI abort (issue 1016), `bench_all`'s row-major operands (issue 1026), and the benchmark preflight's CPU counts. No breaking changes. MAJOR stays at 5.
+
 ### Added
 
 - **Why the Ryzen 9's OpenBLAS factorizations slow down on 8 threads** (issue 1063, #1083). On the Ryzen 9 8945HS, the `blas` build ran LU, Cholesky, QR, the symmetric eigensolver and the SVD slower on 8 threads than on 1 at the medium card's sizes.
