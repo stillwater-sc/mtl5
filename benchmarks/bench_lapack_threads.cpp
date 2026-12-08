@@ -280,7 +280,8 @@ int main(int argc, char** argv) {
                << "reps=" << reps << "\n"
                << "min_time=" << min_time << "\n";
             for (const char* name : {"OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS", "OMP_NUM_THREADS",
-                                     "BLIS_NUM_THREADS", "MKL_DYNAMIC", "MKL_ENABLE_INSTRUCTIONS"})
+                                     "BLIS_NUM_THREADS", "OPENBLAS_CORETYPE", "MKL_DYNAMIC",
+                                     "MKL_ENABLE_INSTRUCTIONS"})
                 if (const char* v = std::getenv(name)) si << "env_" << name << '=' << v << "\n";
         } else {
             std::fprintf(stderr, "bench_lapack_threads: cannot write %s.sysinfo\n", csv.c_str());
