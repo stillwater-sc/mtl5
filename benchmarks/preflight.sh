@@ -351,7 +351,12 @@ emit loadavg_1m "$LOAD1"
 # macOS ships no nproc (it is GNU coreutils), which made this 0 there and failed
 # EVERY run with "0 cpus available" -- a gate that blocks the machine outright is
 # not a stricter gate, it is a broken one. sysctl is the platform's own answer.
-NPROC_AFFINITY=$(nproc 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null || echo 0)
+#
+# GNU nproc also honours OMP_NUM_THREADS and OMP_THREAD_LIMIT, which a harness
+# sets for the run it is about to measure: pinned to one CPU with
+# OMP_NUM_THREADS=8, it reported 8 and let an oversubscribed run through this
+# gate (issue 1063 review). The count is taken without them.
+NPROC_AFFINITY=$(env -u OMP_NUM_THREADS -u OMP_THREAD_LIMIT nproc 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null || echo 0)
 NPROC_ONLINE=$(nproc --all 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo "$NPROC_AFFINITY")
 emit cpu_online "$NPROC_ONLINE"
 emit cpu_affinity "$NPROC_AFFINITY"
