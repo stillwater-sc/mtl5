@@ -79,7 +79,7 @@ def main() -> None:
                                                         name=tag + " check", options=run_opts,
                                                         profile=False))
             profile = prof.download_profile()   # waits for the job
-            if profile is None:
+            if not profile:   # a failed job returns {}
                 print(f"{tag}: profile failed: {prof.get_status().message}  {prof.url}")
                 continue
             summary = profile["execution_summary"]
