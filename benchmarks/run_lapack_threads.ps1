@@ -12,7 +12,8 @@ each arm, with the vendor's thread count swept inside the process:
   all         every logical CPU, SMT siblings included;
   unpinned    the affinity the shell has (normally every CPU), and no
               OPENBLAS_NUM_THREADS/MKL_NUM_THREADS in the environment, so the
-              library starts the team it chooses.
+              library sizes its thread pool itself. The binary still sets
+              each cell's thread count, as in the other arms.
 
 The vendors:
   openblas    the newest ~\opt\OpenBLAS-<ver> (the official Windows binary,
@@ -145,5 +146,8 @@ try {
         }
     }
 } finally { Exit-ClockPolicy }
+# A power scheme that could not be put back leaves the machine on the session
+# scheme: the run fails, as the platform profiles' does.
+if ($script:RestoreFailed) { $status = 1 }
 Write-Host "results: $out"
 exit $status

@@ -38,7 +38,7 @@ tree_git_dirty=0
 idle_build_processes=none
 competing_load=none
 cpu_online=16
-cpu_affinity=16
+cpu_affinity=8
 governor=mtl5_performance_-_temporary_copy_of_Balanced
 turbo=enabled
 power_mode=n/a
@@ -54,3 +54,4 @@ class=sweep
 bench_cpus=0,2,4,6,8,10,12,14
 machine=ryzen-9-8945hs
 clock_policy=power scheme copy of Balanced with processor state 100-100% and EPP 0, boost aggressive; AC
+cpu_affinity_corrected=8 from the recorded cpu_affinity_mask=0x5555; preflight.ps1 had recorded 16 from Environment.ProcessorCount, which ignores the affinity on Windows PowerShell (fixed in the same PR, issue 1063 review)

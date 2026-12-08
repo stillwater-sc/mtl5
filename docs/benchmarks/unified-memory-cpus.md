@@ -143,7 +143,7 @@ Problem: `n=8388608`.
 
 Problem: `512x512`.
 
-- **ryzen-9-8945hs, blas, all cores:** slower than its own 1-thread rate. The official OpenBLAS Windows binary's factorizations take milliseconds longer per call at 8 threads than at 1, more than the card's sizes can amortize; MKL on the same machine and OpenBLAS on the i7 scale. See [LAPACK thread scaling on Windows](lapack-thread-scaling.md) (issue 1063).
+- **ryzen-9-8945hs, blas, all cores:** slower than its own 1-thread rate. The official OpenBLAS Windows binary's factorizations take milliseconds longer per call at 8 threads than at 1, more than the card's sizes can amortize; MKL on the same machine scales from n = 256, and OpenBLAS on the i7 does not slow down at the card's sizes. See [LAPACK thread scaling on Windows](lapack-thread-scaling.md) (issue 1063).
 
 ## Cholesky, f64
 
@@ -157,7 +157,7 @@ Problem: `512x512`.
 
 Problem: `512x512`.
 
-- **ryzen-9-8945hs, blas, all cores:** slower than its own 1-thread rate. The official OpenBLAS Windows binary's factorizations take milliseconds longer per call at 8 threads than at 1, more than the card's sizes can amortize; MKL on the same machine and OpenBLAS on the i7 scale. See [LAPACK thread scaling on Windows](lapack-thread-scaling.md) (issue 1063).
+- **ryzen-9-8945hs, blas, all cores:** slower than its own 1-thread rate. The official OpenBLAS Windows binary's factorizations take milliseconds longer per call at 8 threads than at 1, more than the card's sizes can amortize; MKL on the same machine scales from n = 256, and OpenBLAS on the i7 does not slow down at the card's sizes. See [LAPACK thread scaling on Windows](lapack-thread-scaling.md) (issue 1063).
 
 ## QR, f64
 
@@ -171,7 +171,7 @@ Problem: `512x512`.
 
 Problem: `512x512`.
 
-- **ryzen-9-8945hs, blas, all cores:** slower than its own 1-thread rate. The official OpenBLAS Windows binary's factorizations take milliseconds longer per call at 8 threads than at 1, more than the card's sizes can amortize; MKL on the same machine and OpenBLAS on the i7 scale. See [LAPACK thread scaling on Windows](lapack-thread-scaling.md) (issue 1063).
+- **ryzen-9-8945hs, blas, all cores:** slower than its own 1-thread rate. The official OpenBLAS Windows binary's factorizations take milliseconds longer per call at 8 threads than at 1, more than the card's sizes can amortize; MKL on the same machine scales from n = 256, and OpenBLAS on the i7 does not slow down at the card's sizes. See [LAPACK thread scaling on Windows](lapack-thread-scaling.md) (issue 1063).
 
 ## symmetric eigenvalues, f64
 
@@ -185,7 +185,7 @@ Problem: `512x512`.
 
 Problem: `256x256`.
 
-- **ryzen-9-8945hs, blas, all cores:** slower than its own 1-thread rate. The official OpenBLAS Windows binary's factorizations take milliseconds longer per call at 8 threads than at 1, more than the card's sizes can amortize; MKL on the same machine and OpenBLAS on the i7 scale. See [LAPACK thread scaling on Windows](lapack-thread-scaling.md) (issue 1063).
+- **ryzen-9-8945hs, blas, all cores:** slower than its own 1-thread rate. The official OpenBLAS Windows binary's factorizations take milliseconds longer per call at 8 threads than at 1, more than the card's sizes can amortize; MKL on the same machine scales from n = 256, and OpenBLAS on the i7 does not slow down at the card's sizes. See [LAPACK thread scaling on Windows](lapack-thread-scaling.md) (issue 1063).
 
 ## SVD, f64
 
@@ -199,7 +199,7 @@ Problem: `256x256`.
 
 Problem: `256x256`.
 
-- **ryzen-9-8945hs, blas, all cores:** slower than its own 1-thread rate. The official OpenBLAS Windows binary's factorizations take milliseconds longer per call at 8 threads than at 1, more than the card's sizes can amortize; MKL on the same machine and OpenBLAS on the i7 scale. See [LAPACK thread scaling on Windows](lapack-thread-scaling.md) (issue 1063).
+- **ryzen-9-8945hs, blas, all cores:** slower than its own 1-thread rate. The official OpenBLAS Windows binary's factorizations take milliseconds longer per call at 8 threads than at 1, more than the card's sizes can amortize; MKL on the same machine scales from n = 256, and OpenBLAS on the i7 does not slow down at the card's sizes. See [LAPACK thread scaling on Windows](lapack-thread-scaling.md) (issue 1063).
 
 ## spmv, f64
 

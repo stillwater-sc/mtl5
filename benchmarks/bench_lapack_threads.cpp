@@ -23,7 +23,10 @@
 //       [--reps 5] [--min-time 0.2] [--csv file] [--label text]
 // Each cell reports the median of --reps timed calls; a call shorter than
 // --min-time seconds is repeated inside one sample until it is not. The CSV
-// is appended to, with a header when it is new. Console output is a table per
+// is written afresh, with its header: one file per invocation, so that its
+// sidecar describes every row. A label may not hold a comma, a quote or a line
+// break (it is a CSV field). An empty list, or a CSV that cannot be written,
+// is an error (exit 2 and 1). Console output is a table per
 // operation: GFLOP/s by n (rows) and threads (columns), and the ratio of the
 // last thread count to the first.
 //
@@ -79,6 +82,10 @@ std::vector<int> parse_ints(const std::string& s) {
         }
         v.push_back(x);
     }
+    if (v.empty()) {
+        std::fprintf(stderr, "bench_lapack_threads: '%s' needs at least one value\n", s.c_str());
+        std::exit(2);
+    }
     return v;
 }
 
@@ -88,6 +95,10 @@ std::vector<std::string> parse_words(const std::string& s) {
     std::string tok;
     while (std::getline(ss, tok, ','))
         if (!tok.empty()) v.push_back(tok);
+    if (v.empty()) {
+        std::fprintf(stderr, "bench_lapack_threads: '%s' needs at least one value\n", s.c_str());
+        std::exit(2);
+    }
     return v;
 }
 
@@ -249,6 +260,12 @@ int main(int argc, char** argv) {
             return std::strcmp(argv[i], "--help") == 0 ? 0 : 2;
         }
     }
+    if (label.empty()) label = "lapack-threads";  // the CSV's label column and the sidecar's agree
+    if (label.find_first_of(",\"\r\n") != std::string::npos) {
+        std::fprintf(stderr, "bench_lapack_threads: --label '%s' holds a comma, a quote or a line break,"
+                             " which a CSV field cannot hold unquoted\n", label.c_str());
+        return 2;
+    }
     for (const auto& op : ops)
         if (flops(op, 1.0) == 0.0) { std::fprintf(stderr, "bench_lapack_threads: unknown op '%s'\n", op.c_str()); return 2; }
     if (threads.size() > 1 && !set_vendor_threads(threads.front())) {
@@ -266,7 +283,7 @@ int main(int argc, char** argv) {
 
     if (!csv.empty()) {
         if (std::ofstream si{csv + ".sysinfo"}) {
-            si << "label=" << (label.empty() ? std::string("lapack-threads") : label) << "\n"
+            si << "label=" << label << "\n"
                << "benchmark=bench_lapack_threads\n";
             mtl::bench::write_build_keys(si, 1);
             si << "blas_vendor=" << vendor << "\n";
@@ -291,9 +308,12 @@ int main(int argc, char** argv) {
 
     std::ofstream out;
     if (!csv.empty()) {
-        const bool fresh = !std::ifstream(csv).good();
-        out.open(csv, std::ios::app);
-        if (fresh) out << "label,vendor,op,n,threads,seconds,gflops\n";
+        out.open(csv, std::ios::trunc);
+        if (!(out << "label,vendor,op,n,threads,seconds,gflops\n")) {
+            std::fprintf(stderr, "bench_lapack_threads: cannot write %s\n", csv.c_str());
+            std::remove((csv + ".sysinfo").c_str());  // no sidecar without its CSV
+            return 1;
+        }
     }
 
     for (const auto& op : ops) {
@@ -305,7 +325,7 @@ int main(int argc, char** argv) {
                 const double s = c.time(reps, min_time);
                 const double g = flops(op, n) / s * 1e-9;
                 rate[{n, t}] = g;
-                if (out) out << label << ',' << vendor << ',' << op << ',' << n << ',' << t << ','
+                if (!csv.empty()) out << label << ',' << vendor << ',' << op << ',' << n << ',' << t << ','
                              << s << ',' << g << '\n';
             }
         }
@@ -318,6 +338,13 @@ int main(int argc, char** argv) {
             std::printf(" %7.2fx\n", rate[{n, threads.back()}] / rate[{n, threads.front()}]);
         }
         std::fflush(stdout);
+    }
+    if (!csv.empty()) {
+        out.close();
+        if (out.fail()) {
+            std::fprintf(stderr, "bench_lapack_threads: writing %s failed\n", csv.c_str());
+            return 1;
+        }
     }
     return 0;
 }

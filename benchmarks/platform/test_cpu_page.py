@@ -69,17 +69,35 @@ class CpuPage(unittest.TestCase):
         row = next(l for l in page.splitlines() if l.startswith("| jetson-orin | 0."))
         self.assertEqual(row, "| jetson-orin | 0.20 | 0.20 | 0.20 | 0.15 | 0.15 | 0.15 |")
 
-    def test_op_note_only_for_a_machine_on_the_page(self):
+    def ryzen_session(self, lu_all_cores, os_name="Windows"):
+        """The Ryzen 9 with a blas LU of 20 GFLOP/s at 1 thread and lu_all_cores at 8."""
+        for label in cpu_page.VARIANTS:
+            for t in (1, 8):
+                lu = (lu_all_cores if t == 8 else 20.0) if label == "blas" else 5.0 * t
+                write_run(self.data, "ryzen-9-8945hs", "20260101T000000Z", label, t,
+                          {GEMM: 5.0 * t, LU: lu}, sidecar={"os_name": os_name})
+
+    def test_op_note_where_the_data_shows_the_slowdown(self):
         write_session(self.data, "i7-12700k", "20260101T000000Z", 8, 10.0)
         write_session(self.data, "jetson-orin", "20260101T000000Z", 6, 2.0)
         self.assertNotIn("lapack-thread-scaling.md", self.page())
-        write_session(self.data, "ryzen-9-8945hs", "20260101T000000Z", 8, 5.0)
+        self.ryzen_session(lu_all_cores=9.0)
         page = self.page()
         lu = page[page.index("## LU, f64"):]
         self.assertIn("lapack-thread-scaling.md", lu)
         # The note sits under the LU table, not under gemm's.
         gemm = page[page.index("## gemm, f64"):page.index("## LU, f64")]
         self.assertNotIn("lapack-thread-scaling.md", gemm)
+
+    def test_no_op_note_when_the_machine_scales(self):
+        write_session(self.data, "i7-12700k", "20260101T000000Z", 8, 10.0)
+        self.ryzen_session(lu_all_cores=60.0)
+        self.assertNotIn("lapack-thread-scaling.md", self.page())
+
+    def test_no_op_note_off_windows(self):
+        write_session(self.data, "i7-12700k", "20260101T000000Z", 8, 10.0)
+        self.ryzen_session(lu_all_cores=9.0, os_name="Linux")
+        self.assertNotIn("lapack-thread-scaling.md", self.page())
 
     def test_newest_medium_session_with_every_variant(self):
         write_session(self.data, "i7-12700k", "20260101T000000Z", 8, 10.0)

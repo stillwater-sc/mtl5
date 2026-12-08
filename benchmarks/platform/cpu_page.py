@@ -73,15 +73,28 @@ OPS = (
 )
 
 # Measured explanations of a machine's numbers, printed under an operation's
-# table when that machine is on the page: {(area, op, dtype): [(machine, text)]}.
+# table: {(area, op, dtype): [(machine, condition, text)]}. A note is printed
+# only when its machine is on the page and condition(session, key) holds for
+# that machine's session, so it cannot outlive the numbers it explains.
+#
 # Issue 1063: the Ryzen 9's OpenBLAS (the official Windows binary) runs its
 # factorizations slower on 8 threads than on 1 at the medium card's sizes.
+def blas_slower_on_all_cores_windows_openblas(session, key):
+    """The blas build's all-core rate is below its 1-thread rate, and that build
+    is OpenBLAS on Windows."""
+    one, full = rate(session, "blas", 1, key), rate(session, "blas", session["threads"], key)
+    sc = session["runs"][("blas", session["threads"])]["sidecar"]
+    return (one is not None and full is not None and full < one
+            and sc.get("blas_vendor") == "openblas" and sc.get("os_name") == "Windows")
+
+
 _OPENBLAS_WINDOWS = (
     "ryzen-9-8945hs",
+    blas_slower_on_all_cores_windows_openblas,
     "**ryzen-9-8945hs, blas, all cores:** slower than its own 1-thread rate. The official "
     "OpenBLAS Windows binary's factorizations take milliseconds longer per call at 8 threads "
-    "than at 1, more than the card's sizes can amortize; MKL on the same machine and OpenBLAS on "
-    "the i7 scale. See [LAPACK thread scaling on Windows](lapack-thread-scaling.md) (issue 1063).",
+    "than at 1, more than the card's sizes can amortize; MKL on the same machine scales from "
+    "n = 256, and OpenBLAS on the i7 does not slow down at the card's sizes. See [LAPACK thread scaling on Windows](lapack-thread-scaling.md) (issue 1063).",
 )
 OP_NOTES = {
     ("factor", "lu", "f64"): [_OPENBLAS_WINDOWS],
@@ -332,8 +345,9 @@ def op_table(sessions, key):
     out = lines + [""]
     if shapes:
         out += ["Problem: " + ", ".join(f"`{x}`" for x in shapes) + ".", ""]
-    machines = {s["machine"] for s in present}
-    out += [f"- {text}" for m, text in OP_NOTES.get(key, ()) if m in machines]
+    by_machine = {s["machine"]: s for s in present}
+    out += [f"- {text}" for m, holds, text in OP_NOTES.get(key, ())
+            if m in by_machine and holds(by_machine[m], key)]
     if out[-1] != "":
         out.append("")
     return out

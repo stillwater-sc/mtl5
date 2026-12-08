@@ -3,8 +3,8 @@
 On the Ryzen 9 8945HS, the `blas` build of the CPU comparison
 ([Unified-memory CPUs](unified-memory-cpus.md)) gets **slower** on the LAPACK
 factorizations when it goes from 1 thread to 8. Its BLAS-3 kernels scale. The
-i7-12700K, with OpenBLAS and the same operations, scales on all of them
-(issue 1063).
+i7-12700K, with OpenBLAS and the same operations, scales on all of them at the
+card's sizes, by 1.1× to 3.4× (issue 1063).
 
 | operation (medium card) | Ryzen 9, 1 thread | Ryzen 9, 8 threads | 8 / 1 | i7, 8 / 1 |
 |---|---:|---:|---:|---:|
@@ -54,7 +54,9 @@ Each library ran in three arms:
   run.
 - **all:** all 16 logical CPUs.
 - **unpinned:** no affinity mask and no `OPENBLAS_NUM_THREADS` or
-  `MKL_NUM_THREADS`, so the library sizes its own team.
+  `MKL_NUM_THREADS`, so the library sizes its thread pool itself. The binary
+  still sets each cell's thread count (1, 2, 4, 8), as in the other arms: this
+  arm removes the affinity restriction, not the sweep.
 
 A fourth OpenBLAS run, pinned, set `OPENBLAS_CORETYPE=Haswell`. The i7-12700K
 reference is `benchmarks/run_lapack_threads.sh` with the distribution's
@@ -101,6 +103,10 @@ The rate at 8 threads divided by the rate at 1, pinned. Below 1.00 the
 The direct calls reproduce the platform session: LU at 512 is 0.36 here and
 0.45 on the card, whose MTL5 call also times the serial row-major copies, the
 same at both thread counts.
+
+The i7 does not scale everywhere either: its QR and SVD at 256 (0.90 and 0.88)
+and its SVD at 512 (0.99) stay just below 1. Its worst case is 0.88, against
+the Ryzen 9 OpenBLAS's 0.15.
 
 ## The cost is per call
 

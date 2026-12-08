@@ -297,6 +297,30 @@ target_include_directories(bench_lapack_threads PRIVATE ${CMAKE_CURRENT_SOURCE_D
 target_link_libraries(bench_lapack_threads PRIVATE MTL5::mtl5)
 set_target_properties(bench_lapack_threads PROPERTIES FOLDER "Benchmarks")
 add_dependencies(bench_lapack_threads mtl5_build_info)
+# Its argument and output checks (issue 1063 review): an empty list and a label
+# that is not a plain CSV field are refused, and a CSV that cannot be opened
+# (here a directory of that name) is an error. Each test passes on the message,
+# so a crash does not pass for a refusal.
+if(MTL5_BUILD_TESTS AND MTL5_WITH_BLAS AND MTL5_WITH_LAPACK)
+    add_test(NAME bench_lapack_threads_empty_list
+             COMMAND bench_lapack_threads --threads , --ops gemm --sizes 8)
+    set_tests_properties(bench_lapack_threads_empty_list PROPERTIES
+                         PASS_REGULAR_EXPRESSION "needs at least one value")
+    add_test(NAME bench_lapack_threads_label_with_comma
+             COMMAND bench_lapack_threads --label "a,b" --ops gemm --sizes 8 --threads 1)
+    set_tests_properties(bench_lapack_threads_label_with_comma PROPERTIES
+                         PASS_REGULAR_EXPRESSION "holds a comma")
+    set(_blt_dir "${CMAKE_CURRENT_BINARY_DIR}/bench_lapack_threads_csv_test")
+    add_test(NAME bench_lapack_threads_csv_unwritable_setup
+             COMMAND ${CMAKE_COMMAND} -E make_directory "${_blt_dir}/out.csv")
+    set_tests_properties(bench_lapack_threads_csv_unwritable_setup PROPERTIES
+                         FIXTURES_SETUP blt_csv_dir)
+    add_test(NAME bench_lapack_threads_csv_unwritable
+             COMMAND bench_lapack_threads --ops gemm --sizes 8 --threads 1 --reps 1 --min-time 0
+                     --csv "${_blt_dir}/out.csv")
+    set_tests_properties(bench_lapack_threads_csv_unwritable PROPERTIES
+                         FIXTURES_REQUIRED blt_csv_dir PASS_REGULAR_EXPRESSION "cannot write .*out\\.csv")
+endif()
 
 # Dispatch and join latency of thread_pool and spin_pool (#636), as
 # percentiles; benchmarks/run_pool_latency.sh runs every arm in its own process.

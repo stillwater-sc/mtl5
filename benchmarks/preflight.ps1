@@ -246,10 +246,20 @@ if ($busy.Count -gt 0) {
 }
 
 # -- cores and thread budget ------------------------------------------------
-# ProcessorCount reflects the affinity this process actually has, which is the
-# number a thread budget must fit into; NumberOfLogicalProcessors is the machine.
+# The CPUs in this process's affinity mask, which is the number a thread budget
+# must fit into; NumberOfLogicalProcessors is the machine. Counted from the live
+# mask: Environment.ProcessorCount ignores the affinity on .NET Framework, the
+# runtime of Windows PowerShell 5.1, and reported 16 for a run pinned to 8
+# (issue 1063 review).
 $affinity = [System.Environment]::ProcessorCount
-$online = $affinity
+try {
+    [int64]$mask = [System.Diagnostics.Process]::GetCurrentProcess().ProcessorAffinity.ToInt64()
+    $bits = 0
+    # 64 steps, not "until 0": -shr is arithmetic, so a mask with bit 63 set never reaches 0.
+    for ($i = 0; $i -lt 64; $i++) { $bits += [int](($mask -shr $i) -band 1) }
+    if ($bits -gt 0) { $affinity = $bits }
+} catch { }
+$online = [System.Environment]::ProcessorCount
 try {
     $cs = Get-CimInstance -ClassName Win32_ComputerSystem -ErrorAction Stop
     if ($cs.NumberOfLogicalProcessors) { $online = $cs.NumberOfLogicalProcessors }
