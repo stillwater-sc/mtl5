@@ -7,6 +7,10 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Added
 
+- **Why the Ryzen 9's OpenBLAS factorizations slow down on 8 threads** (issue 1063, #1083). On the Ryzen 9 8945HS, the `blas` build ran LU, Cholesky, QR, the symmetric eigensolver and the SVD slower on 8 threads than on 1 at the medium card's sizes.
+  - **The cause:** the official OpenBLAS 0.3.34 Windows binary. At 8 threads, LU of order 512 takes 4.7 ms longer per call than at 1 thread. The gap fades with n: LU breaks even near 1024. MKL on the same machine scales at every size, and so does OpenBLAS on the i7. Thread placement is not the cause. Forcing the Haswell kernels speeds up LU and Cholesky but does not remove it.
+  - **`benchmarks/bench_lapack_threads`** sweeps `getrf`, `potrf`, `geqrf`, `syev` and `gesdd`, with `dgemm` as the control, over n and the vendor's thread count. `run_lapack_threads.ps1` runs it against OpenBLAS and MKL on Windows, and `run_lapack_threads.sh` on Linux.
+  - **The page:** `docs/benchmarks/lapack-thread-scaling.md`. `systems.md` and the generated CPU page point to it. The Ryzen 9 keeps OpenBLAS as its `blas` build.
 - **A Qualcomm reference for the Vulkan backend's board** (issue 1022). `benchmarks/qualcomm/` runs a one-op MatMul through Qualcomm's QNN on the Arduino Ventuno Q, with onnxruntime's QNN provider. On the Hexagon NPU, in FP16, it reached 902 GFLOP/s at n = 1024 and 1621 at n = 4096. QNN's GPU backend does not start on the board's image, which has the upstream `msm` driver and Mesa rather than Qualcomm's KGSL driver. `run_aihub_matmul.py` runs the same models on Qualcomm AI Hub's hosted copy of the board, which has Qualcomm's own GPU stack: its NPU matched ours, and QNN on the GPU reached 6 to 12 GFLOP/s in FP32, against 64 to 77 for `sgemm.comp` under Mesa, with B an input or a weight.
 - **Profiling for the Vulkan backend** (issue 1022). `runtime::vulkan_profile` times every dispatch on the GPU with timestamp queries, totalled by shader and by factorization phase, and the host's panels and waits in the factorizations. It is off by default and costs nothing then. On the Adreno 623 it ran within the run-to-run spread when on.
   - **The C functions** under it are `mtl5_vulkan_profile` and `mtl5_vulkan_profile_read`.
@@ -36,6 +40,9 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Fixed
 
+- **The benchmark preflight recorded the wrong CPU count for a pinned run** (#1083). Its thread-budget gate uses that count.
+  - **On Windows,** `preflight.ps1` took `cpu_affinity` from `Environment.ProcessorCount`, which ignores the process's affinity under Windows PowerShell. A run pinned to 8 CPUs recorded 16. It now counts the live affinity mask.
+  - **On Linux,** `preflight.sh` took it from GNU `nproc`, which honours `OMP_NUM_THREADS`. A run pinned to 1 CPU with `OMP_NUM_THREADS=8` recorded 8 and passed the thread-budget gate. It now counts with OpenMP's variables unset, and the preflight contract test checks it.
 - **`normwise_backward_error` returned 0, the value for an exact solution, for a NaN or for data at the ends of double's range** (issue 1064). Its header calls it the termination metric for iterative refinement, so a 0 read as converged.
   - **A NaN or infinite entry** in A, x or b now gives NaN. `std::max(m, v)` returns `m` for a NaN `v`, so the norms had skipped it.
   - **Overflow and underflow:** ‖A‖∞ = 2e308 overflowed the denominator, and A x = 2⁻¹²⁰⁰ underflowed both terms. The data is now scaled by powers of two, which leaves the ratio unchanged, so that the dominant term is near 2⁵⁰⁰. No norm overflows, and any residual that eta can resolve stays a normal number. Ordinary data gives the same result as before, bit for bit.
