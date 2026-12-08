@@ -129,7 +129,17 @@ try {
                 else { Set-Item "env:$name" "$tmax" }
             }
             Write-Host "== run $v, $arm (cpus $benchCpus)"
-            if ($mask -ne 0) { $self.ProcessorAffinity = [IntPtr]$mask }
+            # An arm whose mask does not take (a CPU the machine lacks) is not
+            # measured: its sidecar would record a pinning it did not have.
+            if ($mask -ne 0) {
+                try { $self.ProcessorAffinity = [IntPtr]$mask } catch { }
+                if ($self.ProcessorAffinity.ToInt64() -ne $mask) {
+                    Write-Host "   could not set the affinity mask 0x$('{0:X}' -f $mask), not measured"
+                    $self.ProcessorAffinity = $full
+                    $status = 1
+                    continue
+                }
+            }
             try {
                 # Preflight under the arm's affinity, so cpu_affinity is the run's.
                 # Its gates are enforced: an arm whose preflight fails (a

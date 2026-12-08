@@ -92,11 +92,19 @@ endif()
 # cpu_affinity is the CPUs the run may use, whatever thread count the harness has
 # already put in the environment: GNU nproc honours OMP_NUM_THREADS, so pinned
 # to one CPU with OMP_NUM_THREADS=64 it said 64 (issue 1063 review). Linux only,
-# where taskset can pin the probe.
+# where taskset can pin the probe, to the first CPU this process may use (a
+# container need not allow CPU 0).
 find_program(_taskset taskset)
-if(NOT INTERP MATCHES "pwsh|powershell" AND _taskset)
+set(_cpu "")
+if(EXISTS /proc/self/status)
+    file(STRINGS /proc/self/status _allowed REGEX "^Cpus_allowed_list:")
+    if(_allowed MATCHES "^Cpus_allowed_list:[ \t]*([0-9]+)")
+        set(_cpu "${CMAKE_MATCH_1}")
+    endif()
+endif()
+if(NOT INTERP MATCHES "pwsh|powershell" AND _taskset AND NOT _cpu STREQUAL "")
     execute_process(COMMAND ${CMAKE_COMMAND} -E env OMP_NUM_THREADS=64 OMP_THREAD_LIMIT=64
-                            ${_taskset} -c 0 ${INTERP} ${SCRIPT} --report-only --threads 1 --repo ${REPO}
+                            ${_taskset} -c ${_cpu} ${INTERP} ${SCRIPT} --report-only --threads 1 --repo ${REPO}
                     RESULT_VARIABLE _rc4 OUTPUT_VARIABLE _out4 ERROR_VARIABLE _err4)
     if(NOT _rc4 EQUAL 0)
         message(FATAL_ERROR "--report-only must never fail, got ${_rc4}:\n${_err4}")
