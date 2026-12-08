@@ -27,7 +27,11 @@ from pathlib import Path
 import numpy as np
 import qai_hub as hub
 
-from make_matmul_models import weight_b
+
+def weight_b(n: int) -> np.ndarray:
+    """The weight of matmul_weight_<n>.onnx, as make_matmul_models.weight_b
+    makes it. Kept here so the runner needs no onnx package."""
+    return np.random.default_rng(1).standard_normal((n, n), dtype=np.float32)
 
 
 def flops_per_s(n: int, us: float) -> float:
