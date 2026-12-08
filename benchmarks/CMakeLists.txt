@@ -289,6 +289,15 @@ target_link_libraries(bench_vendor_nested PRIVATE MTL5::mtl5)
 set_target_properties(bench_vendor_nested PROPERTIES FOLDER "Benchmarks")
 add_dependencies(bench_vendor_nested mtl5_build_info)
 
+# Thread scaling of the vendor LAPACK factorizations over n (issue 1063): getrf,
+# potrf, geqrf, syev and gesdd called directly, with dgemm as the control.
+# Meaningful only with MTL5_WITH_BLAS=ON and MTL5_WITH_LAPACK=ON.
+add_executable(bench_lapack_threads bench_lapack_threads.cpp)
+target_include_directories(bench_lapack_threads PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/..)
+target_link_libraries(bench_lapack_threads PRIVATE MTL5::mtl5)
+set_target_properties(bench_lapack_threads PROPERTIES FOLDER "Benchmarks")
+add_dependencies(bench_lapack_threads mtl5_build_info)
+
 # Dispatch and join latency of thread_pool and spin_pool (#636), as
 # percentiles; benchmarks/run_pool_latency.sh runs every arm in its own process.
 add_executable(bench_pool_latency bench_pool_latency.cpp)
