@@ -69,6 +69,18 @@ class CpuPage(unittest.TestCase):
         row = next(l for l in page.splitlines() if l.startswith("| jetson-orin | 0."))
         self.assertEqual(row, "| jetson-orin | 0.20 | 0.20 | 0.20 | 0.15 | 0.15 | 0.15 |")
 
+    def test_op_note_only_for_a_machine_on_the_page(self):
+        write_session(self.data, "i7-12700k", "20260101T000000Z", 8, 10.0)
+        write_session(self.data, "jetson-orin", "20260101T000000Z", 6, 2.0)
+        self.assertNotIn("lapack-thread-scaling.md", self.page())
+        write_session(self.data, "ryzen-9-8945hs", "20260101T000000Z", 8, 5.0)
+        page = self.page()
+        lu = page[page.index("## LU, f64"):]
+        self.assertIn("lapack-thread-scaling.md", lu)
+        # The note sits under the LU table, not under gemm's.
+        gemm = page[page.index("## gemm, f64"):page.index("## LU, f64")]
+        self.assertNotIn("lapack-thread-scaling.md", gemm)
+
     def test_newest_medium_session_with_every_variant(self):
         write_session(self.data, "i7-12700k", "20260101T000000Z", 8, 10.0)
         write_session(self.data, "jetson-orin", "20260101T000000Z", 6, 2.0)

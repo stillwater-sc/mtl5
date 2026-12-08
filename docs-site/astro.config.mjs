@@ -102,6 +102,7 @@ export default defineConfig({
                 { slug: 'benchmarks/interleave-width' },
                 { slug: 'benchmarks/column-sweep' },
                 { slug: 'benchmarks/direct-solver-references' },
+                { slug: 'benchmarks/lapack-thread-scaling' },
               ],
             },
             {

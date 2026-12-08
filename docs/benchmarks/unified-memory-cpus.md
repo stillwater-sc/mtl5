@@ -143,6 +143,8 @@ Problem: `n=8388608`.
 
 Problem: `512x512`.
 
+- **ryzen-9-8945hs, blas, all cores:** slower than its own 1-thread rate. The official OpenBLAS Windows binary's factorizations take milliseconds longer per call at 8 threads than at 1, more than the card's sizes can amortize; MKL on the same machine and OpenBLAS on the i7 scale. See [LAPACK thread scaling on Windows](lapack-thread-scaling.md) (issue 1063).
+
 ## Cholesky, f64
 
 | machine | native, 1 thread | native-fast, 1 thread | blas, 1 thread | native, all cores | native-fast, all cores | blas, all cores |
@@ -154,6 +156,8 @@ Problem: `512x512`.
 | arduino-ventuno-q | 2.14 | 1.98 | **12.2** | 2.34 | 2.19 | **32.1** |
 
 Problem: `512x512`.
+
+- **ryzen-9-8945hs, blas, all cores:** slower than its own 1-thread rate. The official OpenBLAS Windows binary's factorizations take milliseconds longer per call at 8 threads than at 1, more than the card's sizes can amortize; MKL on the same machine and OpenBLAS on the i7 scale. See [LAPACK thread scaling on Windows](lapack-thread-scaling.md) (issue 1063).
 
 ## QR, f64
 
@@ -167,6 +171,8 @@ Problem: `512x512`.
 
 Problem: `512x512`.
 
+- **ryzen-9-8945hs, blas, all cores:** slower than its own 1-thread rate. The official OpenBLAS Windows binary's factorizations take milliseconds longer per call at 8 threads than at 1, more than the card's sizes can amortize; MKL on the same machine and OpenBLAS on the i7 scale. See [LAPACK thread scaling on Windows](lapack-thread-scaling.md) (issue 1063).
+
 ## symmetric eigenvalues, f64
 
 | machine | native, 1 thread | native-fast, 1 thread | blas, 1 thread | native, all cores | native-fast, all cores | blas, all cores |
@@ -179,6 +185,8 @@ Problem: `512x512`.
 
 Problem: `256x256`.
 
+- **ryzen-9-8945hs, blas, all cores:** slower than its own 1-thread rate. The official OpenBLAS Windows binary's factorizations take milliseconds longer per call at 8 threads than at 1, more than the card's sizes can amortize; MKL on the same machine and OpenBLAS on the i7 scale. See [LAPACK thread scaling on Windows](lapack-thread-scaling.md) (issue 1063).
+
 ## SVD, f64
 
 | machine | native, 1 thread | native-fast, 1 thread | blas, 1 thread | native, all cores | native-fast, all cores | blas, all cores |
@@ -190,6 +198,8 @@ Problem: `256x256`.
 | arduino-ventuno-q | 1.60 | 1.60 | **12.5** | 1.79 | 1.78 | **18.7** |
 
 Problem: `256x256`.
+
+- **ryzen-9-8945hs, blas, all cores:** slower than its own 1-thread rate. The official OpenBLAS Windows binary's factorizations take milliseconds longer per call at 8 threads than at 1, more than the card's sizes can amortize; MKL on the same machine and OpenBLAS on the i7 scale. See [LAPACK thread scaling on Windows](lapack-thread-scaling.md) (issue 1063).
 
 ## spmv, f64
 

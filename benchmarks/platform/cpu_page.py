@@ -72,6 +72,25 @@ OPS = (
     ("direct", "supernodal_ldlt", "f64", "supernodal LDLᵀ, f64"),
 )
 
+# Measured explanations of a machine's numbers, printed under an operation's
+# table when that machine is on the page: {(area, op, dtype): [(machine, text)]}.
+# Issue 1063: the Ryzen 9's OpenBLAS (the official Windows binary) runs its
+# factorizations slower on 8 threads than on 1 at the medium card's sizes.
+_OPENBLAS_WINDOWS = (
+    "ryzen-9-8945hs",
+    "**ryzen-9-8945hs, blas, all cores:** slower than its own 1-thread rate. The official "
+    "OpenBLAS Windows binary's factorizations take milliseconds longer per call at 8 threads "
+    "than at 1, more than the card's sizes can amortize; MKL on the same machine and OpenBLAS on "
+    "the i7 scale. See [LAPACK thread scaling on Windows](lapack-thread-scaling.md) (issue 1063).",
+)
+OP_NOTES = {
+    ("factor", "lu", "f64"): [_OPENBLAS_WINDOWS],
+    ("factor", "cholesky", "f64"): [_OPENBLAS_WINDOWS],
+    ("factor", "qr", "f64"): [_OPENBLAS_WINDOWS],
+    ("eigen", "eigenvalue_symmetric", "f64"): [_OPENBLAS_WINDOWS],
+    ("eigen", "svd", "f64"): [_OPENBLAS_WINDOWS],
+}
+
 
 def read_sidecar(path):
     out = {}
@@ -313,6 +332,10 @@ def op_table(sessions, key):
     out = lines + [""]
     if shapes:
         out += ["Problem: " + ", ".join(f"`{x}`" for x in shapes) + ".", ""]
+    machines = {s["machine"] for s in present}
+    out += [f"- {text}" for m, text in OP_NOTES.get(key, ()) if m in machines]
+    if out[-1] != "":
+        out.append("")
     return out
 
 
