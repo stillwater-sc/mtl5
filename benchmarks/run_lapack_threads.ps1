@@ -25,7 +25,8 @@ The clock policy is the platform profiles' (_platform_profile.ps1: a copy of
 the active power scheme at 100% processor state and EPP 0, put back at the end);
 $env:NO_CLOCK_POLICY = '1' measures without it and records "not applied".
 
-Output: $env:OUT (default build-platform\lapack-threads\<host>-<UTC time>) holds
+Output: $env:OUT (default ~\mtl5-lapack-threads\<host>-<UTC time>, outside the
+checkout so that preflight does not count the results as a dirty tree) holds
 <vendor>-<arm>.csv and .txt (the binary's tables), each CSV with its sidecar.
 
 Environment: ARMS (default pinned,all,unpinned), VENDORS (default
@@ -43,6 +44,9 @@ $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $PSScriptRoot 'sidecar.ps1')
 $env:MSBUILDDISABLENODEREUSE = '1'
 
+# An unquoted 256,512 is an array in PowerShell; the binary takes one
+# comma-separated word.
+$binArgs = @($args | ForEach-Object { if ($_ -is [array]) { $_ -join ',' } else { "$_" } })
 $arms = if ($env:ARMS) { $env:ARMS -split ',' } else { @('pinned', 'all', 'unpinned') }
 $vendors = if ($env:VENDORS) { $env:VENDORS -split ',' } else { @('openblas', 'mkl') }
 foreach ($a in $arms) { if ($a -notin 'pinned', 'all', 'unpinned') { Write-Host "unknown arm '$a'"; exit 2 } }
@@ -55,7 +59,7 @@ $nlp = [Environment]::ProcessorCount
 [int64]$allMask = if ($nlp -ge 63) { -1 } else { ([int64]1 -shl $nlp) - 1 }
 
 $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
-$out = if ($env:OUT) { $env:OUT } else { Join-Path $root "build-platform\lapack-threads\$env:COMPUTERNAME-$stamp" }
+$out = if ($env:OUT) { $env:OUT } else { Join-Path $env:USERPROFILE "mtl5-lapack-threads\$env:COMPUTERNAME-$stamp" }
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 
 # -- the vendors' libraries ---------------------------------------------------
@@ -114,8 +118,8 @@ try {
             # The largest thread count of the sweep, as platform.ps1 sets every
             # library's pool; the unpinned arm leaves the library to choose.
             $tmax = 8
-            for ($i = 0; $i -lt $args.Count - 1; $i++) {
-                if ($args[$i] -eq '--threads') { $tmax = ($args[$i + 1] -split ',' | ForEach-Object { [int]$_ } | Measure-Object -Maximum).Maximum }
+            for ($i = 0; $i -lt $binArgs.Count - 1; $i++) {
+                if ($binArgs[$i] -eq '--threads') { $tmax = ($binArgs[$i + 1] -split ',' | ForEach-Object { [int]$_ } | Measure-Object -Maximum).Maximum }
             }
             foreach ($name in 'OPENBLAS_NUM_THREADS', 'MKL_NUM_THREADS', 'OMP_NUM_THREADS') {
                 if ($arm -eq 'unpinned') { Remove-Item "env:$name" -ErrorAction SilentlyContinue }
@@ -126,7 +130,7 @@ try {
             try {
                 # Preflight under the arm's affinity, so cpu_affinity is the run's.
                 $preflight = @(& (Join-Path $PSScriptRoot 'preflight.ps1') -Threads $tmax -Repo $root -ReportOnly -IgnorePath $out 2>$null)
-                & $exes[$v] @args --label "$v-$arm" --csv "$base.csv" *> "$base.txt"
+                & $exes[$v] @binArgs --label "$v-$arm" --csv "$base.csv" *> "$base.txt"
                 $rc = $LASTEXITCODE
             } finally { $self.ProcessorAffinity = $full }
             if ($rc -ne 0) {
