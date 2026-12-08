@@ -69,13 +69,16 @@ class CpuPage(unittest.TestCase):
         row = next(l for l in page.splitlines() if l.startswith("| jetson-orin | 0."))
         self.assertEqual(row, "| jetson-orin | 0.20 | 0.20 | 0.20 | 0.15 | 0.15 | 0.15 |")
 
-    def ryzen_session(self, lu_all_cores, os_name="Windows"):
+    def ryzen_session(self, lu_all_cores, os_name="Windows", t1_vendor_threads="1"):
         """The Ryzen 9 with a blas LU of 20 GFLOP/s at 1 thread and lu_all_cores at 8."""
         for label in cpu_page.VARIANTS:
             for t in (1, 8):
                 lu = (lu_all_cores if t == 8 else 20.0) if label == "blas" else 5.0 * t
+                sc = {"os_name": os_name}
+                if t == 1:
+                    sc["blas_vendor_threads"] = t1_vendor_threads
                 write_run(self.data, "ryzen-9-8945hs", "20260101T000000Z", label, t,
-                          {GEMM: 5.0 * t, LU: lu}, sidecar={"os_name": os_name})
+                          {GEMM: 5.0 * t, LU: lu}, sidecar=sc)
 
     def test_op_note_where_the_data_shows_the_slowdown(self):
         write_session(self.data, "i7-12700k", "20260101T000000Z", 8, 10.0)
@@ -92,6 +95,13 @@ class CpuPage(unittest.TestCase):
     def test_no_op_note_when_the_machine_scales(self):
         write_session(self.data, "i7-12700k", "20260101T000000Z", 8, 10.0)
         self.ryzen_session(lu_all_cores=60.0)
+        self.assertNotIn("lapack-thread-scaling.md", self.page())
+
+    def test_no_op_note_when_the_1_thread_run_was_not_one_thread(self):
+        write_session(self.data, "i7-12700k", "20260101T000000Z", 8, 10.0)
+        self.ryzen_session(lu_all_cores=9.0, t1_vendor_threads="4")
+        self.assertNotIn("lapack-thread-scaling.md", self.page())
+        self.ryzen_session(lu_all_cores=9.0, t1_vendor_threads="unknown")
         self.assertNotIn("lapack-thread-scaling.md", self.page())
 
     def test_no_op_note_off_windows(self):

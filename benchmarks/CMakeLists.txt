@@ -310,6 +310,10 @@ if(MTL5_BUILD_TESTS AND MTL5_WITH_BLAS AND MTL5_WITH_LAPACK)
              COMMAND bench_lapack_threads --label "a,b" --ops gemm --sizes 8 --threads 1)
     set_tests_properties(bench_lapack_threads_label_with_comma PROPERTIES
                          PASS_REGULAR_EXPRESSION "holds a comma")
+    add_test(NAME bench_lapack_threads_min_time_inf
+             COMMAND bench_lapack_threads --min-time inf --ops gemm --sizes 8 --threads 1)
+    set_tests_properties(bench_lapack_threads_min_time_inf PROPERTIES
+                         PASS_REGULAR_EXPRESSION "not a finite number")
     set(_blt_dir "${CMAKE_CURRENT_BINARY_DIR}/bench_lapack_threads_csv_test")
     add_test(NAME bench_lapack_threads_csv_unwritable_setup
              COMMAND ${CMAKE_COMMAND} -E make_directory "${_blt_dir}/out.csv")

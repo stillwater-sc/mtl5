@@ -62,7 +62,8 @@ A fourth OpenBLAS run, pinned, set `OPENBLAS_CORETYPE=Haswell`. The i7-12700K
 reference is `benchmarks/run_lapack_threads.sh` with the distribution's
 OpenBLAS 0.3.32 (pthreads, `DYNAMIC_ARCH`, Haswell kernels), pinned to one
 logical CPU per P-core. Its clocks were not pinned (no root: intel_pstate
-`powersave`), which moves its rates by a few percent, not its 8 / 1 ratios.
+`powersave`, recorded in the sidecar); its rates carry that uncertainty, which
+was not measured.
 
 Data: `benchmarks/data/ryzen-9-8945hs/lapack_threads/20261208T190602Z/` and
 `benchmarks/data/i7-12700k/lapack_threads/20261208T185635Z/`, each CSV with

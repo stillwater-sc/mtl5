@@ -5,14 +5,16 @@
 #
 # Runs the binary once, pinned to $CPUS with taskset, with every library's
 # thread variable at the largest --threads value (the sweep lowers it in the
-# process), and completes the CSV's sidecar with the preflight record (report
-# only) and the run's keys.
+# process), and completes the CSV's sidecar with the preflight record and the
+# run's keys. Preflight's gates are enforced: a failed one stops the run before
+# it measures, unless NO_GATE=1, which records them as report-only.
 #
 # Environment:
 #   BUILD    the build tree (required)
 #   CPUS     taskset list, e.g. 0,2,4,6,8,10,12,14 (default: unpinned)
 #   LABEL    the run's label (default: <vendor>-pinned, or -unpinned)
 #   OUT      results directory (default: build-lapack-threads/<host>-<UTC time>)
+#   NO_GATE  1: record preflight's gates without enforcing them
 #   BENCH_MACHINE, CLOCK_POLICY   as in benchmarks/sidecar.sh
 # Extra arguments go to the binary (--ops, --sizes, --threads, --reps, --min-time).
 #
@@ -52,7 +54,12 @@ label="${LABEL:-$vendor-$arm}"
 csv="$OUT/$label.csv"
 rm -f "$csv" "$csv.sysinfo"
 
-preflight=$("${pin[@]}" "$SCRIPT_DIR/preflight.sh" --threads "$tmax" --repo "$ROOT" --report-only --ignore-path "$OUT" 2>/dev/null || true)
+gate=()
+[ "${NO_GATE:-0}" = 1 ] && gate=(--report-only)
+if ! preflight=$("${pin[@]}" "$SCRIPT_DIR/preflight.sh" --threads "$tmax" --repo "$ROOT" "${gate[@]}" --ignore-path "$OUT"); then
+    echo "run_lapack_threads.sh: preflight failed (above), not measured; NO_GATE=1 measures and records it" >&2
+    exit 1
+fi
 "${pin[@]}" "$EXE" "$@" --label "$label" --csv "$csv" | tee "$OUT/$label.txt"
 printf '%s\n' "$preflight" >> "$csv.sysinfo"
 sidecar_set "$csv.sysinfo" "arm=$arm"

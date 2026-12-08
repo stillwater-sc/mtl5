@@ -31,7 +31,9 @@ checkout so that preflight does not count the results as a dirty tree) holds
 <vendor>-<arm>.csv and .txt (the binary's tables), each CSV with its sidecar.
 
 Environment: ARMS (default pinned,all,unpinned), VENDORS (default
-openblas,mkl), CPUS, BENCH_MACHINE, OUT, NO_CLOCK_POLICY. Extra arguments go to
+openblas,mkl), CPUS, BENCH_MACHINE, OUT, NO_CLOCK_POLICY, and NO_GATE: preflight
+gates are enforced per arm (an arm that fails one is not measured) unless
+NO_GATE is 1, which records them as report-only. Extra arguments go to
 the binary (--ops, --sizes, --threads, --reps, --min-time).
 
 .EXAMPLE
@@ -130,10 +132,25 @@ try {
             if ($mask -ne 0) { $self.ProcessorAffinity = [IntPtr]$mask }
             try {
                 # Preflight under the arm's affinity, so cpu_affinity is the run's.
-                $preflight = @(& (Join-Path $PSScriptRoot 'preflight.ps1') -Threads $tmax -Repo $root -ReportOnly -IgnorePath $out 2>$null)
-                & $exes[$v] @binArgs --label "$v-$arm" --csv "$base.csv" *> "$base.txt"
-                $rc = $LASTEXITCODE
+                # Its gates are enforced: an arm whose preflight fails (a
+                # competing build or benchmark, a dirty tree) is not measured.
+                # $env:NO_GATE = '1' records the gates without enforcing them.
+                $global:LASTEXITCODE = 0   # preflight sets it only when it fails
+                $preflight = @(& (Join-Path $PSScriptRoot 'preflight.ps1') -Threads $tmax -Repo $root `
+                                   -ReportOnly:($env:NO_GATE -eq '1') -IgnorePath $out 2>$null)
+                $gate = $LASTEXITCODE
+                if ($gate -ne 0) {
+                    $rc = -1
+                } else {
+                    & $exes[$v] @binArgs --label "$v-$arm" --csv "$base.csv" *> "$base.txt"
+                    $rc = $LASTEXITCODE
+                }
             } finally { $self.ProcessorAffinity = $full }
+            if ($gate -ne 0) {
+                Write-Host "   preflight failed (above), not measured; NO_GATE=1 measures and records it"
+                $status = 1
+                continue
+            }
             if ($rc -ne 0) {
                 Write-Host "   failed (exit $rc), see $base.txt"; $status = 1
                 if (Test-Path "$base.csv") { Move-Item -Force "$base.csv" "$base.failed.csv" }

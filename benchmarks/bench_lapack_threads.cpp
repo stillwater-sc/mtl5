@@ -39,6 +39,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <fstream>
@@ -251,7 +252,16 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--sizes")) sizes = parse_ints(need("--sizes"));
         else if (!std::strcmp(argv[i], "--threads")) threads = parse_ints(need("--threads"));
         else if (!std::strcmp(argv[i], "--reps")) reps = std::max(1, std::atoi(need("--reps").c_str()));
-        else if (!std::strcmp(argv[i], "--min-time")) min_time = std::atof(need("--min-time").c_str());
+        else if (!std::strcmp(argv[i], "--min-time")) {
+            const std::string v = need("--min-time");
+            char* end = nullptr;
+            min_time = std::strtod(v.c_str(), &end);
+            // inf would never be reached, and NaN never compares: a finite s >= 0 only.
+            if (end == v.c_str() || *end != '\0' || !std::isfinite(min_time) || min_time < 0.0) {
+                std::fprintf(stderr, "bench_lapack_threads: --min-time '%s' is not a finite number >= 0\n", v.c_str());
+                return 2;
+            }
+        }
         else if (!std::strcmp(argv[i], "--csv")) csv = need("--csv");
         else if (!std::strcmp(argv[i], "--label")) label = need("--label");
         else {
@@ -282,7 +292,8 @@ int main(int argc, char** argv) {
 #endif
 
     if (!csv.empty()) {
-        if (std::ofstream si{csv + ".sysinfo"}) {
+        std::ofstream si{csv + ".sysinfo"};
+        if (si) {
             si << "label=" << label << "\n"
                << "benchmark=bench_lapack_threads\n";
             mtl::bench::write_build_keys(si, 1);
@@ -300,8 +311,11 @@ int main(int argc, char** argv) {
                                      "BLIS_NUM_THREADS", "OPENBLAS_CORETYPE", "MKL_DYNAMIC",
                                      "MKL_ENABLE_INSTRUCTIONS"})
                 if (const char* v = std::getenv(name)) si << "env_" << name << '=' << v << "\n";
-        } else {
+            si.close();  // the writes are checked once flushed
+        }
+        if (si.fail()) {
             std::fprintf(stderr, "bench_lapack_threads: cannot write %s.sysinfo\n", csv.c_str());
+            std::remove((csv + ".sysinfo").c_str());
             return 1;
         }
     }

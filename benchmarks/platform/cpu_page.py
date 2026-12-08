@@ -80,11 +80,14 @@ OPS = (
 # Issue 1063: the Ryzen 9's OpenBLAS (the official Windows binary) runs its
 # factorizations slower on 8 threads than on 1 at the medium card's sizes.
 def blas_slower_on_all_cores_windows_openblas(session, key):
-    """The blas build's all-core rate is below its 1-thread rate, and that build
-    is OpenBLAS on Windows."""
+    """The blas build's all-core rate is below its 1-thread rate, that 1-thread
+    run used one library thread (blas_vendor_threads=1, not unknown), and the
+    build is OpenBLAS on Windows."""
     one, full = rate(session, "blas", 1, key), rate(session, "blas", session["threads"], key)
     sc = session["runs"][("blas", session["threads"])]["sidecar"]
+    base = session["runs"][("blas", 1)]["sidecar"]
     return (one is not None and full is not None and full < one
+            and base.get("blas_vendor_threads") == "1"
             and sc.get("blas_vendor") == "openblas" and sc.get("os_name") == "Windows")
 
 
