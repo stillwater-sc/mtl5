@@ -46,3 +46,19 @@ int factor_or_fall_back(M& A, Factor&& factor, Reject&& rejects, HostFactor&& ho
 }
 
 } // namespace mtl::interface::detail
+
+namespace mtl::interface {
+
+/// Which left singular vectors a device SVD computes (#1087): none, the thin
+/// m x min(m, n) set, or the full m x m basis.
+enum class svd_u { none, thin, full };
+
+/// A device SVD's results on the host, column-major: s holds the min(m, n)
+/// singular values in descending order, u is m x u_cols, v is n x v_cols.
+template <typename T>
+struct svd_parts {
+    std::vector<T> s, u, v;
+    std::size_t    u_cols = 0, v_cols = 0;
+};
+
+} // namespace mtl::interface

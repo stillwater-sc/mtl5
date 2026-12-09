@@ -1,6 +1,6 @@
 # The CUDA backend: NVIDIA GPUs
 
-MTL5 runs dense `float` and `double` products, LU and Cholesky factorizations, and their solves on NVIDIA GPUs through cuBLAS and cuSOLVER. It is the second backend on the accelerator core, after [Metal](metal-backend.md), and follows [the accelerator backend architecture](../design/accelerator-backend-architecture.md). Tracked in issue 1018, under the umbrella #225.
+MTL5 runs dense `float` and `double` products, LU and Cholesky factorizations and their solves, the symmetric eigensolver and the SVD on NVIDIA GPUs through cuBLAS and cuSOLVER. It is the second backend on the accelerator core, after [Metal](metal-backend.md), and follows [the accelerator backend architecture](../design/accelerator-backend-architecture.md). Tracked in issues 1018 and 1087, under the umbrella #225.
 
 ## Enabling it
 
@@ -54,9 +54,11 @@ auto C = mtl::to_host(dC);
 | `lu_solve(LU, pivot, x, b)` | the factor and `dense_vector`s, all in CUDA memory | `cusolverDn<t>getrs` |
 | `cholesky_factor(A)` | `dense2D` in CUDA memory | `cusolverDn<t>potrf` |
 | `cholesky_solve(L, x, b)` | the factor and `dense_vector`s, all in CUDA memory | `cusolverDn<t>potrs` |
+| `eigenvalue_symmetric(A)`, `eigen_symmetric(A)` | `dense2D` in CUDA memory | `cusolverDn<t>syevd` |
+| `svd(A, U, S, V)`, `svd(A, U, s, V)`, `svd(A, s, V)`, `svd(A)` | `dense2D` in CUDA memory | `cusolverDn<t>gesvd` |
 
 - **`float` and `double`,** one value type across the operands of a call. Other element types, and custom number types, take the host routines in shared memory and do not compile in device memory. A non-default `Accumulator` (#585) never reaches the GPU either.
-- **Placement follows the operands.** Every operand in CUDA device or shared memory, mixed freely, runs on the GPU. A pinned operand keeps the call off the GPU: with shared and pinned operands it runs on the host, and with a device-memory operand it does not compile, since the host cannot read that operand. Copy it to device or shared memory first. The dispatch trace counts `gemm_cuda`, `gemv_cuda`, `getrf_cuda`, `getrs_cuda`, `potrf_cuda` and `potrs_cuda`.
+- **Placement follows the operands.** Every operand in CUDA device or shared memory, mixed freely, runs on the GPU. A pinned operand keeps the call off the GPU: with shared and pinned operands it runs on the host, and with a device-memory operand it does not compile, since the host cannot read that operand. Copy it to device or shared memory first. The dispatch trace counts `gemm_cuda`, `gemv_cuda`, `getrf_cuda`, `getrs_cuda`, `potrf_cuda`, `potrs_cuda`, `syevd_cuda` and `gesvd_cuda`.
 - **Orientation is free.** cuBLAS and cuSOLVER read column-major storage, so a row-major matrix is its stored transpose. Products pass the transpose flags that give the right result, and a row-major `C` is computed as `C^T = B^T A^T`. A row-major LU is transposed into column-major scratch (`cublas<t>geam`) and back, as is the factor in each row-major solve. A row-major Cholesky needs no transpose: its stored transpose is the same symmetric matrix, whose upper factor `L^T` lies exactly where `L` lies.
 - **Synchronous.** Each call waits for the device, as phase 1 of the design promises, and reports a CUDA, cuBLAS or cuSOLVER error as `std::runtime_error`. Each thread has its own cuBLAS and cuSOLVER handles, one pair for each device it uses (`cudaSetDevice` picks the device). Operands live on the current device (`cudaSetDevice` picks it): phase 1 does not move work between GPUs, and an operand allocated on another device is not detected. Streams come later.
 - **Aliasing.** A product whose result shares memory with an operand goes through a temporary. A solve may take `x` and `b` as the same vector, and solves in place; an `x` that overlaps part of `b`, or the factor, goes through a temporary.
@@ -70,13 +72,24 @@ The factorizations return what the host routines return, and leave the same fact
 - **The other triangle** of a Cholesky factor is left as it was, as cuSOLVER and the host routine both leave it.
 - **Size.** cuBLAS and cuSOLVER take dimensions as `int`, so a larger matrix throws `std::length_error`. A non-square matrix in device memory throws `std::invalid_argument`; one in shared memory first meets the host routine's assertion, as a host matrix does. The solves check the factor's shape themselves, in every build.
 
+## Eigenvalues and the SVD
+
+Added in issue 1087. The results are host containers, as the functions' signatures already fix: the eigenvalues, the eigenvectors, and `U`, `S` and `V` come back to host memory, and `A` is not changed, since cuSOLVER works on a device copy.
+
+- **The eigensolver reads `A`'s lower triangle,** as the host's LAPACK path does. Of a row-major `A`'s stored transpose, that is the upper triangle, which is what `syevd` is asked for. Eigenvalues are ascending, and `eigen_symmetric`'s column `k` is the eigenvector of eigenvalue `k`.
+- **`gesvd` takes only a tall matrix** (`m >= n`). A wide one is transposed into column-major scratch (`cublas<t>geam`), and its SVD is read with `U` and `V` exchanged: for `A^T = U' S V'^T`, `A = V' S U'^T`. Since a row-major matrix is already its stored transpose, a wide row-major `A` needs no copy beyond the one `gesvd` overwrites, and neither does a tall column-major one. Only the vectors the call returns are computed: the full form computes the full `U`, the thin form the thin one, and the `V`-only form no `U` at all.
+- **A NaN or infinite entry throws `std::invalid_argument`,** as on the host (#853). `cublas<t>asum` sums `|a|` over `A` on the GPU, and a NaN or an infinity makes the sum non-finite. So can a large finite matrix, so a non-finite sum has the host read `A` and decide entry by entry. A non-square matrix has no eigenvalues and throws `std::invalid_argument` too.
+- **When cuSOLVER does not converge,** the call throws `std::runtime_error` with its `info`, as the LAPACK path does.
+- **`tol` and `max_iter`** belong to the host's iterations and are unused, as on the LAPACK path.
+- **On the Jetson Orin Nano** (2026-12-09), the eigensolver and all four SVD forms matched the host routines in `float` and `double`, in both orientations and both memory kinds, including tall, wide and square matrices.
+
 ## Precision
 
 Every CUDA GPU has FP64, but consumer and embedded parts (the Jetson's Orin among them) run it at a small fraction of FP32. `double` operands run on the GPU anyway; a benchmark should state which precision it ran in.
 
 ## Testing
 
-`tests/unit/cuda/` checks the allocations, the copies, every orientation of `mult`, and LU and Cholesky (factors, pivots, solves, failures and edges) against MTL5's host routines, in `float` and `double`. A test skips itself on a machine without a CUDA device, and fails instead when `MTL5_REQUIRE_CUDA` is set.
+`tests/unit/cuda/` checks the allocations, the copies, every orientation of `mult`, LU and Cholesky (factors, pivots, solves, failures and edges), and the eigensolver and SVD (against the host's values, by reconstruction and orthonormality, and their edges) against MTL5's host routines, in `float` and `double`. A test skips itself on a machine without a CUDA device, and fails instead when `MTL5_REQUIRE_CUDA` is set.
 
 GitHub's hosted runners have no NVIDIA GPU. CI's `Linux x64 CUDA` lane installs the toolkit, builds the tests with the host compiler and runs them, so each one compiles, links and loads, then skips. The GPU runs happen on a machine with an NVIDIA GPU:
 
@@ -96,5 +109,5 @@ Tracked in issue 1087.
 
 - **A discrete NVIDIA card.** The Orin's shared memory is the same physical memory on both sides. On a discrete card the driver migrates pages between the card and the host, and that path has not run.
 - **Two or more GPUs**, for the skipped per-device handle test.
-- **Eigenvalues and the SVD** through cuSOLVER (`syevd`, `gesvd`), and complex element types.
+- **Complex element types,** for every operation.
 - **Streams** (`stream<runtime::cuda>`), several right-hand sides per solve, and cuSPARSE for sparse matrices.

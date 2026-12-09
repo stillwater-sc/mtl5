@@ -1,5 +1,6 @@
-// The CUDA backend (#1018): runtime::cuda's memory and copies, and mult, LU
-// and Cholesky on cuBLAS and cuSOLVER, checked against MTL5's host routines.
+// The CUDA backend (#1018): runtime::cuda's memory and copies, and mult, LU,
+// Cholesky, the symmetric eigensolver and the SVD (#1087) on cuBLAS and
+// cuSOLVER, checked against MTL5's host routines.
 // Built only with -DMTL5_WITH_CUDA=ON; each test skips itself where no CUDA
 // device exists, unless MTL5_REQUIRE_CUDA is set (as on a GPU runner), where a
 // missing device is a failure. GitHub's hosted runners have no NVIDIA GPU, so
@@ -9,6 +10,7 @@
 #include <catch2/catch_template_test_macros.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <complex>
 #include <cstddef>
@@ -145,6 +147,150 @@ void check_cholesky(std::size_t n) {
     cholesky_solve(dA, dx, db);
     const auto x = to_host(dx);
     for (std::size_t i = 0; i < n; ++i) CHECK(std::abs(x(i) - ref_x(i)) < tol<V>());
+}
+
+// Symmetric in its lower triangle, with an upper triangle that differs from
+// it, so a solver that reads the wrong triangle gives other eigenvalues.
+template <typename Orientation, typename V>
+mat_in<memory_space::host, Orientation, V> lower_symmetric(std::size_t n) {
+    mat_in<memory_space::host, Orientation, V> A(n, n);
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j)
+            A(i, j) = i >= j ? V(int((i * 5 + j * 3) % 7) - 3) + (i == j ? V(n) : V(0)) : V(9 + int(i));
+    return A;
+}
+
+// The symmetric matrix that A's lower triangle defines.
+template <typename V, typename M>
+mat::dense2D<V> symmetrized(const M& A) {
+    const std::size_t n = A.num_rows();
+    mat::dense2D<V> S(n, n);
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j) S(i, j) = i >= j ? A(i, j) : A(j, i);
+    return S;
+}
+
+// max |(X^T X - I)(i, j)| over the columns of X.
+template <typename V>
+V orthonormality_error(const mat::dense2D<V>& X) {
+    V e = V(0);
+    for (std::size_t a = 0; a < X.num_cols(); ++a)
+        for (std::size_t b = 0; b < X.num_cols(); ++b) {
+            V d = V(0);
+            for (std::size_t i = 0; i < X.num_rows(); ++i) d += X(i, a) * X(i, b);
+            e = std::max(e, std::abs(d - (a == b ? V(1) : V(0))));
+        }
+    return e;
+}
+
+// max |(U diag(s) V^T - A)(i, j)| over the first k columns of U and V.
+template <typename V, typename M>
+V reconstruction_error(const M& A, const mat::dense2D<V>& U, const std::vector<V>& s, const mat::dense2D<V>& W) {
+    V e = V(0);
+    for (std::size_t i = 0; i < A.num_rows(); ++i)
+        for (std::size_t j = 0; j < A.num_cols(); ++j) {
+            V d = V(0);
+            for (std::size_t k = 0; k < s.size(); ++k) d += U(i, k) * s[k] * W(j, k);
+            e = std::max(e, std::abs(d - A(i, j)));
+        }
+    return e;
+}
+
+template <typename Space, typename Orientation, typename V>
+void check_eigen(std::size_t n) {
+    const auto A   = lower_symmetric<Orientation, V>(n);
+    const auto S   = symmetrized<V>(A);
+    const auto ref = eigenvalue_symmetric(S);
+    V scale = V(1);
+    for (std::size_t i = 0; i < n; ++i) scale = std::max(scale, std::abs(ref(i)));
+    const V t = tol<V>() * scale;
+
+    const auto dA = copy_to<Space>(A);
+    const auto w  = eigenvalue_symmetric(dA);
+    REQUIRE(w.size() == n);
+    for (std::size_t i = 0; i < n; ++i) CHECK(std::abs(w(i) - ref(i)) <= t);
+
+    const auto [w2, Q] = eigen_symmetric(dA);
+    REQUIRE(Q.num_rows() == n);
+    REQUIRE(Q.num_cols() == n);
+    for (std::size_t i = 0; i < n; ++i) CHECK(std::abs(w2(i) - ref(i)) <= t);
+    CHECK(orthonormality_error(Q) <= tol<V>());
+    for (std::size_t k = 0; k < n; ++k)   // S q_k = lambda_k q_k
+        for (std::size_t i = 0; i < n; ++i) {
+            V d = V(0);
+            for (std::size_t j = 0; j < n; ++j) d += S(i, j) * Q(j, k);
+            CHECK(std::abs(d - w2(k) * Q(i, k)) <= t);
+        }
+    CHECK(close(to_host(dA), A, V(0)));   // A is not changed
+}
+
+template <typename Space, typename Orientation, typename V>
+void check_svd(std::size_t m, std::size_t n) {
+    const auto A = filled<Orientation, V>(m, n, 4);
+    const std::size_t k = std::min(m, n);
+    mat::dense2D<V> rU, rS, rV;
+    svd(A, rU, rS, rV);   // the host's singular values
+    std::vector<V> ref(k);
+    V scale = V(1);
+    for (std::size_t j = 0; j < k; ++j) scale = std::max(scale, ref[j] = rS(j, j));
+    const V t = tol<V>() * scale;
+    const auto dA = copy_to<Space>(A);
+
+    mat::dense2D<V> U, S, W;
+    svd(dA, U, S, W);
+    REQUIRE(U.num_rows() == m);
+    REQUIRE(U.num_cols() == m);
+    REQUIRE(S.num_rows() == m);
+    REQUIRE(S.num_cols() == n);
+    REQUIRE(W.num_rows() == n);
+    REQUIRE(W.num_cols() == n);
+    std::vector<V> s(k);
+    for (std::size_t j = 0; j < k; ++j) {
+        s[j] = S(j, j);
+        CHECK(std::abs(s[j] - ref[j]) <= t);
+    }
+    for (std::size_t i = 0; i < m; ++i)
+        for (std::size_t j = 0; j < n; ++j)
+            if (i != j) CHECK(S(i, j) == V(0));
+    CHECK(reconstruction_error(A, U, s, W) <= t);
+    CHECK(orthonormality_error(U) <= tol<V>());
+    CHECK(orthonormality_error(W) <= tol<V>());
+
+    mat::dense2D<V> Ut, Wt;
+    vec::dense_vector<V> st;
+    svd(dA, Ut, st, Wt);   // thin
+    REQUIRE(Ut.num_rows() == m);
+    REQUIRE(Ut.num_cols() == k);
+    REQUIRE(st.size() == k);
+    REQUIRE(Wt.num_rows() == n);
+    REQUIRE(Wt.num_cols() == k);
+    std::vector<V> sv(k);
+    for (std::size_t j = 0; j < k; ++j) {
+        sv[j] = st(j);
+        CHECK(std::abs(sv[j] - ref[j]) <= t);
+    }
+    CHECK(reconstruction_error(A, Ut, sv, Wt) <= t);
+    CHECK(orthonormality_error(Ut) <= tol<V>());
+    CHECK(orthonormality_error(Wt) <= tol<V>());
+
+    mat::dense2D<V> Wv;
+    vec::dense_vector<V> sw;
+    svd(dA, sw, Wv);   // V only: ||A v_j|| is s_j, and 0 past min(m, n)
+    REQUIRE(sw.size() == k);
+    REQUIRE(Wv.num_rows() == n);
+    REQUIRE(Wv.num_cols() == n);
+    CHECK(orthonormality_error(Wv) <= tol<V>());
+    for (std::size_t j = 0; j < n; ++j) {
+        V norm2 = V(0);
+        for (std::size_t i = 0; i < m; ++i) {
+            V d = V(0);
+            for (std::size_t l = 0; l < n; ++l) d += A(i, l) * Wv(l, j);
+            norm2 += d * d;
+        }
+        CHECK(std::abs(std::sqrt(norm2) - (j < k ? sw(j) : V(0))) <= t);
+        if (j < k) CHECK(std::abs(sw(j) - ref[j]) <= t);
+    }
+    CHECK(close(to_host(dA), A, V(0)));   // A is not changed
 }
 
 struct initialized { int value = 7; };
@@ -474,6 +620,97 @@ TEST_CASE("cuda: what does not reach the GPU", "[cuda][1018]") {
     mult(A, x, y);   // host path: the shared operands are read through their host addresses
     CHECK(y[0] == 6.0f);
     CHECK(dt::count(dt::path::gemv_cuda) == 0);
+}
+
+TEMPLATE_TEST_CASE("cuda: eigenvalue_symmetric and eigen_symmetric run on cuSOLVER, in either orientation",
+                   "[cuda][1087]", float, double) {
+    require_cuda();
+    namespace dt = detail::dispatch_trace;
+    dt::reset();
+    check_eigen<dev, tag::row_major, TestType>(5);
+    check_eigen<dev, tag::col_major, TestType>(5);
+    check_eigen<shrd, tag::row_major, TestType>(6);
+    check_eigen<shrd, tag::col_major, TestType>(33);
+    check_eigen<dev, tag::row_major, TestType>(1);
+    CHECK(dt::count(dt::path::syevd_cuda) == 10);   // eigenvalue_symmetric and eigen_symmetric
+}
+
+TEMPLATE_TEST_CASE("cuda: svd runs on cuSOLVER, tall, wide and square, in either orientation", "[cuda][1087]", float,
+                   double) {
+    require_cuda();
+    namespace dt = detail::dispatch_trace;
+    dt::reset();
+    check_svd<dev, tag::row_major, TestType>(5, 3);
+    check_svd<dev, tag::row_major, TestType>(3, 5);
+    check_svd<dev, tag::col_major, TestType>(5, 3);
+    check_svd<dev, tag::col_major, TestType>(3, 5);
+    check_svd<shrd, tag::row_major, TestType>(4, 4);
+    check_svd<shrd, tag::col_major, TestType>(33, 7);
+    check_svd<shrd, tag::row_major, TestType>(7, 33);
+    check_svd<dev, tag::col_major, TestType>(1, 1);
+    CHECK(dt::count(dt::path::gesvd_cuda) == 8 * 3);   // full, thin and V only
+    const auto A = filled<tag::row_major, TestType>(4, 3, 2);
+    const auto [U, S, W] = svd(copy_to<dev>(A));   // the tuple form
+    CHECK(U.num_rows() == 4);
+    CHECK(S.num_cols() == 3);
+    CHECK(W.num_rows() == 3);
+}
+
+TEST_CASE("cuda: eigen and svd edges", "[cuda][1087]") {
+    require_cuda();
+    SECTION("a NaN or an infinity is an error, as on the host") {
+        for (float bad : {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()}) {
+            auto A = lower_symmetric<tag::row_major, float>(4);
+            A(2, 1) = bad;
+            const auto dA = copy_to<dev>(A);
+            CHECK_THROWS_AS(eigenvalue_symmetric(dA), std::invalid_argument);
+            CHECK_THROWS_AS(eigen_symmetric(dA), std::invalid_argument);
+            mat::dense2D<float> U, S, W;
+            CHECK_THROWS_AS(svd(dA, U, S, W), std::invalid_argument);
+            const auto sA = copy_to<shrd>(A);
+            CHECK_THROWS_AS(eigenvalue_symmetric(sA), std::invalid_argument);
+        }
+    }
+    SECTION("a finite matrix whose sum of |a| overflows is not taken for an infinite one") {
+        mat_in<memory_space::host, tag::col_major, float> A(2, 2);
+        A(0, 0) = A(1, 1) = 3e38f;
+        A(0, 1) = A(1, 0) = 0.0f;
+        const auto w = eigenvalue_symmetric(copy_to<dev>(A));
+        CHECK(w(0) == 3e38f);
+        CHECK(w(1) == 3e38f);
+    }
+    SECTION("a non-square matrix has no eigenvalues") {
+        const auto dA = copy_to<dev>(filled<tag::row_major>(3, 4, 1));
+        CHECK_THROWS_AS(eigenvalue_symmetric(dA), std::invalid_argument);
+        CHECK_THROWS_AS(eigen_symmetric(dA), std::invalid_argument);
+    }
+    SECTION("an empty matrix gives the host's sizes and identities") {
+        mat_in<dev> E(0, 0);
+        CHECK(eigenvalue_symmetric(E).size() == 0);
+        mat_in<dev, tag::row_major> W0(0, 3);
+        mat::dense2D<float> U, S, V;
+        svd(W0, U, S, V);
+        CHECK(U.num_rows() == 0);
+        CHECK(S.num_cols() == 3);
+        REQUIRE(V.num_rows() == 3);
+        CHECK(V(2, 2) == 1.0f);
+        CHECK(V(0, 2) == 0.0f);
+        vec::dense_vector<float> s;
+        svd(W0, s, V);
+        CHECK(s.size() == 0);
+        CHECK(V(1, 1) == 1.0f);
+        svd(W0, U, s, V);
+        CHECK(V.num_rows() == 3);
+        CHECK(V.num_cols() == 0);
+    }
+}
+
+TEST_CASE("cuda: eigen and svd that do not reach the GPU", "[cuda][1087]") {
+    STATIC_REQUIRE(interface::device::eigen_dispatches_v<void, mat_in<dev, tag::row_major, double>>);
+    STATIC_REQUIRE(interface::device::svd_dispatches_v<void, mat_in<shrd, tag::col_major, float>>);
+    STATIC_REQUIRE(!interface::device::eigen_dispatches_v<double, mat_in<shrd, tag::row_major, double>>);
+    STATIC_REQUIRE(!interface::device::svd_dispatches_v<void, mat_in<pin, tag::row_major, double>>);
+    STATIC_REQUIRE(!interface::device::svd_dispatches_v<void, mat_in<shrd, tag::row_major, int>>);
 }
 
 TEST_CASE("cuda: each device gets its own library handles (review)", "[cuda][1018]") {

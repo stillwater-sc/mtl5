@@ -1,8 +1,8 @@
 #pragma once
 // MTL5 -- dispatch to the accelerator backends, by the operands' runtime (#1017)
 //
-// The operations (mult, lu_factor, lu_solve, cholesky_factor, cholesky_solve)
-// name no backend: they ask this layer whether their operands live where a
+// The operations (mult, lu_factor, lu_solve, cholesky_factor, cholesky_solve,
+// and on CUDA eigenvalue_symmetric, eigen_symmetric and svd) name no backend: they ask this layer whether their operands live where a
 // linked backend computes, and hand them over. Each backend's header defines
 // its own predicates (metal.hpp, cuda.hpp, hip.hpp, vulkan.hpp); this header ORs them and picks the
 // backend whose runtime owns the operands. A backend's concept never accepts
@@ -29,6 +29,9 @@
 #define MTL5_HAS_DEVICE_BACKEND 1
 
 #include <vector>
+
+#include <mtl/interface/device_fallback.hpp>
+#include <mtl/mat/dense2D.hpp>
 
 namespace mtl::interface::device {
 
@@ -99,6 +102,23 @@ inline constexpr bool solve_dispatches_v = false
 #endif
 #if defined(MTL5_HAS_VULKAN)
     || vulkan::solve_dispatches_v<Accumulator, M, VX, VB>
+#endif
+    ;
+
+/// Whether eigenvalue_symmetric<Accumulator> and eigen_symmetric<Accumulator>
+/// on A run on a device backend (CUDA only, #1087).
+template <typename Accumulator, typename M>
+inline constexpr bool eigen_dispatches_v = false
+#if defined(MTL5_HAS_CUDA)
+    || cuda::eigen_dispatches_v<Accumulator, M>
+#endif
+    ;
+
+/// Whether svd<Accumulator> on A runs on a device backend (CUDA only, #1087).
+template <typename Accumulator, typename M>
+inline constexpr bool svd_dispatches_v = false
+#if defined(MTL5_HAS_CUDA)
+    || cuda::svd_dispatches_v<Accumulator, M>
 #endif
     ;
 
@@ -276,6 +296,29 @@ void potrs(const M& F, VX& x, const VB& b, HostSolve&& host_solve) {
     }
 #endif
     static_cast<void>(host_solve);
+}
+
+/// The eigenvalues of the symmetric matrix in A's lower triangle, ascending,
+/// and with Q its eigenvectors, on the device. who names the caller in errors.
+template <typename M>
+auto syevd(const M& A, mat::dense2D<typename M::value_type>* Q, const char* who) {
+#if defined(MTL5_HAS_CUDA)
+    if constexpr (cuda::eigen_dispatches_v<void, M>) {
+        MTL5_DISPATCH_HIT(syevd_cuda);
+        return cuda::syevd(A, Q, who);
+    }
+#endif
+}
+
+/// The SVD of A on the device: see interface::svd_parts.
+template <typename M>
+auto gesvd(const M& A, svd_u want_u, bool thin_v) {
+#if defined(MTL5_HAS_CUDA)
+    if constexpr (cuda::svd_dispatches_v<void, M>) {
+        MTL5_DISPATCH_HIT(gesvd_cuda);
+        return cuda::gesvd(A, want_u, thin_v);
+    }
+#endif
 }
 
 } // namespace mtl::interface::device
