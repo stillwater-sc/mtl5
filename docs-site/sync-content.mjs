@@ -145,6 +145,8 @@ const FILE_MAP = {
   'benchmarks/unified-memory-cpus.md':          'benchmarks/unified-memory-cpus.md',
   // OpenBLAS's factorizations slower on 8 threads than 1 on the Ryzen 9 (issue 1063).
   'benchmarks/lapack-thread-scaling.md':        'benchmarks/lapack-thread-scaling.md',
+  // The Adreno 623 on Turnip and on Qualcomm's own Vulkan driver (issue 1088).
+  'benchmarks/adreno-vulkan-drivers.md':        'benchmarks/adreno-vulkan-drivers.md',
 
   // ── Design ──────────────────────────────────────────────────────
   'sparse-direct-solvers-design.md':            'design/sparse-direct-solvers.md',
