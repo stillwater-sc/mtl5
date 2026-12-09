@@ -170,6 +170,14 @@ mat::dense2D<V> symmetrized(const M& A) {
     return S;
 }
 
+// The larger of e and |r|, or infinity for a NaN r: std::max would drop the
+// NaN and keep e, so a NaN in the result would pass (review).
+template <typename V>
+V max_error(V e, V r) {
+    r = std::abs(r);
+    return r == r ? std::max(e, r) : std::numeric_limits<V>::infinity();
+}
+
 // max |(X^T X - I)(i, j)| over the columns of X.
 template <typename V>
 V orthonormality_error(const mat::dense2D<V>& X) {
@@ -178,7 +186,7 @@ V orthonormality_error(const mat::dense2D<V>& X) {
         for (std::size_t b = 0; b < X.num_cols(); ++b) {
             V d = V(0);
             for (std::size_t i = 0; i < X.num_rows(); ++i) d += X(i, a) * X(i, b);
-            e = std::max(e, std::abs(d - (a == b ? V(1) : V(0))));
+            e = max_error(e, d - (a == b ? V(1) : V(0)));
         }
     return e;
 }
@@ -191,7 +199,7 @@ V reconstruction_error(const M& A, const mat::dense2D<V>& U, const std::vector<V
         for (std::size_t j = 0; j < A.num_cols(); ++j) {
             V d = V(0);
             for (std::size_t k = 0; k < s.size(); ++k) d += U(i, k) * s[k] * W(j, k);
-            e = std::max(e, std::abs(d - A(i, j)));
+            e = max_error(e, d - A(i, j));
         }
     return e;
 }
@@ -703,6 +711,22 @@ TEST_CASE("cuda: eigen and svd edges", "[cuda][1087]") {
         CHECK(V.num_rows() == 3);
         CHECK(V.num_cols() == 0);
     }
+}
+
+TEST_CASE("cuda: the eigen and svd tests' error measures see a NaN (review)", "[cuda][1087]") {
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    mat::dense2D<float> Q(2, 2);
+    Q(0, 0) = Q(1, 1) = 1.0f;
+    Q(0, 1) = Q(1, 0) = 0.0f;
+    CHECK(orthonormality_error(Q) == 0.0f);
+    Q(1, 0) = nan;
+    CHECK(!(orthonormality_error(Q) <= 1.0f));
+    mat::dense2D<float> A(2, 2), U(2, 2), W(2, 2);
+    A(0, 0) = A(1, 1) = U(0, 0) = U(1, 1) = W(0, 0) = W(1, 1) = 1.0f;
+    A(0, 1) = A(1, 0) = U(0, 1) = U(1, 0) = W(0, 1) = W(1, 0) = 0.0f;
+    CHECK(reconstruction_error(A, U, std::vector<float>{1.0f, 1.0f}, W) == 0.0f);
+    U(1, 1) = nan;
+    CHECK(!(reconstruction_error(A, U, std::vector<float>{1.0f, 1.0f}, W) <= 1.0f));
 }
 
 TEST_CASE("cuda: eigen and svd that do not reach the GPU", "[cuda][1087]") {
