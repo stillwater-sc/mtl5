@@ -284,7 +284,7 @@ The backend uses one Vulkan device for the whole process.
 A test skips itself on a machine without a Vulkan device, and fails instead when `MTL5_REQUIRE_VULKAN` is set.
 
 - **Failures injected.** `mtl5_vulkan_inject_fault` makes the next memory allocation run out, the next fence reset fail with `VK_ERROR_UNKNOWN`, a factorization find its matrix unbindable, or a factorization's next submission fail; `mtl5_vulkan_inject_fault_after` lets that many calls at the site succeed first. The tests check that running out raises `std::bad_alloc`, that any other failure raises `std::runtime_error`, and that the backend keeps working after either.
-- **Device memory without the mapping.** Device memory is mapped for copies where the device allows it, which on the Adreno and on lavapipe is always. The tests turn that off with `mtl5_vulkan_set_device_mapping(0)`, so the staging-buffer and transfer-command paths a discrete GPU takes run too.
+- **Device memory without the mapping.** Device memory is mapped for copies where the device allows it, which on lavapipe and under Turnip on the Adreno is always. Qualcomm's own driver has no such type (below), so there those paths run without being forced. The tests turn that off with `mtl5_vulkan_set_device_mapping(0)`, so the staging-buffer and transfer-command paths a discrete GPU takes run too.
 - **In CI:** GitHub's hosted runners have no GPU, but Mesa's lavapipe implements Vulkan on the CPU. CI's `Linux x64 Vulkan (lavapipe)` lane builds the library and the tests and runs them there on every PR, with `MTL5_REQUIRE_VULKAN` set.
 - **On the board:** lavapipe is not the Adreno. Timing, and how a real driver behaves, are checked on the board.
 
@@ -317,6 +317,51 @@ MTL5_VULKAN_DEVICE=1 MTL5_REQUIRE_VULKAN=1 build-gcc/tests/unit/vulkan_test_vulk
 
 On 2026-12-03 all 19 test cases (226 assertions) passed on the Adreno 623 and on the board's lavapipe, with gcc 13.3 and clang 18.
 
+### On Qualcomm's own driver
+
+A second board with the same chip runs Qualcomm's own GPU stack where the Arduino board runs Mesa's (issue 1088):
+- **The board:** a Qualcomm IQ-8275 evaluation kit (QCS8275), with the same Adreno 623 and the same eight cores.
+- **The software:** Qualcomm Linux 2.1, a Yocto image with kernel 6.18.
+- **The driver:** Qualcomm's `kgsl` kernel driver and its proprietary Vulkan driver, 1.2.140 by its manifest (driver 0877.3, shader compiler E031.51.05.00).
+
+What that driver reports, where it differs from Turnip:
+
+| Property | Turnip (Arduino board) | Qualcomm's driver (IQ-8275) |
+|---|---|---|
+| Vulkan version of the device | 1.3 | 1.3.295, though its manifest says 1.2.140 |
+| Subgroup size | 128 | 64 |
+| Invocations per workgroup | 2048 | 1024 |
+| int64 in shaders | yes | no |
+| Queues for compute | 1 | 4 |
+| Device-local memory the host cannot map | none | yes, the first type |
+| Host-visible memory | coherent; coherent and cached; cached | coherent; coherent and cached; cached and not coherent |
+
+- **Device memory goes where the host cannot map it.** Device memory prefers such a type, and this driver has one, so on this board copies to and from device memory take the staging buffers a discrete GPU takes, and the factorizations' panels move through their scratch, as designed. Shared memory and the scratch get the coherent, cached type, as under Turnip.
+- **The shaders need nothing new.** None uses 64-bit integers, and none asks for more than 1024 invocations per workgroup.
+
+**The tests pass.** On 2026-12-09 all 32 test cases (1431 assertions) passed on the Adreno 623 under Qualcomm's driver, built with gcc 13.3 and with clang 18 on the Arduino board (the image has no compiler) and run on the IQ-8275.
+
+**Setting the board up.** Two things on the image got in the way; neither needs a change to MTL5:
+- **The GPU device file.** `/dev/kgsl-3d0` is open only to the `render` group. Without it the driver's `vkCreateInstance` returns `VK_ERROR_INITIALIZATION_FAILED`, and the loader reports `VK_ERROR_INCOMPATIBLE_DRIVER`. Add the user to `render`.
+- **A loader warning that can be ignored.** The image's loader (1.4.341) warns that the driver supports Vulkan 1.2 but only loader interface 4 (policy LDP_DRIVER_7). It still loads the driver for an application that asks for Vulkan 1.0, as MTL5 does. The driver itself prints its build details and "Unknown struct" lines for the loader's own structures when an instance and a device are created.
+
+**Speed against Turnip.** `example_vulkan_profile both 1024 2048 4096` (one binary for both boards), pinned to the four faster cores with `taskset -c 0-3`, ms per factorization:
+
+| | n = 1024 | 2048 | 4096 |
+|---|---:|---:|---:|
+| LU, Turnip | 54.8 | 215.1 | 1166 |
+| LU, Qualcomm's driver | 60.7 | 242.4 | 1235 |
+| Cholesky, Turnip | 44.1 | 159.8 | 802 |
+| Cholesky, Qualcomm's driver | 43.6 | 182.4 | 865 |
+
+- **Qualcomm's driver is up to 14% slower,** and the profile says where. At n = 4096:
+  - `strsm.comp` takes about 1.5 times as long: 129 ms of Cholesky's first phases, against 85, and 82 ms of LU's second phases, against 68. A faster `strsm.comp` ("Not done yet") pays more on this driver.
+  - `sgemm.comp` takes 5 to 9% longer: 799 ms of LU's second phases, against 733.
+  - The copies and interchanges take about the same time.
+  
+  The GPU's clock is 877 MHz under both drivers.
+- **Pin the process on this image.** Unpinned, its scheduler ran the host's panels on the slower Cortex-A55 cores: LU's panels took 169 ms at n = 2048, against 67 pinned and 72 on the Arduino board unpinned, and LU took 341 ms in all.
+
 ## Not done yet
 
 - **Faster shaders:** `sgemm` past the 61 to 77 GFLOP/s that every variant without shared memory reached (bigger blocks per invocation and wider tiles cost waves; see "Speed of `sgemm`"), and `sgemv` tuned for each orientation.
@@ -341,6 +386,6 @@ On 2026-12-03 all 19 test cases (226 assertions) passed on the Adreno 623 and on
   - **The panel is not the bound** from n = 2048 up (above).
 
   It is worth measuring again if the GPU side gets about twice as fast, which would put the panel back on the critical path.
-- **The other Adreno targets:** Windows on Snapdragon X and Android are untested.
+- **The other Adreno targets:** Windows on Snapdragon X and Android are untested. Qualcomm's own Linux driver is tested on the same Adreno 623 ("On Qualcomm's own driver", above).
 - **macOS through MoltenVK:** the backend enables Vulkan's portability extensions when the loader and device offer them, so MoltenVK's devices are listed and usable, but it has not been run there. Apple GPUs have [the Metal backend](metal-backend.md).
 - **Streams** (`stream<runtime::vulkan>`), so calls can overlap.

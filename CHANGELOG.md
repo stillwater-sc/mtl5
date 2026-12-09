@@ -7,6 +7,10 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Added
 
+- **The Vulkan backend on Qualcomm's own driver** (issue 1088). The Vulkan tests pass on a Qualcomm IQ-8275 evaluation kit: the same Adreno 623 as the Arduino board, under Qualcomm's `kgsl` and proprietary Vulkan driver instead of Mesa's Turnip. All 32 test cases passed, built with gcc and with clang. Recorded in `vulkan-backend.md`:
+  - **What the driver reports:** its device memory is a type the host cannot map, so copies take the staging path; its subgroups are 64 wide.
+  - **The board's setup:** the user needs the `render` group, and the loader's interface warning can be ignored.
+  - **The speed:** up to 14% slower than Turnip, with `strsm.comp` about 1.5 times slower.
 - **The symmetric eigensolver and the SVD on CUDA** (issue 1087, #1090). `eigenvalue_symmetric` and `eigen_symmetric` run on cuSOLVER's `syevd`, and the four forms of `svd` (full, thin, V only, the tuple) on `gesvd`, for `dense2D<float/double>` in CUDA device or shared memory.
   - **The results are host containers,** as the signatures fix, and `A` is not changed.
   - **The eigensolver reads `A`'s lower triangle,** as the LAPACK path does.
