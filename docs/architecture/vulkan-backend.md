@@ -264,6 +264,33 @@ With the interchanges split between the phases and the faster `sgemm.comp` (2026
 - **The split alone gained nothing:** the interchanges' 65 ms moved into the second phase, which is the bound. The gain is `sgemm.comp`'s, and the split makes a faster second phase count in full: the host now waits 131 ms for first phases where it waited 191.
 - **`srowperm.comp` moves about 4 GB/s:** 31 panels of 256 rows by 4096 columns, read and written, in 65 ms. Workgroups of 16 columns ran 4 times slower (16 KiB of shared memory each), and of 4 columns 1.4 times slower.
 
+**A faster `strsm.comp`** (2026-12-09, issue 1088). The substitution now reads L eight elements of a row at a time, ahead of the steps that use them, where it loaded one in every step; alternates the row it shares between two buffers, so a step needs one barrier, not two; and holds its 16 columns as four `vec4`s. The sums are formed in the same order. One panel's solve (kb = 128, w = 2048) in a standalone harness, ms:
+
+| | Turnip | Qualcomm's driver |
+|---|---:|---:|
+| B laid out as for LU, before | 2.39 | 3.19 |
+| B laid out as for LU, after | 1.80 | 2.10 |
+| B laid out as for Cholesky (a transposed view), before | 2.68 | 4.02 |
+| B laid out as for Cholesky, after | 2.36 | 2.86 |
+
+In the factorizations at n = 4096, pinned to the four faster cores:
+
+| | Turnip, before | after | Qualcomm's driver, before | after |
+|---|---:|---:|---:|---:|
+| `strsm.comp`, LU's second phases | 68 | 53 | 82 | 66 |
+| `strsm.comp`, Cholesky's first phases | 85 | 76 | 129 | 98 |
+| LU, the call | 1166 | 1111 to 1147 | 1235 | 1197 |
+| Cholesky, the call | 802 | 807 to 823 | 865 | 833 |
+
+- **The factorizations gain 0 to 4%.** `strsm.comp` was 8 to 19% of their GPU time, and LU's second phase runs while the host factors the next panel. Under Turnip Cholesky's call stayed within its run-to-run spread.
+- **What did not help, on Turnip:**
+  - **Fewer barriers alone.** A workgroup of 128 invocations is one wave there, so a barrier costs little: the same steps without any ran no faster.
+  - **Blocks of 16 rows** solved by one invocation per column in shared memory, with three barriers per block: 35% slower, since most of the wave waits during each block.
+  - **More rows or columns per invocation:** 8 or 32 columns per workgroup, or 2 to 8 rows per invocation, ran slower.
+  - **Staging B through shared memory** for Cholesky's transposed view. On its own it halved the time to load and store B, but in the solve the 8.7 KB of shared memory made it slower.
+- **Eight elements of L at a time, not 16:** the shader then needs 10 registers, not 16, and Turnip keeps more waves in flight. With 16 it was up to 2% faster under Qualcomm's driver but no faster than before for Cholesky under Turnip.
+- **Loading and storing B is about half of what remains:** 0.8 to 1.3 ms of a panel's solve, at 2 to 4 GB/s, under both drivers.
+
 ## Choosing the device
 
 The backend uses one Vulkan device for the whole process.
@@ -276,7 +303,7 @@ The backend uses one Vulkan device for the whole process.
 `tests/unit/vulkan/` checks MTL5's host routines against the GPU's results for:
 - **Allocations and copies,** including unaligned byte copies and copies through staging buffers.
 - **Every orientation of `mult`,** at sizes across the shader's tile edges, and operands at offsets inside a larger buffer.
-- **LU and Cholesky** in both orientations, in device and shared memory, across the panel edges (with 8-column panels and the default 128), in device memory the host does not map, and against the host routines: the factor, the pivots, the untouched upper triangle, and the solves. The GPU path is also called directly, so a factorization that always fell back to the host would fail. Singular, NaN and indefinite matrices return the host's code and factor.
+- **LU and Cholesky** in both orientations, in device and shared memory, across the panel edges (with 8-column panels, the default 128, and 5 and 13, which end inside `strsm.comp`'s blocks of 8), in device memory the host does not map, and against the host routines: the factor, the pivots, the untouched upper triangle, and the solves. The GPU path is also called directly, so a factorization that always fell back to the host would fail. Singular, NaN and indefinite matrices return the host's code and factor.
 - **The factorizations' submissions:** how many a factorization makes (`mtl5_vulkan_submissions`), so the batching cannot quietly come undone; factorizations with many submissions in flight at once (a dispatch budget of one FLOP); and a submission that fails after 0 to 30 that succeed (`mtl5_vulkan_inject_fault_after(4, skips)`), which reports a Vulkan error and leaves the backend working.
 - **The edge cases:** empty dimensions and aliasing.
 - **The paths that stay off the GPU:** the host path for `double`, and pinned operands.
@@ -355,7 +382,7 @@ What that driver reports, where it differs from Turnip:
 | Cholesky, Qualcomm's driver | 43.6 | 182.4 | 865 |
 
 - **Qualcomm's driver is up to 14% slower,** and the profile says where. At n = 4096:
-  - `strsm.comp` takes about 1.5 times as long: 129 ms of Cholesky's first phases, against 85, and 82 ms of LU's second phases, against 68. A faster `strsm.comp` ("Not done yet") pays more on this driver.
+  - `strsm.comp` takes about 1.5 times as long: 129 ms of Cholesky's first phases, against 85, and 82 ms of LU's second phases, against 68. A faster `strsm.comp` pays more on this driver: the one of 2026-12-09 ("The factorizations") took 98 and 66 ms.
   - `sgemm.comp` takes 5 to 9% longer: 799 ms of LU's second phases, against 733.
   - The copies and interchanges take about the same time.
   
@@ -370,13 +397,13 @@ What that driver reports, where it differs from Turnip:
   1. **A shorter first phase.** The host waits for it after every panel.
      - **Done: LU's interchanges** in the next panel's columns only, the rest in the second phase (2026-12-07, above). It pays only as the second phase gets faster.
      - **The 1.5 ms per panel** between the first phase's dispatches and the host's wait: find where it goes.
-     - **A faster `strsm.comp`:** 85 of Cholesky's 179 ms of first phases at n = 4096, and 66 ms of LU's second phases.
+     - **Done: a faster `strsm.comp`** (2026-12-09, above): 76 of Cholesky's first phases at n = 4096 where it took 85, and 53 ms of LU's second phases where it took 66 to 68. Loading and storing B is about half of what remains.
      - **A kernel for the narrow update:** a 128-column product fills few of `sgemm`'s 64 × 128 tiles. 43 ms of LU's first phases at n = 4096.
      - **Barriers only where a dispatch reads what an earlier one wrote:** the recorder puts a full barrier after every dispatch, so independent steps cannot overlap.
   2. **A faster second phase.** Its trailing updates are most of the GPU's time from n = 2048 up.
      - **`sgemm`:** fewer registers gained 8% (2026-12-07, above), and every variant without shared memory stayed between 61 and 77 GFLOP/s. A real gain needs another design: shared-memory tiles laid out for the Adreno, or subgroup operations to share loads.
      - **The interchanges** at about 4 GB/s: a gather into scratch and a scatter back, each coalesced along the rows, in place of one pass through shared memory. 65 ms at n = 4096.
-     - **`strsm.comp`** in the second phase, 66 ms at n = 4096.
+     - **`strsm.comp`** in the second phase, 53 ms at n = 4096 (66 before 2026-12-09).
   3. **No copy of the input** where the host fallback can do without one.
 
   Whether custom number types should reach the GPU overlaps with domain flow on the KPU (#251).

@@ -978,6 +978,19 @@ TEST_CASE("vulkan: lu_factor and cholesky_factor run blocked on the GPU, across 
         CHECK(dt::count(dt::path::getrs_vulkan) == 10);
         CHECK(dt::count(dt::path::potrs_vulkan) == 10);
     }
+    SECTION("panels whose width is not a multiple of strsm.comp's 8-element blocks of L (issue 1088)") {
+        // The substitution reads L 8 elements at a time and alternates its
+        // shared row between two buffers; with 5 or 13 columns a panel ends
+        // inside a block, on either buffer.
+        for (std::size_t nb : {5u, 13u}) {
+            INFO("panel width " << nb);
+            const factor_setup setup(nb);
+            for (std::size_t n : {12u, 40u, 61u}) {
+                check_both<dev>(n);
+                check_both<shrd>(n);
+            }
+        }
+    }
     SECTION("device memory the host cannot map: the GPU copies the panels to and from mapped scratch") {
         const unmapped_device_memory unmapped;
         const factor_setup setup(8);
