@@ -19,6 +19,13 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
   - **Tested on the Jetson Orin Nano** in `float` and `double`, both orientations and both memory kinds.
   - `eigen_symmetric`'s result is now a named aggregate, `detail::eigen_symmetric_result`, with the same two members.
 
+### Performance
+
+- **A faster `strsm.comp`** for the Vulkan LU and Cholesky (issue 1088, #1093). The substitution reads L eight elements of a row at a time, needs one barrier per step instead of two, and holds its columns as `vec4`s; each sum keeps its order.
+  - **One panel's solve on the Adreno 623:** 12 to 25% less time under Mesa's Turnip and 29 to 34% less under Qualcomm's driver.
+  - **At n = 4096:** the factorizations gain 0 to 4%, since `strsm.comp` was 8 to 19% of their GPU time.
+  - **A new test section** uses panel widths that end inside the shader's blocks.
+
 ## [5.29.0] - 2026-12-08
 
 Features since 5.28.0, so it is a minor release. The main one is a fourth GPU backend on the accelerator core: Vulkan compute, for the Adreno and other GPUs, and the first with MTL5's own shaders (issue 1022). It covers `mult` and the blocked LU and Cholesky, and has GPU timestamp profiling. On the Adreno 623, `sgemm` is about 3.7 times faster than the first version. Also:
