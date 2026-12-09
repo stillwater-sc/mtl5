@@ -1,6 +1,6 @@
 #version 450
 // MTL5 -- L X = B by forward substitution, in place, for the Vulkan
-// factorizations (#1022)
+// factorizations (#1022, faster in issue 1088)
 //
 // L is kb x kb lower triangular (with a unit diagonal when `unit`, which is
 // then not read), B is kb x w and is overwritten by X. Each is addressed by
@@ -14,15 +14,28 @@
 // B = [2^23, 1, -2^24]^T, whose last entry the inverse rounds to 0 instead of
 // 1).
 //
-// Each workgroup solves 16 columns of B, with one invocation per row (kb is at
-// most 128, the widest panel), each holding its row of those columns in
-// registers. Row by row, the invocation of row i finishes X(i, .), dividing by
-// L(i, i), and shares it; every later row r then subtracts L(r, i) X(i, .).
+// Each workgroup solves 16 columns of B, with one invocation per row (kb is
+// at most 128, the widest panel), each holding its row of those columns in
+// registers. Row by row, the invocation of row i finishes X(i, .), dividing
+// by L(i, i), and shares it; every later row r then subtracts L(r, i) X(i, .).
 // Each X(r, j) is B(r, j) minus the products in the order of i, then divided
 // by L(r, r): the sums of a column-by-column substitution, in parallel over
-// the rows. One invocation per column, re-reading the column through B's
-// read-write binding, ran the factorizations at half their speed on the
-// Adreno 623.
+// the rows.
+//   - L is read BS elements of a row at a time, into registers, ahead of the
+//     BS steps that use them, where a load per step left every step waiting
+//     for memory.
+//   - The row shared at each step alternates between two buffers, so a step
+//     needs one barrier, not two: the buffer a step writes was last read two
+//     steps before, ahead of the previous step's barrier.
+//   - The 16 columns are four vec4s, so a step reads the shared row in four
+//     loads.
+// On the Adreno 623, at kb = 128 and w = 2048 (issue 1088), this ran in 25%
+// and 12% less time than a step per row with a load of L in each (B laid out
+// as for LU and for Cholesky) under Mesa's Turnip, and 34% and 29% less under
+// Qualcomm's driver. BS = 8 keeps the shader at 10 registers, where Turnip
+// runs it with the most waves; BS = 16 took 16 and ran slower there.
+// One invocation per column, re-reading the column through B's read-write
+// binding, ran the factorizations at half their speed on the Adreno 623.
 layout(local_size_x = 128) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer L_ { float l[]; };
@@ -35,36 +48,47 @@ layout(push_constant) uniform Shape {
     uint unit;
 } p;
 
-const uint CW = 16;   // columns per workgroup
-shared float xi[CW];
+const uint CW = 16;       // columns per workgroup
+const uint C4 = CW / 4;   // as vec4s
+const uint BS = 8;        // elements of L read at a time
+shared vec4 xi[2][C4];
 
 void main() {
     const uint r = gl_LocalInvocationID.x;
     const uint c0 = gl_WorkGroupID.x * CW;
     const bool row_ok = r < p.kb;
-    float v[CW];
-    for (uint c = 0; c < CW; ++c) {
-        const uint j = c0 + c;
-        v[c] = row_ok && j < p.w ? b[p.b_off + r * p.b_rs + j * p.b_cs] : 0.0;
-    }
-    for (uint i = 0; i < p.kb; ++i) {
-        if (r == i) {
-            if (p.unit == 0u) {
-                const float d = l[p.l_off + i * p.l_rs + i * p.l_cs];
-                for (uint c = 0; c < CW; ++c) v[c] /= d;
+    vec4 v[C4];
+    for (uint q = 0; q < C4; ++q)
+        for (uint e = 0; e < 4; ++e) {
+            const uint j = c0 + 4 * q + e;
+            v[q][e] = row_ok && j < p.w ? b[p.b_off + r * p.b_rs + j * p.b_cs] : 0.0;
+        }
+    for (uint i0 = 0; i0 < p.kb; i0 += BS) {
+        // Row r's elements L(r, i0 .. i0 + BS - 1) up to its diagonal, which
+        // the step of row r divides by.
+        float lr[BS];
+        for (uint ii = 0; ii < BS; ++ii) {
+            const uint i = i0 + ii;
+            lr[ii] = row_ok && i <= r ? l[p.l_off + r * p.l_rs + i * p.l_cs] : 0.0;
+        }
+        for (uint ii = 0; ii < BS; ++ii) {
+            const uint i = i0 + ii;
+            if (i >= p.kb) break;   // the same for every invocation
+            const uint s = i & 1u;
+            if (r == i) {
+                if (p.unit == 0u)
+                    for (uint q = 0; q < C4; ++q) v[q] /= lr[ii];
+                for (uint q = 0; q < C4; ++q) xi[s][q] = v[q];
             }
-            for (uint c = 0; c < CW; ++c) xi[c] = v[c];
+            barrier();
+            if (row_ok && r > i)
+                for (uint q = 0; q < C4; ++q) v[q] -= lr[ii] * xi[s][q];
         }
-        barrier();
-        if (row_ok && r > i) {
-            const float lri = l[p.l_off + r * p.l_rs + i * p.l_cs];
-            for (uint c = 0; c < CW; ++c) v[c] -= lri * xi[c];
-        }
-        barrier();
     }
     if (row_ok)
-        for (uint c = 0; c < CW; ++c) {
-            const uint j = c0 + c;
-            if (j < p.w) b[p.b_off + r * p.b_rs + j * p.b_cs] = v[c];
-        }
+        for (uint q = 0; q < C4; ++q)
+            for (uint e = 0; e < 4; ++e) {
+                const uint j = c0 + 4 * q + e;
+                if (j < p.w) b[p.b_off + r * p.b_rs + j * p.b_cs] = v[q][e];
+            }
 }
