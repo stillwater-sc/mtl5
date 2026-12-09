@@ -5,6 +5,16 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **The symmetric eigensolver and the SVD on CUDA** (issue 1087, #1090). `eigenvalue_symmetric` and `eigen_symmetric` run on cuSOLVER's `syevd`, and the four forms of `svd` (full, thin, V only, the tuple) on `gesvd`, for `dense2D<float/double>` in CUDA device or shared memory.
+  - **The results are host containers,** as the signatures fix, and `A` is not changed.
+  - **The eigensolver reads `A`'s lower triangle,** as the LAPACK path does.
+  - **A wide matrix** is transposed into scratch, since `gesvd` takes only `m >= n`, and its SVD is read with U and V exchanged.
+  - **A NaN or infinite entry throws `std::invalid_argument`,** as on the host: `cublas<t>asum` finds it on the GPU, and the host decides when a large finite matrix makes the sum overflow.
+  - **Tested on the Jetson Orin Nano** in `float` and `double`, both orientations and both memory kinds.
+  - `eigen_symmetric`'s result is now a named aggregate, `detail::eigen_symmetric_result`, with the same two members.
+
 ## [5.29.0] - 2026-12-08
 
 Features since 5.28.0, so it is a minor release. The main one is a fourth GPU backend on the accelerator core: Vulkan compute, for the Adreno and other GPUs, and the first with MTL5's own shaders (issue 1022). It covers `mult` and the blocked LU and Cholesky, and has GPU timestamp profiling. On the Adreno 623, `sgemm` is about 3.7 times faster than the first version. Also:
