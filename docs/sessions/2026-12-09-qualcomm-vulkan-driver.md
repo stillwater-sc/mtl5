@@ -30,3 +30,26 @@ Recorded in `docs/architecture/vulkan-backend.md`, "On Qualcomm's own driver".
 
 - Faster GPU-side factorizations, the first acceptance item. The profile gives `strsm.comp` more weight now, since it is the kernel Qualcomm's driver runs slowest.
 - Windows on Snapdragon X, Android, and MoltenVK.
+
+## Later the same day: a faster `strsm.comp` (PR #1093)
+
+The first item of issue 1088's GPU-side work, chosen because Qualcomm's driver ran `strsm.comp` about 1.5 times slower than Turnip.
+
+- **A standalone harness** timed one panel's solve (kb = 128, w = 2048) with GPU timestamps, for B laid out as for LU and as for Cholesky, and checked it against a CPU substitution. Turnip's compiler statistics (`MESA_SHADER_CACHE_DISABLE=true IR3_SHADER_DEBUG=disasm`) gave each variant's register count and wave size.
+- **What it showed:**
+  - Loading and storing B is about half of a solve, at 2 to 4 GB/s.
+  - Under Turnip the old shader fit in 8 registers and ran each workgroup as one wave of 128, so its barriers cost almost nothing.
+  - Under Qualcomm's driver a workgroup is two waves of 64, and barriers did cost.
+- **The variant kept:**
+  - L read eight elements of a row at a time, ahead of the steps that use them;
+  - the shared row alternating between two buffers, one barrier per step;
+  - the 16 columns as four `vec4`s.
+
+  Each sum keeps the order of i. One panel took 25% and 12% less time under Turnip (LU's layout, Cholesky's) and 34% and 29% less under Qualcomm's driver.
+- **Variants that did not help:** blocked solves of 16 rows, register blocking over rows, 8 or 32 columns per workgroup, staging B through shared memory, and 16 elements of L at a time, which took 16 registers.
+- **In the factorizations at n = 4096,** `strsm.comp` fell from 68 to 53 ms of LU's second phases and from 85 to 76 ms of Cholesky's first phases under Turnip, and from 82 to 66 and 129 to 98 under Qualcomm's driver. The calls gained 0 to 4%.
+- **A new test section** factors with panels 5 and 13 wide, which end inside the shader's blocks of 8. A single-buffer mutant failed 37 assertions.
+
+Tested on the Adreno 623 under Turnip and under Qualcomm's driver (gcc and clang) and on lavapipe; CI's lavapipe lane and CodeRabbit passed. Merged as `d1251b5`.
+
+**Still open in issue 1088:** most of the factorizations' GPU time is `sgemm`, so the first acceptance item (measurably faster LU and Cholesky at n = 4096) needs the faster second phase: `sgemm` with shared-memory tiles or subgroup operations, and the coalesced interchanges.
