@@ -18,6 +18,7 @@
 #include <algorithm>
 #include <cassert>
 #include <type_traits>
+#include <tuple>
 #include <utility>
 #include <vector>
 #include <limits>
@@ -33,6 +34,7 @@
 #include <mtl/math/identity.hpp>
 #include <mtl/math/accumulator_traits.hpp>
 #include <mtl/interface/dispatch_traits.hpp>
+#include <mtl/interface/device_dispatch.hpp>
 #ifdef MTL5_HAS_LAPACK
 #include <mtl/interface/lapack.hpp>
 #endif
@@ -350,6 +352,65 @@ void complete_orthonormal(mat::dense2D<value_type>& U, typename mat::dense2D<val
     }
 }
 
+#ifdef MTL5_HAS_DEVICE_BACKEND
+// The three forms of svd on a device backend (#1087). The results are host
+// matrices, filled from the backend's column-major parts; an empty A gives
+// the same identities and sizes as the host routines.
+template <typename M>
+void svd_full_on_device(const M& A, mat::dense2D<typename M::value_type>& U, mat::dense2D<typename M::value_type>& S,
+                        mat::dense2D<typename M::value_type>& V) {
+    using value_type    = typename M::value_type;
+    const std::size_t m = A.num_rows(), n = A.num_cols();
+    const auto r = interface::device::gesvd(A, interface::svd_u::full, false);
+    U.change_dim(m, m);
+    S.change_dim(m, n);
+    V.change_dim(n, n);
+    const bool empty = r.s.empty();
+    for (std::size_t i = 0; i < m; ++i)
+        for (std::size_t j = 0; j < m; ++j)
+            U(i, j) = empty ? (i == j ? math::one<value_type>() : math::zero<value_type>()) : r.u[j * m + i];
+    for (std::size_t i = 0; i < m; ++i)
+        for (std::size_t j = 0; j < n; ++j) S(i, j) = (i == j && !empty) ? r.s[i] : math::zero<value_type>();
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j)
+            V(i, j) = empty ? (i == j ? math::one<value_type>() : math::zero<value_type>()) : r.v[j * n + i];
+}
+
+template <typename M>
+void svd_thin_on_device(const M& A, mat::dense2D<typename M::value_type>& U,
+                        vec::dense_vector<typename M::value_type>& s, mat::dense2D<typename M::value_type>& V) {
+    const std::size_t m = A.num_rows(), n = A.num_cols(), k = std::min(m, n);
+    U.change_dim(m, k);
+    s.change_dim(k);
+    V.change_dim(n, k);
+    if (k == 0) return;
+    const auto r = interface::device::gesvd(A, interface::svd_u::thin, true);
+    for (std::size_t i = 0; i < m; ++i)
+        for (std::size_t j = 0; j < k; ++j) U(i, j) = r.u[j * m + i];
+    for (std::size_t j = 0; j < k; ++j) s(j) = r.s[j];
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < k; ++j) V(i, j) = r.v[j * n + i];
+}
+
+template <typename M>
+void svd_v_on_device(const M& A, vec::dense_vector<typename M::value_type>& s,
+                     mat::dense2D<typename M::value_type>& V) {
+    using value_type    = typename M::value_type;
+    const std::size_t m = A.num_rows(), n = A.num_cols(), k = std::min(m, n);
+    V.change_dim(n, n);
+    s.change_dim(k);
+    if (k == 0) {
+        for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j < n; ++j) V(i, j) = i == j ? math::one<value_type>() : math::zero<value_type>();
+        return;
+    }
+    const auto r = interface::device::gesvd(A, interface::svd_u::none, false);
+    for (std::size_t j = 0; j < k; ++j) s(j) = r.s[j];
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j) V(i, j) = r.v[j * n + i];
+}
+#endif
+
 } // namespace detail
 
 /// SVD: decompose A (m x n) = U * S * V^T
@@ -380,6 +441,12 @@ void svd(const M& A,
 
     const size_type m = A.num_rows();
     const size_type n = A.num_cols();
+#ifdef MTL5_HAS_DEVICE_BACKEND
+    if constexpr (interface::device::svd_dispatches_v<Accumulator, M>) {   // shared memory (#1087)
+        detail::svd_full_on_device(A, U, S, V);
+        return;
+    }
+#endif
     detail::require_finite(A, "mtl::svd");   // a NaN or inf: an error, not a NaN result (#853)
     const size_type mn = std::min(m, n);
 
@@ -540,6 +607,12 @@ void svd(const M& A,
 
     const size_type m = A.num_rows();
     const size_type n = A.num_cols();
+#ifdef MTL5_HAS_DEVICE_BACKEND
+    if constexpr (interface::device::svd_dispatches_v<Accumulator, M>) {   // shared memory (#1087)
+        detail::svd_v_on_device(A, s, V);
+        return;
+    }
+#endif
     detail::require_finite(A, "mtl::svd");   // a NaN or inf: an error, not a NaN result (#853)
     const size_type mn = std::min(m, n);
 
@@ -601,6 +674,12 @@ void svd(const M& A,
 
     const size_type m = A.num_rows();
     const size_type n = A.num_cols();
+#ifdef MTL5_HAS_DEVICE_BACKEND
+    if constexpr (interface::device::svd_dispatches_v<Accumulator, M>) {   // shared memory (#1087)
+        detail::svd_thin_on_device(A, U, s, V);
+        return;
+    }
+#endif
     detail::require_finite(A, "mtl::svd");   // a NaN or inf: an error, not a NaN result (#853)
     const size_type k = std::min(m, n);
 
@@ -744,5 +823,47 @@ auto svd(const M& A,
     svd<Accumulator>(A, U, S, V, tol);
     return std::make_tuple(std::move(U), std::move(S), std::move(V));
 }
+
+#ifdef MTL5_HAS_DEVICE_BACKEND
+/// svd for a matrix in device memory (#1087). It is not a FieldMatrix, which
+/// needs host element access, so the overloads above do not take it; these
+/// hand it to its backend. The results are host matrices. tol is the Jacobi
+/// iteration's, unused there, as on the LAPACK path.
+template <typename Accumulator = void, typename M>
+    requires (interface::device::svd_dispatches_v<Accumulator, M> && !FieldMatrix<M>)
+void svd(const M& A, mat::dense2D<typename M::value_type>& U, mat::dense2D<typename M::value_type>& S,
+         mat::dense2D<typename M::value_type>& V,
+         typename M::value_type tol = std::numeric_limits<typename M::value_type>::epsilon()) {
+    static_cast<void>(tol);
+    detail::svd_full_on_device(A, U, S, V);
+}
+
+template <typename Accumulator = void, typename M>
+    requires (interface::device::svd_dispatches_v<Accumulator, M> && !FieldMatrix<M>)
+void svd(const M& A, vec::dense_vector<typename M::value_type>& s, mat::dense2D<typename M::value_type>& V,
+         typename M::value_type tol = std::numeric_limits<typename M::value_type>::epsilon()) {
+    static_cast<void>(tol);
+    detail::svd_v_on_device(A, s, V);
+}
+
+template <typename Accumulator = void, typename M>
+    requires (interface::device::svd_dispatches_v<Accumulator, M> && !FieldMatrix<M>)
+void svd(const M& A, mat::dense2D<typename M::value_type>& U, vec::dense_vector<typename M::value_type>& s,
+         mat::dense2D<typename M::value_type>& V,
+         typename M::value_type tol = std::numeric_limits<typename M::value_type>::epsilon()) {
+    static_cast<void>(tol);
+    detail::svd_thin_on_device(A, U, s, V);
+}
+
+template <typename Accumulator = void, typename M>
+    requires (interface::device::svd_dispatches_v<Accumulator, M> && !FieldMatrix<M>)
+auto svd(const M& A, typename M::value_type tol = std::numeric_limits<typename M::value_type>::epsilon()) {
+    static_cast<void>(tol);
+    using value_type = typename M::value_type;
+    mat::dense2D<value_type> U, S, V;
+    detail::svd_full_on_device(A, U, S, V);
+    return std::make_tuple(std::move(U), std::move(S), std::move(V));
+}
+#endif
 
 } // namespace mtl

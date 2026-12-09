@@ -9,6 +9,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 #include <mtl/concepts/matrix.hpp>
 #include <mtl/concepts/scalar.hpp>
@@ -26,6 +27,7 @@
 #ifdef MTL5_HAS_LAPACK
 #include <mtl/interface/lapack.hpp>
 #endif
+#include <mtl/interface/device_dispatch.hpp>
 
 namespace mtl {
 
@@ -59,6 +61,14 @@ template <typename Real>
 Real default_eigen_tolerance() {
     return machine_epsilon<Real>();
 }
+
+/// What eigen_symmetric returns: the eigenvalues, ascending, and the
+/// eigenvectors as the columns of an n x n matrix.
+template <typename Real, typename Value>
+struct eigen_symmetric_result {
+    vec::dense_vector<Real>  eigenvalues;
+    mat::dense2D<Value>      eigenvectors;
+};
 
 } // namespace detail
 
@@ -240,6 +250,13 @@ auto eigenvalue_symmetric(const M& A,
                           magnitude_t<typename M::value_type> tol =
                               detail::default_eigen_tolerance<magnitude_t<typename M::value_type>>(),
                           typename M::size_type max_iter = 0) {
+#ifdef MTL5_HAS_DEVICE_BACKEND
+    // An accelerator's shared memory: on its device (#1087), which makes the
+    // same checks there.
+    if constexpr (interface::device::eigen_dispatches_v<Accumulator, M>) {
+        return interface::device::syevd(A, nullptr, "mtl::eigenvalue_symmetric");
+    }
+#endif
     // On every path (#853): a non-square A was only asserted, and a NaN made
     // LAPACK report non-convergence and the in-house loop return NaN.
     detail::require_square_finite(A, "mtl::eigenvalue_symmetric");
@@ -370,12 +387,15 @@ auto eigen_symmetric(const M& A,
     using std::abs;
     using std::sqrt;
     const size_type n = A.num_rows();
+    using EigenResult = detail::eigen_symmetric_result<real_t, value_type>;
+#ifdef MTL5_HAS_DEVICE_BACKEND
+    if constexpr (interface::device::eigen_dispatches_v<Accumulator, M>) {   // shared memory (#1087)
+        mat::dense2D<value_type> Q;
+        auto w = interface::device::syevd(A, &Q, "mtl::eigen_symmetric");
+        return EigenResult{std::move(w), std::move(Q)};
+    }
+#endif
     detail::require_square_finite(A, "mtl::eigen_symmetric");
-
-    struct EigenResult {
-        vec::dense_vector<real_t> eigenvalues;
-        mat::dense2D<value_type> eigenvectors;
-    };
 
     if (n == 0) return EigenResult{vec::dense_vector<real_t>(0), mat::dense2D<value_type>(0, 0)};
 
@@ -560,5 +580,32 @@ auto eigen_symmetric(const M& A,
 
     return EigenResult{eigenvalues, eigenvectors};
 }
+
+#ifdef MTL5_HAS_DEVICE_BACKEND
+/// eigenvalue_symmetric and eigen_symmetric for a matrix in device memory
+/// (#1087). It is not a FieldMatrix, which needs host element access, so the
+/// overloads above do not take it; these hand it to its backend. tol and
+/// max_iter are the generic iteration's, unused there, as on the LAPACK path.
+template <typename Accumulator = void, typename M>
+    requires (interface::device::eigen_dispatches_v<Accumulator, M> && !FieldMatrix<M>)
+auto eigenvalue_symmetric(const M& A, typename M::value_type tol = typename M::value_type(0),
+                          typename M::size_type max_iter = 0) {
+    static_cast<void>(tol);
+    static_cast<void>(max_iter);
+    return interface::device::syevd(A, nullptr, "mtl::eigenvalue_symmetric");
+}
+
+template <typename Accumulator = void, typename M>
+    requires (interface::device::eigen_dispatches_v<Accumulator, M> && !FieldMatrix<M>)
+auto eigen_symmetric(const M& A, typename M::value_type tol = typename M::value_type(0),
+                     typename M::size_type max_iter = 0) {
+    static_cast<void>(tol);
+    static_cast<void>(max_iter);
+    using value_type = typename M::value_type;
+    mat::dense2D<value_type> Q;
+    auto w = interface::device::syevd(A, &Q, "mtl::eigen_symmetric");
+    return detail::eigen_symmetric_result<value_type, value_type>{std::move(w), std::move(Q)};
+}
+#endif
 
 } // namespace mtl

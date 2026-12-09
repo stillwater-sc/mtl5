@@ -20,7 +20,10 @@
 //     cublas<t>gemv;
 //   - lu_factor and lu_solve through cusolverDn<t>getrf and <t>getrs;
 //   - cholesky_factor and cholesky_solve through cusolverDn<t>potrf and
-//     <t>potrs.
+//     <t>potrs;
+//   - eigenvalue_symmetric and eigen_symmetric through cusolverDn<t>syevd,
+//     and the three forms of svd through cusolverDn<t>gesvd (#1087). Their
+//     results are host containers, as their signatures fix.
 //
 // cuBLAS and cuSOLVER read column-major storage, so a row-major matrix is its
 // stored transpose: products pass the transpose flags that give the right
@@ -29,8 +32,16 @@
 // row-major Cholesky is the upper factor of its stored transpose, which needs
 // no transpose. A factorization falls back to the host routine as described
 // in device_fallback.hpp, so its return code and factor are the host's.
+//
+// The eigensolver reads A's lower triangle, as the host's syev path does: a
+// row-major A is the upper triangle of its stored transpose. gesvd takes only
+// m >= n, so a wide matrix is transposed into scratch and its SVD read with U
+// and V exchanged. An A with a NaN or infinite entry throws, as on the host
+// (#853): cublas<t>asum finds it on the GPU, and only a non-finite sum, which
+// a large finite matrix can also give, is checked entry by entry on the host.
 #if defined(MTL5_HAS_CUDA)
 
+#include <algorithm>
 #include <climits>
 #include <cstddef>
 #include <functional>
@@ -235,6 +246,53 @@ inline cusolverStatus_t potrs(cusolverDnHandle_t h, cublasFillMode_t u, int n, c
     return cusolverDnDpotrs(h, u, n, 1, A, n, B, n, info);
 }
 
+inline cublasStatus_t asum(cublasHandle_t h, int n, const float* x, float* r) { return cublasSasum(h, n, x, 1, r); }
+inline cublasStatus_t asum(cublasHandle_t h, int n, const double* x, double* r) {
+    return cublasDasum(h, n, x, 1, r);
+}
+/// C (rows x cols, column-major) = op(A), for a column-major A of leading
+/// dimension lda. B is C itself, unread since beta is 0.
+inline cublasStatus_t copy_op(cublasHandle_t h, cublasOperation_t t, int rows, int cols, const float* A, int lda,
+                              float* C) {
+    const float one = 1.0f, zero = 0.0f;
+    return cublasSgeam(h, t, CUBLAS_OP_N, rows, cols, &one, A, lda, &zero, C, rows, C, rows);
+}
+inline cublasStatus_t copy_op(cublasHandle_t h, cublasOperation_t t, int rows, int cols, const double* A, int lda,
+                              double* C) {
+    const double one = 1.0, zero = 0.0;
+    return cublasDgeam(h, t, CUBLAS_OP_N, rows, cols, &one, A, lda, &zero, C, rows, C, rows);
+}
+inline cusolverStatus_t syevd_size(cusolverDnHandle_t h, cusolverEigMode_t z, cublasFillMode_t u, int n,
+                                   const float* A, const float* W, int* lwork) {
+    return cusolverDnSsyevd_bufferSize(h, z, u, n, A, n, W, lwork);
+}
+inline cusolverStatus_t syevd_size(cusolverDnHandle_t h, cusolverEigMode_t z, cublasFillMode_t u, int n,
+                                   const double* A, const double* W, int* lwork) {
+    return cusolverDnDsyevd_bufferSize(h, z, u, n, A, n, W, lwork);
+}
+inline cusolverStatus_t syevd(cusolverDnHandle_t h, cusolverEigMode_t z, cublasFillMode_t u, int n, float* A,
+                              float* W, float* work, int lwork, int* info) {
+    return cusolverDnSsyevd(h, z, u, n, A, n, W, work, lwork, info);
+}
+inline cusolverStatus_t syevd(cusolverDnHandle_t h, cusolverEigMode_t z, cublasFillMode_t u, int n, double* A,
+                              double* W, double* work, int lwork, int* info) {
+    return cusolverDnDsyevd(h, z, u, n, A, n, W, work, lwork, info);
+}
+inline cusolverStatus_t gesvd_size(cusolverDnHandle_t h, int m, int n, const float*, int* lwork) {
+    return cusolverDnSgesvd_bufferSize(h, m, n, lwork);
+}
+inline cusolverStatus_t gesvd_size(cusolverDnHandle_t h, int m, int n, const double*, int* lwork) {
+    return cusolverDnDgesvd_bufferSize(h, m, n, lwork);
+}
+inline cusolverStatus_t gesvd(cusolverDnHandle_t h, signed char ju, signed char jv, int m, int n, float* A, float* S,
+                              float* U, float* VT, float* work, int lwork, int* info) {
+    return cusolverDnSgesvd(h, ju, jv, m, n, A, m, S, U, m, VT, n, work, lwork, nullptr, info);
+}
+inline cusolverStatus_t gesvd(cusolverDnHandle_t h, signed char ju, signed char jv, int m, int n, double* A, double* S,
+                              double* U, double* VT, double* work, int lwork, int* info) {
+    return cusolverDnDgesvd(h, ju, jv, m, n, A, m, S, U, m, VT, n, work, lwork, nullptr, info);
+}
+
 /// Whether two containers' elements share bytes. CUDA's unified virtual
 /// addressing makes every pointer unique across the host and the devices, so
 /// pointers of different kinds compare meaningfully.
@@ -258,6 +316,30 @@ void read_back(T* dst, const T* src, std::size_t n, const char* what) {
 template <typename T>
 void read_diagonal(T* diag, const T* a, std::size_t n, const char* what) {
     runtime::cuda::check(cudaMemcpy2D(diag, sizeof(T), a, (n + 1) * sizeof(T), sizeof(T), n, cudaMemcpyDefault), what);
+}
+
+/// Throws std::invalid_argument, as detail::require_finite does on the host,
+/// if A has a NaN or infinite entry. The sum of |a| over A is taken on the
+/// GPU, in pieces that fit cuBLAS's int length; a NaN or an infinity makes it
+/// non-finite. So can a large finite A, so then the host reads A and decides.
+template <typename M>
+void require_finite(const M& A, const char* who) {
+    using T            = typename M::value_type;
+    const std::size_t size = static_cast<std::size_t>(A.num_rows()) * static_cast<std::size_t>(A.num_cols());
+    const T* a = A.data();
+    T total = T(0);
+    for (std::size_t at = 0; at < size;) {
+        const std::size_t len = std::min<std::size_t>(size - at, static_cast<std::size_t>(INT_MAX));
+        T part = T(0);
+        check_blas(asum(blas(), static_cast<int>(len), a + at, &part), "cublas asum");
+        total += part;
+        at += len;
+    }
+    if (total - total == T(0)) return;
+    std::vector<T> h(size);
+    read_back(h.data(), a, size, who);
+    for (const T& x : h)
+        if (!(x - x == T(0))) throw std::invalid_argument(std::string(who) + ": matrix has a NaN or infinite entry");
 }
 
 } // namespace detail
@@ -299,6 +381,13 @@ inline constexpr bool solve_dispatches_v = [] {
     else
         return false;
 }();
+
+/// Whether eigenvalue_symmetric<Accumulator>(A), eigen_symmetric<Accumulator>(A)
+/// and svd<Accumulator>(A, ...) run on CUDA (#1087).
+template <typename Accumulator, typename M>
+inline constexpr bool eigen_dispatches_v = factor_dispatches_v<Accumulator, M>;
+template <typename Accumulator, typename M>
+inline constexpr bool svd_dispatches_v = factor_dispatches_v<Accumulator, M>;
 
 /// C = A * B on the GPU. A C that shares storage with A or B is computed
 /// through a temporary, as the host kernels do.
@@ -524,6 +613,130 @@ void potrs(const M& F, VX& x, const VB& b) {
     int info = 0;
     detail::read_back(&info, dinfo.p, 1, "cholesky_solve");
     if (info != 0) throw std::logic_error("cholesky_solve: cuSOLVER rejected an argument");
+}
+
+/// The eigenvalues of the symmetric matrix in A's lower triangle, ascending,
+/// through cusolverDn<t>syevd; with Q, also its eigenvectors, column k for
+/// eigenvalue k. who names the caller in errors. A is not changed: syevd
+/// works on a device copy.
+template <typename M>
+vec::dense_vector<typename M::value_type> syevd(const M& A, mat::dense2D<typename M::value_type>* Q,
+                                                const char* who) {
+    using T = typename M::value_type;
+    if (A.num_rows() != A.num_cols()) throw std::invalid_argument(std::string(who) + ": matrix must be square");
+    const auto ns = static_cast<std::size_t>(A.num_rows());
+    detail::require_finite(A, who);
+    vec::dense_vector<T> w(ns);
+    if (Q != nullptr) Q->change_dim(ns, ns);
+    if (ns == 0) return w;
+    const int n = detail::to_int(ns, who);
+    // The lower triangle of A: of a row-major A's stored transpose, the upper.
+    constexpr cublasFillMode_t uplo = detail::row_major_v<M> ? CUBLAS_FILL_MODE_UPPER : CUBLAS_FILL_MODE_LOWER;
+    const cusolverEigMode_t    jobz = Q != nullptr ? CUSOLVER_EIG_MODE_VECTOR : CUSOLVER_EIG_MODE_NOVECTOR;
+    detail::scratch<T> a(ns * ns), dw(ns);
+    detail::scratch<int> dinfo(1);
+    runtime::cuda::check(cudaMemcpy(a.p, A.data(), ns * ns * sizeof(T), cudaMemcpyDefault), who);
+    int lwork = 0;
+    detail::check_solver(detail::syevd_size(detail::solver(), jobz, uplo, n, a.p, dw.p, &lwork),
+                         "cusolverDn syevd_bufferSize");
+    detail::scratch<T> work(static_cast<std::size_t>(lwork));
+    detail::check_solver(detail::syevd(detail::solver(), jobz, uplo, n, a.p, dw.p, work.p, lwork, dinfo.p),
+                         "cusolverDn syevd");
+    detail::finish(who);
+    int info = 0;
+    detail::read_back(&info, dinfo.p, 1, who);
+    if (info < 0) throw std::logic_error(std::string(who) + ": cuSOLVER rejected an argument");
+    if (info > 0)   // the iteration did not converge: no eigenvalues
+        throw std::runtime_error(std::string(who) + ": cuSOLVER syevd failed (info = " + std::to_string(info) + ")");
+    detail::read_back(w.data(), dw.p, ns, who);
+    if (Q != nullptr) {
+        std::vector<T> q(ns * ns);
+        detail::read_back(q.data(), a.p, ns * ns, who);
+        for (std::size_t i = 0; i < ns; ++i)
+            for (std::size_t j = 0; j < ns; ++j) (*Q)(i, j) = q[j * ns + i];
+    }
+    return w;
+}
+
+/// The SVD of A through cusolverDn<t>gesvd: its singular values, the left
+/// singular vectors that want_u asks for, and the right ones, n x n, or
+/// n x min(m, n) when thin_v. gesvd takes only a tall matrix, so the matrix it
+/// factors, Y, is A or A^T, whichever is tall: for Y = A^T = U' S V'^T, A's U
+/// is V' and its V is U'. An empty A gives empty parts.
+template <typename M>
+svd_parts<typename M::value_type> gesvd(const M& A, svd_u want_u, bool thin_v) {
+    using T = typename M::value_type;
+    const char* who = "mtl::svd";
+    svd_parts<T> r;
+    const auto ms = static_cast<std::size_t>(A.num_rows()), ns = static_cast<std::size_t>(A.num_cols());
+    if (ms == 0 || ns == 0) return r;
+    detail::require_finite(A, who);
+    // The stored matrix, read column-major, is X = A (m x n), or A^T (n x m)
+    // for a row-major A. Y is X, or X^T when X is wide: p x q with p >= q.
+    constexpr bool row = detail::row_major_v<M>;
+    const std::size_t xr = row ? ns : ms, xc = row ? ms : ns;
+    const bool transpose = xr < xc;
+    const std::size_t p = transpose ? xc : xr, q = transpose ? xr : xc;
+    const bool y_is_a = row == transpose;
+    const int pi = detail::to_int(p, who), qi = detail::to_int(q, who);
+    detail::scratch<T> y(p * q);
+    if (transpose)
+        detail::check_blas(detail::copy_op(detail::blas(), CUBLAS_OP_T, pi, qi, A.data(), qi, y.p), "cublas geam");
+    else
+        runtime::cuda::check(cudaMemcpy(y.p, A.data(), p * q * sizeof(T), cudaMemcpyDefault), who);
+    // Which of Y's vectors are needed: Uy is p x p ('A') or p x q ('S'), VTy
+    // is q x q.
+    signed char jobu = 'N', jobvt = 'N';
+    if (y_is_a) {
+        jobu  = want_u == svd_u::full ? 'A' : want_u == svd_u::thin ? 'S' : 'N';
+        jobvt = 'A';
+    } else {
+        jobu  = thin_v ? 'S' : 'A';
+        jobvt = want_u == svd_u::none ? 'N' : 'A';
+    }
+    const std::size_t uy_cols = jobu == 'A' ? p : jobu == 'S' ? q : 0;
+    const std::size_t vt_size = jobvt == 'A' ? q * q : 0;
+    // A buffer the call does not write is still passed: one element.
+    detail::scratch<T> s(q), uy(uy_cols != 0 ? p * uy_cols : 1), vt(vt_size != 0 ? vt_size : 1);
+    detail::scratch<int> dinfo(1);
+    int lwork = 0;
+    detail::check_solver(detail::gesvd_size(detail::solver(), pi, qi, y.p, &lwork), "cusolverDn gesvd_bufferSize");
+    detail::scratch<T> work(static_cast<std::size_t>(lwork));
+    detail::check_solver(detail::gesvd(detail::solver(), jobu, jobvt, pi, qi, y.p, s.p, uy.p, vt.p, work.p, lwork,
+                                       dinfo.p),
+                         "cusolverDn gesvd");
+    detail::finish(who);
+    int info = 0;
+    detail::read_back(&info, dinfo.p, 1, who);
+    if (info < 0) throw std::logic_error(std::string(who) + ": cuSOLVER rejected an argument");
+    if (info > 0)   // the bidiagonal QR did not converge: no decomposition
+        throw std::runtime_error(std::string(who) + ": cuSOLVER gesvd failed (info = " + std::to_string(info) + ")");
+    r.s.resize(q);
+    detail::read_back(r.s.data(), s.p, q, who);
+    std::vector<T> hu(uy_cols * p), hvt(vt_size);
+    if (uy_cols != 0) detail::read_back(hu.data(), uy.p, hu.size(), who);
+    if (vt_size != 0) detail::read_back(hvt.data(), vt.p, vt_size, who);
+    // V' (q x q) from VTy: V'(i, j) = VTy(j, i), column-major.
+    auto v_of_vt = [&] {
+        std::vector<T> v(q * q);
+        for (std::size_t i = 0; i < q; ++i)
+            for (std::size_t j = 0; j < q; ++j) v[j * q + i] = hvt[i * q + j];
+        return v;
+    };
+    if (y_is_a) {   // A = Uy S VTy: U = Uy, V = VTy^T
+        r.u      = std::move(hu);
+        r.u_cols = uy_cols;
+        r.v      = v_of_vt();
+        r.v_cols = q;
+    } else {        // A = VTy^T S Uy^T: U = VTy^T, V = Uy
+        if (want_u != svd_u::none) {
+            r.u      = v_of_vt();
+            r.u_cols = q;
+        }
+        r.v      = std::move(hu);
+        r.v_cols = uy_cols;
+    }
+    return r;
 }
 
 } // namespace mtl::interface::cuda
