@@ -2,13 +2,23 @@
 <rect width="760" height="454" fill="#ffffff"/>
 <text x="70" y="26" font-size="15" font-weight="600" fill="#191919">gemm, f32</text>
 <line x1="70" y1="326.0" x2="570" y2="326.0" stroke="#e6e6e6" stroke-width="1"/>
-<text x="62" y="330.0" font-size="11" text-anchor="end" fill="#666666">1</text>
-<line x1="70" y1="256.5" x2="570" y2="256.5" stroke="#e6e6e6" stroke-width="1"/>
-<text x="62" y="260.5" font-size="11" text-anchor="end" fill="#666666">10</text>
-<line x1="70" y1="187.0" x2="570" y2="187.0" stroke="#e6e6e6" stroke-width="1"/>
-<text x="62" y="191.0" font-size="11" text-anchor="end" fill="#666666">100</text>
-<line x1="70" y1="117.5" x2="570" y2="117.5" stroke="#e6e6e6" stroke-width="1"/>
-<text x="62" y="121.5" font-size="11" text-anchor="end" fill="#666666">1000</text>
+<text x="62" y="330.0" font-size="11" text-anchor="end" fill="#666666">10</text>
+<line x1="70" y1="298.1" x2="570" y2="298.1" stroke="#e6e6e6" stroke-width="1"/>
+<text x="62" y="302.1" font-size="11" text-anchor="end" fill="#666666">20</text>
+<line x1="70" y1="261.2" x2="570" y2="261.2" stroke="#e6e6e6" stroke-width="1"/>
+<text x="62" y="265.2" font-size="11" text-anchor="end" fill="#666666">50</text>
+<line x1="70" y1="233.3" x2="570" y2="233.3" stroke="#e6e6e6" stroke-width="1"/>
+<text x="62" y="237.3" font-size="11" text-anchor="end" fill="#666666">100</text>
+<line x1="70" y1="205.4" x2="570" y2="205.4" stroke="#e6e6e6" stroke-width="1"/>
+<text x="62" y="209.4" font-size="11" text-anchor="end" fill="#666666">200</text>
+<line x1="70" y1="168.6" x2="570" y2="168.6" stroke="#e6e6e6" stroke-width="1"/>
+<text x="62" y="172.6" font-size="11" text-anchor="end" fill="#666666">500</text>
+<line x1="70" y1="140.7" x2="570" y2="140.7" stroke="#e6e6e6" stroke-width="1"/>
+<text x="62" y="144.7" font-size="11" text-anchor="end" fill="#666666">1000</text>
+<line x1="70" y1="112.8" x2="570" y2="112.8" stroke="#e6e6e6" stroke-width="1"/>
+<text x="62" y="116.8" font-size="11" text-anchor="end" fill="#666666">2000</text>
+<line x1="70" y1="75.9" x2="570" y2="75.9" stroke="#e6e6e6" stroke-width="1"/>
+<text x="62" y="79.9" font-size="11" text-anchor="end" fill="#666666">5000</text>
 <line x1="70" y1="48.0" x2="570" y2="48.0" stroke="#e6e6e6" stroke-width="1"/>
 <text x="62" y="52.0" font-size="11" text-anchor="end" fill="#666666">10000</text>
 <line x1="70.0" y1="48" x2="70.0" y2="326" stroke="#e6e6e6" stroke-width="1"/>
@@ -24,94 +34,91 @@
 <line x1="70" y1="326" x2="570" y2="326" stroke="#666666" stroke-width="1"/>
 <text x="320.0" y="364" font-size="12" text-anchor="middle" fill="#666666">matrix order n</text>
 <text transform="translate(18 187.0) rotate(-90)" font-size="12" text-anchor="middle" fill="#666666">GFLOP/s (log scale)</text>
-<polyline points="70.0,120.5 195.0,117.1 320.0,114.7 445.0,114.5" fill="none" stroke="#4d4d4d" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="70.0" cy="120.5" r="4" fill="#4d4d4d" stroke="#ffffff" stroke-width="2"><title>i7-12700k (reference), host, n = 256: 906 GFLOP/s</title></circle>
-<circle cx="195.0" cy="117.1" r="4" fill="#4d4d4d" stroke="#ffffff" stroke-width="2"><title>i7-12700k (reference), host, n = 512: 1013 GFLOP/s</title></circle>
-<circle cx="320.0" cy="114.7" r="4" fill="#4d4d4d" stroke="#ffffff" stroke-width="2"><title>i7-12700k (reference), host, n = 1024: 1098 GFLOP/s</title></circle>
-<circle cx="445.0" cy="114.5" r="4" fill="#4d4d4d" stroke="#ffffff" stroke-width="2"><title>i7-12700k (reference), host, n = 2048: 1105 GFLOP/s</title></circle>
-<polyline points="70.0,187.2 195.0,184.2 320.0,181.5 445.0,180.7" fill="none" stroke="#257de0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="70.0" cy="187.2" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, host, n = 256: 99.2 GFLOP/s</title></circle>
-<circle cx="195.0" cy="184.2" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, host, n = 512: 110 GFLOP/s</title></circle>
-<circle cx="320.0" cy="181.5" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, host, n = 1024: 120 GFLOP/s</title></circle>
-<circle cx="445.0" cy="180.7" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, host, n = 2048: 123 GFLOP/s</title></circle>
-<polyline points="70.0,254.6 195.0,242.6 320.0,239.4 445.0,239.7" fill="none" stroke="#257de0" stroke-width="2" stroke-dasharray="8 5" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="70.0" cy="254.6" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, device, n = 256: 10.6 GFLOP/s</title></circle>
-<circle cx="195.0" cy="242.6" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, device, n = 512: 15.9 GFLOP/s</title></circle>
-<circle cx="320.0" cy="239.4" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, device, n = 1024: 17.6 GFLOP/s</title></circle>
-<circle cx="445.0" cy="239.7" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, device, n = 2048: 17.4 GFLOP/s</title></circle>
-<polyline points="70.0,256.7 195.0,242.2 320.0,240.4 445.0,239.8" fill="none" stroke="#257de0" stroke-width="2" stroke-dasharray="2 4" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="70.0" cy="256.7" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, copy, n = 256: 9.92 GFLOP/s</title></circle>
-<circle cx="195.0" cy="242.2" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, copy, n = 512: 16.1 GFLOP/s</title></circle>
-<circle cx="320.0" cy="240.4" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, copy, n = 1024: 17.1 GFLOP/s</title></circle>
-<circle cx="445.0" cy="239.8" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, copy, n = 2048: 17.4 GFLOP/s</title></circle>
-<polyline points="320.0,180.3 445.0,180.1 570.0,179.9" fill="none" stroke="#f47230" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="320.0" cy="180.3" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, host, n = 1024: 125 GFLOP/s</title></circle>
-<circle cx="445.0" cy="180.1" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, host, n = 2048: 126 GFLOP/s</title></circle>
-<circle cx="570.0" cy="179.9" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, host, n = 4096: 126 GFLOP/s</title></circle>
-<polyline points="320.0,209.5 445.0,208.7 570.0,211.1" fill="none" stroke="#f47230" stroke-width="2" stroke-dasharray="8 5" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="320.0" cy="209.5" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, device, n = 1024: 47.5 GFLOP/s</title></circle>
-<circle cx="445.0" cy="208.7" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, device, n = 2048: 48.7 GFLOP/s</title></circle>
-<circle cx="570.0" cy="211.1" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, device, n = 4096: 44.9 GFLOP/s</title></circle>
-<polyline points="320.0,229.7 445.0,214.8 570.0,212.7" fill="none" stroke="#f47230" stroke-width="2" stroke-dasharray="2 4" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="320.0" cy="229.7" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, copy, n = 1024: 24.3 GFLOP/s</title></circle>
-<circle cx="445.0" cy="214.8" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, copy, n = 2048: 39.8 GFLOP/s</title></circle>
-<circle cx="570.0" cy="212.7" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, copy, n = 4096: 42.7 GFLOP/s</title></circle>
-<polyline points="70.0,189.8 195.0,184.5 320.0,183.4 445.0,182.2" fill="none" stroke="#00b894" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="70.0" cy="189.8" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>jetson-orin, host, n = 256: 91.1 GFLOP/s</title></circle>
-<circle cx="195.0" cy="184.5" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>jetson-orin, host, n = 512: 109 GFLOP/s</title></circle>
-<circle cx="320.0" cy="183.4" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>jetson-orin, host, n = 1024: 113 GFLOP/s</title></circle>
-<circle cx="445.0" cy="182.2" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>jetson-orin, host, n = 2048: 117 GFLOP/s</title></circle>
-<polyline points="70.0,143.1 195.0,122.2 320.0,113.2 445.0,112.0" fill="none" stroke="#00b894" stroke-width="2" stroke-dasharray="8 5" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="70.0" cy="143.1" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>jetson-orin, device, n = 256: 428 GFLOP/s</title></circle>
-<circle cx="195.0" cy="122.2" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>jetson-orin, device, n = 512: 854 GFLOP/s</title></circle>
-<circle cx="320.0" cy="113.2" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>jetson-orin, device, n = 1024: 1152 GFLOP/s</title></circle>
-<circle cx="445.0" cy="112.0" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>jetson-orin, device, n = 2048: 1202 GFLOP/s</title></circle>
-<polyline points="70.0,180.7 195.0,162.7 320.0,136.7 445.0,124.4" fill="none" stroke="#00b894" stroke-width="2" stroke-dasharray="2 4" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="70.0" cy="180.7" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>jetson-orin, copy, n = 256: 123 GFLOP/s</title></circle>
-<circle cx="195.0" cy="162.7" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>jetson-orin, copy, n = 512: 224 GFLOP/s</title></circle>
-<circle cx="320.0" cy="136.7" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>jetson-orin, copy, n = 1024: 529 GFLOP/s</title></circle>
-<circle cx="445.0" cy="124.4" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>jetson-orin, copy, n = 2048: 795 GFLOP/s</title></circle>
-<polyline points="70.0,115.2 195.0,108.0 320.0,107.5 445.0,113.3" fill="none" stroke="#257de0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="70.0" cy="115.2" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, host, n = 256: 1078 GFLOP/s</title></circle>
-<circle cx="195.0" cy="108.0" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, host, n = 512: 1370 GFLOP/s</title></circle>
-<circle cx="320.0" cy="107.5" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, host, n = 1024: 1391 GFLOP/s</title></circle>
-<circle cx="445.0" cy="113.3" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, host, n = 2048: 1150 GFLOP/s</title></circle>
-<polyline points="70.0,174.7 195.0,124.5 320.0,95.1 445.0,87.3" fill="none" stroke="#257de0" stroke-width="2" stroke-dasharray="8 5" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="70.0" cy="174.7" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, device, n = 256: 150 GFLOP/s</title></circle>
-<circle cx="195.0" cy="124.5" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, device, n = 512: 792 GFLOP/s</title></circle>
-<circle cx="320.0" cy="95.1" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, device, n = 1024: 2103 GFLOP/s</title></circle>
-<circle cx="445.0" cy="87.3" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, device, n = 2048: 2717 GFLOP/s</title></circle>
-<polyline points="70.0,219.9 195.0,162.5 320.0,128.5 445.0,109.7" fill="none" stroke="#257de0" stroke-width="2" stroke-dasharray="2 4" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="70.0" cy="219.9" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, copy, n = 256: 33.7 GFLOP/s</title></circle>
-<circle cx="195.0" cy="162.5" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, copy, n = 512: 225 GFLOP/s</title></circle>
-<circle cx="320.0" cy="128.5" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, copy, n = 1024: 695 GFLOP/s</title></circle>
-<circle cx="445.0" cy="109.7" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, copy, n = 2048: 1294 GFLOP/s</title></circle>
-<line x1="580" y1="87.3" x2="600" y2="87.3" stroke="#257de0" stroke-width="2" stroke-dasharray="8 5"/>
-<text x="606" y="91.3" font-size="11" fill="#191919">mac-mini-m2 · device</text>
-<line x1="580" y1="109.7" x2="600" y2="109.7" stroke="#257de0" stroke-width="2" stroke-dasharray="2 4"/>
-<text x="606" y="113.7" font-size="11" fill="#191919">mac-mini-m2 · copy</text>
-<line x1="580" y1="124.7" x2="600" y2="124.7" stroke="#00b894" stroke-width="2" stroke-dasharray="8 5"/>
-<text x="606" y="128.7" font-size="11" fill="#191919">jetson-orin · device</text>
-<line x1="580" y1="139.7" x2="600" y2="139.7" stroke="#257de0" stroke-width="2"/>
-<text x="606" y="143.7" font-size="11" fill="#191919">mac-mini-m2 · host</text>
-<line x1="580" y1="154.7" x2="600" y2="154.7" stroke="#4d4d4d" stroke-width="2"/>
-<text x="606" y="158.7" font-size="11" fill="#191919">i7-12700k (reference) · host</text>
-<line x1="580" y1="169.7" x2="600" y2="169.7" stroke="#00b894" stroke-width="2" stroke-dasharray="2 4"/>
-<text x="606" y="173.7" font-size="11" fill="#191919">jetson-orin · copy</text>
-<line x1="580" y1="184.7" x2="600" y2="184.7" stroke="#f47230" stroke-width="2"/>
-<text x="606" y="188.7" font-size="11" fill="#191919">evk-iq8275 · host</text>
-<line x1="580" y1="199.7" x2="600" y2="199.7" stroke="#257de0" stroke-width="2"/>
-<text x="606" y="203.7" font-size="11" fill="#191919">arduino-ventuno-q · host</text>
-<line x1="580" y1="214.7" x2="600" y2="214.7" stroke="#00b894" stroke-width="2"/>
-<text x="606" y="218.7" font-size="11" fill="#191919">jetson-orin · host</text>
-<line x1="580" y1="229.7" x2="600" y2="229.7" stroke="#f47230" stroke-width="2" stroke-dasharray="8 5"/>
-<text x="606" y="233.7" font-size="11" fill="#191919">evk-iq8275 · device</text>
-<line x1="580" y1="244.7" x2="600" y2="244.7" stroke="#f47230" stroke-width="2" stroke-dasharray="2 4"/>
-<text x="606" y="248.7" font-size="11" fill="#191919">evk-iq8275 · copy</text>
-<line x1="580" y1="259.7" x2="600" y2="259.7" stroke="#257de0" stroke-width="2" stroke-dasharray="8 5"/>
-<text x="606" y="263.7" font-size="11" fill="#191919">arduino-ventuno-q · device</text>
-<line x1="580" y1="274.7" x2="600" y2="274.7" stroke="#257de0" stroke-width="2" stroke-dasharray="2 4"/>
-<text x="606" y="278.7" font-size="11" fill="#191919">arduino-ventuno-q · copy</text>
+<polyline points="70.0,144.6 195.0,140.1 320.0,136.9 445.0,136.6" fill="none" stroke="#4d4d4d" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="70.0" cy="144.6" r="4" fill="#4d4d4d" stroke="#ffffff" stroke-width="2"><title>i7-12700k (reference), host, n = 256: 906 GFLOP/s</title></circle>
+<circle cx="195.0" cy="140.1" r="4" fill="#4d4d4d" stroke="#ffffff" stroke-width="2"><title>i7-12700k (reference), host, n = 512: 1013 GFLOP/s</title></circle>
+<circle cx="320.0" cy="136.9" r="4" fill="#4d4d4d" stroke="#ffffff" stroke-width="2"><title>i7-12700k (reference), host, n = 1024: 1098 GFLOP/s</title></circle>
+<circle cx="445.0" cy="136.6" r="4" fill="#4d4d4d" stroke="#ffffff" stroke-width="2"><title>i7-12700k (reference), host, n = 2048: 1105 GFLOP/s</title></circle>
+<polyline points="320.0,225.9 445.0,225.2 570.0,224.9" fill="none" stroke="#257de0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="320.0" cy="225.9" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, host, n = 1024: 120 GFLOP/s</title></circle>
+<circle cx="445.0" cy="225.2" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, host, n = 2048: 122 GFLOP/s</title></circle>
+<circle cx="570.0" cy="224.9" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, host, n = 4096: 123 GFLOP/s</title></circle>
+<polyline points="320.0,248.8 445.0,246.5 570.0,251.6" fill="none" stroke="#257de0" stroke-width="2" stroke-dasharray="8 5" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="320.0" cy="248.8" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, device, n = 1024: 68.2 GFLOP/s</title></circle>
+<circle cx="445.0" cy="246.5" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, device, n = 2048: 72.1 GFLOP/s</title></circle>
+<circle cx="570.0" cy="251.6" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, device, n = 4096: 63.6 GFLOP/s</title></circle>
+<polyline points="320.0,251.7 445.0,249.4 570.0,253.5" fill="none" stroke="#257de0" stroke-width="2" stroke-dasharray="2 4" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="320.0" cy="251.7" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, copy, n = 1024: 63.4 GFLOP/s</title></circle>
+<circle cx="445.0" cy="249.4" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, copy, n = 2048: 67.1 GFLOP/s</title></circle>
+<circle cx="570.0" cy="253.5" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, copy, n = 4096: 60.7 GFLOP/s</title></circle>
+<polyline points="320.0,224.4 445.0,224.1 570.0,223.9" fill="none" stroke="#f47230" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="320.0" cy="224.4" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, host, n = 1024: 125 GFLOP/s</title></circle>
+<circle cx="445.0" cy="224.1" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, host, n = 2048: 126 GFLOP/s</title></circle>
+<circle cx="570.0" cy="223.9" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, host, n = 4096: 126 GFLOP/s</title></circle>
+<polyline points="320.0,263.3 445.0,262.3 570.0,265.5" fill="none" stroke="#f47230" stroke-width="2" stroke-dasharray="8 5" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="320.0" cy="263.3" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, device, n = 1024: 47.5 GFLOP/s</title></circle>
+<circle cx="445.0" cy="262.3" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, device, n = 2048: 48.7 GFLOP/s</title></circle>
+<circle cx="570.0" cy="265.5" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, device, n = 4096: 44.9 GFLOP/s</title></circle>
+<polyline points="320.0,290.2 445.0,270.4 570.0,267.6" fill="none" stroke="#f47230" stroke-width="2" stroke-dasharray="2 4" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="320.0" cy="290.2" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, copy, n = 1024: 24.3 GFLOP/s</title></circle>
+<circle cx="445.0" cy="270.4" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, copy, n = 2048: 39.8 GFLOP/s</title></circle>
+<circle cx="570.0" cy="267.6" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, copy, n = 4096: 42.7 GFLOP/s</title></circle>
+<polyline points="70.0,237.1 195.0,230.0 320.0,228.6 445.0,226.9" fill="none" stroke="#00b894" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="70.0" cy="237.1" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>jetson-orin, host, n = 256: 91.1 GFLOP/s</title></circle>
+<circle cx="195.0" cy="230.0" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>jetson-orin, host, n = 512: 109 GFLOP/s</title></circle>
+<circle cx="320.0" cy="228.6" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>jetson-orin, host, n = 1024: 113 GFLOP/s</title></circle>
+<circle cx="445.0" cy="226.9" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>jetson-orin, host, n = 2048: 117 GFLOP/s</title></circle>
+<polyline points="70.0,174.8 195.0,147.0 320.0,135.0 445.0,133.3" fill="none" stroke="#00b894" stroke-width="2" stroke-dasharray="8 5" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="70.0" cy="174.8" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>jetson-orin, device, n = 256: 428 GFLOP/s</title></circle>
+<circle cx="195.0" cy="147.0" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>jetson-orin, device, n = 512: 854 GFLOP/s</title></circle>
+<circle cx="320.0" cy="135.0" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>jetson-orin, device, n = 1024: 1152 GFLOP/s</title></circle>
+<circle cx="445.0" cy="133.3" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>jetson-orin, device, n = 2048: 1202 GFLOP/s</title></circle>
+<polyline points="70.0,224.9 195.0,200.9 320.0,166.3 445.0,149.9" fill="none" stroke="#00b894" stroke-width="2" stroke-dasharray="2 4" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="70.0" cy="224.9" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>jetson-orin, copy, n = 256: 123 GFLOP/s</title></circle>
+<circle cx="195.0" cy="200.9" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>jetson-orin, copy, n = 512: 224 GFLOP/s</title></circle>
+<circle cx="320.0" cy="166.3" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>jetson-orin, copy, n = 1024: 529 GFLOP/s</title></circle>
+<circle cx="445.0" cy="149.9" r="4" fill="#00b894" stroke="#ffffff" stroke-width="2"><title>jetson-orin, copy, n = 2048: 795 GFLOP/s</title></circle>
+<polyline points="70.0,137.6 195.0,128.0 320.0,127.4 445.0,135.0" fill="none" stroke="#257de0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="70.0" cy="137.6" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, host, n = 256: 1078 GFLOP/s</title></circle>
+<circle cx="195.0" cy="128.0" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, host, n = 512: 1370 GFLOP/s</title></circle>
+<circle cx="320.0" cy="127.4" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, host, n = 1024: 1391 GFLOP/s</title></circle>
+<circle cx="445.0" cy="135.0" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, host, n = 2048: 1150 GFLOP/s</title></circle>
+<polyline points="70.0,216.9 195.0,150.0 320.0,110.7 445.0,100.4" fill="none" stroke="#257de0" stroke-width="2" stroke-dasharray="8 5" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="70.0" cy="216.9" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, device, n = 256: 150 GFLOP/s</title></circle>
+<circle cx="195.0" cy="150.0" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, device, n = 512: 792 GFLOP/s</title></circle>
+<circle cx="320.0" cy="110.7" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, device, n = 1024: 2103 GFLOP/s</title></circle>
+<circle cx="445.0" cy="100.4" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, device, n = 2048: 2717 GFLOP/s</title></circle>
+<polyline points="70.0,277.2 195.0,200.6 320.0,155.3 445.0,130.3" fill="none" stroke="#257de0" stroke-width="2" stroke-dasharray="2 4" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="70.0" cy="277.2" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, copy, n = 256: 33.7 GFLOP/s</title></circle>
+<circle cx="195.0" cy="200.6" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, copy, n = 512: 225 GFLOP/s</title></circle>
+<circle cx="320.0" cy="155.3" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, copy, n = 1024: 695 GFLOP/s</title></circle>
+<circle cx="445.0" cy="130.3" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>mac-mini-m2, copy, n = 2048: 1294 GFLOP/s</title></circle>
+<line x1="580" y1="100.4" x2="600" y2="100.4" stroke="#257de0" stroke-width="2" stroke-dasharray="8 5"/>
+<text x="606" y="104.4" font-size="11" fill="#191919">mac-mini-m2 · device</text>
+<line x1="580" y1="130.3" x2="600" y2="130.3" stroke="#257de0" stroke-width="2" stroke-dasharray="2 4"/>
+<text x="606" y="134.3" font-size="11" fill="#191919">mac-mini-m2 · copy</text>
+<line x1="580" y1="145.3" x2="600" y2="145.3" stroke="#00b894" stroke-width="2" stroke-dasharray="8 5"/>
+<text x="606" y="149.3" font-size="11" fill="#191919">jetson-orin · device</text>
+<line x1="580" y1="160.3" x2="600" y2="160.3" stroke="#257de0" stroke-width="2"/>
+<text x="606" y="164.3" font-size="11" fill="#191919">mac-mini-m2 · host</text>
+<line x1="580" y1="175.3" x2="600" y2="175.3" stroke="#4d4d4d" stroke-width="2"/>
+<text x="606" y="179.3" font-size="11" fill="#191919">i7-12700k (reference) · host</text>
+<line x1="580" y1="190.3" x2="600" y2="190.3" stroke="#00b894" stroke-width="2" stroke-dasharray="2 4"/>
+<text x="606" y="194.3" font-size="11" fill="#191919">jetson-orin · copy</text>
+<line x1="580" y1="223.9" x2="600" y2="223.9" stroke="#f47230" stroke-width="2"/>
+<text x="606" y="227.9" font-size="11" fill="#191919">evk-iq8275 · host</text>
+<line x1="580" y1="238.9" x2="600" y2="238.9" stroke="#257de0" stroke-width="2"/>
+<text x="606" y="242.9" font-size="11" fill="#191919">arduino-ventuno-q · host</text>
+<line x1="580" y1="253.9" x2="600" y2="253.9" stroke="#00b894" stroke-width="2"/>
+<text x="606" y="257.9" font-size="11" fill="#191919">jetson-orin · host</text>
+<line x1="580" y1="268.9" x2="600" y2="268.9" stroke="#257de0" stroke-width="2" stroke-dasharray="8 5"/>
+<text x="606" y="272.9" font-size="11" fill="#191919">arduino-ventuno-q · device</text>
+<line x1="580" y1="283.9" x2="600" y2="283.9" stroke="#257de0" stroke-width="2" stroke-dasharray="2 4"/>
+<text x="606" y="287.9" font-size="11" fill="#191919">arduino-ventuno-q · copy</text>
+<line x1="580" y1="298.9" x2="600" y2="298.9" stroke="#f47230" stroke-width="2" stroke-dasharray="8 5"/>
+<text x="606" y="302.9" font-size="11" fill="#191919">evk-iq8275 · device</text>
+<line x1="580" y1="313.9" x2="600" y2="313.9" stroke="#f47230" stroke-width="2" stroke-dasharray="2 4"/>
+<text x="606" y="317.9" font-size="11" fill="#191919">evk-iq8275 · copy</text>
 <rect x="70" y="377" width="12" height="12" rx="2" fill="#4d4d4d"/>
 <text x="88" y="387" font-size="12" fill="#191919">i7-12700k (cpu, reference)</text>
 <rect x="278" y="377" width="12" height="12" rx="2" fill="#257de0"/>
