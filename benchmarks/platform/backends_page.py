@@ -174,39 +174,70 @@ def crossover(run, kernel, dtype, space, sizes, host=None):
     return first
 
 
-def any_win(run, kernel, dtype, space, sizes, host=None):
-    """Whether `space` beats host, both checked, at any measured size."""
-    host = run["results"] if host is None else host
-    for n in sizes:
-        h = host.get((kernel, dtype, n, "host"), {})
-        d = run["results"].get((kernel, dtype, n, space), {})
-        if "gflops" in h and "gflops" in d and d["gflops"] > h["gflops"]:
-            return True
-    return False
-
-
 def ordered_keys(runs):
     """The reference first, then the device runs by machine and runtime."""
     return sorted(runs, key=lambda k: (not is_reference(runs[k]), k))
 
 
+def sizes_text(ns):
+    """'n = 256', 'n = 256 and 512', 'n = 256, 512 and 1024'."""
+    ns = [str(n) for n in ns]
+    return "n = " + (ns[0] if len(ns) == 1 else ", ".join(ns[:-1]) + " and " + ns[-1])
+
+
+def compared(run, kernel, dtype, space, sizes, host=None):
+    """The sizes where both `space` and host have a rate from a passed check:
+    (n, whether the space was faster)."""
+    host = run["results"] if host is None else host
+    out = []
+    for n in sizes:
+        h = host.get((kernel, dtype, n, "host"), {})
+        d = run["results"].get((kernel, dtype, n, space), {})
+        if "gflops" in h and "gflops" in d:
+            out.append((n, d["gflops"] > h["gflops"]))
+    return out
+
+
+# What each space's clause says the data did; the table's `space` column.
+SPACE_TEXT = {"device": "with the data already in GPU memory",
+              "copy": "counting the copies to and from the GPU"}
+
+
+def outcome(run, kernel, dtype, space, sizes, host=None):
+    """How `space` did against host: (faster?, text). faster is True, False
+    (slower at every size compared) or None (some wins, or nothing to compare)."""
+    n0 = crossover(run, kernel, dtype, space, sizes, host)
+    if n0:
+        return True, f"faster from n = {n0} up"
+    pairs = compared(run, kernel, dtype, space, sizes, host)
+    wins = [n for n, won in pairs if won]
+    if wins:
+        # A win that a larger size does not keep (or cannot confirm).
+        return None, f"faster only at {sizes_text(wins)}"
+    if len(pairs) == 1:
+        return False, f"slower at n = {pairs[0][0]}, the only size compared"
+    if pairs:
+        return False, f"slower at every size compared ({sizes_text([n for n, _ in pairs])})"
+    return None, "not comparable at any size (no size has a rate on both)"
+
+
 def win_text(run, kernel, dtype, sizes, host=None):
-    """'in device memory from n = 512 on; with the copies at no size measured',
-    or '' when the run has no device or copy rate."""
+    """'faster from n = 512 up with the data already in GPU memory, but slower
+    at every size compared (n = 256 and 512) counting the copies to and from
+    the GPU', or '' when the run has no device or copy rate."""
     res = run["results"]
-    parts = []
-    for s, what in (("device", "in device memory"), ("copy", "with the copies")):
-        if not any("gflops" in res.get((kernel, dtype, n, s), {}) for n in sizes):
-            continue
-        n0 = crossover(run, kernel, dtype, s, sizes, host)
-        if n0:
-            parts.append(f"{what} from n = {n0} on")
-        elif any_win(run, kernel, dtype, s, sizes, host):
-            # A win that a larger size does not keep (or cannot confirm).
-            parts.append(f"{what} at some sizes, with no crossover that holds to the largest size")
-        else:
-            parts.append(f"{what} at no size measured")
-    return "; ".join(parts)
+    found = [(s, *outcome(run, kernel, dtype, s, sizes, host)) for s in ("device", "copy")
+             if any("gflops" in res.get((kernel, dtype, n, s), {}) for n in sizes)]
+    if not found:
+        return ""
+    if len(found) == 2 and found[0][2] == found[1][2]:
+        return f"{found[0][2]}, both {SPACE_TEXT['device']} and {SPACE_TEXT['copy']}"
+    clauses = [f"{text} {SPACE_TEXT[s]}" for s, _, text in found]
+    if len(clauses) == 1:
+        return clauses[0]
+    # 'but' when one is faster somewhere and the other never is.
+    joint = ", but " if (found[0][1] is False) != (found[1][1] is False) else ", and "
+    return joint.join(clauses)
 
 
 def table(runs, kernel, dtype):
@@ -245,11 +276,11 @@ def table(runs, kernel, dtype):
             notes.append(f"**{run['machine']}, {run['label']}:** {names} not measured ({reason}).")
         own = win_text(run, kernel, dtype, sizes)
         if own:
-            notes.append(f"**{run['machine']}, {run['label']}:** the GPU beats the host {own}.")
+            notes.append(f"**{run['machine']}, {run['label']}:** against its own CPU, the GPU is {own}.")
         ref = next((runs[r] for r in keys if is_reference(runs[r])), None)
         vs_ref = win_text(run, kernel, dtype, sizes, ref["results"]) if ref and ref is not run else ""
         if vs_ref:
-            notes.append(f"**{run['machine']}, {run['label']}:** the GPU beats the {ref['machine']}'s CPU {vs_ref}.")
+            notes.append(f"**{run['machine']}, {run['label']}:** against the {ref['machine']}'s CPU, the GPU is {vs_ref}.")
     out = lines + [""]
     if notes:
         out += [f"- {n}" for n in notes] + [""]
@@ -488,8 +519,12 @@ point in a chart opened on its own shows its value.
 
 The **reference** row is the i7-12700K's CPU on the same problems
 (`benchmarks/platform.sh --variants cpu`, the host rows alone: the machine has
-no GPU runtime). Under each table, a note gives the size from which each GPU
-beats its own CPU, and a second the size from which it beats the reference.
+no GPU runtime). Under each table, one note says how each GPU did against its
+own CPU, and a second against the reference: "faster from n = 1024 up" (at that
+size and every larger one), "faster only at" the sizes named, or "slower at
+every size compared". A size is compared only when both sides ran it and passed
+their checks. Each note covers both GPU spaces: the data already in GPU memory
+(`device`) and counting the copies to and from the GPU (`copy`).
 [Unified-memory CPUs against the i7-12700K](unified-memory-cpus.md) compares
 the CPUs.
 

@@ -99,20 +99,22 @@ class BackendsPage(unittest.TestCase):
                   gemm([50, 60, 70], [60, 50, 80], [10, 10, 90], sizes=(128, 256, 512)))
         page = self.page()
         # device wins at 128, loses at 256, wins at 512: the crossover is 512.
-        self.assertIn("**m1, cuda:** the GPU beats the host in device memory from n = 512 on; "
-                      "with the copies from n = 512 on.", page)
+        self.assertIn("**m1, cuda:** against its own CPU, the GPU is faster from n = 512 up, "
+                      "both with the data already in GPU memory and counting the copies to and from the GPU.", page)
 
     def test_failed_size_settles_no_crossover(self):
         # The device wins at 128 and 512 but fails its check at 256: the
         # crossover cannot reach back past 256.
         rates = gemm([50, 60, 70], [60, 999, 80], [1, 1, 1], sizes=(128, 256, 512))
         write_run(self.data, "m1", "20260101T000000Z", "cuda-t6", rates, failed={("gemm.n256@device", "f32")})
-        self.assertIn("the GPU beats the host in device memory from n = 512 on;", self.page())
+        self.assertIn("the GPU is faster from n = 512 up with the data already in GPU memory, but", self.page())
         # Failing at the largest size: wins at 128, but no crossover holds.
         write_run(self.data, "m1", "20260201T000000Z", "cuda-t6", rates, failed={("gemm.n512@device", "f32")})
         page = self.page()
-        self.assertIn("in device memory at some sizes, with no crossover that holds to the largest size;", page)
-        self.assertNotIn("in device memory at no size measured", page)
+        # The sizes named are the wins (256 passes here); the failed 512 is no win.
+        self.assertIn("the GPU is faster only at n = 128 and 256 with the data already in GPU memory, but "
+                      "slower at every size compared (n = 128, 256 and 512) counting the copies to and from the GPU.", page)
+        self.assertNotIn("the GPU is faster from", page)
 
     def test_null_rate_is_unmeasured_not_zero(self):
         rates = gemm([50, 60, 70], [60, 70, 80], [1, 1, 1], sizes=(128, 256, 512))
@@ -122,12 +124,13 @@ class BackendsPage(unittest.TestCase):
         self.assertIn("| m1 | cuda | device | **60.0** | — | **80.0** |", page)
         self.assertNotIn("0.00", page)
         # The unmeasured size is no loss, but settles nothing: the crossover is 512.
-        self.assertIn("the GPU beats the host in device memory from n = 512 on;", page)
+        self.assertIn("the GPU is faster from n = 512 up with the data already in GPU memory, but", page)
         # A null host rate is no win for the device either.
         rates = gemm([50, 60], [5, 6], [1, 1])
         rates[("gemm.n1024@host", "f32")] = None
         write_run(self.data, "m1", "20260201T000000Z", "cuda-t6", rates)
-        self.assertIn("in device memory at no size measured;", self.page())
+        # n = 1024 has no host rate, so only n = 256 was compared.
+        self.assertIn("the GPU is slower at n = 256, the only size compared, both with the data already in GPU memory and counting the copies to and from the GPU.", self.page())
 
     def test_threads_not_claimed_as_all_cores(self):
         write_run(self.data, "m1", "20260101T000000Z", "cuda-t1", gemm([1, 1], [2, 2], [1, 1]))
@@ -137,7 +140,39 @@ class BackendsPage(unittest.TestCase):
 
     def test_never_faster(self):
         write_run(self.data, "m1", "20260101T000000Z", "cuda-t6", gemm([50, 60], [5, 6], [1, 2]))
-        self.assertIn("in device memory at no size measured; with the copies at no size measured.", self.page())
+        self.assertIn("**m1, cuda:** against its own CPU, the GPU is slower at every size compared "
+                      "(n = 256 and 1024), both with the data already in GPU memory and counting the copies to and from the GPU.", self.page())
+
+    def test_sizes_compared_are_only_those_with_both_rates(self):
+        # The run lacks n = 256 and the reference lacks n = 4096: the never-
+        # faster note against the reference names n = 1024 and 2048 only.
+        write_run(self.data, "i7-12700k", "20260101T000000Z", "cpu-t8",
+                  self.host_only([900, 1000, 1100], sizes=(256, 1024, 2048)),
+                  sidecar={"accel_device": "", "accel_toolkit": ""})
+        write_run(self.data, "evk", "20260101T000000Z", "vulkan-t4",
+                  gemm([120, 122, 123], [68, 72, 64], [40, 50, 55], sizes=(1024, 2048, 4096)))
+        page = self.page()
+        self.assertIn("**evk, vulkan:** against its own CPU, the GPU is slower at every size compared "
+                      "(n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.", page)
+        self.assertIn("**evk, vulkan:** against the i7-12700k's CPU, the GPU is slower at every size compared "
+                      "(n = 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.", page)
+        self.assertNotIn("no size measured", page)
+
+    def test_wins_that_do_not_hold(self):
+        # Device: faster at 128 and 512, slower at the largest size, so no
+        # "from ... up". Copy: faster from 512 on.
+        write_run(self.data, "m1", "20260101T000000Z", "cuda-t6",
+                  gemm([50, 60, 70, 80], [60, 50, 80, 70], [60, 50, 80, 90], sizes=(128, 256, 512, 1024)))
+        page = self.page()
+        self.assertIn("the GPU is faster only at n = 128 and 512 with the data already in GPU memory, and "
+                      "faster from n = 512 up counting the copies to and from the GPU.", page)
+
+    def test_nothing_comparable(self):
+        # The device has rates, the host none: no size can be compared.
+        rates = gemm([None, None], [5, 6], [1, 2])
+        write_run(self.data, "m1", "20260101T000000Z", "cuda-t6", rates)
+        self.assertIn("the GPU is not comparable at any size (no size has a rate on both), "
+                      "both with the data already in GPU memory and counting the copies to and from the GPU.", self.page())
 
     def test_skipped_and_failed(self):
         rates = {("gemm.n256@host", "f64"): 9.0, ("gemm.n256@device", "f32"): 5.0, ("gemm.n256@host", "f32"): 4.0}
@@ -290,9 +325,10 @@ class BackendsPage(unittest.TestCase):
         table = page.split("## gemm")[1]
         rows = [l for l in table.splitlines() if l.startswith("| i7") or l.startswith("| jetson")]
         self.assertTrue(rows[0].startswith("| i7-12700k (reference) | cpu | host | 100 | 200 |"), rows[0])
-        self.assertIn("**jetson-orin, cuda:** the GPU beats the host in device memory from n = 1024 on", page)
-        self.assertIn("**jetson-orin, cuda:** the GPU beats the i7-12700k's CPU in device memory from n = 1024 on; "
-                      "with the copies at no size measured.", page)
+        self.assertIn("**jetson-orin, cuda:** against its own CPU, the GPU is faster from n = 1024 up, "
+                      "both with the data already in GPU memory and counting the copies to and from the GPU.", page)
+        self.assertIn("**jetson-orin, cuda:** against the i7-12700k's CPU, the GPU is faster from n = 1024 up "
+                      "with the data already in GPU memory, but slower at every size compared (n = 256 and 1024) counting the copies to and from the GPU.", page)
         self.assertIn("| i7-12700k (reference) | cpu | — | — | openblas |", page)
 
     def test_reference_is_grey_and_keeps_the_colours(self):
