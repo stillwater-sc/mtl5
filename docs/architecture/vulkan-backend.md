@@ -297,6 +297,7 @@ The backend uses one Vulkan device for the whole process.
 - **By default** it takes the first discrete GPU, else the first integrated GPU, else the first other GPU, and only then a CPU implementation such as Mesa's lavapipe.
 - **`MTL5_VULKAN_DEVICE=<i>`** names the device by its index in `vkEnumeratePhysicalDevices` order. `vulkaninfo --summary` lists them.
 - **`runtime::vulkan::device_name()`** says which device was chosen. `runtime::vulkan::init_error()` says why none could be used.
+- **`runtime::vulkan::max_buffer_bytes()`** is the largest operand the shaders can bind (the device's `maxStorageBufferRange`, 128 MiB on the Adreno 623). gemm and gemv reject a larger operand, and the factorizations hand it to the host routine. `mtl5_bench` skips its device entries above it.
 
 ## Testing
 

@@ -399,7 +399,7 @@ benchmarks/platform.sh --variants cpu      # no GPU: the host rows alone, as a r
   | `large` | 1024, 2048, 4096 | 4096, 8192 |
 
 - **Checks and rates:** results are checked as the CPU entries are, after the result is copied back to the host. Device rows report GFLOP/s with `%roof` n/a, since the probes measure the CPU's ceilings.
-- **Unsupported cases:** a type the runtime does not compute in (`f64` on Metal or Vulkan), an operation it does not run on the device (the factorizations on Vulkan), or a machine with no device, is listed as skipped with the reason, not failed.
+- **Unsupported cases:** a type the runtime does not compute in (`f64` on Metal or Vulkan), a matrix larger than the device's largest buffer (`gemv.n8192` on the Adreno 623, whose Vulkan drivers cap a buffer at 128 MiB), or a machine with no device, is listed as skipped with the reason, not failed.
 - **The run's label is the runtime** (`cuda`, `metal`, `hip`, `vulkan`, or `cpu`). The sidecar adds `accel_runtime`, `accel_device` and `accel_toolkit` (empty for `cpu`).
 
 **Publishing a device session.** Copy it into the data directory alone, so the machine's CPU card page is left as it is. Then regenerate the comparison page:

@@ -522,7 +522,10 @@ int main(int argc, char** argv) {
         for (const auto* e : selected) std::cout << id_of(*e) << "\n";
         return 0;
     }
-    if (selected.empty()) { std::cerr << "no entry matches '" << filter << "'\n"; return 2; }
+    // A filter that matches only skipped entries (f64 on Vulkan, a matrix over
+    // the device's largest buffer) still runs, so the skips and their reasons
+    // are printed and written; only a filter that matches nothing is an error.
+    if (selected.empty() && skipped.empty()) { std::cerr << "no entry matches '" << filter << "'\n"; return 2; }
 
     if (machine.empty()) {
         machine = mtl::util::identify().cpu.brand;

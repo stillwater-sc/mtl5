@@ -306,12 +306,44 @@ template <typename T>
 inline constexpr bool factors_on_device_v = false;   // only the host rows are registered
 #endif
 
+/// Why the device cannot hold an n x n matrix of T, or "" when it can. A
+/// runtime that caps a buffer (Vulkan's maxStorageBufferRange, 128 MiB on
+/// the Adreno 623) cannot run a larger operand on the device: gemv fails and
+/// the factorizations would time the host, so the entry is skipped.
+#if defined(MTL5_HAS_DEVICE_BACKEND)
+/// R's largest buffer in bytes, or 0 when R does not cap one. R is a template
+/// parameter so that a runtime without max_buffer_bytes() (CUDA, Metal, HIP)
+/// still compiles: the requirement is only checked on instantiation.
+template <typename R>
+inline std::size_t max_buffer_bytes_of() {
+    if constexpr (requires { R::max_buffer_bytes(); }) return R::max_buffer_bytes();
+    else return 0;
+}
+#endif
+
+template <typename T>
+inline std::string too_large_for_device([[maybe_unused]] std::size_t n) {
+#if defined(MTL5_HAS_DEVICE_BACKEND)
+    const std::size_t cap = max_buffer_bytes_of<rt>(), bytes = n * n * sizeof(T);
+    if (cap != 0 && bytes > cap)
+        return "the " + std::to_string(bytes) + "-byte matrix exceeds " + runtime_name() +
+               "'s largest buffer (" + std::to_string(cap) + " bytes)";
+#endif
+    return {};
+}
+
 template <typename T, space S>
 void add_space(registry& r, size_class cls, bool device_ok, const std::string& why_not) {
     const char* dt = dtype_name<T>();
     const auto add = [&](const char* kernel, std::size_t n, problem (*make)(std::size_t)) {
         const std::string op = op_name(kernel, n, S);
         if (S != space::host && !device_ok) { r.skip("accel", op, dt, why_not); return; }
+        if (S != space::host) {
+            if (const std::string why = too_large_for_device<T>(n); !why.empty()) {
+                r.skip("accel", op, dt, why);
+                return;
+            }
+        }
         r.add("accel", op, dt, [make, n](size_class) { return make(n); });
     };
     for (const std::size_t n : sizes_mm(cls)) add("gemm", n, &gemm<T, S>);
