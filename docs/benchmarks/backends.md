@@ -33,8 +33,13 @@ point in a chart opened on its own shows its value.
 
 The **reference** row is the i7-12700K's CPU on the same problems
 (`benchmarks/platform.sh --variants cpu`, the host rows alone: the machine has
-no GPU runtime). Under each table, a note gives the size from which each GPU
-beats its own CPU, and a second the size from which it beats the reference.
+no GPU runtime). Under each table, one note says how each GPU did against its
+own CPU, and a second against the reference: "faster from n = 1024 up" (at that
+size and every larger size compared), "faster only at" the sizes named, or
+"slower at every size compared" ("not faster" where a size
+ties). A size is compared only when both sides ran it and passed
+their checks. Each note covers both GPU spaces: the data already in GPU memory
+(`device`) and counting the copies to and from the GPU (`copy`).
 [Unified-memory CPUs against the i7-12700K](unified-memory-cpus.md) compares
 the CPUs.
 
@@ -75,14 +80,14 @@ To add a machine, run a device variant there and publish the session
 | mac-mini-m2 | metal | shared | 153 | 756 | 2057 | 2698 |  |
 | mac-mini-m2 | metal | copy | 33.7 | 225 | 695 | 1294 |  |
 
-- **arduino-ventuno-q, vulkan:** the GPU beats the host in device memory at no size measured; with the copies at no size measured.
-- **arduino-ventuno-q, vulkan:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
-- **evk-iq8275, vulkan:** the GPU beats the host in device memory at no size measured; with the copies at no size measured.
-- **evk-iq8275, vulkan:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
-- **jetson-orin, cuda:** the GPU beats the host in device memory from n = 256 on; with the copies from n = 256 on.
-- **jetson-orin, cuda:** the GPU beats the i7-12700k's CPU in device memory from n = 1024 on; with the copies at no size measured.
-- **mac-mini-m2, metal:** the GPU beats the host in device memory from n = 1024 on; with the copies from n = 2048 on.
-- **mac-mini-m2, metal:** the GPU beats the i7-12700k's CPU in device memory from n = 1024 on; with the copies from n = 2048 on.
+- **arduino-ventuno-q, vulkan:** against its own CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.
+- **arduino-ventuno-q, vulkan:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
+- **evk-iq8275, vulkan:** against its own CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.
+- **evk-iq8275, vulkan:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
+- **jetson-orin, cuda:** against its own CPU, the GPU is faster from n = 256 up, both with the data already in GPU memory and counting the copies to and from the GPU.
+- **jetson-orin, cuda:** against the i7-12700k's CPU, the GPU is faster from n = 1024 up with the data already in GPU memory, but slower at every size compared (n = 256, 512, 1024 and 2048) counting the copies to and from the GPU.
+- **mac-mini-m2, metal:** against its own CPU, the GPU is faster from n = 1024 up with the data already in GPU memory, and faster from n = 2048 up counting the copies to and from the GPU.
+- **mac-mini-m2, metal:** against the i7-12700k's CPU, the GPU is faster from n = 1024 up with the data already in GPU memory, and faster from n = 2048 up counting the copies to and from the GPU.
 
 ## gemm (`mult`, C = A B), f64
 
@@ -97,8 +102,8 @@ To add a machine, run a device variant there and publish the session
 | jetson-orin | cuda | copy | 15.7 | 22.9 | 24.0 | 24.7 |
 | mac-mini-m2 | metal | host | **339** | **355** | **318** | **265** |
 
-- **jetson-orin, cuda:** the GPU beats the host in device memory at no size measured; with the copies at no size measured.
-- **jetson-orin, cuda:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
+- **jetson-orin, cuda:** against its own CPU, the GPU is slower at every size compared (n = 256, 512, 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
+- **jetson-orin, cuda:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 256, 512, 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
 - **mac-mini-m2, metal:** device, shared and copy not measured (metal does not compute in f64).
 
 ## gemv (`mult`, y = A x), f32
@@ -125,14 +130,14 @@ To add a machine, run a device variant there and publish the session
 | mac-mini-m2 | metal | shared | 7.40 | 21.2 | 35.0 |  |
 | mac-mini-m2 | metal | copy | 1.73 | 2.89 | 2.95 |  |
 
-- **arduino-ventuno-q, vulkan:** the GPU beats the host in device memory at no size measured; with the copies at no size measured.
-- **arduino-ventuno-q, vulkan:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
-- **evk-iq8275, vulkan:** the GPU beats the host in device memory at no size measured; with the copies at no size measured.
-- **evk-iq8275, vulkan:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
-- **jetson-orin, cuda:** the GPU beats the host in device memory from n = 2048 on; with the copies at no size measured.
-- **jetson-orin, cuda:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
-- **mac-mini-m2, metal:** the GPU beats the host in device memory from n = 4096 on; with the copies at no size measured.
-- **mac-mini-m2, metal:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
+- **arduino-ventuno-q, vulkan:** against its own CPU, the GPU is slower at n = 4096, the only size compared, both with the data already in GPU memory and counting the copies to and from the GPU.
+- **arduino-ventuno-q, vulkan:** against the i7-12700k's CPU, the GPU is slower at n = 4096, the only size compared, both with the data already in GPU memory and counting the copies to and from the GPU.
+- **evk-iq8275, vulkan:** against its own CPU, the GPU is slower at n = 4096, the only size compared, both with the data already in GPU memory and counting the copies to and from the GPU.
+- **evk-iq8275, vulkan:** against the i7-12700k's CPU, the GPU is slower at n = 4096, the only size compared, both with the data already in GPU memory and counting the copies to and from the GPU.
+- **jetson-orin, cuda:** against its own CPU, the GPU is faster from n = 2048 up with the data already in GPU memory, but slower at every size compared (n = 1024, 2048 and 4096) counting the copies to and from the GPU.
+- **jetson-orin, cuda:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.
+- **mac-mini-m2, metal:** against its own CPU, the GPU is faster from n = 4096 up with the data already in GPU memory, but slower at every size compared (n = 1024, 2048 and 4096) counting the copies to and from the GPU.
+- **mac-mini-m2, metal:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.
 
 ## gemv (`mult`, y = A x), f64
 
@@ -147,8 +152,8 @@ To add a machine, run a device variant there and publish the session
 | jetson-orin | cuda | copy | 1.65 | 1.61 | 1.71 |
 | mac-mini-m2 | metal | host | **77.4** | **17.1** | **11.6** |
 
-- **jetson-orin, cuda:** the GPU beats the host in device memory from n = 1024 on; with the copies at no size measured.
-- **jetson-orin, cuda:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
+- **jetson-orin, cuda:** against its own CPU, the GPU is faster from n = 1024 up with the data already in GPU memory, but slower at every size compared (n = 1024, 2048 and 4096) counting the copies to and from the GPU.
+- **jetson-orin, cuda:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.
 - **mac-mini-m2, metal:** device, shared and copy not measured (metal does not compute in f64).
 
 ## LU factorization (`lu_factor`), f32
@@ -175,14 +180,14 @@ To add a machine, run a device variant there and publish the session
 | mac-mini-m2 | metal | shared | 3.01 | 12.3 | 47.8 | 145 |  |
 | mac-mini-m2 | metal | copy | 2.52 | 10.8 | 43.9 | 134 |  |
 
-- **arduino-ventuno-q, vulkan:** the GPU beats the host in device memory at no size measured; with the copies at no size measured.
-- **arduino-ventuno-q, vulkan:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
-- **evk-iq8275, vulkan:** the GPU beats the host in device memory at no size measured; with the copies at no size measured.
-- **evk-iq8275, vulkan:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
-- **jetson-orin, cuda:** the GPU beats the host in device memory from n = 1024 on; with the copies from n = 1024 on.
-- **jetson-orin, cuda:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
-- **mac-mini-m2, metal:** the GPU beats the host in device memory from n = 2048 on; with the copies from n = 2048 on.
-- **mac-mini-m2, metal:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
+- **arduino-ventuno-q, vulkan:** against its own CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.
+- **arduino-ventuno-q, vulkan:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
+- **evk-iq8275, vulkan:** against its own CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.
+- **evk-iq8275, vulkan:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
+- **jetson-orin, cuda:** against its own CPU, the GPU is faster from n = 1024 up, both with the data already in GPU memory and counting the copies to and from the GPU.
+- **jetson-orin, cuda:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 256, 512, 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
+- **mac-mini-m2, metal:** against its own CPU, the GPU is faster from n = 2048 up, both with the data already in GPU memory and counting the copies to and from the GPU.
+- **mac-mini-m2, metal:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 256, 512, 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
 
 ## LU factorization (`lu_factor`), f64
 
@@ -197,8 +202,8 @@ To add a machine, run a device variant there and publish the session
 | jetson-orin | cuda | copy | 3.81 | 7.64 | 15.6 | 20.9 |
 | mac-mini-m2 | metal | host | **51.3** | **80.2** | **108** | **96.7** |
 
-- **jetson-orin, cuda:** the GPU beats the host in device memory at no size measured; with the copies at no size measured.
-- **jetson-orin, cuda:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
+- **jetson-orin, cuda:** against its own CPU, the GPU is slower at every size compared (n = 256, 512, 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
+- **jetson-orin, cuda:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 256, 512, 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
 - **mac-mini-m2, metal:** device, shared and copy not measured (metal does not compute in f64).
 
 ## Cholesky factorization (`cholesky_factor`), f32
@@ -225,14 +230,14 @@ To add a machine, run a device variant there and publish the session
 | mac-mini-m2 | metal | shared | 146 | 306 | 277 | 504 |  |
 | mac-mini-m2 | metal | copy | 8.68 | 39.6 | 94.7 | 191 |  |
 
-- **arduino-ventuno-q, vulkan:** the GPU beats the host in device memory at no size measured; with the copies at no size measured.
-- **arduino-ventuno-q, vulkan:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
-- **evk-iq8275, vulkan:** the GPU beats the host in device memory at no size measured; with the copies at no size measured.
-- **evk-iq8275, vulkan:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
-- **jetson-orin, cuda:** the GPU beats the host in device memory from n = 1024 on; with the copies from n = 1024 on.
-- **jetson-orin, cuda:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
-- **mac-mini-m2, metal:** the GPU beats the host in device memory at no size measured; with the copies at no size measured.
-- **mac-mini-m2, metal:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
+- **arduino-ventuno-q, vulkan:** against its own CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.
+- **arduino-ventuno-q, vulkan:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
+- **evk-iq8275, vulkan:** against its own CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.
+- **evk-iq8275, vulkan:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
+- **jetson-orin, cuda:** against its own CPU, the GPU is faster from n = 1024 up, both with the data already in GPU memory and counting the copies to and from the GPU.
+- **jetson-orin, cuda:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 256, 512, 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
+- **mac-mini-m2, metal:** against its own CPU, the GPU is slower at every size compared (n = 256, 512, 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
+- **mac-mini-m2, metal:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 256, 512, 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
 
 ## Cholesky factorization (`cholesky_factor`), f64
 
@@ -247,6 +252,6 @@ To add a machine, run a device variant there and publish the session
 | jetson-orin | cuda | copy | 2.30 | 5.98 | 11.6 | 17.1 |
 | mac-mini-m2 | metal | host | **109** | **171** | **146** | **167** |
 
-- **jetson-orin, cuda:** the GPU beats the host in device memory at no size measured; with the copies at no size measured.
-- **jetson-orin, cuda:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
+- **jetson-orin, cuda:** against its own CPU, the GPU is slower at every size compared (n = 256, 512, 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
+- **jetson-orin, cuda:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 256, 512, 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
 - **mac-mini-m2, metal:** device, shared and copy not measured (metal does not compute in f64).
