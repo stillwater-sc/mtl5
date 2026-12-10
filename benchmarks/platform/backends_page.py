@@ -524,8 +524,8 @@ The **reference** row is the i7-12700K's CPU on the same problems
 (`benchmarks/platform.sh --variants cpu`, the host rows alone: the machine has
 no GPU runtime). Under each table, one note says how each GPU did against its
 own CPU, and a second against the reference: "faster from n = 1024 up" (at that
-size and every larger one), "faster only at" the sizes named, or "slower at
-every size compared" ("not faster" where a size
+size and every larger size compared), "faster only at" the sizes named, or
+"slower at every size compared" ("not faster" where a size
 ties). A size is compared only when both sides ran it and passed
 their checks. Each note covers both GPU spaces: the data already in GPU memory
 (`device`) and counting the copies to and from the GPU (`copy`).

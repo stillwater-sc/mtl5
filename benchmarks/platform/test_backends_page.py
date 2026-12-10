@@ -157,6 +157,8 @@ class BackendsPage(unittest.TestCase):
         self.assertIn("**evk, vulkan:** against the i7-12700k's CPU, the GPU is slower at every size compared "
                       "(n = 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.", page)
         self.assertNotIn("no size measured", page)
+        # The intro's "from n up" covers compared sizes only, not every column.
+        self.assertIn('(at that\nsize and every larger size compared)', page)
 
     def test_wins_that_do_not_hold(self):
         # Device: faster at 128 and 512, slower at the largest size, so no
