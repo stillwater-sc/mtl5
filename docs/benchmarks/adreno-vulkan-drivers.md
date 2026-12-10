@@ -72,9 +72,9 @@ Other ways of handing data to the GPU at n = 4096, in ms:
   gemm at about 17 GFLOP/s at n = 2048; it is now 71. That session measured no GPU
   factorizations, so it gives no comparison point for LU and Cholesky.
 
-## Failures
+## Sizes the GPU can't run
 
-`gemv.n8192` failed in all three GPU memory spaces on both boards:
+`gemv.n8192` failed in all three GPU memory spaces on both boards in these runs:
 
 ```
 runtime::vulkan: mtl5_vulkan_sgemv: an operand's buffer (268435456 bytes) exceeds the device's maxStorageBufferRange (134217728)
@@ -82,11 +82,21 @@ runtime::vulkan: mtl5_vulkan_sgemv: an operand's buffer (268435456 bytes) exceed
 
 - The 8192 × 8192 matrix needs a 256 MiB buffer, and both Adreno drivers cap a storage buffer
   at 128 MiB.
-- This is a limit of the device, not a wrong result. The benchmark should list the size as
-  skipped, as it does for other cases a device can't run, but it reports it as a failure.
+- This is a limit of the device, not a wrong result.
+- Since PR #1097, the benchmark lists such sizes as skipped, with the reason:
+
+  ```
+  gemv.n8192@device  f32  skipped: the 268435456-byte matrix exceeds vulkan's largest buffer (134217728 bytes)
+  ```
+
+- It was checked on both drivers:
+  - on the Ventuno (Turnip) with the gemv entries of class `large`;
+  - on the evk (Qualcomm's driver) on 2026-12-10 with the whole run above. All 55 other
+    checks passed. The median per-entry time was within 0.3% of the first run.
 
 ## Raw output
 
 - On arduino-ventuno: `~/vkbench/ven-large.{md,json,log}`.
-- On evk-iq8275: `~/vkbench/evk-large.{md,json,log}`.
+- On evk-iq8275: `~/vkbench/evk-large.{md,json,log}`, and the 2026-12-10 rerun with PR #1097 in
+  `~/vkbench/evk-large2.{md,json,log}`.
 - These are not yet copied into `benchmarks/data`.
