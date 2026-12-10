@@ -310,15 +310,24 @@ inline constexpr bool factors_on_device_v = false;   // only the host rows are r
 /// runtime that caps a buffer (Vulkan's maxStorageBufferRange, 128 MiB on
 /// the Adreno 623) cannot run a larger operand on the device: gemv fails and
 /// the factorizations would time the host, so the entry is skipped.
+#if defined(MTL5_HAS_DEVICE_BACKEND)
+/// R's largest buffer in bytes, or 0 when R does not cap one. R is a template
+/// parameter so that a runtime without max_buffer_bytes() (CUDA, Metal, HIP)
+/// still compiles: the requirement is only checked on instantiation.
+template <typename R>
+inline std::size_t max_buffer_bytes_of() {
+    if constexpr (requires { R::max_buffer_bytes(); }) return R::max_buffer_bytes();
+    else return 0;
+}
+#endif
+
 template <typename T>
 inline std::string too_large_for_device([[maybe_unused]] std::size_t n) {
 #if defined(MTL5_HAS_DEVICE_BACKEND)
-    if constexpr (requires { rt::max_buffer_bytes(); }) {
-        const std::size_t cap = rt::max_buffer_bytes(), bytes = n * n * sizeof(T);
-        if (cap != 0 && bytes > cap)
-            return "the " + std::to_string(bytes) + "-byte matrix exceeds " + runtime_name() +
-                   "'s largest buffer (" + std::to_string(cap) + " bytes)";
-    }
+    const std::size_t cap = max_buffer_bytes_of<rt>(), bytes = n * n * sizeof(T);
+    if (cap != 0 && bytes > cap)
+        return "the " + std::to_string(bytes) + "-byte matrix exceeds " + runtime_name() +
+               "'s largest buffer (" + std::to_string(cap) + " bytes)";
 #endif
     return {};
 }
