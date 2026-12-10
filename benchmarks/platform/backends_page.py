@@ -187,14 +187,14 @@ def sizes_text(ns):
 
 def compared(run, kernel, dtype, space, sizes, host=None):
     """The sizes where both `space` and host have a rate from a passed check:
-    (n, whether the space was faster)."""
+    (n, space rate, host rate)."""
     host = run["results"] if host is None else host
     out = []
     for n in sizes:
         h = host.get((kernel, dtype, n, "host"), {})
         d = run["results"].get((kernel, dtype, n, space), {})
         if "gflops" in h and "gflops" in d:
-            out.append((n, d["gflops"] > h["gflops"]))
+            out.append((n, d["gflops"], h["gflops"]))
     return out
 
 
@@ -205,19 +205,22 @@ SPACE_TEXT = {"device": "with the data already in GPU memory",
 
 def outcome(run, kernel, dtype, space, sizes, host=None):
     """How `space` did against host: (faster?, text). faster is True, False
-    (slower at every size compared) or None (some wins, or nothing to compare)."""
+    (faster at no size compared) or None (some wins, or nothing to compare)."""
     n0 = crossover(run, kernel, dtype, space, sizes, host)
     if n0:
         return True, f"faster from n = {n0} up"
     pairs = compared(run, kernel, dtype, space, sizes, host)
-    wins = [n for n, won in pairs if won]
+    wins = [n for n, d, h in pairs if d > h]
     if wins:
         # A win that a larger size does not keep (or cannot confirm).
         return None, f"faster only at {sizes_text(wins)}"
-    if len(pairs) == 1:
-        return False, f"slower at n = {pairs[0][0]}, the only size compared"
     if pairs:
-        return False, f"slower at every size compared ({sizes_text([n for n, _ in pairs])})"
+        # 'slower' only when every size is a strict loss: an equal rate is no win
+        # and no loss.
+        verb = "slower" if all(d < h for _, d, h in pairs) else "not faster"
+        if len(pairs) == 1:
+            return False, f"{verb} at n = {pairs[0][0]}, the only size compared"
+        return False, f"{verb} at every size compared ({sizes_text([n for n, _, _ in pairs])})"
     return None, "not comparable at any size (no size has a rate on both)"
 
 
@@ -522,7 +525,8 @@ The **reference** row is the i7-12700K's CPU on the same problems
 no GPU runtime). Under each table, one note says how each GPU did against its
 own CPU, and a second against the reference: "faster from n = 1024 up" (at that
 size and every larger one), "faster only at" the sizes named, or "slower at
-every size compared". A size is compared only when both sides ran it and passed
+every size compared" ("not faster" where a size
+ties). A size is compared only when both sides ran it and passed
 their checks. Each note covers both GPU spaces: the data already in GPU memory
 (`device`) and counting the copies to and from the GPU (`copy`).
 [Unified-memory CPUs against the i7-12700K](unified-memory-cpus.md) compares

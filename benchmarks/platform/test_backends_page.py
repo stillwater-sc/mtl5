@@ -167,6 +167,16 @@ class BackendsPage(unittest.TestCase):
         self.assertIn("the GPU is faster only at n = 128 and 512 with the data already in GPU memory, and "
                       "faster from n = 512 up counting the copies to and from the GPU.", page)
 
+    def test_equal_rate_is_not_faster_not_slower(self):
+        # The device ties at 256 and loses at 1024: no win, but not "slower".
+        write_run(self.data, "m1", "20260101T000000Z", "cuda-t6", gemm([50, 60], [50, 55], [1, 2]))
+        page = self.page()
+        self.assertIn("the GPU is not faster at every size compared (n = 256 and 1024) "
+                      "with the data already in GPU memory, and slower at every size compared "
+                      "(n = 256 and 1024) counting the copies to and from the GPU.", page)
+        write_run(self.data, "m1", "20260201T000000Z", "cuda-t6", gemm([50], [50], [50], sizes=(256,)))
+        self.assertIn("the GPU is not faster at n = 256, the only size compared, both", self.page())
+
     def test_nothing_comparable(self):
         # The device has rates, the host none: no size can be compared.
         rates = gemm([None, None], [5, 6], [1, 2])
