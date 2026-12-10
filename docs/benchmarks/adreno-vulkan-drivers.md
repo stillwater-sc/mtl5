@@ -104,4 +104,9 @@ runtime::vulkan: mtl5_vulkan_sgemv: an operand's buffer (268435456 bytes) exceed
   - Both runs called `mtl5_bench` directly, not through `platform.sh`. The sidecars' preflight
     keys (governor, pinning and so on) were added at publish time from `preflight.sh
     --report-only` on the same board.
-- **arduino-ventuno, not yet committed:** `~/vkbench/ven-large.{md,json,log}` on the board.
+- **arduino-ventuno, committed** under `benchmarks/data/arduino-ventuno-q/mtl5_bench/`:
+  - `20261209T221808Z`: the run in the tables above, at commit `ec3258e`;
+  - `20261210T161240Z`: the rerun with PR #1097 (commit `ae3d677`), where `gemv.n8192` is
+    skipped. All 55 other checks passed, and the median per-entry time was within 0.3% of the
+    first run.
+  - The sessions hold the same files, and their sidecars were completed the same way.

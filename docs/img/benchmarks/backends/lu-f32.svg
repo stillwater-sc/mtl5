@@ -39,11 +39,18 @@
 <circle cx="195.0" cy="129.8" r="4" fill="#4d4d4d" stroke="#ffffff" stroke-width="2"><title>i7-12700k (reference), host, n = 512: 131 GFLOP/s</title></circle>
 <circle cx="320.0" cy="105.1" r="4" fill="#4d4d4d" stroke="#ffffff" stroke-width="2"><title>i7-12700k (reference), host, n = 1024: 242 GFLOP/s</title></circle>
 <circle cx="445.0" cy="82.8" r="4" fill="#4d4d4d" stroke="#ffffff" stroke-width="2"><title>i7-12700k (reference), host, n = 2048: 421 GFLOP/s</title></circle>
-<polyline points="70.0,201.3 195.0,185.4 320.0,169.9 445.0,153.6" fill="none" stroke="#257de0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
-<circle cx="70.0" cy="201.3" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, host, n = 256: 22.2 GFLOP/s</title></circle>
-<circle cx="195.0" cy="185.4" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, host, n = 512: 32.9 GFLOP/s</title></circle>
-<circle cx="320.0" cy="169.9" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, host, n = 1024: 48.3 GFLOP/s</title></circle>
-<circle cx="445.0" cy="153.6" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, host, n = 2048: 72.6 GFLOP/s</title></circle>
+<polyline points="320.0,169.2 445.0,153.5 570.0,148.5" fill="none" stroke="#257de0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="320.0" cy="169.2" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, host, n = 1024: 49.2 GFLOP/s</title></circle>
+<circle cx="445.0" cy="153.5" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, host, n = 2048: 72.8 GFLOP/s</title></circle>
+<circle cx="570.0" cy="148.5" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, host, n = 4096: 82.4 GFLOP/s</title></circle>
+<polyline points="320.0,222.1 445.0,198.9 570.0,177.7" fill="none" stroke="#257de0" stroke-width="2" stroke-dasharray="8 5" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="320.0" cy="222.1" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, device, n = 1024: 13.2 GFLOP/s</title></circle>
+<circle cx="445.0" cy="198.9" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, device, n = 2048: 23.5 GFLOP/s</title></circle>
+<circle cx="570.0" cy="177.7" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, device, n = 4096: 39.9 GFLOP/s</title></circle>
+<polyline points="320.0,228.0 445.0,199.6 570.0,179.7" fill="none" stroke="#257de0" stroke-width="2" stroke-dasharray="2 4" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="320.0" cy="228.0" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, copy, n = 1024: 11.4 GFLOP/s</title></circle>
+<circle cx="445.0" cy="199.6" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, copy, n = 2048: 23.1 GFLOP/s</title></circle>
+<circle cx="570.0" cy="179.7" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, copy, n = 4096: 37.9 GFLOP/s</title></circle>
 <polyline points="320.0,167.5 445.0,152.1 570.0,147.1" fill="none" stroke="#f47230" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
 <circle cx="320.0" cy="167.5" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, host, n = 1024: 51.4 GFLOP/s</title></circle>
 <circle cx="445.0" cy="152.1" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, host, n = 2048: 75.3 GFLOP/s</title></circle>
@@ -104,10 +111,14 @@
 <text x="606" y="211.5" font-size="11" fill="#191919">arduino-ventuno-q · host</text>
 <line x1="580" y1="222.5" x2="600" y2="222.5" stroke="#00b894" stroke-width="2"/>
 <text x="606" y="226.5" font-size="11" fill="#191919">jetson-orin · host</text>
-<line x1="580" y1="237.5" x2="600" y2="237.5" stroke="#f47230" stroke-width="2" stroke-dasharray="8 5"/>
-<text x="606" y="241.5" font-size="11" fill="#191919">evk-iq8275 · device</text>
-<line x1="580" y1="252.5" x2="600" y2="252.5" stroke="#f47230" stroke-width="2" stroke-dasharray="2 4"/>
-<text x="606" y="256.5" font-size="11" fill="#191919">evk-iq8275 · copy</text>
+<line x1="580" y1="237.5" x2="600" y2="237.5" stroke="#257de0" stroke-width="2" stroke-dasharray="8 5"/>
+<text x="606" y="241.5" font-size="11" fill="#191919">arduino-ventuno-q · device</text>
+<line x1="580" y1="252.5" x2="600" y2="252.5" stroke="#f47230" stroke-width="2" stroke-dasharray="8 5"/>
+<text x="606" y="256.5" font-size="11" fill="#191919">evk-iq8275 · device</text>
+<line x1="580" y1="267.5" x2="600" y2="267.5" stroke="#257de0" stroke-width="2" stroke-dasharray="2 4"/>
+<text x="606" y="271.5" font-size="11" fill="#191919">arduino-ventuno-q · copy</text>
+<line x1="580" y1="282.5" x2="600" y2="282.5" stroke="#f47230" stroke-width="2" stroke-dasharray="2 4"/>
+<text x="606" y="286.5" font-size="11" fill="#191919">evk-iq8275 · copy</text>
 <rect x="70" y="377" width="12" height="12" rx="2" fill="#4d4d4d"/>
 <text x="88" y="387" font-size="12" fill="#191919">i7-12700k (cpu, reference)</text>
 <rect x="278" y="377" width="12" height="12" rx="2" fill="#257de0"/>
