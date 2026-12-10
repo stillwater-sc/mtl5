@@ -33,6 +33,7 @@ void        mtl5_vulkan_profile_read(double* gpu_ms, std::size_t* dispatches, do
 const char* mtl5_vulkan_init_error();
 int         mtl5_vulkan_available();
 const char* mtl5_vulkan_device_name();
+std::size_t mtl5_vulkan_max_buffer_bytes();
 void*       mtl5_vulkan_alloc(std::size_t bytes, int shared);
 void        mtl5_vulkan_free(void* buf);
 int         mtl5_vulkan_set_device_mapping(int on);
@@ -83,6 +84,10 @@ struct vulkan {
     /// why not: the initialization error, or the device loss.
     static bool available() { return mtl5_vulkan_available() != 0; }
     static const char* device_name() { return mtl5_vulkan_device_name(); }
+    /// The largest operand, in bytes, the shaders can bind
+    /// (maxStorageBufferRange): gemm and gemv reject a larger one, and the
+    /// factorizations hand it to the host routine. 0 when Vulkan cannot run.
+    static std::size_t max_buffer_bytes() { return mtl5_vulkan_max_buffer_bytes(); }
     static const char* init_error() { return mtl5_vulkan_init_error(); }
 
     template <typename T>

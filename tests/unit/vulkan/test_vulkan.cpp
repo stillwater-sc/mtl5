@@ -128,6 +128,9 @@ TEST_CASE("vulkan: the runtime and its memory kinds", "[vulkan][1022]") {
     require_vulkan();
     INFO("device: " << vulkan::device_name());
     CHECK(vulkan::device_name()[0] != '\0');
+    // The Vulkan spec's minimum for maxStorageBufferRange is 2^27 bytes.
+    INFO("max buffer: " << vulkan::max_buffer_bytes());
+    CHECK(vulkan::max_buffer_bytes() >= (std::size_t{1} << 27));
 }
 
 TEST_CASE("vulkan: buffers are zero-filled, and copy moves data both ways", "[vulkan][1022]") {

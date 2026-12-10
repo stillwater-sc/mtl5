@@ -1949,6 +1949,11 @@ int mtl5_vulkan_available() { return ready() ? 1 : 0; }
 
 const char* mtl5_vulkan_device_name() { return ready() ? ctx().props.deviceName : ""; }
 
+/// The largest buffer, in bytes, a shader can bind (maxStorageBufferRange,
+/// 128 MiB on the Adreno 623): an operand larger than this cannot run on the
+/// GPU. 0 when the backend cannot run.
+std::size_t mtl5_vulkan_max_buffer_bytes() { return ready() ? ctx().props.limits.maxStorageBufferRange : 0; }
+
 /// The reason the context could not be created; empty when it was.
 /// Why the backend cannot run: the initialization error, or the device loss
 /// that disabled it. Empty while it can.
