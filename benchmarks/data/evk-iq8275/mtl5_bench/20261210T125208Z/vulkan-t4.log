@@ -1,0 +1,99 @@
+===== BEGIN DUMP OF OVERRIDDEN SETTINGS =====
+===== END DUMP OF OVERRIDDEN SETTINGS =====
+Unknown struct with type 0x2f provided to vkCreateInstance
+Unknown struct with type 0x2f provided to vkCreateInstance
+Unknown struct with type 0x2f provided to vkCreateInstance
+===== BEGIN DUMP OF OVERRIDDEN SETTINGS =====
+===== END DUMP OF OVERRIDDEN SETTINGS =====
+QUALCOMM build          : 37c171c882, I36c3a5e13b
+Build Date              : 07/09/26
+Shader Compiler Version : E031.51.05.00
+Local Branch            : 
+Remote Branch           : 
+Remote Branch           : 
+Reconstruct Branch      : 
+
+Build Config            : G QGL_C_COMPILER_OPT 3.3.0 AArch64
+Driver Path             : /usr/lib/libvulkan_adreno.so.1
+Driver Version          : 0877.3
+PFP                     : 0x016dd112
+ME                      : 0x00000000
+Application Name    : MTL5
+Process Name        : mtl5_bench
+Application Version : 0x00000000
+Engine Name         : MTL5
+Engine Version      : 0x00000000
+Api Version         : 0x00400000
+Unknown struct with type 0x30 provided to vkCreateDevice
+mtl5_bench  label=vulkan  class=large  simd=scalar  threads=4  openblas_threads=4  commit=ae3d6775f655
+
+probing the machine...probe  fma peak f64     66.5 GFLOP/s   (hardware NEON 66.5, this build 33.0)
+probe  fma peak f32    133.0 GFLOP/s   (hardware NEON 133.0, this build 33.1)
+probe  read             22.7 GB/s
+probe  update           24.5 GB/s
+probe  triad            24.1 GB/s  (32 MiB arrays)
+
+area        op                        type    shape                              median    GFLOP/s      GB/s    %roof  check
+blas1       dot                       f32     n=33554432                        11.10ms       6.05     24.19      99%  ok
+blas1       axpy                      f32     n=33554432                        15.59ms       4.31     25.83     105%  ok
+blas2       gemv                      f32     n=8192                             9.91ms      13.55     27.10     111%  ok
+blas2       gemv_colmajor             f32     n=8192                            15.67ms       8.56     17.13      70%  ok
+blas2       trmv                      f32     n=8192                             6.81ms       9.86     19.72      80%  ok
+blas2       trsv                      f32     n=8192                            11.38ms       5.90     11.80      48%  ok
+blas3       gemm                      f32     1024x1024x1024                    17.28ms     124.25      0.73      93%  ok
+blas3       trsm                      f32     1024x1024x1024                     9.82ms     109.30      1.07      82%  ok
+factor      lu                        f32     1024x1024                         13.96ms      51.27      0.60      39%  ok
+factor      cholesky                  f32     1024x1024                          4.98ms      71.82      1.68      54%  ok
+factor      lu_iterative_refine       f32>f64 1024x1024                         30.71ms      23.31      0.55      35%  ok
+mixed       dot                       f32>f64 n=33554432                        28.54ms       2.35      9.41      38%  ok
+mixed       gemm                      f32>f64 1024x1024x1024                    99.60ms      21.56      0.17      32%  ok
+mixed       block_scaled_dot          i8+f32  n=33554432, block 32              12.94ms       5.19      5.51      22%  ok
+accel       gemm.n1024@host           f32     1024x1024x1024                    17.21ms     124.81      0.73      94%  ok
+accel       gemm.n2048@host           f32     2048x2048x2048                   136.56ms     125.81      0.37      95%  ok
+accel       gemm.n4096@host           f32     4096x4096x4096                  1086.75ms     126.47      0.19      95%  ok
+accel       gemv.n4096@host           f32     n=4096                             2.54ms      13.20     26.41     108%  ok
+accel       gemv.n8192@host           f32     n=8192                             9.97ms      13.47     26.94     110%  ok
+accel       lu.n1024@host             f32     1024x1024                         13.93ms      51.37      0.60      39%  ok
+accel       lu.n2048@host             f32     2048x2048                         76.04ms      75.31      0.44      57%  ok
+accel       lu.n4096@host             f32     4096x4096                        537.38ms      85.25      0.25      64%  ok
+accel       cholesky.n1024@host       f32     1024x1024                          5.08ms      70.51      1.65      53%  ok
+accel       cholesky.n2048@host       f32     2048x2048                         30.76ms      93.10      1.09      70%  ok
+accel       cholesky.n4096@host       f32     4096x4096                        211.81ms     108.14      0.63      81%  ok
+accel       gemm.n1024@device         f32     1024x1024x1024                    45.21ms      47.49      0.28     n/a   ok
+accel       gemm.n2048@device         f32     2048x2048x2048                   352.48ms      48.74      0.14     n/a   ok
+accel       gemm.n4096@device         f32     4096x4096x4096                  3057.92ms      44.95      0.07     n/a   ok
+accel       gemv.n4096@device         f32     n=4096                             6.65ms       5.05     10.10     n/a   ok
+accel       lu.n1024@device           f32     1024x1024                         58.51ms      12.23      0.14     n/a   ok
+accel       lu.n2048@device           f32     2048x2048                        239.85ms      23.88      0.14     n/a   ok
+accel       lu.n4096@device           f32     4096x4096                       1197.95ms      38.24      0.11     n/a   ok
+accel       cholesky.n1024@device     f32     1024x1024                         45.39ms       7.88      0.18     n/a   ok
+accel       cholesky.n2048@device     f32     2048x2048                        176.14ms      16.26      0.19     n/a   ok
+accel       cholesky.n4096@device     f32     4096x4096                        825.03ms      27.76      0.16     n/a   ok
+accel       gemm.n1024@shared         f32     1024x1024x1024                    45.26ms      47.45      0.28     n/a   ok
+accel       gemm.n2048@shared         f32     2048x2048x2048                   354.86ms      48.41      0.14     n/a   ok
+accel       gemm.n4096@shared         f32     4096x4096x4096                  3003.65ms      45.76      0.07     n/a   ok
+accel       gemv.n4096@shared         f32     n=4096                             6.44ms       5.21     10.43     n/a   ok
+accel       lu.n1024@shared           f32     1024x1024                         47.25ms      15.15      0.18     n/a   ok
+accel       lu.n2048@shared           f32     2048x2048                        228.01ms      25.12      0.15     n/a   ok
+accel       lu.n4096@shared           f32     4096x4096                       1177.70ms      38.90      0.11     n/a   ok
+accel       cholesky.n1024@shared     f32     1024x1024                         37.71ms       9.49      0.22     n/a   ok
+accel       cholesky.n2048@shared     f32     2048x2048                        158.31ms      18.09      0.21     n/a   ok
+accel       cholesky.n4096@shared     f32     4096x4096                        809.85ms      28.28      0.17     n/a   ok
+accel       gemm.n1024@copy           f32     1024x1024x1024                    88.24ms      24.34      0.14     n/a   ok
+accel       gemm.n2048@copy           f32     2048x2048x2048                   431.99ms      39.77      0.12     n/a   ok
+accel       gemm.n4096@copy           f32     4096x4096x4096                  3222.40ms      42.65      0.06     n/a   ok
+accel       gemv.n4096@copy           f32     n=4096                            48.11ms       0.70      1.40     n/a   ok
+accel       lu.n1024@copy             f32     1024x1024                         60.91ms      11.75      0.14     n/a   ok
+accel       lu.n2048@copy             f32     2048x2048                        251.88ms      22.74      0.13     n/a   ok
+accel       lu.n4096@copy             f32     4096x4096                       1305.21ms      35.10      0.10     n/a   ok
+accel       cholesky.n1024@copy       f32     1024x1024                         49.56ms       7.22      0.17     n/a   ok
+accel       cholesky.n2048@copy       f32     2048x2048                        202.21ms      14.16      0.17     n/a   ok
+accel       cholesky.n4096@copy       f32     4096x4096                        920.78ms      24.88      0.15     n/a   ok
+accel       gemv.n8192@device         f32     skipped: the 268435456-byte matrix exceeds vulkan's largest buffer (134217728 bytes)
+accel       gemv.n8192@shared         f32     skipped: the 268435456-byte matrix exceeds vulkan's largest buffer (134217728 bytes)
+accel       gemv.n8192@copy           f32     skipped: the 268435456-byte matrix exceeds vulkan's largest buffer (134217728 bytes)
+
+wrote evk-large2.json and evk-large2.json.sysinfo
+wrote evk-large2.md
+
+55 of 55 checks passed, 3 entries skipped

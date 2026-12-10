@@ -47,6 +47,7 @@ To add a machine, run a device variant there and publish the session
 |---|---|---|---|---|---:|---|---|---|
 | i7-12700k (reference) | cpu | — | — | openblas | 8 | medium | `00be0014881c` | [20261204T232542Z](https://github.com/stillwater-sc/mtl5/tree/main/benchmarks/data/i7-12700k/mtl5_bench/20261204T232542Z) |
 | arduino-ventuno-q | vulkan | Adreno623 | Vulkan headers 1.3.275 | openblas | 4 | medium | `00be0014881c` | [20261204T231653Z](https://github.com/stillwater-sc/mtl5/tree/main/benchmarks/data/arduino-ventuno-q/mtl5_bench/20261204T231653Z) |
+| evk-iq8275 | vulkan | Adreno (TM) 623 | Vulkan headers 1.3.275 | openblas | 4 | large | `ae3d6775f655` | [20261210T125208Z](https://github.com/stillwater-sc/mtl5/tree/main/benchmarks/data/evk-iq8275/mtl5_bench/20261210T125208Z) |
 | jetson-orin | cuda | Orin | CUDA 12.6.68 | openblas | 6 | medium | `00be0014881c` | [20261204T231652Z](https://github.com/stillwater-sc/mtl5/tree/main/benchmarks/data/jetson-orin/mtl5_bench/20261204T231652Z) |
 | mac-mini-m2 | metal | Apple M2 | Metal, Darwin 25.4.0 | Accelerate | 8 | medium | `00be0014881c` | [20261204T231652Z](https://github.com/stillwater-sc/mtl5/tree/main/benchmarks/data/mac-mini-m2/mtl5_bench/20261204T231652Z) |
 
@@ -54,24 +55,30 @@ To add a machine, run a device variant there and publish the session
 
 ![gemm (`mult`, C = A B), f32: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/gemm-f32.svg)
 
-| machine | runtime | space | n = 256 | n = 512 | n = 1024 | n = 2048 |
-|---|---|---|---:|---:|---:|---:|
-| i7-12700k (reference) | cpu | host | 906 | 1013 | 1098 | 1105 |
-| arduino-ventuno-q | vulkan | host | **99.2** | **110** | **120** | **123** |
-| arduino-ventuno-q | vulkan | device | 10.6 | 15.9 | 17.6 | 17.4 |
-| arduino-ventuno-q | vulkan | shared | 10.7 | 15.9 | 17.3 | 17.4 |
-| arduino-ventuno-q | vulkan | copy | 9.92 | 16.1 | 17.1 | 17.4 |
-| jetson-orin | cuda | host | 91.1 | 109 | 113 | 117 |
-| jetson-orin | cuda | device | **428** | **854** | **1152** | **1202** |
-| jetson-orin | cuda | shared | 244 | 723 | 1120 | 1197 |
-| jetson-orin | cuda | copy | 123 | 224 | 529 | 795 |
-| mac-mini-m2 | metal | host | **1078** | **1370** | 1391 | 1150 |
-| mac-mini-m2 | metal | device | 150 | 792 | **2103** | **2717** |
-| mac-mini-m2 | metal | shared | 153 | 756 | 2057 | 2698 |
-| mac-mini-m2 | metal | copy | 33.7 | 225 | 695 | 1294 |
+| machine | runtime | space | n = 256 | n = 512 | n = 1024 | n = 2048 | n = 4096 |
+|---|---|---|---:|---:|---:|---:|---:|
+| i7-12700k (reference) | cpu | host | 906 | 1013 | 1098 | 1105 |  |
+| arduino-ventuno-q | vulkan | host | **99.2** | **110** | **120** | **123** |  |
+| arduino-ventuno-q | vulkan | device | 10.6 | 15.9 | 17.6 | 17.4 |  |
+| arduino-ventuno-q | vulkan | shared | 10.7 | 15.9 | 17.3 | 17.4 |  |
+| arduino-ventuno-q | vulkan | copy | 9.92 | 16.1 | 17.1 | 17.4 |  |
+| evk-iq8275 | vulkan | host |  |  | **125** | **126** | **126** |
+| evk-iq8275 | vulkan | device |  |  | 47.5 | 48.7 | 44.9 |
+| evk-iq8275 | vulkan | shared |  |  | 47.4 | 48.4 | 45.8 |
+| evk-iq8275 | vulkan | copy |  |  | 24.3 | 39.8 | 42.7 |
+| jetson-orin | cuda | host | 91.1 | 109 | 113 | 117 |  |
+| jetson-orin | cuda | device | **428** | **854** | **1152** | **1202** |  |
+| jetson-orin | cuda | shared | 244 | 723 | 1120 | 1197 |  |
+| jetson-orin | cuda | copy | 123 | 224 | 529 | 795 |  |
+| mac-mini-m2 | metal | host | **1078** | **1370** | 1391 | 1150 |  |
+| mac-mini-m2 | metal | device | 150 | 792 | **2103** | **2717** |  |
+| mac-mini-m2 | metal | shared | 153 | 756 | 2057 | 2698 |  |
+| mac-mini-m2 | metal | copy | 33.7 | 225 | 695 | 1294 |  |
 
 - **arduino-ventuno-q, vulkan:** the GPU beats the host in device memory at no size measured; with the copies at no size measured.
 - **arduino-ventuno-q, vulkan:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
+- **evk-iq8275, vulkan:** the GPU beats the host in device memory at no size measured; with the copies at no size measured.
+- **evk-iq8275, vulkan:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
 - **jetson-orin, cuda:** the GPU beats the host in device memory from n = 256 on; with the copies from n = 256 on.
 - **jetson-orin, cuda:** the GPU beats the i7-12700k's CPU in device memory from n = 1024 on; with the copies at no size measured.
 - **mac-mini-m2, metal:** the GPU beats the host in device memory from n = 1024 on; with the copies from n = 2048 on.
@@ -100,24 +107,30 @@ To add a machine, run a device variant there and publish the session
 
 ![gemv (`mult`, y = A x), f32: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/gemv-f32.svg)
 
-| machine | runtime | space | n = 1024 | n = 2048 | n = 4096 |
-|---|---|---|---:|---:|---:|
-| i7-12700k (reference) | cpu | host | 468 | 274 | 58.7 |
-| arduino-ventuno-q | vulkan | host | **18.6** | **13.5** | **12.9** |
-| arduino-ventuno-q | vulkan | device | 2.42 | 3.89 | 5.59 |
-| arduino-ventuno-q | vulkan | shared | 2.26 | 3.36 | 5.69 |
-| arduino-ventuno-q | vulkan | copy | 0.90 | 1.78 | 2.79 |
-| jetson-orin | cuda | host | **25.0** | 17.5 | 14.8 |
-| jetson-orin | cuda | device | 24.9 | **34.9** | **42.2** |
-| jetson-orin | cuda | shared | 14.7 | 28.8 | 39.6 |
-| jetson-orin | cuda | copy | 2.14 | 3.52 | 3.40 |
-| mac-mini-m2 | metal | host | **118** | **61.5** | 29.0 |
-| mac-mini-m2 | metal | device | 9.67 | 21.9 | **35.3** |
-| mac-mini-m2 | metal | shared | 7.40 | 21.2 | 35.0 |
-| mac-mini-m2 | metal | copy | 1.73 | 2.89 | 2.95 |
+| machine | runtime | space | n = 1024 | n = 2048 | n = 4096 | n = 8192 |
+|---|---|---|---:|---:|---:|---:|
+| i7-12700k (reference) | cpu | host | 468 | 274 | 58.7 |  |
+| arduino-ventuno-q | vulkan | host | **18.6** | **13.5** | **12.9** |  |
+| arduino-ventuno-q | vulkan | device | 2.42 | 3.89 | 5.59 |  |
+| arduino-ventuno-q | vulkan | shared | 2.26 | 3.36 | 5.69 |  |
+| arduino-ventuno-q | vulkan | copy | 0.90 | 1.78 | 2.79 |  |
+| evk-iq8275 | vulkan | host |  |  | **13.2** | **13.5** |
+| evk-iq8275 | vulkan | device |  |  | 5.05 | n/a |
+| evk-iq8275 | vulkan | shared |  |  | 5.21 | n/a |
+| evk-iq8275 | vulkan | copy |  |  | 0.70 | n/a |
+| jetson-orin | cuda | host | **25.0** | 17.5 | 14.8 |  |
+| jetson-orin | cuda | device | 24.9 | **34.9** | **42.2** |  |
+| jetson-orin | cuda | shared | 14.7 | 28.8 | 39.6 |  |
+| jetson-orin | cuda | copy | 2.14 | 3.52 | 3.40 |  |
+| mac-mini-m2 | metal | host | **118** | **61.5** | 29.0 |  |
+| mac-mini-m2 | metal | device | 9.67 | 21.9 | **35.3** |  |
+| mac-mini-m2 | metal | shared | 7.40 | 21.2 | 35.0 |  |
+| mac-mini-m2 | metal | copy | 1.73 | 2.89 | 2.95 |  |
 
 - **arduino-ventuno-q, vulkan:** the GPU beats the host in device memory at no size measured; with the copies at no size measured.
 - **arduino-ventuno-q, vulkan:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
+- **evk-iq8275, vulkan:** the GPU beats the host in device memory at no size measured; with the copies at no size measured.
+- **evk-iq8275, vulkan:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
 - **jetson-orin, cuda:** the GPU beats the host in device memory from n = 2048 on; with the copies at no size measured.
 - **jetson-orin, cuda:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
 - **mac-mini-m2, metal:** the GPU beats the host in device memory from n = 4096 on; with the copies at no size measured.
@@ -146,20 +159,26 @@ To add a machine, run a device variant there and publish the session
 
 ![LU factorization (`lu_factor`), f32: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/lu-f32.svg)
 
-| machine | runtime | space | n = 256 | n = 512 | n = 1024 | n = 2048 |
-|---|---|---|---:|---:|---:|---:|
-| i7-12700k (reference) | cpu | host | 59.0 | 131 | 242 | 421 |
-| arduino-ventuno-q | vulkan | host | **22.2** | **32.9** | **48.3** | **72.6** |
-| jetson-orin | cuda | host | **13.5** | **27.8** | 45.3 | 65.5 |
-| jetson-orin | cuda | device | 9.47 | 12.9 | **53.2** | **178** |
-| jetson-orin | cuda | shared | 5.46 | 12.1 | 51.1 | 172 |
-| jetson-orin | cuda | copy | 8.60 | 12.0 | 48.3 | 153 |
-| mac-mini-m2 | metal | host | **67.6** | **130** | **164** | 132 |
-| mac-mini-m2 | metal | device | 2.95 | 11.9 | 47.5 | **148** |
-| mac-mini-m2 | metal | shared | 3.01 | 12.3 | 47.8 | 145 |
-| mac-mini-m2 | metal | copy | 2.52 | 10.8 | 43.9 | 134 |
+| machine | runtime | space | n = 256 | n = 512 | n = 1024 | n = 2048 | n = 4096 |
+|---|---|---|---:|---:|---:|---:|---:|
+| i7-12700k (reference) | cpu | host | 59.0 | 131 | 242 | 421 |  |
+| arduino-ventuno-q | vulkan | host | **22.2** | **32.9** | **48.3** | **72.6** |  |
+| evk-iq8275 | vulkan | host |  |  | **51.4** | **75.3** | **85.3** |
+| evk-iq8275 | vulkan | device |  |  | 12.2 | 23.9 | 38.2 |
+| evk-iq8275 | vulkan | shared |  |  | 15.1 | 25.1 | 38.9 |
+| evk-iq8275 | vulkan | copy |  |  | 11.8 | 22.7 | 35.1 |
+| jetson-orin | cuda | host | **13.5** | **27.8** | 45.3 | 65.5 |  |
+| jetson-orin | cuda | device | 9.47 | 12.9 | **53.2** | **178** |  |
+| jetson-orin | cuda | shared | 5.46 | 12.1 | 51.1 | 172 |  |
+| jetson-orin | cuda | copy | 8.60 | 12.0 | 48.3 | 153 |  |
+| mac-mini-m2 | metal | host | **67.6** | **130** | **164** | 132 |  |
+| mac-mini-m2 | metal | device | 2.95 | 11.9 | 47.5 | **148** |  |
+| mac-mini-m2 | metal | shared | 3.01 | 12.3 | 47.8 | 145 |  |
+| mac-mini-m2 | metal | copy | 2.52 | 10.8 | 43.9 | 134 |  |
 
 - **arduino-ventuno-q, vulkan:** device, shared and copy not measured (vulkan has no device factorizations yet).
+- **evk-iq8275, vulkan:** the GPU beats the host in device memory at no size measured; with the copies at no size measured.
+- **evk-iq8275, vulkan:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
 - **jetson-orin, cuda:** the GPU beats the host in device memory from n = 1024 on; with the copies from n = 1024 on.
 - **jetson-orin, cuda:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
 - **mac-mini-m2, metal:** the GPU beats the host in device memory from n = 2048 on; with the copies from n = 2048 on.
@@ -188,20 +207,26 @@ To add a machine, run a device variant there and publish the session
 
 ![Cholesky factorization (`cholesky_factor`), f32: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/cholesky-f32.svg)
 
-| machine | runtime | space | n = 256 | n = 512 | n = 1024 | n = 2048 |
-|---|---|---|---:|---:|---:|---:|
-| i7-12700k (reference) | cpu | host | 80.1 | 215 | 479 | 710 |
-| arduino-ventuno-q | vulkan | host | **30.4** | **48.7** | **67.7** | **89.8** |
-| jetson-orin | cuda | host | **20.0** | **39.8** | 64.3 | 86.8 |
-| jetson-orin | cuda | device | 9.90 | 36.5 | **91.3** | **234** |
-| jetson-orin | cuda | shared | 3.82 | 25.5 | 82.8 | 218 |
-| jetson-orin | cuda | copy | 8.02 | 28.1 | 67.9 | 165 |
-| mac-mini-m2 | metal | host | **206** | **436** | **317** | **573** |
-| mac-mini-m2 | metal | device | 16.0 | 72.4 | 148 | 300 |
-| mac-mini-m2 | metal | shared | 146 | 306 | 277 | 504 |
-| mac-mini-m2 | metal | copy | 8.68 | 39.6 | 94.7 | 191 |
+| machine | runtime | space | n = 256 | n = 512 | n = 1024 | n = 2048 | n = 4096 |
+|---|---|---|---:|---:|---:|---:|---:|
+| i7-12700k (reference) | cpu | host | 80.1 | 215 | 479 | 710 |  |
+| arduino-ventuno-q | vulkan | host | **30.4** | **48.7** | **67.7** | **89.8** |  |
+| evk-iq8275 | vulkan | host |  |  | **70.5** | **93.1** | **108** |
+| evk-iq8275 | vulkan | device |  |  | 7.88 | 16.3 | 27.8 |
+| evk-iq8275 | vulkan | shared |  |  | 9.49 | 18.1 | 28.3 |
+| evk-iq8275 | vulkan | copy |  |  | 7.22 | 14.2 | 24.9 |
+| jetson-orin | cuda | host | **20.0** | **39.8** | 64.3 | 86.8 |  |
+| jetson-orin | cuda | device | 9.90 | 36.5 | **91.3** | **234** |  |
+| jetson-orin | cuda | shared | 3.82 | 25.5 | 82.8 | 218 |  |
+| jetson-orin | cuda | copy | 8.02 | 28.1 | 67.9 | 165 |  |
+| mac-mini-m2 | metal | host | **206** | **436** | **317** | **573** |  |
+| mac-mini-m2 | metal | device | 16.0 | 72.4 | 148 | 300 |  |
+| mac-mini-m2 | metal | shared | 146 | 306 | 277 | 504 |  |
+| mac-mini-m2 | metal | copy | 8.68 | 39.6 | 94.7 | 191 |  |
 
 - **arduino-ventuno-q, vulkan:** device, shared and copy not measured (vulkan has no device factorizations yet).
+- **evk-iq8275, vulkan:** the GPU beats the host in device memory at no size measured; with the copies at no size measured.
+- **evk-iq8275, vulkan:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
 - **jetson-orin, cuda:** the GPU beats the host in device memory from n = 1024 on; with the copies from n = 1024 on.
 - **jetson-orin, cuda:** the GPU beats the i7-12700k's CPU in device memory at no size measured; with the copies at no size measured.
 - **mac-mini-m2, metal:** the GPU beats the host in device memory at no size measured; with the copies at no size measured.

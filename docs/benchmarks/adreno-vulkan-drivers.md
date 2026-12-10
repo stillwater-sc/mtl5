@@ -96,7 +96,12 @@ runtime::vulkan: mtl5_vulkan_sgemv: an operand's buffer (268435456 bytes) exceed
 
 ## Raw output
 
-- On arduino-ventuno: `~/vkbench/ven-large.{md,json,log}`.
-- On evk-iq8275: `~/vkbench/evk-large.{md,json,log}`, and the 2026-12-10 rerun with PR #1097 in
-  `~/vkbench/evk-large2.{md,json,log}`.
-- These are not yet copied into `benchmarks/data`.
+- **evk-iq8275, committed** under `benchmarks/data/evk-iq8275/mtl5_bench/`:
+  - `20261209T221824Z`: the run in the tables above, at commit `ec3258e`;
+  - `20261210T125208Z`: the rerun with PR #1097, where `gemv.n8192` is skipped. Its sidecar
+    names commit `ae3d677`, the head of that PR, which has the same tree as the merged `f5cb29d`.
+  - Each session has the JSON, its `.sysinfo` sidecar, the card (`.md`) and the console log.
+  - Both runs called `mtl5_bench` directly, not through `platform.sh`. The sidecars' preflight
+    keys (governor, pinning and so on) were added at publish time from `preflight.sh
+    --report-only` on the same board.
+- **arduino-ventuno, not yet committed:** `~/vkbench/ven-large.{md,json,log}` on the board.
