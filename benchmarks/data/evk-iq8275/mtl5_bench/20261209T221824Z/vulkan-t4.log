@@ -1,0 +1,99 @@
+===== BEGIN DUMP OF OVERRIDDEN SETTINGS =====
+===== END DUMP OF OVERRIDDEN SETTINGS =====
+Unknown struct with type 0x2f provided to vkCreateInstance
+Unknown struct with type 0x2f provided to vkCreateInstance
+Unknown struct with type 0x2f provided to vkCreateInstance
+===== BEGIN DUMP OF OVERRIDDEN SETTINGS =====
+===== END DUMP OF OVERRIDDEN SETTINGS =====
+QUALCOMM build          : 37c171c882, I36c3a5e13b
+Build Date              : 07/09/26
+Shader Compiler Version : E031.51.05.00
+Local Branch            : 
+Remote Branch           : 
+Remote Branch           : 
+Reconstruct Branch      : 
+
+Build Config            : G QGL_C_COMPILER_OPT 3.3.0 AArch64
+Driver Path             : /usr/lib/libvulkan_adreno.so.1
+Driver Version          : 0877.3
+PFP                     : 0x016dd112
+ME                      : 0x00000000
+Application Name    : MTL5
+Process Name        : mtl5_bench
+Application Version : 0x00000000
+Engine Name         : MTL5
+Engine Version      : 0x00000000
+Api Version         : 0x00400000
+Unknown struct with type 0x30 provided to vkCreateDevice
+mtl5_bench  label=vulkan  class=large  simd=scalar  threads=4  openblas_threads=4  commit=ec3258eb20fe
+
+probing the machine...probe  fma peak f64     65.8 GFLOP/s   (hardware NEON 65.8, this build 33.0)
+probe  fma peak f32    131.9 GFLOP/s   (hardware NEON 131.9, this build 33.0)
+probe  read             22.1 GB/s
+probe  update           23.2 GB/s
+probe  triad            24.2 GB/s  (32 MiB arrays)
+
+area        op                        type    shape                              median    GFLOP/s      GB/s    %roof  check
+blas1       dot                       f32     n=33554432                        11.19ms       6.00     24.00      99%  ok
+blas1       axpy                      f32     n=33554432                        15.73ms       4.27     25.60     106%  ok
+blas2       gemv                      f32     n=8192                            10.00ms      13.42     26.84     111%  ok
+blas2       gemv_colmajor             f32     n=8192                            16.63ms       8.07     16.14      67%  ok
+blas2       trmv                      f32     n=8192                             6.87ms       9.77     19.56      81%  ok
+blas2       trsv                      f32     n=8192                            11.40ms       5.89     11.78      49%  ok
+blas3       gemm                      f32     1024x1024x1024                    17.29ms     124.21      0.73      94%  ok
+blas3       trsm                      f32     1024x1024x1024                     9.84ms     109.08      1.07      83%  ok
+factor      lu                        f32     1024x1024                         13.81ms      51.83      0.61      39%  ok
+factor      cholesky                  f32     1024x1024                          5.08ms      70.49      1.65      53%  ok
+factor      lu_iterative_refine       f32>f64 1024x1024                         28.18ms      25.40      0.60      39%  ok
+mixed       dot                       f32>f64 n=33554432                        28.54ms       2.35      9.40      39%  ok
+mixed       gemm                      f32>f64 1024x1024x1024                    99.44ms      21.59      0.17      33%  ok
+mixed       block_scaled_dot          i8+f32  n=33554432, block 32              12.95ms       5.18      5.51      23%  ok
+accel       gemm.n1024@host           f32     1024x1024x1024                    17.25ms     124.50      0.73      94%  ok
+accel       gemm.n2048@host           f32     2048x2048x2048                   136.95ms     125.44      0.37      95%  ok
+accel       gemm.n4096@host           f32     4096x4096x4096                  1093.69ms     125.67      0.18      95%  ok
+accel       gemv.n4096@host           f32     n=4096                             2.57ms      13.07     26.15     108%  ok
+accel       gemv.n8192@host           f32     n=8192                            10.00ms      13.42     26.85     111%  ok
+accel       lu.n1024@host             f32     1024x1024                         13.84ms      51.72      0.61      39%  ok
+accel       lu.n2048@host             f32     2048x2048                         77.28ms      74.11      0.43      56%  ok
+accel       lu.n4096@host             f32     4096x4096                        538.46ms      85.08      0.25      65%  ok
+accel       cholesky.n1024@host       f32     1024x1024                          5.09ms      70.35      1.65      53%  ok
+accel       cholesky.n2048@host       f32     2048x2048                         30.75ms      93.11      1.09      71%  ok
+accel       cholesky.n4096@host       f32     4096x4096                        213.64ms     107.22      0.63      81%  ok
+accel       gemm.n1024@device         f32     1024x1024x1024                    44.73ms      48.01      0.28     n/a   ok
+accel       gemm.n2048@device         f32     2048x2048x2048                   349.83ms      49.11      0.14     n/a   ok
+accel       gemm.n4096@device         f32     4096x4096x4096                  3019.19ms      45.52      0.07     n/a   ok
+accel       gemv.n4096@device         f32     n=4096                             7.14ms       4.70      9.41     n/a   ok
+accel       gemv.n8192@device         f32     n=8192                              0.0us       0.00      0.00     n/a   FAIL  (runtime::vulkan: mtl5_vulkan_sgemv: an operand's buffer (268435456 bytes) exceeds the device's maxStorageBufferRange (134217728): 0.00e+00 > 0.00e+00)
+accel       lu.n1024@device           f32     1024x1024                         57.76ms      12.39      0.15     n/a   ok
+accel       lu.n2048@device           f32     2048x2048                        240.81ms      23.78      0.14     n/a   ok
+accel       lu.n4096@device           f32     4096x4096                       1212.62ms      37.78      0.11     n/a   ok
+accel       cholesky.n1024@device     f32     1024x1024                         42.09ms       8.50      0.20     n/a   ok
+accel       cholesky.n2048@device     f32     2048x2048                        177.26ms      16.15      0.19     n/a   ok
+accel       cholesky.n4096@device     f32     4096x4096                        829.49ms      27.62      0.16     n/a   ok
+accel       gemm.n1024@shared         f32     1024x1024x1024                    44.50ms      48.26      0.28     n/a   ok
+accel       gemm.n2048@shared         f32     2048x2048x2048                   353.33ms      48.62      0.14     n/a   ok
+accel       gemm.n4096@shared         f32     4096x4096x4096                  2990.15ms      45.96      0.07     n/a   ok
+accel       gemv.n4096@shared         f32     n=4096                             7.05ms       4.76      9.53     n/a   ok
+accel       gemv.n8192@shared         f32     n=8192                              0.0us       0.00      0.00     n/a   FAIL  (runtime::vulkan: mtl5_vulkan_sgemv: an operand's buffer (268435456 bytes) exceeds the device's maxStorageBufferRange (134217728): 0.00e+00 > 0.00e+00)
+accel       lu.n1024@shared           f32     1024x1024                         56.69ms      12.63      0.15     n/a   ok
+accel       lu.n2048@shared           f32     2048x2048                        237.12ms      24.15      0.14     n/a   ok
+accel       lu.n4096@shared           f32     4096x4096                       1212.43ms      37.79      0.11     n/a   ok
+accel       cholesky.n1024@shared     f32     1024x1024                         46.98ms       7.62      0.18     n/a   ok
+accel       cholesky.n2048@shared     f32     2048x2048                        175.00ms      16.36      0.19     n/a   ok
+accel       cholesky.n4096@shared     f32     4096x4096                        831.43ms      27.55      0.16     n/a   ok
+accel       gemm.n1024@copy           f32     1024x1024x1024                    88.65ms      24.22      0.14     n/a   ok
+accel       gemm.n2048@copy           f32     2048x2048x2048                   430.95ms      39.87      0.12     n/a   ok
+accel       gemm.n4096@copy           f32     4096x4096x4096                  3196.20ms      43.00      0.06     n/a   ok
+accel       gemv.n4096@copy           f32     n=4096                            46.40ms       0.72      1.45     n/a   ok
+accel       gemv.n8192@copy           f32     n=8192                              0.0us       0.00      0.00     n/a   FAIL  (runtime::vulkan: mtl5_vulkan_sgemv: an operand's buffer (268435456 bytes) exceeds the device's maxStorageBufferRange (134217728): 0.00e+00 > 0.00e+00)
+accel       lu.n1024@copy             f32     1024x1024                         61.35ms      11.67      0.14     n/a   ok
+accel       lu.n2048@copy             f32     2048x2048                        273.91ms      20.91      0.12     n/a   ok
+accel       lu.n4096@copy             f32     4096x4096                       1260.48ms      36.35      0.11     n/a   ok
+accel       cholesky.n1024@copy       f32     1024x1024                         53.99ms       6.63      0.16     n/a   ok
+accel       cholesky.n2048@copy       f32     2048x2048                        204.71ms      13.99      0.16     n/a   ok
+accel       cholesky.n4096@copy       f32     4096x4096                        917.34ms      24.97      0.15     n/a   ok
+
+wrote evk-large.json and evk-large.json.sysinfo
+wrote evk-large.md
+
+55 of 58 checks passed
