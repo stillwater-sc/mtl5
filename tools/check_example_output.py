@@ -143,10 +143,19 @@ def multigrid_claims(out):
     # "Recursing to 3 points keeps ... the cycle count flat."
     # Every row of the sweep, a solve that did not converge included ("not in
     # 100"): the full hierarchy must converge at every size, in a flat count.
-    rows = re.findall(r"^\s*(\d+)\s+\d+\s+(\d+|not in 100)\s+(\d+|not in 500)\s+\d+"
-                      r"\s+(\d+|not in 100)\s+(\d+|not in 500)\s*$", out, re.M)
-    if len(rows) < 2:
-        return bad + [f"expected the multigrid sweep table, found {len(rows)} rows"]
+    # Each line of the table, from its header to the sentence after it, must
+    # parse: "not in 500" fills its column, so it can touch the value before.
+    m = re.search(r"^\s*n\s+3 levels: coarse.*\n((?:.*\n)*?)With 3 fixed levels", out, re.M)
+    if not m:
+        return bad + ["the multigrid sweep table is missing"]
+    row_re = re.compile(r"^\s*(\d+)\s+\d+\s+(\d+|not in 100)\s*(\d+|not in 500)\s+\d+"
+                        r"\s+(\d+|not in 100)\s*(\d+|not in 500)\s*$")
+    lines = [ln for ln in m.group(1).splitlines() if ln.strip()]
+    rows = [row_re.match(ln) for ln in lines]
+    if not lines or not all(rows):
+        unread = [ln.strip() for ln, r in zip(lines, rows) if not r]
+        return bad + [f"cannot read the multigrid sweep rows {unread or '(none)'}"]
+    rows = [r.groups() for r in rows]
     failed = [n for n, _, _, v, p in rows if not v.isdigit() or not p.isdigit()]
     if failed:
         bad.append(f"the full hierarchy did not converge at n = {', '.join(failed)}: the text says it does")

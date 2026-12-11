@@ -251,7 +251,9 @@ jobs:
       # last digits the docs quote differently.
       - name: Examples match their traces and conclusions
         if: matrix.name == 'Linux x64 (GCC 13)'
-        run: python3 tools/check_example_output.py build
+        run: |
+          python3 tools/test_check_example_output.py
+          python3 tools/check_example_output.py build
 
       - name: Test (Windows)
         if: runner.os == 'Windows'
