@@ -382,6 +382,22 @@ void log_block2(const R& a, const R& b, const R& c, R (&l)[2][2]) {
     l[1][0] = th * (c < R(0) ? -rc : rc);
 }
 
+/// atanh(z) for complex z with |z| <= 1/2, from the real atanh and atan2 of
+/// its parts, so that it is the same code, and as accurate, for every real
+/// type that has them: the standard leaves std::atanh of a std::complex<R>
+/// unspecified unless R is a floating-point type, and libstdc++'s generic one
+/// loses the real part of a small z (issue 1105). With z = x + iy and
+/// |z| <= 1/2, neither 1 + |z|^2 nor 1 - |z|^2 cancels:
+///   Re atanh(z) = atanh(2x / (1 + |z|^2)) / 2,
+///   Im atanh(z) = atan2(2y, 1 - |z|^2) / 2.
+template <typename R>
+std::complex<R> complex_atanh_small(const std::complex<R>& z) {
+    const R x = z.real(), y = z.imag();
+    const R r2 = R(x * x) + R(y * y);
+    return {R(adl::call_atanh(R(R(R(2) * x) / R(R(1) + r2))) / R(2)),
+            R(adl::call_atan2(R(R(2) * y), R(R(1) - r2)) / R(2))};
+}
+
 /// The (1,2) entry of log([l1 t; 0 l2]) (Higham 2008, (11.28), with SciPy's
 /// test for well-separated eigenvalues). Real or complex.
 template <typename T>
@@ -419,11 +435,11 @@ T superdiagonal_log(const T& l1, const T& l2, const T& t) {
     if (mag(d) > mag(sum) / R(2)) return mul_div(T(lg(l2) - lg(l1)));
     const T z = quot(d, sum);
     if constexpr (is_complex_v<T>) {
-        if constexpr (std::is_floating_point_v<R>) {
+        if constexpr (adl::has_atanh<R> && adl::has_atan2<R>) {
             const T dl = lg(l2) - lg(l1);
             const R pi = adl::call_atan2(R(0), R(-1));
             const int u = dl.imag() > pi ? 1 : (dl.imag() <= -pi ? -1 : 0);
-            const T at = std::atanh(z) + T(R(0), pi * R(double(u)));
+            const T at = complex_atanh_small(z) + T(R(0), pi * R(double(u)));
             return mul_div(T(at * R(2)));
         } else {
             return mul_div(T(lg(l2) - lg(l1)));

@@ -4,11 +4,14 @@
 A device session is an mtl5_bench run of a device variant (cuda, metal, hip:
 benchmarks/platform.sh --variants ...), whose `accel` entries time each operation
 at several sizes in four memory spaces: host, device, shared and copy. For every
-machine and device variant this script takes the newest session, and in it the
-run at the most threads, and writes one table per operation and element type:
-rows are machine, runtime and memory space, columns are sizes, cells are GFLOP/s.
-Above each table is a chart of the same numbers (an SVG in
-docs/img/benchmarks/backends/), GFLOP/s against n on log scales.
+mtl5_bench class (the problem sizes a session runs), machine and device
+variant this script takes the newest session of that class, and in it the run
+at the most threads. The page has one section per class, so that a table never
+compares sessions of different classes (issue 1105), and in it one table per
+operation and element type: rows are machine, runtime and memory space,
+columns are sizes, cells are GFLOP/s. Above each table is a chart of the same
+numbers (an SVG in docs/img/benchmarks/backends/), GFLOP/s against n on log
+scales.
 
     python3 benchmarks/platform/backends_page.py            # rewrite the page
     python3 benchmarks/platform/backends_page.py --check    # exit 1 if it is stale
@@ -53,11 +56,21 @@ def read_sidecar(path):
     return out
 
 
+# The classes in the order the page shows them: mtl5_bench's, smallest first.
+# A class it does not know follows, by name.
+CLASS_ORDER = ("small", "medium", "large")
+
+
+def class_key(cls):
+    return (CLASS_ORDER.index(cls), "") if cls in CLASS_ORDER else (len(CLASS_ORDER), cls)
+
+
 def find_runs(data):
-    """{(machine_dir, label): run} for the newest session of each device variant.
+    """{class: {(machine_dir, label): run}}: for each class, the newest session
+    of each device variant in that class.
 
     A run is a dict: machine (display name), machine_dir, label, session, threads,
-    sidecar, and results {(kernel, dtype, n, space): cell}, where a cell is
+    cls, sidecar, and results {(kernel, dtype, n, space): cell}, where a cell is
     {"gflops": float} or {"fail": True} or {"skipped": reason}."""
     candidates = {}
     for json_path in sorted(Path(data).glob("*/mtl5_bench/*/*.json")):
@@ -70,16 +83,16 @@ def find_runs(data):
             continue
         key = (json_path.parents[2].name, m["label"])
         candidates.setdefault(key, []).append(((json_path.parent.name, int(m["t"])), json_path))
-    # The newest run that has accel results: a newer file without any (a run
-    # made outside platform.sh) does not hide an older one that has them.
-    runs = {}
+    # Per class, the newest run that has accel results: a newer file without
+    # any (a run made outside platform.sh) does not hide an older one that has
+    # them, and a newer session of another class does not hide one of this.
+    by_class = {}
     for key, cands in candidates.items():
         for _, json_path in sorted(cands, reverse=True):
             run = load_run(json_path)
             if run is not None:
-                runs[key] = run
-                break
-    return runs
+                by_class.setdefault(run["cls"], {}).setdefault(key, run)
+    return {c: by_class[c] for c in sorted(by_class, key=class_key)}
 
 
 def load_run(json_path):
@@ -212,8 +225,16 @@ def outcome(run, kernel, dtype, space, sizes, host=None):
     pairs = compared(run, kernel, dtype, space, sizes, host)
     wins = [n for n, d, h in pairs if d > h]
     if wins:
-        # A win that a larger size does not keep (or cannot confirm).
-        return None, f"faster only at {sizes_text(wins)}"
+        # A win that a larger size does not keep, or cannot confirm: a larger
+        # size that one side did not run, or that failed its check, is named,
+        # since it is what stops the "from n up" (crossover()).
+        host_res = run["results"] if host is None else host
+        done = {n for n, _, _ in pairs}
+        open_ = [n for n in sizes if n > wins[0] and n not in done and
+                 (host_res.get((kernel, dtype, n, "host")) is not None or
+                  run["results"].get((kernel, dtype, n, space)) is not None)]
+        text = f"faster only at {sizes_text(wins)}"
+        return None, text + (f" ({sizes_text(open_)} not compared)" if open_ else "")
     if pairs:
         # 'slower' only when every size is a strict loss: an equal rate is no win
         # and no loss.
@@ -314,8 +335,8 @@ def esc(t):
     return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;")
 
 
-def chart_name(kernel, dtype):
-    return f"{kernel}-{dtype}.svg"
+def chart_name(kernel, dtype, cls):
+    return f"{cls}-{kernel}-{dtype}.svg"
 
 
 def chart(runs, kernel, dtype, title):
@@ -468,8 +489,8 @@ def chart(runs, kernel, dtype, title):
 
 
 def provenance(runs):
-    lines = ["| machine | runtime | device | toolkit | host library | threads | class | commit | session |",
-             "|---|---|---|---|---|---:|---|---|---|"]
+    lines = ["| machine | runtime | device | toolkit | host library | threads | commit | session |",
+             "|---|---|---|---|---|---:|---|---|"]
     for k in ordered_keys(runs):
         r = runs[k]
         sc = r["sidecar"]
@@ -481,7 +502,7 @@ def provenance(runs):
             f"{r['machine']} (reference)" if is_reference(r) else r["machine"], r["label"],
             sc.get("accel_device") or ("—" if is_reference(r) else "?"),
             sc.get("accel_toolkit") or ("—" if is_reference(r) else "?"), host_lib,
-            str(r["threads"]), r["cls"], f"`{sc.get('git_commit', '?')[:12]}`", f"[{r['session']}]({url})",
+            str(r["threads"]), f"`{sc.get('git_commit', '?')[:12]}`", f"[{r['session']}]({url})",
         ]) + " |")
     return lines + [""]
 
@@ -511,24 +532,35 @@ point in a chart opened on its own shows its value.
 | shared | shared (managed) memory | the GPU operation, including any page migration |
 | copy | host memory | copy to the device, the operation, copy the result back |
 
-- **Threads:** each machine's newest session is shown, at the highest thread
-  count published in it; the Sessions table gives the count.
+- **Classes:** the page has a section per `mtl5_bench` class (`medium`,
+  `large`: the problem sizes a session runs), and each shows, for every
+  machine, its newest session of that class. A table never compares sessions
+  of different classes.
+- **Threads:** each session is shown at the highest thread count published in
+  it; the section's Sessions table gives the count.
 - **A factorization's GPU time includes MTL5's checks:** the copy of the input
   it keeps, and reading the diagonal back to decide whether the host must
   finish it (see the backend pages under Architecture).
 - **n/a** marks a size the runtime was not run at (a space with no size run,
   such as Metal's `f64`, is a note under its table); **FAIL** a result that failed its check; **—** a result that passed its
-  check but has no rate. A size with any of these settles no crossover.
+  check but has no rate.
 
 The **reference** row is the i7-12700K's CPU on the same problems
 (`benchmarks/platform.sh --variants cpu`, the host rows alone: the machine has
-no GPU runtime). Under each table, one note says how each GPU did against its
-own CPU, and a second against the reference: "faster from n = 1024 up" (at that
-size and every larger size compared), "faster only at" the sizes named, or
-"slower at every size compared" ("not faster" where a size
-ties). A size is compared only when both sides ran it and passed
-their checks. Each note covers both GPU spaces: the data already in GPU memory
-(`device`) and counting the copies to and from the GPU (`copy`).
+no GPU runtime), in each class it has a session of. Under each table, one note
+says how each GPU did against its own CPU, and a second against the reference.
+Each note covers both GPU spaces: the data already in GPU memory (`device`)
+and counting the copies to and from the GPU (`copy`). It says one of:
+
+- **faster from n = 1024 up:** faster at n = 1024 and at every larger size
+  either side ran (a column only other machines have does not count);
+- **faster only at** the sizes named: faster there, but not at a larger size.
+  A larger size that only one side ran, or where a result failed its check,
+  shows nothing either way, so it also ends a "from n up"; the note names such
+  sizes as "not compared";
+- **slower at every size compared**, or **not faster** where a size ties.
+
+A size is compared only when both sides ran it and passed their checks.
 [Unified-memory CPUs against the i7-12700K](unified-memory-cpus.md) compares
 the CPUs.
 
@@ -537,27 +569,30 @@ To add a machine, run a device variant there and publish the session
 """
 
 
-def render(runs):
-    """The page, and the charts it links as {file name: SVG text}."""
+def render(by_class):
+    """The page, from find_runs()'s {class: runs}, and the charts it links as
+    {file name: SVG text}."""
     out = [HEADER]
     charts = {}
-    if not runs:
+    if not by_class:
         out.append("No device sessions are published yet.\n")
         return "\n".join(out), charts
-    out += ["## Sessions", ""] + provenance(runs)
-    for kernel, title in KERNELS:
-        for dtype in DTYPES:
-            t = table(runs, kernel, dtype)
-            if not t:
-                continue
-            out += [f"## {title}, {dtype}", ""]
-            svg = chart(runs, kernel, dtype, f"{title.split(' (')[0]}, {dtype}")
-            if svg:
-                name = chart_name(kernel, dtype)
-                charts[name] = svg
-                out += [f"![{title}, {dtype}: GFLOP/s against n on each machine's CPU and GPU, log scales]"
-                        f"(../{CHART_DIR}/{name})", ""]
-            out += t
+    for cls, runs in by_class.items():
+        name_cls = cls or "unnamed"
+        out += [f"## {name_cls.capitalize()} class", "", "### Sessions", ""] + provenance(runs)
+        for kernel, title in KERNELS:
+            for dtype in DTYPES:
+                t = table(runs, kernel, dtype)
+                if not t:
+                    continue
+                out += [f"### {title}, {dtype}, {name_cls}", ""]
+                svg = chart(runs, kernel, dtype, f"{title.split(' (')[0]}, {dtype}, {name_cls} class")
+                if svg:
+                    name = chart_name(kernel, dtype, name_cls)
+                    charts[name] = svg
+                    out += [f"![{title}, {dtype}, {name_cls} class: GFLOP/s against n on each machine's CPU "
+                            f"and GPU, log scales](../{CHART_DIR}/{name})", ""]
+                out += t
     return "\n".join(out).rstrip() + "\n", charts
 
 
@@ -590,7 +625,7 @@ def main(argv=None):
         p.write_text(t, encoding="utf-8")
     for p in stale_charts:
         p.unlink()
-    print(f"wrote {out} and {len(charts)} chart(s) ({len(runs)} device run(s))")
+    print(f"wrote {out} and {len(charts)} chart(s) ({sum(len(r) for r in runs.values())} device run(s))")
     return 0
 
 

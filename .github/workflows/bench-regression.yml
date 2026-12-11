@@ -151,23 +151,46 @@ jobs:
 
       # main's latest successful push run. This run is still in progress, so it
       # is never its own baseline. Nothing found leaves baseline/ empty, which
-      # the compare step reports as "no baseline".
+      # the compare step reports as "no baseline": the first run, or a run whose
+      # artifact for this configuration has expired or was never uploaded. A
+      # failed API call is not "nothing found" (issue 1105): each call is tried
+      # three times, and a call that still fails fails the job, so that a
+      # transient error cannot pass the gate without a comparison.
       - name: Fetch main's baseline
         env:
           GH_TOKEN: ${{ github.token }}
           CONFIG: ${{ matrix.config }}
         run: |
-          run_id=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow bench-regression.yml \
-                     --branch main --event push --status success --limit 1 \
-                     --json databaseId -q '.[0].databaseId')
+          retry() {
+            for i in 1 2 3; do
+              "$@" && return 0
+              if [ "$i" -lt 3 ]; then echo "attempt $i failed; retrying" >&2; sleep $((15 * i)); fi
+            done
+            return 1
+          }
+          fetch() {
+            rm -rf baseline && mkdir -p baseline \
+              && gh run download "$run_id" --repo "$GITHUB_REPOSITORY" -n "ir-counts-$CONFIG" -D baseline
+          }
           mkdir -p baseline
-          if [ -n "$run_id" ]; then
-            echo "baseline: run $run_id"
-            gh run download "$run_id" --repo "$GITHUB_REPOSITORY" -n "ir-counts-$CONFIG" -D baseline \
-              || echo "run $run_id has no ir-counts-$CONFIG artifact"
-          else
+          run_id=$(retry gh run list --repo "$GITHUB_REPOSITORY" --workflow bench-regression.yml \
+                     --branch main --event push --status success --limit 1 \
+                     --json databaseId -q '.[0].databaseId') \
+            || { echo "::error::cannot list main's runs of bench-regression.yml"; exit 1; }
+          if [ -z "$run_id" ]; then
             echo "no successful main run of bench-regression.yml yet"
+            exit 0
           fi
+          echo "baseline: run $run_id"
+          artifact=$(retry gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$run_id/artifacts" \
+                       -q ".artifacts[] | select(.name == \"ir-counts-$CONFIG\" and (.expired | not)) | .id") \
+            || { echo "::error::cannot list the artifacts of run $run_id"; exit 1; }
+          if [ -z "$artifact" ]; then
+            echo "run $run_id has no ir-counts-$CONFIG artifact"
+            exit 0
+          fi
+          retry fetch \
+            || { echo "::error::run $run_id has the ir-counts-$CONFIG artifact, but it could not be downloaded"; exit 1; }
 
       # On a PR the gate: a regression fails the job. On main a report against
       # the previous main run, which does not fail: the PR was gated already.

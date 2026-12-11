@@ -164,6 +164,47 @@ target_compile_features(mtl5 INTERFACE cxx_std_20)
 # so the build loses DotProd, and the quad GEMM runs Highway's emulation at
 # about a sixth of SDOT's rate. The guard below catches that case on AArch64 Linux: it
 # compares the features the flags enable with the ones /proc/cpuinfo lists.
+# The configurations the flag probes below check: a multi-config generator's
+# list, a single-config build's CMAKE_BUILD_TYPE, or, with neither,
+# _MTL5_NO_BUILD_TYPE, checked once with CMAKE_CXX_FLAGS alone.
+if(CMAKE_CONFIGURATION_TYPES)
+    set(_mtl5_probe_configs ${CMAKE_CONFIGURATION_TYPES})
+elseif(CMAKE_BUILD_TYPE)
+    set(_mtl5_probe_configs "${CMAKE_BUILD_TYPE}")
+else()
+    set(_mtl5_probe_configs "_MTL5_NO_BUILD_TYPE")
+endif()
+
+# Whether SOURCE compiles with the flags the mtl5 targets of configuration
+# CONFIG see, in their order: CMAKE_CXX_FLAGS, then CMAKE_CXX_FLAGS_<CONFIG>,
+# then MTL5_NATIVE_ARCH_FLAGS when MTL5_NATIVE_ARCH is on (a
+# target_compile_options, so last; a later -march wins). The result goes to
+# the cache variable RESULT, re-checked on every configure, since it depends
+# on the flags. check_cxx_source_compiles puts CMAKE_REQUIRED_FLAGS before the
+# try-compile configuration's own flags, so the probe is compiled in CONFIG
+# with CMAKE_CXX_FLAGS_<CONFIG> blanked, and gets that configuration's flags
+# and the native flags, in that order, through CMAKE_REQUIRED_FLAGS. A
+# function, so the variables it changes for the probe stay in its scope: a
+# parent project's normal CMAKE_CXX_FLAGS_<CONFIG> (under add_subdirectory or
+# FetchContent) is left as it was (issue 1105).
+function(mtl5_check_config_compiles config source result)
+    include(CheckCXXSourceCompiles)
+    unset(${result} CACHE)
+    if(config STREQUAL "_MTL5_NO_BUILD_TYPE")
+        set(CMAKE_TRY_COMPILE_CONFIGURATION "")
+        set(CMAKE_REQUIRED_FLAGS "")
+    else()
+        string(TOUPPER "${config}" _uc)
+        set(CMAKE_TRY_COMPILE_CONFIGURATION "${config}")
+        set(CMAKE_REQUIRED_FLAGS "${CMAKE_CXX_FLAGS_${_uc}}")
+        set(CMAKE_CXX_FLAGS_${_uc} "")
+    endif()
+    if(MTL5_NATIVE_ARCH)
+        string(APPEND CMAKE_REQUIRED_FLAGS " ${MTL5_NATIVE_ARCH_FLAGS}")
+    endif()
+    check_cxx_source_compiles("${source}" ${result})
+endfunction()
+
 if(MTL5_NATIVE_ARCH AND NOT MSVC)
     separate_arguments(_mtl5_arch_flags NATIVE_COMMAND "${MTL5_NATIVE_ARCH_FLAGS}")
     foreach(_f IN LISTS _mtl5_arch_flags)
@@ -222,18 +263,32 @@ if(MTL5_NATIVE_ARCH AND NOT MSVC)
     # The probe runs with or without Highway: the GCC 13 warning below concerns
     # every scalable-SVE build, and only the Highway target choice needs it on.
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
-        include(CheckCXXSourceCompiles)
-        set(_mtl5_saved_flags "${CMAKE_REQUIRED_FLAGS}")
-        set(CMAKE_REQUIRED_FLAGS "${MTL5_NATIVE_ARCH_FLAGS}")
-        # Re-checked on every configure: the result depends on the flags.
-        unset(MTL5_NATIVE_ARCH_SCALABLE_SVE CACHE)
-        check_cxx_source_compiles("
-            #if !defined(__ARM_FEATURE_SVE) || (defined(__ARM_FEATURE_SVE_BITS) && __ARM_FEATURE_SVE_BITS > 0)
-            #error not scalable SVE
-            #endif
-            int main() { return 0; }" MTL5_NATIVE_ARCH_SCALABLE_SVE)
-        set(CMAKE_REQUIRED_FLAGS "${_mtl5_saved_flags}")
-        if(MTL5_NATIVE_ARCH_SCALABLE_SVE)
+        # Checked per configuration, with that configuration's flags before the
+        # native ones (issue 1105): -msve-vector-bits=256 in
+        # CMAKE_CXX_FLAGS_RELEASE fixes the length for Release, and the probe
+        # that saw the native flags alone reported scalable SVE there.
+        set(_mtl5_scalable_configs "")
+        foreach(_mtl5_config IN LISTS _mtl5_probe_configs)
+            string(TOUPPER "${_mtl5_config}" _mtl5_config_uc)
+            mtl5_check_config_compiles("${_mtl5_config}" "
+                #if !defined(__ARM_FEATURE_SVE) || (defined(__ARM_FEATURE_SVE_BITS) && __ARM_FEATURE_SVE_BITS > 0)
+                #error not scalable SVE
+                #endif
+                int main() { return 0; }" MTL5_NATIVE_ARCH_SCALABLE_SVE_${_mtl5_config_uc})
+            if(MTL5_NATIVE_ARCH_SCALABLE_SVE_${_mtl5_config_uc})
+                list(APPEND _mtl5_scalable_configs "${_mtl5_config}")
+            endif()
+        endforeach()
+        # The definition below applies to those configurations only; with no
+        # build type, to every build.
+        if(_mtl5_scalable_configs STREQUAL "_MTL5_NO_BUILD_TYPE")
+            set(_mtl5_scalable_genex "1")
+            set(_mtl5_scalable_configs "no build type")
+        else()
+            list(JOIN _mtl5_scalable_configs "," _mtl5_scalable_genex)
+            set(_mtl5_scalable_genex "$<CONFIG:${_mtl5_scalable_genex}>")
+        endif()
+        if(_mtl5_scalable_configs)
             # GCC 13 code built for scalable SVE can make a C++ exception call
             # std::terminate instead of reaching its handler (issue 1016). On
             # GitHub's ubuntu-24.04-arm runners with CPU part 0xd84, every run
@@ -265,10 +320,11 @@ if(MTL5_NATIVE_ARCH AND NOT MSVC)
                     "to MTL5_NATIVE_ARCH_FLAGS for fixed-length SVE (#720).")
             else()
                 target_compile_definitions(mtl5 INTERFACE
-                    $<BUILD_INTERFACE:HWY_DISABLED_TARGETS=HWY_ALL_SVE>)
+                    $<BUILD_INTERFACE:$<${_mtl5_scalable_genex}:HWY_DISABLED_TARGETS=HWY_ALL_SVE>>)
                 message(STATUS
-                    "MTL5_NATIVE_ARCH: scalable SVE detected; Highway's SVE targets are "
-                    "disabled so mtl::simd uses NEON (#720, MTL5_NATIVE_SCALABLE_SVE=ON keeps SVE)")
+                    "MTL5_NATIVE_ARCH: scalable SVE detected (${_mtl5_scalable_configs}); Highway's "
+                    "SVE targets are disabled there so mtl::simd uses NEON (#720, "
+                    "MTL5_NATIVE_SCALABLE_SVE=ON keeps SVE)")
             endif()
         endif()
     endif()
@@ -510,27 +566,8 @@ if(MTL5_WITH_HIGHWAY)
     # and not others. A kernel's vector body and its scalar tail then round
     # differently, which test_tail_body_agreement reports (#512).
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|i[3-6]86)$" AND NOT MSVC)
-        include(CheckCXXSourceCompiles)
         # Each configuration is checked with its own flags, in the order the mtl5
-        # targets see them: CMAKE_CXX_FLAGS, then CMAKE_CXX_FLAGS_<CONFIG>, then
-        # MTL5_NATIVE_ARCH_FLAGS (a target_compile_options, so last; a later
-        # -march wins). check_cxx_source_compiles puts CMAKE_REQUIRED_FLAGS before
-        # the try-compile configuration's own flags. So the probe is compiled in
-        # the configuration, with CMAKE_CXX_FLAGS_<CONFIG> blanked for the
-        # probe only (a normal variable over the cache entry, unset after), and
-        # gets that configuration's flags and the native flags, in that order,
-        # through CMAKE_REQUIRED_FLAGS. A multi-config generator lists every
-        # configuration; a single-config build has CMAKE_BUILD_TYPE, and with
-        # none it is checked once with CMAKE_CXX_FLAGS alone.
-        if(CMAKE_CONFIGURATION_TYPES)
-            set(_mtl5_configs ${CMAKE_CONFIGURATION_TYPES})
-        elseif(CMAKE_BUILD_TYPE)
-            set(_mtl5_configs "${CMAKE_BUILD_TYPE}")
-        else()
-            set(_mtl5_configs "_MTL5_NO_BUILD_TYPE")
-        endif()
-        set(_mtl5_saved_flags "${CMAKE_REQUIRED_FLAGS}")
-        set(_mtl5_saved_config "${CMAKE_TRY_COMPILE_CONFIGURATION}")
+        # targets see them (mtl5_check_config_compiles).
         set(_mtl5_fma_mismatch "")
         set(_mtl5_fma_not_aes_only FALSE)
         # Highway 1.4's AVX2 baseline (hwy/detect_targets.h), with its overrides:
@@ -538,26 +575,15 @@ if(MTL5_WITH_HIGHWAY)
         # and AES and CLMUL (or HWY_DISABLE_PCLMUL_AES).
         set(_mtl5_hwy_avx2_but_aes "defined(__AVX2__) && (defined(HWY_DISABLE_BMI2_FMA) || (defined(__BMI2__) && defined(__FMA__))) && (defined(HWY_DISABLE_F16C) || defined(__F16C__))")
         set(_mtl5_hwy_aes "(defined(HWY_DISABLE_PCLMUL_AES) || (defined(__AES__) && defined(__PCLMUL__)))")
-        foreach(_mtl5_config IN LISTS _mtl5_configs)
+        foreach(_mtl5_config IN LISTS _mtl5_probe_configs)
             if(_mtl5_config STREQUAL "_MTL5_NO_BUILD_TYPE")
-                set(CMAKE_TRY_COMPILE_CONFIGURATION "")
-                set(CMAKE_REQUIRED_FLAGS "")
                 set(_mtl5_label "(no build type)")
             else()
-                string(TOUPPER "${_mtl5_config}" _mtl5_cfg_uc)
-                set(CMAKE_TRY_COMPILE_CONFIGURATION "${_mtl5_config}")
-                set(CMAKE_REQUIRED_FLAGS "${CMAKE_CXX_FLAGS_${_mtl5_cfg_uc}}")
-                set(CMAKE_CXX_FLAGS_${_mtl5_cfg_uc} "")   # blank for the probe; unset below
                 set(_mtl5_label "${_mtl5_config}")
             endif()
-            if(MTL5_NATIVE_ARCH)
-                string(APPEND CMAKE_REQUIRED_FLAGS " ${MTL5_NATIVE_ARCH_FLAGS}")
-            endif()
             string(TOUPPER "${_mtl5_config}" _mtl5_config_uc)
-            # Re-checked on every configure: the result depends on the flags.
             set(_mtl5_var "MTL5_HIGHWAY_FMA_WITHOUT_AVX2_TARGET_${_mtl5_config_uc}")
-            unset(${_mtl5_var} CACHE)
-            check_cxx_source_compiles("
+            mtl5_check_config_compiles("${_mtl5_config}" "
                 #if !defined(__FMA__) || (${_mtl5_hwy_avx2_but_aes} && ${_mtl5_hwy_aes})
                 #error the flags select Highway's AVX2 target, or do not enable FMA
                 #endif
@@ -565,8 +591,7 @@ if(MTL5_WITH_HIGHWAY)
             if(${_mtl5_var})
                 list(APPEND _mtl5_fma_mismatch "${_mtl5_label}")
                 # Is AES/CLMUL all that is missing (the x86-64-v3 case)?
-                unset(${_mtl5_var}_AES_ONLY CACHE)
-                check_cxx_source_compiles("
+                mtl5_check_config_compiles("${_mtl5_config}" "
                     #if !(${_mtl5_hwy_avx2_but_aes})
                     #error more than AES and CLMUL is missing
                     #endif
@@ -575,12 +600,7 @@ if(MTL5_WITH_HIGHWAY)
                     set(_mtl5_fma_not_aes_only TRUE)
                 endif()
             endif()
-            if(NOT _mtl5_config STREQUAL "_MTL5_NO_BUILD_TYPE")
-                unset(CMAKE_CXX_FLAGS_${_mtl5_cfg_uc})   # back to the cache entry
-            endif()
         endforeach()
-        set(CMAKE_REQUIRED_FLAGS "${_mtl5_saved_flags}")
-        set(CMAKE_TRY_COMPILE_CONFIGURATION "${_mtl5_saved_config}")
         if(_mtl5_fma_mismatch)
             list(JOIN _mtl5_fma_mismatch ", " _mtl5_fma_mismatch)
             set(_mtl5_fma_msg

@@ -346,3 +346,63 @@ TEST_CASE("expm_cond: a norm product beyond the overflow threshold", "[operation
     A(0, 0) = 709.0;
     CHECK(std::abs(expm_cond(A) / 709.0 - 1.0) <= 1e-12);
 }
+
+TEST_CASE("frechet: condition number estimates for complex A against the exact Kronecker norm (issue 1105)",
+          "[operation][frechet]") {
+    // A complex A takes the adjoint operator A^H in normest1's second argument,
+    // which the real tests do not tell from A^T.
+    std::mt19937_64 g(83);
+    const std::size_t n = 4;
+    auto A = random<C>(n, n, g, 0.6);
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < i; ++j) A(i, j) = 0.1 * A(i, j);
+    for (std::size_t i = 0; i < n; ++i) A(i, i) = C(1.0 + 2.0 * double(i) / double(n), 0.3 * double(i));
+    auto exact = [&](auto deriv, const mat::dense2D<C>& FA) {
+        double best = 0;
+        for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j < n; ++j) {
+                mat::dense2D<C> E(n, n);
+                for (std::size_t a = 0; a < n; ++a)
+                    for (std::size_t b = 0; b < n; ++b) E(a, b) = C((a == i && b == j) ? 1.0 : 0.0);
+                const auto L = deriv(E);
+                double s = 0;
+                for (std::size_t a = 0; a < n; ++a)
+                    for (std::size_t b = 0; b < n; ++b) s += std::abs(L(a, b));
+                best = std::max(best, s);
+            }
+        return best * norm1(A) / norm1(FA);
+    };
+    const double ce = expm_cond(A), we = exact([&](const auto& E) { return expm_frechet(A, E).L; }, expm(A));
+    const double cl = logm_cond(A), wl = exact([&](const auto& E) { return logm_frechet(A, E).L; }, logm(A));
+    const double cs = sqrtm_cond(A), ws = exact([&](const auto& E) { return sqrtm_frechet(A, E).L; }, sqrtm(A));
+    INFO("expm " << ce << " / " << we << ", logm " << cl << " / " << wl << ", sqrtm " << cs << " / " << ws);
+    CHECK(ce <= we * (1 + 1e-10));
+    CHECK(ce >= we / 3);
+    CHECK(cl <= wl * (1 + 1e-10));
+    CHECK(cl >= wl / 3);
+    CHECK(cs <= ws * (1 + 1e-10));
+    CHECK(cs >= ws / 3);
+}
+
+TEST_CASE("sqrtm_cond: a perturbed Sylvester solve throws (issue 1105)", "[operation][frechet]") {
+    // X L + L X = E with X = sqrtm(A) nearly singular: a perturbed pivot means
+    // the derivative is not determined, and sqrtm_cond says so.
+    mat::dense2D<double> A(2, 2);
+    A(0, 0) = 1e-17; A(0, 1) = 1.0; A(1, 0) = 0.0; A(1, 1) = 1e-17;
+    CHECK_THROWS_AS(sqrtm_cond(A), std::runtime_error);
+}
+
+TEST_CASE("normest1: the number of columns t (issue 1105)", "[operation][normest1]") {
+    std::mt19937_64 g(89);
+    const std::size_t n = 6;
+    const auto A = random<double>(n, n, g);
+    const double nrm = norm1(A);
+    REQUIRE_THROWS_AS(normest1(A, 0), std::invalid_argument);
+    // t = 1: one column, so the check for parallel columns is skipped.
+    const double e1 = normest1(A, 1);
+    CHECK(e1 <= nrm * (1 + 1e-14));
+    CHECK(e1 >= nrm / 3);
+    // t >= n is clamped to n: with n columns the estimate is exact.
+    CHECK(normest1(A, n) == normest1(A, n + 5));
+    CHECK(std::abs(normest1(A, n + 5) - nrm) <= nrm * 1e-14);
+}

@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import backends_page  # noqa: E402
 
 
-def write_run(data, machine, session, run, rates, skipped=(), failed=(), sidecar=None):
+def write_run(data, machine, session, run, rates, skipped=(), failed=(), sidecar=None, cls="medium"):
     """rates: {(op, dtype): gflops}; skipped: [(op, dtype, reason)]; failed: {(op, dtype)}."""
     d = data / machine / "mtl5_bench" / session
     d.mkdir(parents=True, exist_ok=True)
@@ -23,7 +23,7 @@ def write_run(data, machine, session, run, rates, skipped=(), failed=(), sidecar
                 "check": {"ok": (op, dt) not in failed}} for (op, dt), g in rates.items()]
     results.append({"area": "blas1", "op": "dot", "dtype": "f64", "gflops": 1.0, "check": {"ok": True}})
     (d / f"{run}.json").write_text(json.dumps({
-        "schema": "mtl5-bench/1", "label": run.split("-t")[0], "machine": "CPU brand", "class": "medium",
+        "schema": "mtl5-bench/1", "label": run.split("-t")[0], "machine": "CPU brand", "class": cls,
         "results": results,
         "skipped": [{"area": "accel", "op": op, "dtype": dt, "reason": why} for op, dt, why in skipped],
     }))
@@ -68,7 +68,7 @@ class BackendsPage(unittest.TestCase):
         write_run(self.data, "m1", "20260101T000000Z", "cuda-t6", gemm([1, 1], [111, 111], [1, 1]))
         write_run(self.data, "m1", "20260201T000000Z", "cuda-t1", gemm([1, 1], [222, 222], [1, 1]))
         write_run(self.data, "m1", "20260201T000000Z", "cuda-t6", gemm([1, 1], [333, 333], [1, 1]))
-        runs = backends_page.find_runs(self.data)
+        runs = backends_page.find_runs(self.data)["medium"]
         self.assertEqual(list(runs), [("m1", "cuda")])
         self.assertEqual((runs[("m1", "cuda")]["session"], runs[("m1", "cuda")]["threads"]), ("20260201T000000Z", 6))
         page = self.page()
@@ -80,7 +80,7 @@ class BackendsPage(unittest.TestCase):
         write_run(self.data, "m1", "20260101T000000Z", "cuda-t6", gemm([1, 1], [444, 444], [1, 1]))
         # A newer cuda run with no accel entries (built outside platform.sh).
         write_run(self.data, "m1", "20260201T000000Z", "cuda-t6", {})
-        runs = backends_page.find_runs(self.data)
+        runs = backends_page.find_runs(self.data)["medium"]
         self.assertEqual(runs[("m1", "cuda")]["session"], "20260101T000000Z")
         self.assertIn("444", self.page())
 
@@ -112,7 +112,8 @@ class BackendsPage(unittest.TestCase):
         write_run(self.data, "m1", "20260201T000000Z", "cuda-t6", rates, failed={("gemm.n512@device", "f32")})
         page = self.page()
         # The sizes named are the wins (256 passes here); the failed 512 is no win.
-        self.assertIn("the GPU is faster only at n = 128 and 256 with the data already in GPU memory, but "
+        self.assertIn("the GPU is faster only at n = 128 and 256 (n = 512 not compared) with the data already "
+                      "in GPU memory, but "
                       "slower at every size compared (n = 128, 256 and 512) counting the copies to and from the GPU.", page)
         self.assertNotIn("the GPU is faster from", page)
 
@@ -136,7 +137,7 @@ class BackendsPage(unittest.TestCase):
         write_run(self.data, "m1", "20260101T000000Z", "cuda-t1", gemm([1, 1], [2, 2], [1, 1]))
         page = self.page()
         self.assertNotIn("all its cores", page)
-        self.assertIn("at the highest thread\n  count published in it", page)
+        self.assertIn("each session is shown at the highest thread count published in it", " ".join(page.split()))
 
     def test_never_faster(self):
         write_run(self.data, "m1", "20260101T000000Z", "cuda-t6", gemm([50, 60], [5, 6], [1, 2]))
@@ -157,8 +158,12 @@ class BackendsPage(unittest.TestCase):
         self.assertIn("**evk, vulkan:** against the i7-12700k's CPU, the GPU is slower at every size compared "
                       "(n = 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.", page)
         self.assertNotIn("no size measured", page)
-        # The intro's "from n up" covers compared sizes only, not every column.
-        self.assertIn('(at that\nsize and every larger size compared)', page)
+        # The intro says what "from n up" covers, and what a size compared on
+        # one side only does to it (issue 1105).
+        flat = " ".join(page.split())
+        self.assertIn("**faster from n = 1024 up:** faster at n = 1024 and at every larger size either side ran (a column only other machines have does not count)", flat)
+        self.assertIn("A larger size that only one side ran, or where a result failed its check, shows nothing "
+                      "either way, so it also ends a \"from n up\"", flat)
 
     def test_wins_that_do_not_hold(self):
         # Device: faster at 128 and 512, slower at the largest size, so no
@@ -234,9 +239,9 @@ class BackendsPage(unittest.TestCase):
         write_run(self.data, "jetson-orin", "20260101T000000Z", "cuda-t6", gemm([50, 60], [40, 170], [10, 90]))
         write_run(self.data, "mac", "20260101T000000Z", "metal-t8", gemm([500, 600], [100, 900], [20, 300]))
         charts = self.charts()
-        self.assertEqual(list(charts), ["gemm-f32.svg"])
-        self.assertIn("](../img/benchmarks/backends/gemm-f32.svg)", self.page())
-        svg = charts["gemm-f32.svg"]
+        self.assertEqual(list(charts), ["medium-gemm-f32.svg"])
+        self.assertIn("](../img/benchmarks/backends/medium-gemm-f32.svg)", self.page())
+        svg = charts["medium-gemm-f32.svg"]
         self.assertTrue(svg.startswith("<svg "))
         # One colour per machine, in a fixed order; every line labelled.
         self.assertIn(backends_page.CHART_COLORS[0], svg)
@@ -250,7 +255,7 @@ class BackendsPage(unittest.TestCase):
         rates[("gemm.n256@shared", "f32")] = 75.0
         rates[("gemm.n256@device", "f32")] = None   # passed, no rate
         write_run(self.data, "m1", "20260101T000000Z", "cuda-t6", rates)
-        svg = self.charts()["gemm-f32.svg"]
+        svg = self.charts()["medium-gemm-f32.svg"]
         self.assertNotIn("m1 · shared", svg)
         self.assertNotIn("n = 256: 75", svg)
         # The device line is broken at 256: its two markers stand alone, and no
@@ -263,11 +268,11 @@ class BackendsPage(unittest.TestCase):
         self.assertFalse(any('stroke-dasharray="8 5"' in ln for ln in polylines))
 
     def test_chart_spaces_sizes_by_their_logarithm(self):
-        # A small-class and a large-class session combine to 128, 256, 1024:
+        # Two machines' sizes combine to 128, 256, 1024:
         # 256 to 1024 is twice as wide as 128 to 256.
         write_run(self.data, "m1", "20260101T000000Z", "cuda-t6", gemm([1, 1], [2, 2], [1, 1], sizes=(128, 256)))
         write_run(self.data, "m2", "20260101T000000Z", "hip-t4", gemm([1], [2], [1], sizes=(1024,)))
-        svg = self.charts()["gemm-f32.svg"]
+        svg = self.charts()["medium-gemm-f32.svg"]
         xs = {}
         for n in (128, 256, 1024):
             line = next(ln for ln in svg.splitlines() if f"device, n = {n}:" in ln)
@@ -277,7 +282,7 @@ class BackendsPage(unittest.TestCase):
     def test_chart_colour_follows_the_machine_not_the_runtime(self):
         write_run(self.data, "box", "20260101T000000Z", "cuda-t6", gemm([1, 1], [2, 2], [1, 1]))
         write_run(self.data, "box", "20260101T000000Z", "hip-t6", gemm([1, 1], [3, 3], [1, 1]))
-        svg = self.charts()["gemm-f32.svg"]
+        svg = self.charts()["medium-gemm-f32.svg"]
         self.assertNotIn(backends_page.CHART_COLORS[1], svg)       # one machine, one colour
         self.assertIn("box (cuda) · device", svg)                   # the runtime in the label
         self.assertIn("box (hip) · device", svg)
@@ -289,7 +294,7 @@ class BackendsPage(unittest.TestCase):
         # the plot's height, 15 apart.
         write_run(self.data, "a", "20260101T000000Z", "cuda-t6", gemm([1000, 1000], [1, 1], [1, 1]))
         write_run(self.data, "b", "20260101T000000Z", "metal-t8", gemm([1, 1], [1, 1], [1, 1]))
-        svg = self.charts()["gemm-f32.svg"]
+        svg = self.charts()["medium-gemm-f32.svg"]
         ys = sorted(float(ln.split('y="')[1].split('"')[0]) - 4 for ln in svg.splitlines()
                     if ln.startswith("<text") and " · " in ln)
         self.assertEqual(len(ys), 6)
@@ -310,7 +315,7 @@ class BackendsPage(unittest.TestCase):
         out.parent.mkdir(parents=True)
         write_run(self.data, "m1", "20260101T000000Z", "cuda-t6", gemm([1, 1], [2, 2], [1, 1]))
         args = ["--data", str(self.data), "--out", str(out)]
-        chart = out.parent.parent / "img" / "benchmarks" / "backends" / "gemm-f32.svg"
+        chart = out.parent.parent / "img" / "benchmarks" / "backends" / "medium-gemm-f32.svg"
         with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
             self.assertEqual(backends_page.main(args), 0)
             self.assertTrue(chart.is_file())
@@ -345,9 +350,9 @@ class BackendsPage(unittest.TestCase):
 
     def test_reference_is_grey_and_keeps_the_colours(self):
         write_run(self.data, "jetson-orin", "20260101T000000Z", "cuda-t6", gemm([50, 60], [40, 300], [10, 90]))
-        before = self.charts()["gemm-f32.svg"]
+        before = self.charts()["medium-gemm-f32.svg"]
         write_run(self.data, "i7-12700k", "20260101T000000Z", "cpu-t8", self.host_only([100, 200]))
-        after = self.charts()["gemm-f32.svg"]
+        after = self.charts()["medium-gemm-f32.svg"]
         self.assertIn(backends_page.REFERENCE_COLOR, after)
         self.assertIn("i7-12700k (cpu, reference)", after)
         # The GPU machine keeps its colour slot.
@@ -367,7 +372,7 @@ class BackendsPage(unittest.TestCase):
         for m, rt in (("arduino-ventuno-q", "vulkan"), ("jetson-orin", "cuda"), ("mac-mini-m2", "metal"),
                       ("ryzen-9-8945hs", "hip")):
             write_run(self.data, m, "20260101T000000Z", f"{rt}-t8", gemm([50, 60], [40, 300], [10, 90]))
-        svg = self.charts()["gemm-f32.svg"]
+        svg = self.charts()["medium-gemm-f32.svg"]
         width, height = (int(v) for v in re.search(r'viewBox="0 0 (\d+) (\d+)"', svg).groups())
         rects = [(float(x), float(y)) for x, y in re.findall(r'<rect x="([\d.]+)" y="([\d.]+)" width="12"', svg)]
         texts = {t: (float(x), float(y)) for x, y, t in re.findall(
@@ -381,11 +386,48 @@ class BackendsPage(unittest.TestCase):
     def test_reference_machine_with_a_gpu_has_two_legend_entries(self):
         write_run(self.data, "i7-12700k", "20260101T000000Z", "cpu-t8", self.host_only([100, 200]))
         write_run(self.data, "i7-12700k", "20260101T000000Z", "cuda-t8", gemm([90, 95], [40, 300], [10, 90]))
-        svg = self.charts()["gemm-f32.svg"]
+        svg = self.charts()["medium-gemm-f32.svg"]
         self.assertIn(">i7-12700k (cpu, reference)</text>", svg)
         self.assertIn(">i7-12700k (cuda)</text>", svg)
         self.assertEqual(svg.count('width="12" height="12"'), 2)
         self.assertIn(f'fill="{backends_page.CHART_COLORS[0]}"/>', svg)
+
+    def test_one_class_per_section(self):
+        # A newer large session sits beside an older medium one (the Ventuno's,
+        # issue 1105): each class has its own section, sessions table, tables
+        # and charts, and the medium table keeps the medium session.
+        write_run(self.data, "i7-12700k", "20260101T000000Z", "cpu-t8",
+                  self.host_only([900, 1000], sizes=(256, 1024)), sidecar={"accel_device": "", "accel_toolkit": ""})
+        write_run(self.data, "ventuno", "20260101T000000Z", "vulkan-t4",
+                  gemm([100, 110], [11, 17], [10, 16], sizes=(256, 1024)))
+        write_run(self.data, "ventuno", "20260301T000000Z", "vulkan-t4",
+                  gemm([120, 123], [68, 63], [63, 60], sizes=(1024, 4096)), cls="large")
+        runs = backends_page.find_runs(self.data)
+        self.assertEqual(list(runs), ["medium", "large"])
+        self.assertEqual(runs["medium"][("ventuno", "vulkan")]["session"], "20260101T000000Z")
+        self.assertEqual(runs["large"][("ventuno", "vulkan")]["session"], "20260301T000000Z")
+        self.assertNotIn(("i7-12700k", "cpu"), runs["large"])
+        page = self.page()
+        medium, large = page.split("## Medium class")[1].split("## Large class")
+        self.assertIn("| ventuno | vulkan | device | 11.0 | 17.0 |", medium)
+        self.assertNotIn("68.0", medium)
+        self.assertIn("| ventuno | vulkan | device | 68.0 | 63.0 |", large)
+        self.assertNotIn("n = 256", large)
+        # No reference in the large class, so no note against it there.
+        self.assertIn("against the i7-12700k's CPU", medium)
+        self.assertNotIn("against the i7-12700k's CPU", large)
+        self.assertEqual(sorted(self.charts()), ["large-gemm-f32.svg", "medium-gemm-f32.svg"])
+
+    def test_a_size_one_side_did_not_run_is_named(self):
+        # Faster at both shared sizes, and the GPU also ran n = 4096, which the
+        # reference did not: the rule keeps "faster only at", and the note
+        # names 4096 as not compared (issue 1105).
+        write_run(self.data, "i7-12700k", "20260101T000000Z", "cpu-t8",
+                  self.host_only([100, 100], sizes=(1024, 2048)), sidecar={"accel_device": "", "accel_toolkit": ""})
+        write_run(self.data, "gpu", "20260101T000000Z", "cuda-t6",
+                  gemm([1, 1, 1], [200, 300, 400], [1, 1, 1], sizes=(1024, 2048, 4096)))
+        self.assertIn("**gpu, cuda:** against the i7-12700k's CPU, the GPU is faster only at n = 1024 and 2048 "
+                      "(n = 4096 not compared) with the data already in GPU memory", self.page())
 
     def test_check_mode(self):
         out = Path(self.tmp.name) / "backends.md"

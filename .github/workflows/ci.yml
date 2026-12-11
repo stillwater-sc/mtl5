@@ -245,6 +245,16 @@ jobs:
         if: runner.os != 'Windows'
         run: ctest --test-dir build --output-on-failure
 
+      # The examples' traces (docs-site/src/data/traces) and the conclusions the
+      # UKF and multigrid examples and their docs state, against what the
+      # examples print now (issue 1105). One compiler: another can round the
+      # last digits the docs quote differently.
+      - name: Examples match their traces and conclusions
+        if: matrix.name == 'Linux x64 (GCC 13)'
+        run: |
+          python3 tools/test_check_example_output.py
+          python3 tools/check_example_output.py build
+
       - name: Test (Windows)
         if: runner.os == 'Windows'
         run: ctest --test-dir build -C Release --output-on-failure
@@ -1215,6 +1225,26 @@ jobs:
           grep -q 'is older than the latest published small session' publish5.log
           absent '(cards/i7-12700k-small.md)' "$sys"
           same "$card" "$tmp/card.md"
+          # DATA_ONLY does not mark a session already published as a card
+          # (issue 1105); a card publish removes a mark an earlier DATA_ONLY
+          # publish left (written here by hand, as DATA_ONLY would).
+          publish -DDATA_ONLY=ON | tee publish7.log
+          grep -q 'not marked data-only' publish7.log
+          test ! -f "$data/$session/data-only.txt"
+          echo "data only" > "$data/$session/data-only.txt"
+          publish | tee publish8.log
+          grep -q 'is now a card session' publish8.log
+          test ! -f "$data/$session/data-only.txt"
+          # A later session marked data-only is not the latest card session, so
+          # ours keeps the page and the cell.
+          mkdir "$data/99991231T235959Z"
+          echo "class=small" > "$data/99991231T235959Z/native-t1.json.sysinfo"
+          echo "data only" > "$data/99991231T235959Z/data-only.txt"
+          set_cell ''
+          publish | tee publish9.log
+          rm -r "$data/99991231T235959Z"
+          absent 'is older than the latest published' publish9.log
+          grep -qF "$link" "$sys"
           # A systems.md with no card column and no link gets a warning, not an edit.
           set_cell ''
           sed 's/| mtl5_bench card |/| card |/' "$sys" > "$tmp/no-column.md"

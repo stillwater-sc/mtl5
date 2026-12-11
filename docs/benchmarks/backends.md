@@ -22,236 +22,305 @@ point in a chart opened on its own shows its value.
 | shared | shared (managed) memory | the GPU operation, including any page migration |
 | copy | host memory | copy to the device, the operation, copy the result back |
 
-- **Threads:** each machine's newest session is shown, at the highest thread
-  count published in it; the Sessions table gives the count.
+- **Classes:** the page has a section per `mtl5_bench` class (`medium`,
+  `large`: the problem sizes a session runs), and each shows, for every
+  machine, its newest session of that class. A table never compares sessions
+  of different classes.
+- **Threads:** each session is shown at the highest thread count published in
+  it; the section's Sessions table gives the count.
 - **A factorization's GPU time includes MTL5's checks:** the copy of the input
   it keeps, and reading the diagonal back to decide whether the host must
   finish it (see the backend pages under Architecture).
 - **n/a** marks a size the runtime was not run at (a space with no size run,
   such as Metal's `f64`, is a note under its table); **FAIL** a result that failed its check; **—** a result that passed its
-  check but has no rate. A size with any of these settles no crossover.
+  check but has no rate.
 
 The **reference** row is the i7-12700K's CPU on the same problems
 (`benchmarks/platform.sh --variants cpu`, the host rows alone: the machine has
-no GPU runtime). Under each table, one note says how each GPU did against its
-own CPU, and a second against the reference: "faster from n = 1024 up" (at that
-size and every larger size compared), "faster only at" the sizes named, or
-"slower at every size compared" ("not faster" where a size
-ties). A size is compared only when both sides ran it and passed
-their checks. Each note covers both GPU spaces: the data already in GPU memory
-(`device`) and counting the copies to and from the GPU (`copy`).
+no GPU runtime), in each class it has a session of. Under each table, one note
+says how each GPU did against its own CPU, and a second against the reference.
+Each note covers both GPU spaces: the data already in GPU memory (`device`)
+and counting the copies to and from the GPU (`copy`). It says one of:
+
+- **faster from n = 1024 up:** faster at n = 1024 and at every larger size
+  either side ran (a column only other machines have does not count);
+- **faster only at** the sizes named: faster there, but not at a larger size.
+  A larger size that only one side ran, or where a result failed its check,
+  shows nothing either way, so it also ends a "from n up"; the note names such
+  sizes as "not compared";
+- **slower at every size compared**, or **not faster** where a size ties.
+
+A size is compared only when both sides ran it and passed their checks.
 [Unified-memory CPUs against the i7-12700K](unified-memory-cpus.md) compares
 the CPUs.
 
 To add a machine, run a device variant there and publish the session
 (`benchmarks/README.md`), then rerun this script.
 
-## Sessions
+## Medium class
 
-| machine | runtime | device | toolkit | host library | threads | class | commit | session |
-|---|---|---|---|---|---:|---|---|---|
-| i7-12700k (reference) | cpu | — | — | openblas | 8 | medium | `00be0014881c` | [20261204T232542Z](https://github.com/stillwater-sc/mtl5/tree/main/benchmarks/data/i7-12700k/mtl5_bench/20261204T232542Z) |
-| arduino-ventuno-q | vulkan | Adreno623 | Vulkan headers 1.3.275 | openblas | 4 | large | `ae3d6775f655` | [20261210T161240Z](https://github.com/stillwater-sc/mtl5/tree/main/benchmarks/data/arduino-ventuno-q/mtl5_bench/20261210T161240Z) |
-| evk-iq8275 | vulkan | Adreno (TM) 623 | Vulkan headers 1.3.275 | openblas | 4 | large | `ae3d6775f655` | [20261210T125208Z](https://github.com/stillwater-sc/mtl5/tree/main/benchmarks/data/evk-iq8275/mtl5_bench/20261210T125208Z) |
-| jetson-orin | cuda | Orin | CUDA 12.6.68 | openblas | 6 | medium | `00be0014881c` | [20261204T231652Z](https://github.com/stillwater-sc/mtl5/tree/main/benchmarks/data/jetson-orin/mtl5_bench/20261204T231652Z) |
-| mac-mini-m2 | metal | Apple M2 | Metal, Darwin 25.4.0 | Accelerate | 8 | medium | `00be0014881c` | [20261204T231652Z](https://github.com/stillwater-sc/mtl5/tree/main/benchmarks/data/mac-mini-m2/mtl5_bench/20261204T231652Z) |
+### Sessions
 
-## gemm (`mult`, C = A B), f32
+| machine | runtime | device | toolkit | host library | threads | commit | session |
+|---|---|---|---|---|---:|---|---|
+| i7-12700k (reference) | cpu | — | — | openblas | 8 | `00be0014881c` | [20261204T232542Z](https://github.com/stillwater-sc/mtl5/tree/main/benchmarks/data/i7-12700k/mtl5_bench/20261204T232542Z) |
+| arduino-ventuno-q | vulkan | Adreno623 | Vulkan headers 1.3.275 | openblas | 4 | `00be0014881c` | [20261204T231653Z](https://github.com/stillwater-sc/mtl5/tree/main/benchmarks/data/arduino-ventuno-q/mtl5_bench/20261204T231653Z) |
+| jetson-orin | cuda | Orin | CUDA 12.6.68 | openblas | 6 | `00be0014881c` | [20261204T231652Z](https://github.com/stillwater-sc/mtl5/tree/main/benchmarks/data/jetson-orin/mtl5_bench/20261204T231652Z) |
+| mac-mini-m2 | metal | Apple M2 | Metal, Darwin 25.4.0 | Accelerate | 8 | `00be0014881c` | [20261204T231652Z](https://github.com/stillwater-sc/mtl5/tree/main/benchmarks/data/mac-mini-m2/mtl5_bench/20261204T231652Z) |
 
-![gemm (`mult`, C = A B), f32: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/gemm-f32.svg)
+### gemm (`mult`, C = A B), f32, medium
 
-| machine | runtime | space | n = 256 | n = 512 | n = 1024 | n = 2048 | n = 4096 |
-|---|---|---|---:|---:|---:|---:|---:|
-| i7-12700k (reference) | cpu | host | 906 | 1013 | 1098 | 1105 |  |
-| arduino-ventuno-q | vulkan | host |  |  | **120** | **122** | **123** |
-| arduino-ventuno-q | vulkan | device |  |  | 68.2 | 72.1 | 63.6 |
-| arduino-ventuno-q | vulkan | shared |  |  | 68.5 | 71.0 | 62.4 |
-| arduino-ventuno-q | vulkan | copy |  |  | 63.4 | 67.1 | 60.7 |
-| evk-iq8275 | vulkan | host |  |  | **125** | **126** | **126** |
-| evk-iq8275 | vulkan | device |  |  | 47.5 | 48.7 | 44.9 |
-| evk-iq8275 | vulkan | shared |  |  | 47.4 | 48.4 | 45.8 |
-| evk-iq8275 | vulkan | copy |  |  | 24.3 | 39.8 | 42.7 |
-| jetson-orin | cuda | host | 91.1 | 109 | 113 | 117 |  |
-| jetson-orin | cuda | device | **428** | **854** | **1152** | **1202** |  |
-| jetson-orin | cuda | shared | 244 | 723 | 1120 | 1197 |  |
-| jetson-orin | cuda | copy | 123 | 224 | 529 | 795 |  |
-| mac-mini-m2 | metal | host | **1078** | **1370** | 1391 | 1150 |  |
-| mac-mini-m2 | metal | device | 150 | 792 | **2103** | **2717** |  |
-| mac-mini-m2 | metal | shared | 153 | 756 | 2057 | 2698 |  |
-| mac-mini-m2 | metal | copy | 33.7 | 225 | 695 | 1294 |  |
+![gemm (`mult`, C = A B), f32, medium class: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/medium-gemm-f32.svg)
 
-- **arduino-ventuno-q, vulkan:** against its own CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.
-- **arduino-ventuno-q, vulkan:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
-- **evk-iq8275, vulkan:** against its own CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.
-- **evk-iq8275, vulkan:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
+| machine | runtime | space | n = 256 | n = 512 | n = 1024 | n = 2048 |
+|---|---|---|---:|---:|---:|---:|
+| i7-12700k (reference) | cpu | host | 906 | 1013 | 1098 | 1105 |
+| arduino-ventuno-q | vulkan | host | **99.2** | **110** | **120** | **123** |
+| arduino-ventuno-q | vulkan | device | 10.6 | 15.9 | 17.6 | 17.4 |
+| arduino-ventuno-q | vulkan | shared | 10.7 | 15.9 | 17.3 | 17.4 |
+| arduino-ventuno-q | vulkan | copy | 9.92 | 16.1 | 17.1 | 17.4 |
+| jetson-orin | cuda | host | 91.1 | 109 | 113 | 117 |
+| jetson-orin | cuda | device | **428** | **854** | **1152** | **1202** |
+| jetson-orin | cuda | shared | 244 | 723 | 1120 | 1197 |
+| jetson-orin | cuda | copy | 123 | 224 | 529 | 795 |
+| mac-mini-m2 | metal | host | **1078** | **1370** | 1391 | 1150 |
+| mac-mini-m2 | metal | device | 150 | 792 | **2103** | **2717** |
+| mac-mini-m2 | metal | shared | 153 | 756 | 2057 | 2698 |
+| mac-mini-m2 | metal | copy | 33.7 | 225 | 695 | 1294 |
+
+- **arduino-ventuno-q, vulkan:** against its own CPU, the GPU is slower at every size compared (n = 256, 512, 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
+- **arduino-ventuno-q, vulkan:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 256, 512, 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
 - **jetson-orin, cuda:** against its own CPU, the GPU is faster from n = 256 up, both with the data already in GPU memory and counting the copies to and from the GPU.
 - **jetson-orin, cuda:** against the i7-12700k's CPU, the GPU is faster from n = 1024 up with the data already in GPU memory, but slower at every size compared (n = 256, 512, 1024 and 2048) counting the copies to and from the GPU.
 - **mac-mini-m2, metal:** against its own CPU, the GPU is faster from n = 1024 up with the data already in GPU memory, and faster from n = 2048 up counting the copies to and from the GPU.
 - **mac-mini-m2, metal:** against the i7-12700k's CPU, the GPU is faster from n = 1024 up with the data already in GPU memory, and faster from n = 2048 up counting the copies to and from the GPU.
 
-## gemm (`mult`, C = A B), f64
+### gemm (`mult`, C = A B), f64, medium
 
-![gemm (`mult`, C = A B), f64: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/gemm-f64.svg)
+![gemm (`mult`, C = A B), f64, medium class: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/medium-gemm-f64.svg)
 
 | machine | runtime | space | n = 256 | n = 512 | n = 1024 | n = 2048 |
 |---|---|---|---:|---:|---:|---:|
 | i7-12700k (reference) | cpu | host | 419 | 497 | 524 | 528 |
+| arduino-ventuno-q | vulkan | host | **57.8** | **58.0** | **58.3** | **58.5** |
 | jetson-orin | cuda | host | **50.9** | **55.6** | **56.0** | **56.3** |
 | jetson-orin | cuda | device | 24.0 | 25.0 | 25.2 | 25.2 |
 | jetson-orin | cuda | shared | 23.2 | 24.9 | 25.2 | 25.2 |
 | jetson-orin | cuda | copy | 15.7 | 22.9 | 24.0 | 24.7 |
 | mac-mini-m2 | metal | host | **339** | **355** | **318** | **265** |
 
+- **arduino-ventuno-q, vulkan:** device, shared and copy not measured (vulkan does not compute in f64).
 - **jetson-orin, cuda:** against its own CPU, the GPU is slower at every size compared (n = 256, 512, 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
 - **jetson-orin, cuda:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 256, 512, 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
 - **mac-mini-m2, metal:** device, shared and copy not measured (metal does not compute in f64).
 
-## gemv (`mult`, y = A x), f32
+### gemv (`mult`, y = A x), f32, medium
 
-![gemv (`mult`, y = A x), f32: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/gemv-f32.svg)
+![gemv (`mult`, y = A x), f32, medium class: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/medium-gemv-f32.svg)
 
-| machine | runtime | space | n = 1024 | n = 2048 | n = 4096 | n = 8192 |
-|---|---|---|---:|---:|---:|---:|
-| i7-12700k (reference) | cpu | host | 468 | 274 | 58.7 |  |
-| arduino-ventuno-q | vulkan | host |  |  | **12.8** | **13.4** |
-| arduino-ventuno-q | vulkan | device |  |  | 5.56 | n/a |
-| arduino-ventuno-q | vulkan | shared |  |  | 5.52 | n/a |
-| arduino-ventuno-q | vulkan | copy |  |  | 2.21 | n/a |
-| evk-iq8275 | vulkan | host |  |  | **13.2** | **13.5** |
-| evk-iq8275 | vulkan | device |  |  | 5.05 | n/a |
-| evk-iq8275 | vulkan | shared |  |  | 5.21 | n/a |
-| evk-iq8275 | vulkan | copy |  |  | 0.70 | n/a |
-| jetson-orin | cuda | host | **25.0** | 17.5 | 14.8 |  |
-| jetson-orin | cuda | device | 24.9 | **34.9** | **42.2** |  |
-| jetson-orin | cuda | shared | 14.7 | 28.8 | 39.6 |  |
-| jetson-orin | cuda | copy | 2.14 | 3.52 | 3.40 |  |
-| mac-mini-m2 | metal | host | **118** | **61.5** | 29.0 |  |
-| mac-mini-m2 | metal | device | 9.67 | 21.9 | **35.3** |  |
-| mac-mini-m2 | metal | shared | 7.40 | 21.2 | 35.0 |  |
-| mac-mini-m2 | metal | copy | 1.73 | 2.89 | 2.95 |  |
+| machine | runtime | space | n = 1024 | n = 2048 | n = 4096 |
+|---|---|---|---:|---:|---:|
+| i7-12700k (reference) | cpu | host | 468 | 274 | 58.7 |
+| arduino-ventuno-q | vulkan | host | **18.6** | **13.5** | **12.9** |
+| arduino-ventuno-q | vulkan | device | 2.42 | 3.89 | 5.59 |
+| arduino-ventuno-q | vulkan | shared | 2.26 | 3.36 | 5.69 |
+| arduino-ventuno-q | vulkan | copy | 0.90 | 1.78 | 2.79 |
+| jetson-orin | cuda | host | **25.0** | 17.5 | 14.8 |
+| jetson-orin | cuda | device | 24.9 | **34.9** | **42.2** |
+| jetson-orin | cuda | shared | 14.7 | 28.8 | 39.6 |
+| jetson-orin | cuda | copy | 2.14 | 3.52 | 3.40 |
+| mac-mini-m2 | metal | host | **118** | **61.5** | 29.0 |
+| mac-mini-m2 | metal | device | 9.67 | 21.9 | **35.3** |
+| mac-mini-m2 | metal | shared | 7.40 | 21.2 | 35.0 |
+| mac-mini-m2 | metal | copy | 1.73 | 2.89 | 2.95 |
 
-- **arduino-ventuno-q, vulkan:** against its own CPU, the GPU is slower at n = 4096, the only size compared, both with the data already in GPU memory and counting the copies to and from the GPU.
-- **arduino-ventuno-q, vulkan:** against the i7-12700k's CPU, the GPU is slower at n = 4096, the only size compared, both with the data already in GPU memory and counting the copies to and from the GPU.
-- **evk-iq8275, vulkan:** against its own CPU, the GPU is slower at n = 4096, the only size compared, both with the data already in GPU memory and counting the copies to and from the GPU.
-- **evk-iq8275, vulkan:** against the i7-12700k's CPU, the GPU is slower at n = 4096, the only size compared, both with the data already in GPU memory and counting the copies to and from the GPU.
+- **arduino-ventuno-q, vulkan:** against its own CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.
+- **arduino-ventuno-q, vulkan:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.
 - **jetson-orin, cuda:** against its own CPU, the GPU is faster from n = 2048 up with the data already in GPU memory, but slower at every size compared (n = 1024, 2048 and 4096) counting the copies to and from the GPU.
 - **jetson-orin, cuda:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.
 - **mac-mini-m2, metal:** against its own CPU, the GPU is faster from n = 4096 up with the data already in GPU memory, but slower at every size compared (n = 1024, 2048 and 4096) counting the copies to and from the GPU.
 - **mac-mini-m2, metal:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.
 
-## gemv (`mult`, y = A x), f64
+### gemv (`mult`, y = A x), f64, medium
 
-![gemv (`mult`, y = A x), f64: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/gemv-f64.svg)
+![gemv (`mult`, y = A x), f64, medium class: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/medium-gemv-f64.svg)
 
 | machine | runtime | space | n = 1024 | n = 2048 | n = 4096 |
 |---|---|---|---:|---:|---:|
 | i7-12700k (reference) | cpu | host | 236 | 61.2 | 22.9 |
+| arduino-ventuno-q | vulkan | host | **7.78** | **6.43** | **6.60** |
 | jetson-orin | cuda | host | 10.5 | 7.82 | 7.28 |
 | jetson-orin | cuda | device | **11.9** | **15.0** | **18.9** |
 | jetson-orin | cuda | shared | 9.36 | 13.8 | 18.3 |
 | jetson-orin | cuda | copy | 1.65 | 1.61 | 1.71 |
 | mac-mini-m2 | metal | host | **77.4** | **17.1** | **11.6** |
 
+- **arduino-ventuno-q, vulkan:** device, shared and copy not measured (vulkan does not compute in f64).
 - **jetson-orin, cuda:** against its own CPU, the GPU is faster from n = 1024 up with the data already in GPU memory, but slower at every size compared (n = 1024, 2048 and 4096) counting the copies to and from the GPU.
 - **jetson-orin, cuda:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.
 - **mac-mini-m2, metal:** device, shared and copy not measured (metal does not compute in f64).
 
-## LU factorization (`lu_factor`), f32
+### LU factorization (`lu_factor`), f32, medium
 
-![LU factorization (`lu_factor`), f32: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/lu-f32.svg)
+![LU factorization (`lu_factor`), f32, medium class: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/medium-lu-f32.svg)
 
-| machine | runtime | space | n = 256 | n = 512 | n = 1024 | n = 2048 | n = 4096 |
-|---|---|---|---:|---:|---:|---:|---:|
-| i7-12700k (reference) | cpu | host | 59.0 | 131 | 242 | 421 |  |
-| arduino-ventuno-q | vulkan | host |  |  | **49.2** | **72.8** | **82.4** |
-| arduino-ventuno-q | vulkan | device |  |  | 13.2 | 23.5 | 39.9 |
-| arduino-ventuno-q | vulkan | shared |  |  | 13.7 | 25.7 | 40.7 |
-| arduino-ventuno-q | vulkan | copy |  |  | 11.4 | 23.1 | 37.9 |
-| evk-iq8275 | vulkan | host |  |  | **51.4** | **75.3** | **85.3** |
-| evk-iq8275 | vulkan | device |  |  | 12.2 | 23.9 | 38.2 |
-| evk-iq8275 | vulkan | shared |  |  | 15.1 | 25.1 | 38.9 |
-| evk-iq8275 | vulkan | copy |  |  | 11.8 | 22.7 | 35.1 |
-| jetson-orin | cuda | host | **13.5** | **27.8** | 45.3 | 65.5 |  |
-| jetson-orin | cuda | device | 9.47 | 12.9 | **53.2** | **178** |  |
-| jetson-orin | cuda | shared | 5.46 | 12.1 | 51.1 | 172 |  |
-| jetson-orin | cuda | copy | 8.60 | 12.0 | 48.3 | 153 |  |
-| mac-mini-m2 | metal | host | **67.6** | **130** | **164** | 132 |  |
-| mac-mini-m2 | metal | device | 2.95 | 11.9 | 47.5 | **148** |  |
-| mac-mini-m2 | metal | shared | 3.01 | 12.3 | 47.8 | 145 |  |
-| mac-mini-m2 | metal | copy | 2.52 | 10.8 | 43.9 | 134 |  |
+| machine | runtime | space | n = 256 | n = 512 | n = 1024 | n = 2048 |
+|---|---|---|---:|---:|---:|---:|
+| i7-12700k (reference) | cpu | host | 59.0 | 131 | 242 | 421 |
+| arduino-ventuno-q | vulkan | host | **22.2** | **32.9** | **48.3** | **72.6** |
+| jetson-orin | cuda | host | **13.5** | **27.8** | 45.3 | 65.5 |
+| jetson-orin | cuda | device | 9.47 | 12.9 | **53.2** | **178** |
+| jetson-orin | cuda | shared | 5.46 | 12.1 | 51.1 | 172 |
+| jetson-orin | cuda | copy | 8.60 | 12.0 | 48.3 | 153 |
+| mac-mini-m2 | metal | host | **67.6** | **130** | **164** | 132 |
+| mac-mini-m2 | metal | device | 2.95 | 11.9 | 47.5 | **148** |
+| mac-mini-m2 | metal | shared | 3.01 | 12.3 | 47.8 | 145 |
+| mac-mini-m2 | metal | copy | 2.52 | 10.8 | 43.9 | 134 |
 
-- **arduino-ventuno-q, vulkan:** against its own CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.
-- **arduino-ventuno-q, vulkan:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
-- **evk-iq8275, vulkan:** against its own CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.
-- **evk-iq8275, vulkan:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
+- **arduino-ventuno-q, vulkan:** device, shared and copy not measured (vulkan has no device factorizations yet).
 - **jetson-orin, cuda:** against its own CPU, the GPU is faster from n = 1024 up, both with the data already in GPU memory and counting the copies to and from the GPU.
 - **jetson-orin, cuda:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 256, 512, 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
 - **mac-mini-m2, metal:** against its own CPU, the GPU is faster from n = 2048 up, both with the data already in GPU memory and counting the copies to and from the GPU.
 - **mac-mini-m2, metal:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 256, 512, 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
 
-## LU factorization (`lu_factor`), f64
+### LU factorization (`lu_factor`), f64, medium
 
-![LU factorization (`lu_factor`), f64: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/lu-f64.svg)
+![LU factorization (`lu_factor`), f64, medium class: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/medium-lu-f64.svg)
 
 | machine | runtime | space | n = 256 | n = 512 | n = 1024 | n = 2048 |
 |---|---|---|---:|---:|---:|---:|
 | i7-12700k (reference) | cpu | host | 46.9 | 77.5 | 160 | 175 |
+| arduino-ventuno-q | vulkan | host | **13.8** | **22.2** | **32.7** | **40.0** |
 | jetson-orin | cuda | host | **9.97** | **18.8** | **26.9** | **36.4** |
 | jetson-orin | cuda | device | 4.65 | 8.12 | 16.6 | 21.7 |
 | jetson-orin | cuda | shared | 3.97 | 7.97 | 16.3 | 21.6 |
 | jetson-orin | cuda | copy | 3.81 | 7.64 | 15.6 | 20.9 |
 | mac-mini-m2 | metal | host | **51.3** | **80.2** | **108** | **96.7** |
 
+- **arduino-ventuno-q, vulkan:** device, shared and copy not measured (vulkan does not compute in f64).
 - **jetson-orin, cuda:** against its own CPU, the GPU is slower at every size compared (n = 256, 512, 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
 - **jetson-orin, cuda:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 256, 512, 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
 - **mac-mini-m2, metal:** device, shared and copy not measured (metal does not compute in f64).
 
-## Cholesky factorization (`cholesky_factor`), f32
+### Cholesky factorization (`cholesky_factor`), f32, medium
 
-![Cholesky factorization (`cholesky_factor`), f32: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/cholesky-f32.svg)
+![Cholesky factorization (`cholesky_factor`), f32, medium class: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/medium-cholesky-f32.svg)
 
-| machine | runtime | space | n = 256 | n = 512 | n = 1024 | n = 2048 | n = 4096 |
-|---|---|---|---:|---:|---:|---:|---:|
-| i7-12700k (reference) | cpu | host | 80.1 | 215 | 479 | 710 |  |
-| arduino-ventuno-q | vulkan | host |  |  | **67.9** | **89.8** | **105** |
-| arduino-ventuno-q | vulkan | device |  |  | 8.52 | 15.7 | 27.8 |
-| arduino-ventuno-q | vulkan | shared |  |  | 9.16 | 16.9 | 29.6 |
-| arduino-ventuno-q | vulkan | copy |  |  | 7.58 | 15.8 | 26.0 |
-| evk-iq8275 | vulkan | host |  |  | **70.5** | **93.1** | **108** |
-| evk-iq8275 | vulkan | device |  |  | 7.88 | 16.3 | 27.8 |
-| evk-iq8275 | vulkan | shared |  |  | 9.49 | 18.1 | 28.3 |
-| evk-iq8275 | vulkan | copy |  |  | 7.22 | 14.2 | 24.9 |
-| jetson-orin | cuda | host | **20.0** | **39.8** | 64.3 | 86.8 |  |
-| jetson-orin | cuda | device | 9.90 | 36.5 | **91.3** | **234** |  |
-| jetson-orin | cuda | shared | 3.82 | 25.5 | 82.8 | 218 |  |
-| jetson-orin | cuda | copy | 8.02 | 28.1 | 67.9 | 165 |  |
-| mac-mini-m2 | metal | host | **206** | **436** | **317** | **573** |  |
-| mac-mini-m2 | metal | device | 16.0 | 72.4 | 148 | 300 |  |
-| mac-mini-m2 | metal | shared | 146 | 306 | 277 | 504 |  |
-| mac-mini-m2 | metal | copy | 8.68 | 39.6 | 94.7 | 191 |  |
+| machine | runtime | space | n = 256 | n = 512 | n = 1024 | n = 2048 |
+|---|---|---|---:|---:|---:|---:|
+| i7-12700k (reference) | cpu | host | 80.1 | 215 | 479 | 710 |
+| arduino-ventuno-q | vulkan | host | **30.4** | **48.7** | **67.7** | **89.8** |
+| jetson-orin | cuda | host | **20.0** | **39.8** | 64.3 | 86.8 |
+| jetson-orin | cuda | device | 9.90 | 36.5 | **91.3** | **234** |
+| jetson-orin | cuda | shared | 3.82 | 25.5 | 82.8 | 218 |
+| jetson-orin | cuda | copy | 8.02 | 28.1 | 67.9 | 165 |
+| mac-mini-m2 | metal | host | **206** | **436** | **317** | **573** |
+| mac-mini-m2 | metal | device | 16.0 | 72.4 | 148 | 300 |
+| mac-mini-m2 | metal | shared | 146 | 306 | 277 | 504 |
+| mac-mini-m2 | metal | copy | 8.68 | 39.6 | 94.7 | 191 |
 
-- **arduino-ventuno-q, vulkan:** against its own CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.
-- **arduino-ventuno-q, vulkan:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
-- **evk-iq8275, vulkan:** against its own CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.
-- **evk-iq8275, vulkan:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
+- **arduino-ventuno-q, vulkan:** device, shared and copy not measured (vulkan has no device factorizations yet).
 - **jetson-orin, cuda:** against its own CPU, the GPU is faster from n = 1024 up, both with the data already in GPU memory and counting the copies to and from the GPU.
 - **jetson-orin, cuda:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 256, 512, 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
 - **mac-mini-m2, metal:** against its own CPU, the GPU is slower at every size compared (n = 256, 512, 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
 - **mac-mini-m2, metal:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 256, 512, 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
 
-## Cholesky factorization (`cholesky_factor`), f64
+### Cholesky factorization (`cholesky_factor`), f64, medium
 
-![Cholesky factorization (`cholesky_factor`), f64: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/cholesky-f64.svg)
+![Cholesky factorization (`cholesky_factor`), f64, medium class: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/medium-cholesky-f64.svg)
 
 | machine | runtime | space | n = 256 | n = 512 | n = 1024 | n = 2048 |
 |---|---|---|---:|---:|---:|---:|
 | i7-12700k (reference) | cpu | host | 64.8 | 153 | 250 | 339 |
+| arduino-ventuno-q | vulkan | host | **21.3** | **31.9** | **39.4** | **48.3** |
 | jetson-orin | cuda | host | **15.7** | **26.0** | **39.2** | **45.6** |
 | jetson-orin | cuda | device | 2.97 | 6.52 | 12.8 | 18.1 |
 | jetson-orin | cuda | shared | 2.01 | 5.82 | 12.5 | 18.0 |
 | jetson-orin | cuda | copy | 2.30 | 5.98 | 11.6 | 17.1 |
 | mac-mini-m2 | metal | host | **109** | **171** | **146** | **167** |
 
+- **arduino-ventuno-q, vulkan:** device, shared and copy not measured (vulkan does not compute in f64).
 - **jetson-orin, cuda:** against its own CPU, the GPU is slower at every size compared (n = 256, 512, 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
 - **jetson-orin, cuda:** against the i7-12700k's CPU, the GPU is slower at every size compared (n = 256, 512, 1024 and 2048), both with the data already in GPU memory and counting the copies to and from the GPU.
 - **mac-mini-m2, metal:** device, shared and copy not measured (metal does not compute in f64).
+
+## Large class
+
+### Sessions
+
+| machine | runtime | device | toolkit | host library | threads | commit | session |
+|---|---|---|---|---|---:|---|---|
+| arduino-ventuno-q | vulkan | Adreno623 | Vulkan headers 1.3.275 | openblas | 4 | `ae3d6775f655` | [20261210T161240Z](https://github.com/stillwater-sc/mtl5/tree/main/benchmarks/data/arduino-ventuno-q/mtl5_bench/20261210T161240Z) |
+| evk-iq8275 | vulkan | Adreno (TM) 623 | Vulkan headers 1.3.275 | openblas | 4 | `ae3d6775f655` | [20261210T125208Z](https://github.com/stillwater-sc/mtl5/tree/main/benchmarks/data/evk-iq8275/mtl5_bench/20261210T125208Z) |
+
+### gemm (`mult`, C = A B), f32, large
+
+![gemm (`mult`, C = A B), f32, large class: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/large-gemm-f32.svg)
+
+| machine | runtime | space | n = 1024 | n = 2048 | n = 4096 |
+|---|---|---|---:|---:|---:|
+| arduino-ventuno-q | vulkan | host | **120** | **122** | **123** |
+| arduino-ventuno-q | vulkan | device | 68.2 | 72.1 | 63.6 |
+| arduino-ventuno-q | vulkan | shared | 68.5 | 71.0 | 62.4 |
+| arduino-ventuno-q | vulkan | copy | 63.4 | 67.1 | 60.7 |
+| evk-iq8275 | vulkan | host | **125** | **126** | **126** |
+| evk-iq8275 | vulkan | device | 47.5 | 48.7 | 44.9 |
+| evk-iq8275 | vulkan | shared | 47.4 | 48.4 | 45.8 |
+| evk-iq8275 | vulkan | copy | 24.3 | 39.8 | 42.7 |
+
+- **arduino-ventuno-q, vulkan:** against its own CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.
+- **evk-iq8275, vulkan:** against its own CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.
+
+### gemv (`mult`, y = A x), f32, large
+
+![gemv (`mult`, y = A x), f32, large class: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/large-gemv-f32.svg)
+
+| machine | runtime | space | n = 4096 | n = 8192 |
+|---|---|---|---:|---:|
+| arduino-ventuno-q | vulkan | host | **12.8** | **13.4** |
+| arduino-ventuno-q | vulkan | device | 5.56 | n/a |
+| arduino-ventuno-q | vulkan | shared | 5.52 | n/a |
+| arduino-ventuno-q | vulkan | copy | 2.21 | n/a |
+| evk-iq8275 | vulkan | host | **13.2** | **13.5** |
+| evk-iq8275 | vulkan | device | 5.05 | n/a |
+| evk-iq8275 | vulkan | shared | 5.21 | n/a |
+| evk-iq8275 | vulkan | copy | 0.70 | n/a |
+
+- **arduino-ventuno-q, vulkan:** against its own CPU, the GPU is slower at n = 4096, the only size compared, both with the data already in GPU memory and counting the copies to and from the GPU.
+- **evk-iq8275, vulkan:** against its own CPU, the GPU is slower at n = 4096, the only size compared, both with the data already in GPU memory and counting the copies to and from the GPU.
+
+### LU factorization (`lu_factor`), f32, large
+
+![LU factorization (`lu_factor`), f32, large class: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/large-lu-f32.svg)
+
+| machine | runtime | space | n = 1024 | n = 2048 | n = 4096 |
+|---|---|---|---:|---:|---:|
+| arduino-ventuno-q | vulkan | host | **49.2** | **72.8** | **82.4** |
+| arduino-ventuno-q | vulkan | device | 13.2 | 23.5 | 39.9 |
+| arduino-ventuno-q | vulkan | shared | 13.7 | 25.7 | 40.7 |
+| arduino-ventuno-q | vulkan | copy | 11.4 | 23.1 | 37.9 |
+| evk-iq8275 | vulkan | host | **51.4** | **75.3** | **85.3** |
+| evk-iq8275 | vulkan | device | 12.2 | 23.9 | 38.2 |
+| evk-iq8275 | vulkan | shared | 15.1 | 25.1 | 38.9 |
+| evk-iq8275 | vulkan | copy | 11.8 | 22.7 | 35.1 |
+
+- **arduino-ventuno-q, vulkan:** against its own CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.
+- **evk-iq8275, vulkan:** against its own CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.
+
+### Cholesky factorization (`cholesky_factor`), f32, large
+
+![Cholesky factorization (`cholesky_factor`), f32, large class: GFLOP/s against n on each machine's CPU and GPU, log scales](../img/benchmarks/backends/large-cholesky-f32.svg)
+
+| machine | runtime | space | n = 1024 | n = 2048 | n = 4096 |
+|---|---|---|---:|---:|---:|
+| arduino-ventuno-q | vulkan | host | **67.9** | **89.8** | **105** |
+| arduino-ventuno-q | vulkan | device | 8.52 | 15.7 | 27.8 |
+| arduino-ventuno-q | vulkan | shared | 9.16 | 16.9 | 29.6 |
+| arduino-ventuno-q | vulkan | copy | 7.58 | 15.8 | 26.0 |
+| evk-iq8275 | vulkan | host | **70.5** | **93.1** | **108** |
+| evk-iq8275 | vulkan | device | 7.88 | 16.3 | 27.8 |
+| evk-iq8275 | vulkan | shared | 9.49 | 18.1 | 28.3 |
+| evk-iq8275 | vulkan | copy | 7.22 | 14.2 | 24.9 |
+
+- **arduino-ventuno-q, vulkan:** against its own CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.
+- **evk-iq8275, vulkan:** against its own CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU.

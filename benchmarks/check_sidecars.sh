@@ -19,11 +19,13 @@
 # HAS gained a sidecar -- otherwise the list would quietly rot into a permanent
 # amnesty for files that were fixed years earlier.
 #
-# Usage:  benchmarks/check_sidecars.sh          # from anywhere in the tree
+# Usage:  benchmarks/check_sidecars.sh [ROOT]   # from anywhere in the tree
+#         ROOT, default this repository, is a tree with benchmarks/data and
+#         benchmarks/sidecar_keys.txt: test_check_sidecars.sh points it at fixtures.
 # Exit:   0 all good, 1 a violation, 2 the scan itself could not run
 set -uo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="${1:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 cd "$ROOT" || exit 2
 
 DATA="benchmarks/data"

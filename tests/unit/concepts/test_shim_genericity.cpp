@@ -471,6 +471,12 @@ TEMPLATE_TEST_CASE("genericity: sparse Cholesky, QR, LU refinement and shift-inv
         lu.solve_transpose(x, b);
         lus.solve_transpose(xs, bs);
         agree(xs, x, true);
+        // The checked refactor (issue 1105): a growth above the bound returns
+        // the refactorization, one below it throws. rgrowth() is at most 1.
+        const auto re = fz::native_klu_refactor(A, fac, {.min_rgrowth = N(1e-8)});
+        const auto res = fz::native_klu_refactor(As, facs, {.min_rgrowth = S(1e-8)});
+        agree(res.rgrowth(), re.rgrowth(), 1.0, true);
+        REQUIRE_THROWS_AS(fz::native_klu_refactor(As, facs, {.min_rgrowth = S(2)}), fz::klu_growth_error);
     }
     SECTION("shift_invert_operator") {
         const sparse::shift_invert_operator<N> op(A, N(1));

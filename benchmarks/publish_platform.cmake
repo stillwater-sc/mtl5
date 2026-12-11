@@ -47,6 +47,8 @@
 #   DATA_ONLY=ON       step 2 only: copy the session into benchmarks/data and
 #                      leave the page, FILE_MAP and systems.md alone. For the
 #                      wall-clock tracking sessions (#944, benchmarks/tracking/).
+#                      Also writes data-only.txt into the session's directory,
+#                      so that a later card does not count it (issue 1105).
 #
 # Then review and commit the data directory, the page, sync-content.mjs and
 # systems.md; the script prints the paths.
@@ -239,6 +241,21 @@ if(NOT SESSION MATCHES "^[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9
     fail("SESSION must be YYYYMMDDTHHMMSSZ (UTC), got '${SESSION}'")
 endif()
 
+# A card session has a CPU run (issue 1105). A session of device runs alone
+# (cuda, metal, hip or vulkan) is published with DATA_ONLY=ON, so that it never
+# becomes the machine's latest card session.
+set(has_cpu_run OFF)
+foreach(src IN LISTS copy_list)
+    get_filename_component(fn "${src}" NAME)
+    if(fn MATCHES "^(native|native-fast|blas)-t[0-9]+\\.json\\.sysinfo$")
+        set(has_cpu_run ON)
+    endif()
+endforeach()
+if(NOT DATA_ONLY AND NOT has_cpu_run)
+    fail("${RESULTS} has no CPU run (native, native-fast or blas), so it is not a card session: "
+         "publish a device session with -DDATA_ONLY=ON")
+endif()
+
 # -- 2. copy to benchmarks/data, append-only -------------------------------------
 set(DATA_REL "benchmarks/data/${MACHINE}/mtl5_bench/${SESSION}")
 set(DATA "${REPO}/${DATA_REL}")
@@ -272,19 +289,41 @@ endif()
 # DATA_ONLY: a tracking session (#944) adds to the data and nothing else. The
 # card page stays on the paired sessions it was published from (#737), since one
 # session has no repeatability band; benchmarks/tracking/ reports the session.
+set(DATA_ONLY_MARKER "data-only.txt")
 if(DATA_ONLY)
+    if(already AND NOT EXISTS "${DATA}/${DATA_ONLY_MARKER}")
+        # Published before, not DATA_ONLY: it may be a card session, which a
+        # mark would hide from the next card publish. Left as it is.
+        note("${DATA_REL} was published before without ${DATA_ONLY_MARKER}: not marked data-only")
+    elseif(NOT DRY_RUN)
+        file(WRITE "${DATA}/${DATA_ONLY_MARKER}"
+             "Published with publish_platform.cmake -DDATA_ONLY=ON: data only, not a card session.\n")
+    endif()
     if(NOT DRY_RUN)
         message(STATUS "publish_platform: done (DATA_ONLY: the card page, FILE_MAP and systems.md "
                        "are left alone). Review, then commit:\n  git add ${DATA_REL}")
     endif()
     return()
 endif()
+# Published as a card session now: a marker left by an earlier DATA_ONLY publish
+# of this session would keep it out of the discovery below.
+if(NOT DRY_RUN AND EXISTS "${DATA}/${DATA_ONLY_MARKER}")
+    file(REMOVE "${DATA}/${DATA_ONLY_MARKER}")
+    if(EXISTS "${DATA}/${DATA_ONLY_MARKER}")
+        fail("cannot remove ${DATA_REL}/${DATA_ONLY_MARKER}: the next publish would not count this card session")
+    endif()
+    note("removed ${DATA_REL}/${DATA_ONLY_MARKER}: this session is now a card session")
+endif()
 
 # -- 3. the card page --------------------------------------------------------------
 # One page per machine and class (#885). `medium` is the standard card,
 # cards/<MACHINE>.md, the one the Systems table links; another class gets its own
 # page, cards/<MACHINE>-<class>.md, so a large session never replaces the
-# medium card. "Latest" and "earlier sessions" count this class's sessions only.
+# medium card. "Latest" and "earlier sessions" count this class's card sessions
+# only (issue 1105): a session with a CPU run (native, native-fast or blas) that
+# was not published DATA_ONLY. A device session (#1034: cuda, metal, hip or
+# vulkan runs only) and a tracking session (#944, marked data-only.txt) are in
+# the data, but are not what the card shows, so neither is "latest".
 if(class STREQUAL "medium")
     set(CARD "${MACHINE}")
 else()
@@ -297,7 +336,12 @@ file(GLOB all_sessions LIST_DIRECTORIES true RELATIVE "${REPO}/benchmarks/data/$
      "${REPO}/benchmarks/data/${MACHINE}/mtl5_bench/*")
 set(sessions "${SESSION}")
 foreach(s IN LISTS all_sessions)
-    file(GLOB s_sidecars "${REPO}/benchmarks/data/${MACHINE}/mtl5_bench/${s}/*-t*.json.sysinfo")
+    set(s_dir "${REPO}/benchmarks/data/${MACHINE}/mtl5_bench/${s}")
+    if(EXISTS "${s_dir}/${DATA_ONLY_MARKER}")
+        continue()
+    endif()
+    file(GLOB s_sidecars "${s_dir}/native-t*.json.sysinfo" "${s_dir}/native-fast-t*.json.sysinfo"
+                         "${s_dir}/blas-t*.json.sysinfo")
     if(NOT s_sidecars)
         continue()
     endif()

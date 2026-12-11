@@ -72,6 +72,14 @@ struct klu_numeric {
                                                   ///< (factored R*A, so solve scales b)
     std::size_t                   num_perturbed = 0; ///< total perturbed pivots across blocks (0 = clean)
 
+    /// Whether a 1x1 block's factor is a single nonzero L and U entry, which
+    /// solve() and solve_transpose() divide by in place. A zero (which the
+    /// triangular solves reject) takes their path.
+    static bool one_by_one(const lu_numeric<Value>& bn) {
+        return bn.has_factor() && bn.factorL().values.size() == 1 && bn.factorU().values.size() == 1 &&
+               bn.factorL().values.front() != Value{0} && bn.factorU().values.back() != Value{0};
+    }
+
     std::size_t num_rows() const { return btf.row_perm.size(); }
     std::size_t num_cols() const { return num_rows(); }
     std::size_t nblocks()  const { return btf.nblocks(); }
@@ -175,18 +183,12 @@ struct klu_numeric {
             }
 
             const auto& bn = block_numeric[blk];
-            if (m == 1) {
+            if (m == 1 && one_by_one(bn)) {
                 // A 1x1 block: the two triangular solves reduce to
                 // (rhs / L(0,0)) / U(0,0), divided here as they divide it, so
-                // the bits are the same; a zero (which they reject) takes
-                // their path.
-                const Value l = bn.factorL().values.empty() ? Value{0} : bn.factorL().values.front();
-                const Value u = bn.factorU().values.empty() ? Value{0} : bn.factorU().values.back();
-                if (bn.has_factor() && bn.factorL().values.size() == 1 && bn.factorU().values.size() == 1 &&
-                    l != Value{0} && u != Value{0}) {
-                    y[r0] = (y[r0] / l) / u;
-                    continue;
-                }
+                // the bits are the same.
+                y[r0] = (y[r0] / bn.factorL().values.front()) / bn.factorU().values.back();
+                continue;
             }
             bn.solve(rhs, rhs, w);   // reads all of rhs (into w) before it writes
         }
@@ -200,8 +202,10 @@ struct klu_numeric {
     /// B = P R A Q, A^T = Q B^T P R^{-1}, so B^T y = Q^T b with y = P R^{-1} x.
     /// B^T is block LOWER triangular: the first block is solved first, and its
     /// coupling is subtracted from the later blocks' right-hand sides. Each
-    /// block's transposed solve is lu_numeric::solve_transpose. It is what
-    /// condest() needs, and what an adjoint (sensitivity) solve needs.
+    /// block's transposed solve is lu_numeric::solve_transpose, with one
+    /// workspace for every block and 1x1 blocks divided in place, as solve()
+    /// does (issue 1105). It is what condest() needs, and what an adjoint
+    /// (sensitivity) solve needs.
     template <typename VecX, typename VecB>
     void solve_transpose(VecX& x, const VecB& b) const {
         const std::size_t n = num_rows();
@@ -212,11 +216,19 @@ struct klu_numeric {
         const auto& rp  = B.ref_major();
         const auto& ci  = B.ref_minor();
         const auto& dat = B.ref_data();
+        std::vector<Value> w;
         for (std::size_t blk = 0; blk < nblocks(); ++blk) {
             const std::size_t r0 = btf.blocks[blk];
             const std::size_t r1 = btf.blocks[blk + 1];
-            detail::klu_slice<Value> part{y.data() + r0, r1 - r0};
-            block_numeric[blk].solve_transpose(part, part);   // reads all of part before it writes
+            const auto& bn = block_numeric[blk];
+            if (r1 - r0 == 1 && one_by_one(bn)) {
+                // U^T then L^T, divided as lu_numeric::solve_transpose divides,
+                // so the bits are the same.
+                y[r0] = (y[r0] / bn.factorU().values.back()) / bn.factorL().values.front();
+            } else {
+                detail::klu_slice<Value> part{y.data() + r0, r1 - r0};
+                bn.solve_transpose(part, part, w);   // reads all of part (into w) before it writes
+            }
             // Row i of this block couples to the later blocks' columns j: in
             // B^T that is column i, so y_j -= B(i, j) y_i.
             for (std::size_t i = r0; i < r1; ++i)

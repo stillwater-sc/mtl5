@@ -158,29 +158,29 @@ mat::dense2D<T> adjoint_of(const mat::dense2D<T>& A) {
 }
 
 /// The 1-norm relative condition number estimate of Higham (2008, Sec. 3.4),
-/// from `deriv(A, E)` -> L_f(A, E) and f(A).
-template <typename T, typename Deriv>
-typename real_of<T>::type cond_estimate(const mat::dense2D<T>& A, const mat::dense2D<T>& FA, Deriv&& deriv) {
+/// from `deriv_a(E)` -> L_f(A, E), `deriv_ah(E)` -> L_f(A^H, E), and f(A).
+template <typename T, typename DerivA, typename DerivAh>
+typename real_of<T>::type cond_estimate_pair(const mat::dense2D<T>& A, const mat::dense2D<T>& FA,
+                                             DerivA&& deriv_a, DerivAh&& deriv_ah) {
     using R = typename real_of<T>::type;
     const std::size_t n = A.num_rows();
     if (n == 0) return R(0);
-    const mat::dense2D<T> Ah = adjoint_of(A);
     // A column of X (length n^2) is vec(E), column-major.
-    auto make_apply = [n, &deriv](const mat::dense2D<T>& At) {
-        return [n, &deriv, &At](const mat::dense2D<T>& X) {
+    auto make_apply = [n](auto& deriv) {
+        return [n, &deriv](const mat::dense2D<T>& X) {
             mat::dense2D<T> Y(n * n, X.num_cols());
             mat::dense2D<T> E(n, n);
             for (std::size_t c = 0; c < X.num_cols(); ++c) {
                 for (std::size_t j = 0; j < n; ++j)
                     for (std::size_t i = 0; i < n; ++i) E(i, j) = X(j * n + i, c);
-                const auto L = deriv(At, E);
+                const auto L = deriv(E);
                 for (std::size_t j = 0; j < n; ++j)
                     for (std::size_t i = 0; i < n; ++i) Y(j * n + i, c) = L(i, j);
             }
             return Y;
         };
     };
-    const R nk = normest1<T>(n * n, make_apply(A), make_apply(Ah));
+    const R nk = normest1<T>(n * n, make_apply(deriv_a), make_apply(deriv_ah));
     const R nf = one_norm(FA);
     // f(A) = 0 with a nonzero derivative (logm at I): the relative condition
     // number is infinite, not 0.
@@ -192,6 +192,15 @@ typename real_of<T>::type cond_estimate(const mat::dense2D<T>& A, const mat::den
     // nk / nf first: nk and nf can both be near the overflow threshold
     // (exp at [709]), where nk ||A|| would overflow.
     return (nk / nf) * one_norm(A);
+}
+
+/// cond_estimate_pair from `deriv(X, E)` -> L_f(X, E), called with X = A and X = A^H.
+template <typename T, typename Deriv>
+typename real_of<T>::type cond_estimate(const mat::dense2D<T>& A, const mat::dense2D<T>& FA, Deriv&& deriv) {
+    const mat::dense2D<T> Ah = adjoint_of(A);
+    return cond_estimate_pair(
+        A, FA, [&](const mat::dense2D<T>& E) { return deriv(A, E); },
+        [&](const mat::dense2D<T>& E) { return deriv(Ah, E); });
 }
 
 } // namespace detail::frechet_impl

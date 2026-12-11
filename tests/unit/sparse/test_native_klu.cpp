@@ -840,3 +840,96 @@ TEST_CASE("condest: a matrix at the ends of double's range (issue 946)", "[spars
         CHECK_THAT(ls, Catch::Matchers::WithinRel(l1, 1e-12));
     }
 }
+
+// solve_transpose takes the same 1x1 path and caller workspace as solve
+// (issue 1105). Checked bit for bit against the block forward substitution
+// written out with lu_numeric::solve_transpose on every block, the general
+// path; and lu_numeric::solve_transpose with a workspace against the one that
+// allocates its own, under a column order that is not the identity.
+TEST_CASE("native_klu: 1x1 blocks and a workspace in solve_transpose (issue 1105)", "[sparse][klu]") {
+    using csr = mat::compressed2D<double>;
+    const std::size_t n = 40;
+    for (const bool mixed : {false, true}) {
+        CAPTURE(mixed);
+        csr A(n, n);
+        {
+            mat::inserter<csr> ins(A, 4);
+            for (std::size_t i = 0; i < n; ++i) {
+                ins[i][i] << 3.0 + double(i % 5);
+                if (i + 1 < n) ins[i][i + 1] << -1.0;
+                if (mixed && i % 7 == 3 && i + 1 < n) ins[i + 1][i] << 0.5;   // a 2x2 block
+            }
+        }
+        for (const bool scale : {false, true}) {
+            CAPTURE(scale);
+            const auto fac = native_klu_factor(A, 1.0, scale);
+            if (!mixed) REQUIRE(fac.nblocks() == n);
+            vec::dense_vector<double> b(n), x(n);
+            for (std::size_t i = 0; i < n; ++i) b(i) = 1.0 + double(i % 3);
+            fac.solve_transpose(x, b);
+            std::vector<double> y(n);
+            for (std::size_t j = 0; j < n; ++j) y[j] = b(fac.btf.col_perm[j]);
+            const auto& rp = fac.B.ref_major(); const auto& ci = fac.B.ref_minor(); const auto& d = fac.B.ref_data();
+            for (std::size_t blk = 0; blk < fac.nblocks(); ++blk) {
+                const std::size_t r0 = fac.btf.blocks[blk], r1 = fac.btf.blocks[blk + 1];
+                vec::dense_vector<double> rhs(r1 - r0), sol(r1 - r0);
+                for (std::size_t i = r0; i < r1; ++i) rhs(i - r0) = y[i];
+                fac.block_numeric[blk].solve_transpose(sol, rhs);
+                for (std::size_t i = r0; i < r1; ++i) y[i] = sol(i - r0);
+                for (std::size_t i = r0; i < r1; ++i)
+                    for (std::size_t k = rp[i]; k < rp[i + 1]; ++k)
+                        if (fac.block_of[ci[k]] > blk) y[ci[k]] -= d[k] * y[i];
+            }
+            for (std::size_t i = 0; i < n; ++i) {
+                const std::size_t orow = fac.btf.row_perm[i];
+                const double expect = fac.row_scale.empty() ? y[i] : fac.row_scale[orow] * y[i];
+                REQUIRE(x(orow) == expect);
+            }
+        }
+    }
+
+    // lu_numeric::solve_transpose, with a reversed column order.
+    namespace fz = sparse::factorization;
+    std::vector<double> w;
+    for (const std::size_t m : {std::size_t{9}, std::size_t{3}, std::size_t{17}}) {
+        csr M(m, m);
+        {
+            mat::inserter<csr> ins(M, 4);
+            for (std::size_t i = 0; i < m; ++i) {
+                ins[i][i] << 4.0 + double(i % 3);
+                if (i > 0) ins[i][i - 1] << -1.25;
+                if (i + 2 < m) ins[i][i + 2] << 0.5;
+            }
+        }
+        auto reversed = [](const csr& X) {
+            std::vector<std::size_t> p(X.num_rows());
+            for (std::size_t i = 0; i < p.size(); ++i) p[i] = p.size() - 1 - i;
+            return p;
+        };
+        const auto sym = fz::sparse_lu_symbolic(M, reversed);
+        REQUIRE(sym.col_perm.front() == m - 1);
+        const auto lu = fz::sparse_lu_numeric(M, sym);
+        vec::dense_vector<double> b(m), x1(m), x2(m);
+        for (std::size_t i = 0; i < m; ++i) b(i) = double(i) - 2.5;
+        lu.solve_transpose(x1, b);
+        lu.solve_transpose(x2, b, w);
+        REQUIRE(w.size() == m);
+        {   // An empty system leaves the workspace at n = 0 as well.
+            const csr E(0, 0);
+            const auto lu0 = fz::sparse_lu_numeric(E, fz::sparse_lu_symbolic(E, reversed));
+            std::vector<double> w0{1.0};
+            vec::dense_vector<double> e0(0), x0(0);
+            lu0.solve_transpose(x0, e0, w0);
+            CHECK(w0.empty());
+        }
+        // A^T x = b, and the same bits from both forms.
+        vec::dense_vector<double> r(m, 0.0);
+        const auto& rp = M.ref_major(); const auto& ci = M.ref_minor(); const auto& d = M.ref_data();
+        for (std::size_t i = 0; i < m; ++i)
+            for (std::size_t k = rp[i]; k < rp[i + 1]; ++k) r(ci[k]) += d[k] * x1(i);
+        for (std::size_t i = 0; i < m; ++i) {
+            CHECK(std::abs(r(i) - b(i)) <= 1e-13 * (1.0 + std::abs(b(i))));
+            REQUIRE(x1(i) == x2(i));
+        }
+    }
+}

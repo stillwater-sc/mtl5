@@ -1,0 +1,67 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 430" width="760" height="430" font-family="system-ui, -apple-system, Segoe UI, Helvetica, Arial, sans-serif" role="img" aria-label="LU factorization, f32, large class: GFLOP/s against n, log scales">
+<rect width="760" height="430" fill="#ffffff"/>
+<text x="70" y="26" font-size="15" font-weight="600" fill="#191919">LU factorization, f32, large class</text>
+<line x1="70" y1="326.0" x2="570" y2="326.0" stroke="#e6e6e6" stroke-width="1"/>
+<text x="62" y="330.0" font-size="11" text-anchor="end" fill="#666666">10</text>
+<line x1="70" y1="242.3" x2="570" y2="242.3" stroke="#e6e6e6" stroke-width="1"/>
+<text x="62" y="246.3" font-size="11" text-anchor="end" fill="#666666">20</text>
+<line x1="70" y1="131.7" x2="570" y2="131.7" stroke="#e6e6e6" stroke-width="1"/>
+<text x="62" y="135.7" font-size="11" text-anchor="end" fill="#666666">50</text>
+<line x1="70" y1="48.0" x2="570" y2="48.0" stroke="#e6e6e6" stroke-width="1"/>
+<text x="62" y="52.0" font-size="11" text-anchor="end" fill="#666666">100</text>
+<line x1="70.0" y1="48" x2="70.0" y2="326" stroke="#e6e6e6" stroke-width="1"/>
+<text x="70.0" y="344" font-size="11" text-anchor="middle" fill="#666666">1024</text>
+<line x1="320.0" y1="48" x2="320.0" y2="326" stroke="#e6e6e6" stroke-width="1"/>
+<text x="320.0" y="344" font-size="11" text-anchor="middle" fill="#666666">2048</text>
+<line x1="570.0" y1="48" x2="570.0" y2="326" stroke="#e6e6e6" stroke-width="1"/>
+<text x="570.0" y="344" font-size="11" text-anchor="middle" fill="#666666">4096</text>
+<line x1="70" y1="326" x2="570" y2="326" stroke="#666666" stroke-width="1"/>
+<text x="320.0" y="364" font-size="12" text-anchor="middle" fill="#666666">matrix order n</text>
+<text transform="translate(18 187.0) rotate(-90)" font-size="12" text-anchor="middle" fill="#666666">GFLOP/s (log scale)</text>
+<polyline points="70.0,133.6 320.0,86.4 570.0,71.4" fill="none" stroke="#257de0" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="70.0" cy="133.6" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, host, n = 1024: 49.2 GFLOP/s</title></circle>
+<circle cx="320.0" cy="86.4" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, host, n = 2048: 72.8 GFLOP/s</title></circle>
+<circle cx="570.0" cy="71.4" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, host, n = 4096: 82.4 GFLOP/s</title></circle>
+<polyline points="70.0,292.4 320.0,222.7 570.0,159.0" fill="none" stroke="#257de0" stroke-width="2" stroke-dasharray="8 5" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="70.0" cy="292.4" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, device, n = 1024: 13.2 GFLOP/s</title></circle>
+<circle cx="320.0" cy="222.7" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, device, n = 2048: 23.5 GFLOP/s</title></circle>
+<circle cx="570.0" cy="159.0" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, device, n = 4096: 39.9 GFLOP/s</title></circle>
+<polyline points="70.0,310.0 320.0,224.8 570.0,165.2" fill="none" stroke="#257de0" stroke-width="2" stroke-dasharray="2 4" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="70.0" cy="310.0" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, copy, n = 1024: 11.4 GFLOP/s</title></circle>
+<circle cx="320.0" cy="224.8" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, copy, n = 2048: 23.1 GFLOP/s</title></circle>
+<circle cx="570.0" cy="165.2" r="4" fill="#257de0" stroke="#ffffff" stroke-width="2"><title>arduino-ventuno-q, copy, n = 4096: 37.9 GFLOP/s</title></circle>
+<polyline points="70.0,128.4 320.0,82.2 570.0,67.3" fill="none" stroke="#f47230" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="70.0" cy="128.4" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, host, n = 1024: 51.4 GFLOP/s</title></circle>
+<circle cx="320.0" cy="82.2" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, host, n = 2048: 75.3 GFLOP/s</title></circle>
+<circle cx="570.0" cy="67.3" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, host, n = 4096: 85.3 GFLOP/s</title></circle>
+<polyline points="70.0,301.7 320.0,220.9 570.0,164.1" fill="none" stroke="#f47230" stroke-width="2" stroke-dasharray="8 5" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="70.0" cy="301.7" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, device, n = 1024: 12.2 GFLOP/s</title></circle>
+<circle cx="320.0" cy="220.9" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, device, n = 2048: 23.9 GFLOP/s</title></circle>
+<circle cx="570.0" cy="164.1" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, device, n = 4096: 38.2 GFLOP/s</title></circle>
+<polyline points="70.0,306.5 320.0,226.8 570.0,174.4" fill="none" stroke="#f47230" stroke-width="2" stroke-dasharray="2 4" stroke-linejoin="round" stroke-linecap="round"/>
+<circle cx="70.0" cy="306.5" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, copy, n = 1024: 11.8 GFLOP/s</title></circle>
+<circle cx="320.0" cy="226.8" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, copy, n = 2048: 22.7 GFLOP/s</title></circle>
+<circle cx="570.0" cy="174.4" r="4" fill="#f47230" stroke="#ffffff" stroke-width="2"><title>evk-iq8275, copy, n = 4096: 35.1 GFLOP/s</title></circle>
+<line x1="580" y1="67.3" x2="600" y2="67.3" stroke="#f47230" stroke-width="2"/>
+<text x="606" y="71.3" font-size="11" fill="#191919">evk-iq8275 · host</text>
+<line x1="580" y1="82.3" x2="600" y2="82.3" stroke="#257de0" stroke-width="2"/>
+<text x="606" y="86.3" font-size="11" fill="#191919">arduino-ventuno-q · host</text>
+<line x1="580" y1="159.0" x2="600" y2="159.0" stroke="#257de0" stroke-width="2" stroke-dasharray="8 5"/>
+<text x="606" y="163.0" font-size="11" fill="#191919">arduino-ventuno-q · device</text>
+<line x1="580" y1="174.0" x2="600" y2="174.0" stroke="#f47230" stroke-width="2" stroke-dasharray="8 5"/>
+<text x="606" y="178.0" font-size="11" fill="#191919">evk-iq8275 · device</text>
+<line x1="580" y1="189.0" x2="600" y2="189.0" stroke="#257de0" stroke-width="2" stroke-dasharray="2 4"/>
+<text x="606" y="193.0" font-size="11" fill="#191919">arduino-ventuno-q · copy</text>
+<line x1="580" y1="204.0" x2="600" y2="204.0" stroke="#f47230" stroke-width="2" stroke-dasharray="2 4"/>
+<text x="606" y="208.0" font-size="11" fill="#191919">evk-iq8275 · copy</text>
+<rect x="70" y="377" width="12" height="12" rx="2" fill="#257de0"/>
+<text x="88" y="387" font-size="12" fill="#191919">arduino-ventuno-q (vulkan)</text>
+<rect x="278" y="377" width="12" height="12" rx="2" fill="#f47230"/>
+<text x="296" y="387" font-size="12" fill="#191919">evk-iq8275 (vulkan)</text>
+<line x1="70" y1="407" x2="96" y2="407" stroke="#666666" stroke-width="2"/>
+<text x="102" y="411" font-size="12" fill="#191919">CPU (host memory)</text>
+<line x1="224.5" y1="407" x2="250.5" y2="407" stroke="#666666" stroke-width="2" stroke-dasharray="8 5"/>
+<text x="256.5" y="411" font-size="12" fill="#191919">GPU, device memory</text>
+<line x1="385.5" y1="407" x2="411.5" y2="407" stroke="#666666" stroke-width="2" stroke-dasharray="2 4"/>
+<text x="417.5" y="411" font-size="12" fill="#191919">GPU, with the copies</text>
+</svg>

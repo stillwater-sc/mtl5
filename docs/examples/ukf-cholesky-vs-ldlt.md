@@ -91,6 +91,8 @@ The bias is $\|\sum_k W_k \sigma_k - \hat{x}\| / \|\hat{x}\|$. The weights sum t
 - **The two float32 filters drift up to 1.9 apart.** Their estimates were exact copies of each other until step 11, and cond($P$) peaks at about 1e3.
 - **In float64 the same two filters agree to 8e-8.**
 
+The float32 numbers here and in the table below are from GCC 15 at `-O3`. Every rounding is magnified about $10^6$ times (see below), so another compiler gives other digits: GCC 13 gives a gap of 1.5 at α = 1e-3 and 7.7e-5 at α = 1, with cond($P$) peaking at 2.7e2. What does not change is the pattern: an order-1 gap at α = 1e-3, and a gap more than 1000 times smaller at α = 1. The float64 numbers and $W_0$ are the same with either compiler.
+
 ### The cause: the weights at α = 1e-3
 
 With $n = 4$ and α = 1e-3, $\lambda = \alpha^2 n - n \approx -4$, so

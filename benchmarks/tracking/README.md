@@ -40,8 +40,10 @@ benchmarks/tracking/track.sh --pr                      # and open the PR that pu
    `benchmarks/data/<machine>/mtl5_bench/<tag>/` and stops there. The card page
    stays on the paired sessions it was published from: one session has no
    repeatability band to put on it.
-4. **Compares each session** with the machine's previous published session. The
-   report goes to `benchmarks/data/<machine>/tracking/<tag>.md` and `.json`.
+4. **Compares each session** with the machine's previous published session of
+   the same class that has a CPU run (`track_sessions.py previous`): a device
+   session, or a session of another class, is passed over. The report goes to
+   `benchmarks/data/<machine>/tracking/<tag>.md` and `.json`.
 5. **Regenerates** [`docs/benchmarks/tracking.md`](../../docs/benchmarks/tracking.md),
    which shows the latest report and the history for every machine.
 6. **`--pr` commits and opens a pull request.** It commits the data, the reports
@@ -50,7 +52,8 @@ benchmarks/tracking/track.sh --pr                      # and open the PR that pu
    sidecars. Without `--pr` the files stay in the checkout for review.
 
 A machine that cannot be reached, or whose session fails a check, is reported and
-skipped. The rest still publish, and the exit status is 1.
+skipped. The rest still publish, and the exit status is 1. So it is when a
+session published but its comparison failed.
 
 ## The comparison
 

@@ -263,3 +263,21 @@ TEST_CASE("expm_multiply: a shifted diagonal beyond the overflow threshold", "[o
     CHECK(std::abs(y(1) / std::exp(-1.0) - 1.0) <= 1e-13);
     CHECK(std::abs(y(2) / std::exp(-1.0) - 1.0) <= 1e-13);
 }
+
+TEST_CASE("expm_multiply: a complex mean diagonal at the overflow threshold (issue 1105)",
+          "[operation][expm_multiply]") {
+    // As the real case above, part by part: eleven diagonal entries of
+    // (max, -max / 2), whose sum overflows in both parts though the mean does
+    // not. The mean is formed relative to the largest part, each part clamped.
+    // With t = 1 / max the result is e^{1 - i/2} b.
+    const double big = std::numeric_limits<double>::max();
+    const std::size_t n = 11;
+    mat::dense2D<C> A(n, n);
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j) A(i, j) = i == j ? C(big, -big / 2) : C(0.0);
+    vec::dense_vector<C> b(n);
+    for (std::size_t i = 0; i < n; ++i) b(i) = C(1.0);
+    const auto y = expm_multiply(A, b, C(1.0 / big));
+    const C expect = std::exp(C(1.0, -0.5));
+    for (std::size_t i = 0; i < n; ++i) CHECK(std::abs(y(i) / expect - 1.0) <= 1e-14);
+}
