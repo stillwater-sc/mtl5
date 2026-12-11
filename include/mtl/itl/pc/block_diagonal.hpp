@@ -8,6 +8,7 @@
 #include <string>
 #include <mtl/detail/exceptions.hpp>
 #include <mtl/itl/detail/zero_diagonal.hpp>
+#include <mtl/itl/detail/owned_csr.hpp>   // is_coordinate2D_v
 #include <vector>
 #include <mtl/mat/dense2D.hpp>
 #include <mtl/vec/dense_vector.hpp>
@@ -103,16 +104,35 @@ private:
         blocks_.resize(nb_);
         pivots_.resize(nb_);
 
+        // Extract the diagonal blocks into dense matrices.
         for (size_type blk = 0; blk < nb_; ++blk) {
-            size_type start = blk * bs_;
-            size_type end   = std::min(start + bs_, n_);
-            size_type bsize = end - start;
+            const size_type start = blk * bs_;
+            const size_type bsize = std::min(start + bs_, n_) - start;
+            blocks_[blk] = mat::dense2D<value_type>(bsize, bsize);
+            auto& B = blocks_[blk];
+            if constexpr (detail::is_coordinate2D_v<Matrix>) {
+                for (size_type i = 0; i < bsize; ++i)
+                    for (size_type j = 0; j < bsize; ++j)
+                        B(i, j) = math::zero<value_type>();
+            } else {
+                for (size_type i = 0; i < bsize; ++i)
+                    for (size_type j = 0; j < bsize; ++j)
+                        B(i, j) = A(start + i, start + j);
+            }
+        }
+        if constexpr (detail::is_coordinate2D_v<Matrix>) {
+            // One pass over the triplets: A(i, j) scans every entry, so the
+            // blocks cost O(n bs nnz) (issue 1103). Duplicates are summed from
+            // zero in their stored order, as A(i, j) sums them: the same bits.
+            for (const auto& [r, c, v] : A.ref_entries())
+                if (r / bs_ == c / bs_)
+                    blocks_[r / bs_](r % bs_, c % bs_) += v;
+        }
 
-            // Extract diagonal block into dense matrix
-            mat::dense2D<value_type> B(bsize, bsize);
-            for (size_type i = 0; i < bsize; ++i)
-                for (size_type j = 0; j < bsize; ++j)
-                    B(i, j) = A(start + i, start + j);
+        for (size_type blk = 0; blk < nb_; ++blk) {
+            const size_type start = blk * bs_;
+            const size_type end   = std::min(start + bs_, n_);
+            auto& B = blocks_[blk];
 
             // Factor in place. A singular block has no inverse: lu_factor's
             // nonzero return was dropped, and solve() gave inf and NaN
@@ -121,7 +141,6 @@ private:
                 ::mtl::detail::throw_or_abort(std::runtime_error(
                     "block_diagonal: diagonal block " + std::to_string(blk) + " (rows "
                     + std::to_string(start) + " to " + std::to_string(end - 1) + ") is singular"));
-            blocks_[blk] = std::move(B);
         }
     }
 

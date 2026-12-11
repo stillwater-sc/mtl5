@@ -47,9 +47,17 @@ class sor {
     using value_type = typename Matrix::value_type;
     using size_type  = typename Matrix::size_type;
 public:
+    /// The sweeps read A through a reference, so a temporary would dangle
+    /// once the constructor returns: building from one is a compile error
+    /// (issue 1103). The coordinate2D and ell_matrix forms own a copy and
+    /// take temporaries.
+    explicit sor(const Matrix&& A, value_type omega = value_type(1)) = delete;
+
     explicit sor(const Matrix& A, value_type omega = value_type(1))
         : A_(A), omega_(omega), dia_inv_(A.num_rows())
     {
+        // The sweep reads A(i, j) for every j < rows (issue 1103).
+        detail::require_square(A, "sor");
         for (size_type i = 0; i < A.num_rows(); ++i) {
             if (A(i, i) == math::zero<value_type>())
                 detail::throw_zero_diagonal("sor", i);
@@ -113,9 +121,17 @@ class sor<mat::compressed2D<Value, Parameters>, Accumulator> {
     using value_type  = Value;
     using size_type   = typename matrix_type::size_type;
 public:
+    /// The sweeps read A through a reference, so a temporary would dangle
+    /// once the constructor returns: building from one is a compile error
+    /// (issue 1103). The coordinate2D and ell_matrix forms own a copy and
+    /// take temporaries.
+    explicit sor(const matrix_type&& A, value_type omega = value_type(1)) = delete;
+
     explicit sor(const matrix_type& A, value_type omega = value_type(1))
         : A_(A), omega_(omega), dia_inv_(A.num_rows()), dia_pos_(A.num_rows())
     {
+        // The sweep indexes x by A's column indices (issue 1103).
+        detail::require_square(A, "sor");
         const auto& starts  = A.ref_major();
         const auto& indices = A.ref_minor();
         const auto& data    = A.ref_data();
@@ -235,6 +251,9 @@ class backward_sor {
     using value_type = typename Matrix::value_type;
 public:
     explicit backward_sor(const Matrix& A, value_type omega = value_type(1)) : sor_(A, omega) {}
+    /// A temporary, where sor would keep a reference to it (issue 1103).
+    explicit backward_sor(const Matrix&& A, value_type omega = value_type(1))
+        requires (!std::is_constructible_v<sor<Matrix, Accumulator>, const Matrix&&, value_type>) = delete;
 
     template <typename VecX, typename VecB>
     VecX& operator()(VecX& x, const VecB& b) const { return sor_.backward(x, b); }
@@ -254,6 +273,9 @@ class symmetric_sor {
     using value_type = typename Matrix::value_type;
 public:
     explicit symmetric_sor(const Matrix& A, value_type omega = value_type(1)) : sor_(A, omega) {}
+    /// A temporary, where sor would keep a reference to it (issue 1103).
+    explicit symmetric_sor(const Matrix&& A, value_type omega = value_type(1))
+        requires (!std::is_constructible_v<sor<Matrix, Accumulator>, const Matrix&&, value_type>) = delete;
 
     template <typename VecX, typename VecB>
     VecX& operator()(VecX& x, const VecB& b) const {

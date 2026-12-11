@@ -41,7 +41,15 @@ class gauss_seidel {
     using value_type = typename Matrix::value_type;
     using size_type  = typename Matrix::size_type;
 public:
+    /// The sweeps read A through a reference, so a temporary would dangle
+    /// once the constructor returns: building from one is a compile error
+    /// (issue 1103). The coordinate2D and ell_matrix forms own a copy and
+    /// take temporaries.
+    explicit gauss_seidel(const Matrix&& A) = delete;
+
     explicit gauss_seidel(const Matrix& A) : A_(A), dia_inv_(A.num_rows()) {
+        // The sweep reads A(i, j) for every j < rows (issue 1103).
+        detail::require_square(A, "gauss_seidel");
         for (size_type i = 0; i < A.num_rows(); ++i) {
             if (A(i, i) == math::zero<value_type>())
                 detail::throw_zero_diagonal("gauss_seidel", i);
@@ -102,7 +110,16 @@ class gauss_seidel<mat::compressed2D<Value, Parameters>, Accumulator> {
     using value_type  = Value;
     using size_type   = typename matrix_type::size_type;
 public:
+    /// The sweeps read A through a reference, so a temporary would dangle
+    /// once the constructor returns: building from one is a compile error
+    /// (issue 1103). The coordinate2D and ell_matrix forms own a copy and
+    /// take temporaries.
+    explicit gauss_seidel(const matrix_type&& A) = delete;
+
     explicit gauss_seidel(const matrix_type& A) : A_(A), dia_inv_(A.num_rows()) {
+        // A 2 x 3 A indexed x, of size 2, at column 2 in the sweep: a heap
+        // overflow with -DNDEBUG (issue 1103).
+        detail::require_square(A, "gauss_seidel");
         const auto& starts  = A.ref_major();
         const auto& indices = A.ref_minor();
         const auto& data    = A.ref_data();
@@ -220,6 +237,9 @@ template <FieldMatrix Matrix, typename Accumulator = void>
 class backward_gauss_seidel {
 public:
     explicit backward_gauss_seidel(const Matrix& A) : gs_(A) {}
+    /// A temporary, where gauss_seidel would keep a reference to it (issue 1103).
+    explicit backward_gauss_seidel(const Matrix&& A)
+        requires (!std::is_constructible_v<gauss_seidel<Matrix, Accumulator>, const Matrix&&>) = delete;
 
     template <typename VecX, typename VecB>
     VecX& operator()(VecX& x, const VecB& b) const { return gs_.backward(x, b); }
@@ -237,6 +257,9 @@ template <FieldMatrix Matrix, typename Accumulator = void>
 class symmetric_gauss_seidel {
 public:
     explicit symmetric_gauss_seidel(const Matrix& A) : gs_(A) {}
+    /// A temporary, where gauss_seidel would keep a reference to it (issue 1103).
+    explicit symmetric_gauss_seidel(const Matrix&& A)
+        requires (!std::is_constructible_v<gauss_seidel<Matrix, Accumulator>, const Matrix&&>) = delete;
 
     template <typename VecX, typename VecB>
     VecX& operator()(VecX& x, const VecB& b) const {

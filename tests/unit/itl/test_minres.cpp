@@ -12,6 +12,8 @@
 #include <mtl/itl/pc/diagonal.hpp>
 #include <mtl/itl/iteration/basic_iteration.hpp>
 #include <mtl/itl/krylov/minres.hpp>
+#include <mtl/operation/mult.hpp>
+#include <cstddef>
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -264,4 +266,75 @@ TEST_CASE("minres: a preconditioner that is not positive definite returns 7 (iss
             CHECK(relres_949(T, x, b) < 1e-10);
         }
     }
+}
+
+namespace {
+
+/// A applied without forming it, counting the products.
+struct counting_op_1103 {
+    const mat::compressed2D<double>& S;
+    std::size_t* products;
+    vec::dense_vector<double> operator*(const vec::dense_vector<double>& x) const {
+        ++*products;
+        vec::dense_vector<double> y(S.num_rows());
+        mtl::mult(S, x, y);
+        return y;
+    }
+};
+
+struct given_diagonal_1103 {
+    vec::dense_vector<double> d;
+    template <typename VecX, typename VecB>
+    void solve(VecX& z, const VecB& v) const {
+        for (std::size_t i = 0; i < d.size(); ++i) z(i) = v(i) / d(i);
+    }
+};
+
+} // namespace
+
+TEST_CASE("minres tests the true residual once per false convergence, not every step after it (issue 1103)",
+          "[itl][minres][1103]") {
+    // With M != cI the M^-1-norm estimate, scaled by ||r0|| / ||r0||_M^-1,
+    // can meet the tolerance before the true residual does. The estimate then
+    // stayed below it, and every later step paid a product with A for the
+    // true residual: 34 of them here, on top of the 92 steps. The estimate is
+    // now recalibrated to the true residual each time, as gmres opens each
+    // cycle on it; 3 here. Dyadic entries and a power-of-two M, so the
+    // system is the same on every platform.
+    const std::size_t n = 16;
+    mat::compressed2D<double> A(n, n);
+    {
+        mat::inserter<mat::compressed2D<double>> ins(A);
+        for (std::size_t i = 0; i < n; ++i) {
+            ins[i][i] << 2.0 + double((i * 5) % 8) / 8.0;
+            if (i + 1 < n) {
+                const double o = -double((i * 3) % 7 + 1) / 8.0;
+                ins[i][i + 1] << o;
+                ins[i + 1][i] << o;
+            }
+        }
+    }
+    given_diagonal_1103 M{vec::dense_vector<double>(n)};
+    for (std::size_t i = 0; i < n; ++i) M.d(i) = std::ldexp(1.0, int((i * 7 + 4) % 27) - 13);
+    vec::dense_vector<double> b(n);
+    for (std::size_t i = 0; i < n; ++i) b(i) = double(int((i * 11) % 9) - 4) / 8.0;
+
+    vec::dense_vector<double> x(n, 0.0);
+    std::size_t products = 0;
+    const counting_op_1103 op{A, &products};
+    itl::basic_iteration<double> iter(b, 2000, 1e-10);
+    REQUIRE(itl::minres(op, x, b, M, iter) == 0);
+    // One product for r0 and one per step; the rest are true residuals.
+    const std::size_t true_residuals = products - 1 - std::size_t(iter.iterations());
+    CAPTURE(iter.iterations(), true_residuals);
+    CHECK(true_residuals <= 8);
+    // Converged on the true residual.
+    vec::dense_vector<double> r(n);
+    mtl::mult(A, x, r);
+    double rr = 0.0, bb = 0.0;
+    for (std::size_t i = 0; i < n; ++i) {
+        rr += (b(i) - r(i)) * (b(i) - r(i));
+        bb += b(i) * b(i);
+    }
+    CHECK(std::sqrt(rr / bb) <= 1e-10);
 }

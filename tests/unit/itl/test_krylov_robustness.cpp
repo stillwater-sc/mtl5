@@ -646,3 +646,143 @@ TEST_CASE("basic_iteration: first, post-increment, converged_now, non-finite (is
     CHECK(cyc.error_code() == 6);
     CHECK(out.str().find("iteration 0") != std::string::npos);
 }
+
+// ---------------------------------------------------------------------------
+// Issue 1103: the preconditioner-scale tests that cg, bicg, bicgstab and
+// minres had (issues 955, 958, 971), for the other solvers and for complex
+// systems.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+/// M = diag(d) for a real or complex system, applied by division: scaled by
+/// a power of two, exactly.
+template <typename Real>
+struct given_diagonal_1103 {
+    vec::dense_vector<Real> d;
+    template <typename VecX, typename VecB>
+    void solve(VecX& z, const VecB& v) const {
+        for (std::size_t i = 0; i < d.size(); ++i) z(i) = v(i) / d(i);
+    }
+    template <typename VecX, typename VecB>
+    void adjoint_solve(VecX& z, const VecB& v) const { solve(z, v); }
+};
+
+template <typename T>
+double max_rel_diff(const vec::dense_vector<T>& x, const vec::dense_vector<T>& ref) {
+    double m = 0.0;
+    for (std::size_t i = 0; i < x.size(); ++i)
+        m = std::max(m, double(std::abs(x(i) - ref(i)) / std::abs(ref(i))));
+    return m;
+}
+
+const double extreme_scales_1103[] = {0x1p300, 0x1p-300, 0x1p600, 0x1p-600, 0x1p900, 0x1p-900};
+
+} // namespace
+
+TEST_CASE("cgs, qmr, tfqmr, gmres and idr_s with a preconditioner scaled to 2^+-900 (issue 1103)",
+          "[itl][krylov][scaling][1103]") {
+    // Each converges in the iterations of s = 1. cgs and tfqmr keep its bits.
+    // qmr, gmres and idr_s take a norm's scaled form beyond 2^+-512, which
+    // rounds otherwise: within 1e-13 of s = 1 (8e-16 measured).
+    using M = mat::compressed2D<double>;
+    using V = vec::dense_vector<double>;
+    using P = given_diagonal_1103<double>;
+    using It = itl::basic_iteration<double>;
+    const std::size_t n = 50;
+    M A(n, n);
+    {
+        mat::inserter<M> ins(A);
+        for (std::size_t i = 0; i < n; ++i) {
+            ins[i][i] << 4.0;
+            if (i > 0)     ins[i][i - 1] << -1.2;
+            if (i + 1 < n) ins[i][i + 1] << -0.8;
+        }
+    }
+    const V b(n, 1.0);
+    struct case_t { const char* name; bool exact; std::function<int(V&, const P&, It&)> run; };
+    const case_t cases[] = {
+        {"cgs",   true,  [&](V& x, const P& P_, It& it) { return itl::cgs(A, x, b, P_, it); }},
+        {"tfqmr", true,  [&](V& x, const P& P_, It& it) { return itl::tfqmr(A, x, b, P_, it); }},
+        {"qmr",   false, [&](V& x, const P& P_, It& it) { return itl::qmr(A, x, b, P_, it); }},
+        {"gmres", false, [&](V& x, const P& P_, It& it) { return itl::gmres(A, x, b, P_, it, 20); }},
+        {"idr_s", false, [&](V& x, const P& P_, It& it) { return itl::idr_s(A, x, b, P_, it, 4); }},
+    };
+    for (const auto& c : cases) {
+        CAPTURE(c.name);
+        V x1(n, 0.0);
+        It it1(b, 500, 1e-10);
+        REQUIRE(c.run(x1, P{V(n, 4.0)}, it1) == 0);
+        for (const double s : extreme_scales_1103) {
+            CAPTURE(std::ilogb(s));
+            V x(n, 0.0);
+            It it(b, 500, 1e-10);
+            REQUIRE(c.run(x, P{V(n, 4.0 * s)}, it) == 0);
+            CHECK(it.iterations() == it1.iterations());
+            if (c.exact) CHECK(max_rel_diff(x, x1) == 0.0);
+            else         CHECK(max_rel_diff(x, x1) < 1e-13);
+        }
+    }
+}
+
+TEST_CASE("cg, bicgstab and minres on complex systems with a preconditioner scaled to 2^+-900 (issue 1103)",
+          "[itl][krylov][scaling][complex][1103]") {
+    // The rescaled branches (cg's p-hat^H A p-hat, bicgstab's t-hat^H t-hat,
+    // minres's rescaled solve) scale a complex value part by part. Only bicg
+    // reached them with a complex system. cg and bicgstab keep the bits of
+    // s = 1. minres's M-norm takes its scaled form at 2^+-600, which rounds
+    // otherwise: within 1e-13.
+    using M = mat::compressed2D<C>;
+    using V = vec::dense_vector<C>;
+    using P = given_diagonal_1103<double>;
+    const std::size_t n = 24;
+    M H(n, n), G(n, n);
+    {
+        mat::inserter<M> h(H), g(G);
+        for (std::size_t i = 0; i < n; ++i) {
+            h[i][i] << C(4.0, 0.0);
+            g[i][i] << C(4.0, 0.5);
+            if (i + 1 < n) {
+                h[i][i + 1] << C(-1.0, 0.5);
+                h[i + 1][i] << C(-1.0, -0.5);
+                g[i][i + 1] << C(-1.2, 0.3);
+                g[i + 1][i] << C(-0.8, -0.1);
+            }
+        }
+    }
+    V b(n);
+    for (std::size_t i = 0; i < n; ++i) b(i) = C(1.0, double(i % 3) - 1.0);
+    using It = itl::basic_iteration<double>;
+    struct case_t { const char* name; bool exact; std::function<int(V&, const P&, It&)> run; };
+    const case_t cases[] = {
+        {"cg",       true,  [&](V& x, const P& P_, It& it) { return itl::cg(H, x, b, P_, it); }},
+        {"bicgstab", true,  [&](V& x, const P& P_, It& it) { return itl::bicgstab(G, x, b, P_, it); }},
+        {"minres",   false, [&](V& x, const P& P_, It& it) { return itl::minres(H, x, b, P_, it); }},
+    };
+    for (const auto& c : cases) {
+        CAPTURE(c.name);
+        V x1(n, C(0.0));
+        It it1(b, 500, 1e-10);
+        REQUIRE(c.run(x1, P{vec::dense_vector<double>(n, 4.0)}, it1) == 0);
+        for (const double s : extreme_scales_1103) {
+            CAPTURE(std::ilogb(s));
+            V x(n, C(0.0));
+            It it(b, 500, 1e-10);
+            REQUIRE(c.run(x, P{vec::dense_vector<double>(n, 4.0 * s)}, it) == 0);
+            CHECK(it.iterations() == it1.iterations());
+            if (c.exact) CHECK(max_rel_diff(x, x1) == 0.0);
+            else         CHECK(max_rel_diff(x, x1) < 1e-13);
+        }
+    }
+}
+
+TEST_CASE("basic_iteration<float> from a double vector (issue 1103)", "[itl][iteration][1103]") {
+    // The vector constructor brace-initialized the float norm from the
+    // vector's double norm: a narrowing error under clang, a warning under
+    // gcc. reset(const V&) converted; the constructor does now too.
+    const vec::dense_vector<double> r0(4, 0.5);   // ||r0|| = 1
+    itl::basic_iteration<float> it(r0, 10, 1e-3f);
+    CHECK(it.resid() == 1.0f);
+    CHECK(it.finished(1e-4f));
+    CHECK(it.error_code() == 0);
+}

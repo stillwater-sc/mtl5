@@ -23,7 +23,10 @@ public:
     template <Vector V>
     basic_iteration(const V& r0, int max_iter, Real rtol, Real atol = Real(0))
         : i_{0}, max_iter_{max_iter}, rtol_{rtol}, atol_{atol},
-          my_norm_r0_{mtl::two_norm(r0)}, resid_{my_norm_r0_},
+          // Converted, as reset(const V&) does: a double vector's norm in a
+          // basic_iteration<float> narrowed in the braces, an error under
+          // clang (issue 1103).
+          my_norm_r0_{Real(mtl::two_norm(r0))}, resid_{my_norm_r0_},
           error_{0}, is_finished_{false} {}
 
     /// Construct from precomputed norm of r0

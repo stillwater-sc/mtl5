@@ -479,6 +479,22 @@ TEST_CASE("the preconditioners and multigrid reject bad shapes in every build (i
     CHECK_THROWS_AS(itl::pc::ic_0<double>(R), std::invalid_argument);
     CHECK_THROWS_AS(itl::pc::ildl<double>(R), std::invalid_argument);
     CHECK_THROWS_AS(itl::pc::ssor<csr>(R), std::invalid_argument);
+    // The smoothers and pc::diagonal (issue 1103). gauss_seidel on this 2 x 3
+    // A constructed, and its sweep indexed x, of size 2, at column 2: a heap
+    // overflow with -DNDEBUG. Each kind of matrix that keeps no copy.
+    CHECK_THROWS_AS(itl::smoother::gauss_seidel<csr>(R), std::invalid_argument);
+    CHECK_THROWS_AS(itl::smoother::jacobi<csr>(R), std::invalid_argument);
+    CHECK_THROWS_AS(itl::smoother::sor<csr>(R), std::invalid_argument);
+    CHECK_THROWS_AS(itl::pc::diagonal<csr>(R), std::invalid_argument);
+    mat::dense2D<double> Rd(2, 3);
+    for (std::size_t i = 0; i < 2; ++i)
+        for (std::size_t j = 0; j < 3; ++j) Rd(i, j) = R(i, j);
+    using dns = mat::dense2D<double>;
+    CHECK_THROWS_AS(itl::smoother::gauss_seidel<dns>(Rd), std::invalid_argument);
+    CHECK_THROWS_AS(itl::smoother::jacobi<dns>(Rd), std::invalid_argument);
+    CHECK_THROWS_AS(itl::smoother::sor<dns>(Rd), std::invalid_argument);
+    CHECK_THROWS_AS(itl::smoother::symmetric_gauss_seidel<dns>(Rd), std::invalid_argument);
+    CHECK_THROWS_AS(itl::pc::diagonal<dns>(Rd), std::invalid_argument);
 
     const std::size_t nf = 15, nc = 7;
     const csr Af = make(nf, tridiagonal_entries(nf, 2.0, -1.0));
@@ -610,5 +626,189 @@ TEST_CASE("multigrid: the W-cycle reduces the residual (issue 925)", "[itl][mg][
         for (int c = 1; c < 4; ++c) mg.wcycle(x, b);
         INFO("residual after 4 W-cycles: " << resid(x) / r0);   // 2.5e-7, 1.5e-4, 1.2e-3
         CHECK(resid(x) < 1e-2 * r0);
+    }
+}
+
+// --- issue 1103 ------------------------------------------------------------------------------
+
+namespace {
+
+using dns_1103 = mat::dense2D<double>;
+using coo_1103 = mat::coordinate2D<double>;
+template <typename T, typename... A>
+constexpr bool constructible_1103 = std::is_constructible_v<T, A...>;
+
+// The operators that keep a reference to A reject a temporary at compile
+// time (issue 1103, option (a): `= delete` the rvalue constructors). `pc::ssor
+// P(make_matrix())` bound the reference to a destroyed temporary. coordinate2D
+// and ell_matrix own a copy, and still take one.
+namespace sm = itl::smoother;
+static_assert(constructible_1103<sm::gauss_seidel<csr>, const csr&>);
+static_assert(!constructible_1103<sm::gauss_seidel<csr>, csr&&>);
+static_assert(!constructible_1103<sm::gauss_seidel<dns_1103>, dns_1103&&>);
+static_assert(constructible_1103<sm::gauss_seidel<coo_1103>, coo_1103&&>);
+static_assert(!constructible_1103<sm::jacobi<csr>, csr&&>);
+static_assert(!constructible_1103<sm::jacobi<dns_1103>, dns_1103&&>);
+static_assert(constructible_1103<sm::jacobi<coo_1103>, coo_1103&&>);
+static_assert(!constructible_1103<sm::sor<csr>, csr&&>);
+static_assert(!constructible_1103<sm::sor<csr>, csr&&, double>);
+static_assert(!constructible_1103<sm::sor<dns_1103>, const dns_1103&&, double>);
+static_assert(constructible_1103<sm::sor<coo_1103>, coo_1103&&, double>);
+static_assert(!constructible_1103<sm::backward_gauss_seidel<csr>, csr&&>);
+static_assert(!constructible_1103<sm::symmetric_gauss_seidel<dns_1103>, dns_1103&&>);
+static_assert(constructible_1103<sm::symmetric_gauss_seidel<coo_1103>, coo_1103&&>);
+static_assert(!constructible_1103<sm::backward_sor<csr>, csr&&, double>);
+static_assert(!constructible_1103<sm::symmetric_sor<csr>, csr&&>);
+static_assert(constructible_1103<sm::symmetric_sor<coo_1103>, coo_1103&&, double>);
+static_assert(constructible_1103<itl::pc::ssor<csr>, const csr&, double>);
+static_assert(!constructible_1103<itl::pc::ssor<csr>, csr&&>);
+static_assert(!constructible_1103<itl::pc::ssor<csr>, const csr&&, double>);
+static_assert(!constructible_1103<itl::pc::ssor<dns_1103>, dns_1103&&>);
+static_assert(constructible_1103<itl::pc::ssor<coo_1103>, coo_1103&&>);
+// An expression is not a matrix: it converts to none implicitly.
+static_assert(!constructible_1103<sm::jacobi<csr>, decltype(std::declval<const csr&>() + std::declval<const csr&>())>);
+
+} // namespace
+
+TEST_CASE("multigrid::vcycle and wcycle reject a level outside the hierarchy (issue 1103)",
+          "[itl][mg][1103]") {
+    // vcycle(x, b, 5) on a 3-level hierarchy read smoothers_, levels_ and
+    // restrictors_ out of bounds; a negative level converted to a huge size_t.
+    // A level inside it cycles the sub-hierarchy from that level: the same
+    // bits as a hierarchy that starts there.
+    const std::size_t n0 = 15, n1 = 7, n2 = 3;
+    const csr A0 = make(n0, tridiagonal_entries(n0, 2.0, -1.0));
+    const csr R0 = itl::mg::make_restriction_1d(n0), P0 = itl::mg::make_prolongation_1d(n1);
+    const csr A1 = mtl::spgemm(R0, mtl::spgemm(A0, P0));
+    const csr R1 = itl::mg::make_restriction_1d(n1), P1 = itl::mg::make_prolongation_1d(n2);
+    const csr A2 = mtl::spgemm(R1, mtl::spgemm(A1, P1));
+    auto sf = [](const csr& L) { return itl::smoother::gauss_seidel<csr>(L); };
+    auto coarse = [A2](vec_t& x, const vec_t& b) {
+        const itl::smoother::gauss_seidel<csr> gs(A2);
+        for (int s = 0; s < 50; ++s) gs(x, b);
+    };
+    using MG = itl::mg::multigrid<double>;
+    const MG three({A0, A1, A2}, {R0, R1}, {P0, P1}, sf, coarse);
+    const MG two({A1, A2}, {R1}, {P1}, sf, coarse);
+
+    vec_t x(n1, 0.0);
+    const vec_t b1 = ramp(n1);
+    CHECK_THROWS_AS(three.vcycle(x, b1, 3), std::out_of_range);
+    CHECK_THROWS_AS(three.vcycle(x, b1, 5), std::out_of_range);
+    CHECK_THROWS_AS(three.vcycle(x, b1, -1), std::out_of_range);
+    CHECK_THROWS_AS(three.wcycle(x, b1, 3), std::out_of_range);
+    CHECK_THROWS_AS(three.wcycle(x, b1, -1), std::out_of_range);
+
+    vec_t xv3(n1, 0.0), xv2(n1, 0.0), xw3(n1, 0.0), xw2(n1, 0.0);
+    three.vcycle(xv3, b1, 1);
+    two.vcycle(xv2, b1, 0);
+    three.wcycle(xw3, b1, 1);
+    two.wcycle(xw2, b1, 0);
+    for (std::size_t i = 0; i < n1; ++i) {
+        CHECK(xv3(i) == xv2(i));
+        CHECK(xw3(i) == xw2(i));
+    }
+    // The coarsest level is the coarse solve.
+    vec_t xc(n2, 0.0), xd(n2, 0.0);
+    const vec_t b2 = ramp(n2);
+    three.vcycle(xc, b2, 2);
+    coarse(xd, b2);
+    for (std::size_t i = 0; i < n2; ++i) CHECK(xc(i) == xd(i));
+}
+
+TEST_CASE("ilut keeps the largest L entries of a row (issue 1103)", "[itl][pc][ilut][1103]") {
+    // Row 3 stores one L entry, A(3,0) = 1. Eliminating column 0 fills
+    // L(3,1) = -4 and L(3,2) = -2 (row 0 is 1, 4, 2). With fill = 0 the row
+    // keeps orig_l + fill = 1 of the three: the largest, L(3,1). Then
+    // x(3) of M^-1 e_k is -L(3,k) for each kept entry and 0 otherwise.
+    const csr A = make(4, {{0, 0, 1.0}, {0, 1, 4.0}, {0, 2, 2.0}, {1, 1, 1.0}, {2, 2, 1.0},
+                           {3, 0, 1.0}, {3, 3, 1.0}});
+    auto x3 = [&](std::size_t fill, std::size_t k) {
+        const itl::pc::ilut<double> M(A, fill, 0.0);
+        vec_t x(4), b(4, 0.0);
+        b(k) = 1.0;
+        M.solve(x, b);
+        return x(3);
+    };
+    CHECK(x3(0, 0) == 0.0);    // L(3,0) = 1 dropped
+    CHECK(x3(0, 1) == 4.0);    // L(3,1) = -4 kept
+    CHECK(x3(0, 2) == 0.0);    // L(3,2) = -2 dropped
+    CHECK(x3(1, 0) == 0.0);    // fill = 1: the two largest
+    CHECK(x3(1, 1) == 4.0);
+    CHECK(x3(1, 2) == 2.0);
+    CHECK(x3(2, 0) == -1.0);   // fill = 2: all three
+}
+
+TEST_CASE("pc::solve and pc::adjoint_solve call the preconditioner's own (issue 1103)",
+          "[itl][pc][1103]") {
+    // M = diag(1 + i, 2): M^-1 (1, 1) = ((1 - i) / 2, 1/2), and M^-H (1, 1) =
+    // ((1 + i) / 2, 1/2), exactly.
+    using C = std::complex<double>;
+    mat::dense2D<C> D(2, 2);
+    D(0, 0) = C(1.0, 1.0); D(0, 1) = C(0.0); D(1, 0) = C(0.0); D(1, 1) = C(2.0);
+    const itl::pc::diagonal<mat::dense2D<C>> P(D);
+    vec::dense_vector<C> b(2, C(1.0)), x(2), y(2);
+    itl::pc::solve(P, x, b);
+    itl::pc::adjoint_solve(P, y, b);
+    CHECK(x(0) == C(0.5, -0.5));
+    CHECK(x(1) == C(0.5));
+    CHECK(y(0) == C(0.5, 0.5));
+    CHECK(y(1) == C(0.5));
+}
+
+TEST_CASE("smoothers on an ell_matrix with rows longer than five entries (issue 1103)",
+          "[itl][smoother][1103]") {
+    // The compressed2D copy reserves a slot per entry of the widest row
+    // (issue 925); the tridiagonal test's rows have three. Here rows have
+    // up to nine, past the inserter's default of five, and the sweeps match
+    // compressed2D's bit for bit.
+    const std::size_t n = 20;
+    entries e;
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = (i >= 4 ? i - 4 : 0); j <= std::min(n - 1, i + 4); ++j)
+            e.emplace_back(i, j, i == j ? 10.0 : -1.0 / double(1 + (i + j) % 3));
+    const csr A = make(n, e);
+    const mat::ell_matrix<double> E(A);
+    REQUIRE(E.max_width() == 9);
+    const vec_t b = ramp(n);
+    vec_t xa(n, 0.0), xe(n, 0.0), ya(n, 0.0), ye(n, 0.0);
+    const itl::smoother::gauss_seidel<csr> ga(A);
+    const itl::smoother::gauss_seidel<mat::ell_matrix<double>> ge(E);
+    const itl::smoother::sor<csr> sa(A, 1.2);
+    const itl::smoother::sor<mat::ell_matrix<double>> se(E, 1.2);
+    for (int s = 0; s < 3; ++s) { ga(xa, b); ge(xe, b); sa(ya, b); se(ye, b); }
+    for (std::size_t i = 0; i < n; ++i) {
+        CHECK(xe(i) == xa(i));
+        CHECK(ye(i) == ya(i));
+    }
+}
+
+TEST_CASE("pc::diagonal and block_diagonal on coordinate2D read the triplets once (issue 1103)",
+          "[itl][pc][1103]") {
+    // Built from the triplets in one pass, where A(i, j) scanned every entry
+    // for each lookup. Duplicates are summed in their stored order, as A(i, j)
+    // sums them: the same preconditioner as compressed2D's, bit for bit.
+    const std::size_t n = 10;
+    entries e = tridiagonal_entries(n, 4.0, -1.0);
+    mat::coordinate2D<double> C(n, n);
+    for (const auto& [i, j, v] : e) {
+        if (i == j) {
+            C.insert(i, j, v - 0.75);   // a duplicate on each diagonal entry
+            C.insert(i, j, 0.75);
+        } else {
+            C.insert(i, j, v);
+        }
+    }
+    const csr A = make(n, e);
+    const vec_t b = ramp(n);
+    vec_t xa(n), xc(n);
+    itl::pc::diagonal<csr>(A).solve(xa, b);
+    itl::pc::diagonal<mat::coordinate2D<double>>(C).solve(xc, b);
+    for (std::size_t i = 0; i < n; ++i) CHECK(xc(i) == xa(i));
+    for (const std::size_t bs : {std::size_t(1), std::size_t(3), std::size_t(4)}) {
+        CAPTURE(bs);
+        itl::pc::block_diagonal<csr>(A, bs).solve(xa, b);
+        itl::pc::block_diagonal<mat::coordinate2D<double>>(C, bs).solve(xc, b);
+        for (std::size_t i = 0; i < n; ++i) CHECK(xc(i) == xa(i));
     }
 }

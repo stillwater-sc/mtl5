@@ -11,6 +11,10 @@
 #include <mtl/operation/mult.hpp>
 #include <mtl/itl/krylov/apply_operator.hpp>
 #include <mtl/itl/krylov/scaled_rhs.hpp>
+#include <mtl/itl/krylov/pow2_rescale.hpp>
+#include <mtl/concepts/magnitude.hpp>
+#include <cstdlib>
+#include <limits>
 #include <mtl/detail/exceptions.hpp>
 #include <stdexcept>
 #include <mtl/math/identity.hpp>
@@ -64,10 +68,38 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
     vec::dense_vector<value_type> gamma_a(ell + 1);
     vec::dense_vector<value_type> gamma_aa(ell + 1);
 
+    // The operator K = A M^{-1}, applied as 2^-ks K (issue 1103). r_hat[j]
+    // and u_hat[j] scale as K^j, and sigma(j) = r_hat[j]^H r_hat[j] as
+    // K^(2j): with M or A scaled by 2^+-300 and ell = 2 that left double's
+    // range (error 3 or 6 after one iteration), and at 2^+-600 r_hat[2]
+    // itself did. So the first product sets ks to the exponent of ||K||, as
+    // max |K u| / max |u| shows it, when K^(2 ell) at that scale would come
+    // within a square root of the range. Every quantity of the method then
+    // scales by a power of two of 2^-ks: exactly, without rounding, so the
+    // iterates are those of the unscaled K, bit for bit, wherever those were
+    // in range. Internal x tracks z' with (2^-ks K) z' = b, so z = 2^-ks z'.
+    // A K whose powers stay in range keeps ks = 0, the original path.
+    using mag_t = magnitude_t<value_type>;
+    int ks = 0;
+    bool ks_known = false;
+    auto apply_K = [&](const vec::dense_vector<value_type>& src, vec::dense_vector<value_type>& dst) {
+        M.solve(y, src);
+        apply_operator<Accumulator>(A, y, dst);
+        if (!ks_known) {
+            ks_known = true;
+            const int e = detail::max_abs_exponent(dst) - detail::max_abs_exponent(src);
+            const auto limit = static_cast<std::size_t>(std::numeric_limits<mag_t>::max_exponent / 2);
+            if (static_cast<std::size_t>(std::abs(e)) * 2 * ell > limit) ks = e;
+        }
+        if (ks != 0) detail::scale_by_pow2(dst, -ks, dst);
+    };
+
     // Helper lambda: convert internal x to real solution
-    // The algorithm solves (A * M^{-1}) * z = b; internal x tracks z.
+    // The algorithm solves (A * M^{-1}) * z = b; internal x tracks z
+    // (z' = 2^ks z when the operator is rescaled, above).
     // Real solution = M^{-1} * z + x0.
     auto finalize = [&]() {
+        if (ks != 0) detail::scale_by_pow2(x, -ks, x);
         M.solve(y, x);
         for (size_type i = 0; i < n; ++i)
             x(i) = y(i) + x0(i);
@@ -125,6 +157,14 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
             // BiCG part
             for (std::size_t j = 0; j < ell; ++j) {
                 value_type rho_1 = mtl::dot<Accumulator, value_type>(r0_tilde, r_hat[j]);
+                // rho_1 = 0 for an unconverged r_hat: alpha became 0 and the
+                // next beta 0 / 0, so x was NaN and the error 6 (issue 1103).
+                // A breakdown, as in bicgstab.
+                if (rho_1 == zero) {
+                    iter.fail(2, "bicgstab_ell breakdown: rho == 0");
+                    finalize();
+                    return iter;
+                }
                 value_type beta = alpha * rho_1 / rho_0;
                 rho_0 = rho_1;
 
@@ -134,8 +174,7 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
                 }
 
                 // u_hat[j+1] = A * M^{-1} * u_hat[j]
-                M.solve(y, u_hat[j]);
-                apply_operator<Accumulator>(A, y, u_hat[j + 1]);
+                apply_K(u_hat[j], u_hat[j + 1]);
 
                 value_type gamma_val = mtl::dot<Accumulator, value_type>(r0_tilde, u_hat[j + 1]);
                 if (gamma_val == zero) {
@@ -165,8 +204,7 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
                 }
 
                 // r_hat[j+1] = A * M^{-1} * r_hat[j]
-                M.solve(y, r_hat[j]);
-                apply_operator<Accumulator>(A, y, r_hat[j + 1]);
+                apply_K(r_hat[j], r_hat[j + 1]);
             }
             if (converged_early) break;
 
@@ -175,15 +213,27 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
             // and gamma'_j = r_j^H r_0 / sigma_j. The arguments were the other
             // way round, which is the same for a real system and the conjugate
             // coefficient for a complex one (issue 924).
+            //
+            // sigma(j) = 0 when r_hat[j] is zero after the projections, a
+            // direction already in the span of the earlier ones. It takes no
+            // part in the minimization: tau(j, .) and gamma'(j) are 0. tau
+            // kept the last cycle's value there, and gamma'(j) divided by the
+            // zero (issue 1103). A zero sigma(ell) gives omega = 0, the
+            // breakdown below.
             for (std::size_t j = 1; j <= ell; ++j) {
                 for (std::size_t i = 1; i < j; ++i) {
-                    if (sigma(i) == zero) continue;
+                    if (sigma(i) == zero) {
+                        tau(i, j) = zero;
+                        continue;
+                    }
                     tau(i, j) = mtl::dot<Accumulator, value_type>(r_hat[i], r_hat[j]) / sigma(i);
                     for (size_type k = 0; k < n; ++k)
                         r_hat[j](k) -= tau(i, j) * r_hat[i](k);
                 }
                 sigma(j) = mtl::dot<Accumulator, value_type>(r_hat[j], r_hat[j]);
-                gamma_a(j) = mtl::dot<Accumulator, value_type>(r_hat[j], r_hat[0]) / sigma(j);
+                gamma_a(j) = sigma(j) == zero
+                    ? zero
+                    : mtl::dot<Accumulator, value_type>(r_hat[j], r_hat[0]) / sigma(j);
             }
 
             gamma(ell) = gamma_a(ell);

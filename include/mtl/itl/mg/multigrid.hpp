@@ -105,8 +105,30 @@ public:
     // const: the cycles read the hierarchy and call the stored smoothers and
     // coarse solver, which std::function calls through a const object.
     // solve() const reached vcycle through a const_cast (issue 867).
+    //
+    // level must name a level of the hierarchy: one at or past the coarsest,
+    // or a negative one, which converted to a huge size_t, read smoothers_,
+    // levels_ and restrictors_ out of bounds (issue 1103). Checked in every
+    // build, once per call; the recursion below it is not checked again.
     void vcycle(vector_type& x, const vector_type& b, int level = 0) const {
-        size_type l = static_cast<size_type>(level);
+        vcycle_at(x, b, checked_level(level, "vcycle"));
+    }
+
+    /// W-cycle: like V-cycle but recurses twice at each level.
+    void wcycle(vector_type& x, const vector_type& b, int level = 0) const {
+        wcycle_at(x, b, checked_level(level, "wcycle"));
+    }
+
+private:
+    size_type checked_level(int level, const char* who) const {
+        if (level < 0 || static_cast<size_type>(level) >= n_levels_)
+            ::mtl::detail::throw_or_abort(std::out_of_range(
+                std::string("multigrid::") + who + ": level " + std::to_string(level)
+                + " is outside the hierarchy's " + std::to_string(n_levels_) + " levels"));
+        return static_cast<size_type>(level);
+    }
+
+    void vcycle_at(vector_type& x, const vector_type& b, size_type l) const {
 
         // Base case: coarsest level -- solve directly
         if (l == n_levels_ - 1) {
@@ -128,7 +150,7 @@ public:
         // Recurse on coarse grid
         size_type nc = levels_[l + 1].num_rows();
         vector_type e_coarse(nc, Value{0});
-        vcycle(e_coarse, r_coarse, level + 1);
+        vcycle_at(e_coarse, r_coarse, l + 1);
 
         // Prolongate correction and add to x
         auto e_fine = prolongate<Accumulator>(prolongators_[l], e_coarse);
@@ -140,10 +162,7 @@ public:
             smoothers_[l](x, b);
     }
 
-    /// W-cycle: like V-cycle but recurses twice at each level.
-    void wcycle(vector_type& x, const vector_type& b, int level = 0) const {
-        size_type l = static_cast<size_type>(level);
-
+    void wcycle_at(vector_type& x, const vector_type& b, size_type l) const {
         if (l == n_levels_ - 1) {
             coarse_solve_(x, b);
             return;
@@ -165,9 +184,9 @@ public:
         // Recurse TWICE for W-cycle. Not at the coarsest level: its solver
         // is exact, so a second solve with the same right-hand side gives the
         // same e_coarse and costs a full coarse solve (issue 925).
-        wcycle(e_coarse, r_coarse, level + 1);
+        wcycle_at(e_coarse, r_coarse, l + 1);
         if (l + 2 < n_levels_)
-            wcycle(e_coarse, r_coarse, level + 1);
+            wcycle_at(e_coarse, r_coarse, l + 1);
 
         auto e_fine = prolongate<Accumulator>(prolongators_[l], e_coarse);
         for (size_type i = 0; i < n; ++i)
@@ -178,6 +197,7 @@ public:
             smoothers_[l](x, b);
     }
 
+public:
     /// Apply V-cycle as operator() for use as a stand-alone solver iteration.
     void operator()(vector_type& x, const vector_type& b) const {
         vcycle(x, b, 0);

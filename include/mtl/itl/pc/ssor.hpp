@@ -50,6 +50,7 @@
 #include <cassert>
 #include <mtl/itl/detail/zero_diagonal.hpp>
 #include <cstddef>
+#include <type_traits>
 #include <mtl/math/identity.hpp>
 #include <mtl/itl/smoother/sor.hpp>
 
@@ -71,6 +72,12 @@ class ssor {
     using value_type = typename Matrix::value_type;
     using size_type  = typename Matrix::size_type;
 public:
+    /// A temporary, where the smoother would keep a reference to it: a
+    /// compile error (issue 1103). coordinate2D and ell_matrix own a copy.
+    explicit ssor(const Matrix&& A, value_type omega = value_type(1))
+        requires (!std::is_constructible_v<smoother::symmetric_sor<Matrix, Accumulator>,
+                                           const Matrix&&, value_type>) = delete;
+
     explicit ssor(const Matrix& A, value_type omega = value_type(1))
         : n_((detail::require_square(A, "ssor"), A.num_rows())), sm_(A, omega)
     {

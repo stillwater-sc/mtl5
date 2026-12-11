@@ -29,7 +29,15 @@ class jacobi {
     using value_type = typename Matrix::value_type;
     using size_type  = typename Matrix::size_type;
 public:
+    /// The sweeps read A through a reference, so a temporary would dangle
+    /// once the constructor returns: building from one is a compile error
+    /// (issue 1103). The coordinate2D and ell_matrix forms own a copy and
+    /// take temporaries.
+    explicit jacobi(const Matrix&& A) = delete;
+
     explicit jacobi(const Matrix& A) : A_(A), dia_inv_(A.num_rows()) {
+        // The sweep reads A(i, j) for every j < rows (issue 1103).
+        detail::require_square(A, "jacobi");
         for (size_type i = 0; i < A.num_rows(); ++i) {
             if (A(i, i) == math::zero<value_type>())
                 detail::throw_zero_diagonal("jacobi", i);
@@ -80,7 +88,15 @@ class jacobi<mat::compressed2D<Value, Parameters>, Accumulator> {
     using value_type  = Value;
     using size_type   = typename matrix_type::size_type;
 public:
+    /// The sweeps read A through a reference, so a temporary would dangle
+    /// once the constructor returns: building from one is a compile error
+    /// (issue 1103). The coordinate2D and ell_matrix forms own a copy and
+    /// take temporaries.
+    explicit jacobi(const matrix_type&& A) = delete;
+
     explicit jacobi(const matrix_type& A) : A_(A), dia_inv_(A.num_rows()) {
+        // The sweep indexes x by A's column indices (issue 1103).
+        detail::require_square(A, "jacobi");
         const auto& starts  = A.ref_major();
         const auto& indices = A.ref_minor();
         const auto& data    = A.ref_data();

@@ -23,11 +23,14 @@
 #include <cmath>
 #include <cstddef>
 
+#include <mtl/itl/pc/block_diagonal.hpp>
+#include <mtl/itl/pc/diagonal.hpp>
 #include <mtl/itl/pc/ic_0.hpp>
 #include <mtl/itl/pc/ildl.hpp>
 #include <mtl/itl/pc/ilu_0.hpp>
 #include <mtl/itl/pc/ilut.hpp>
 #include <mtl/mat/compressed2D.hpp>
+#include <mtl/mat/coordinate2D.hpp>
 #include <mtl/mat/inserter.hpp>
 #include <mtl/vec/dense_vector.hpp>
 
@@ -182,4 +185,34 @@ TEST_CASE("the incomplete factorizations are exact on a tridiagonal at large n (
     ld.adjoint_solve(x, b);   CHECK(relative_residual(A, x, b) < 1e-13);
     ilu.solve(x, b);          CHECK(relative_residual(A, x, b) < 1e-13);
     ilut.solve(x, b);         CHECK(relative_residual(A, x, b) < 1e-13);
+}
+
+TEST_CASE("pc::diagonal and block_diagonal on coordinate2D set up in O(nnz) (issue 1103)", "[itl][pc][1103]") {
+    // Both read A(i, i) or A(i, j), and coordinate2D's lookup scans every
+    // stored entry: O(n nnz) and O(n bs nnz). They read the triplets once now.
+    // Grids of 32^2 and 128^2, a 16x step in n and nnz: linear work takes
+    // ~16x as long, the old loops ~256x. The bound is 64x.
+    auto coo = [](std::size_t g) {
+        const sparse A = stencil(g, 0.0);
+        mat::coordinate2D<double> C(A.num_rows(), A.num_cols());
+        const auto& st = A.ref_major();
+        const auto& ix = A.ref_minor();
+        const auto& dv = A.ref_data();
+        for (std::size_t i = 0; i < A.num_rows(); ++i)
+            for (auto p = st[i]; p < st[i + 1]; ++p) C.insert(i, ix[p], dv[p]);
+        return C;
+    };
+    using coo_t = mat::coordinate2D<double>;
+    const coo_t small = coo(32), large = coo(128);
+    auto diag_time = [](const coo_t& C) {
+        return best_of(5, [&] { const itl::pc::diagonal<coo_t> M(C); (void)M; });
+    };
+    auto block_time = [](const coo_t& C) {
+        return best_of(5, [&] { const itl::pc::block_diagonal<coo_t> M(C, 4); (void)M; });
+    };
+    const double d_ratio = diag_time(large) / diag_time(small);
+    const double b_ratio = block_time(large) / block_time(small);
+    INFO("setup time ratio for a 16x larger n: diagonal " << d_ratio << ", block_diagonal " << b_ratio);
+    CHECK(d_ratio < max_ratio);
+    CHECK(b_ratio < max_ratio);
 }

@@ -55,6 +55,14 @@ mat::compressed2D<Value> to_compressed(const mat::ell_matrix<Value, Parameters>&
     return C;
 }
 
+/// Whether M is a coordinate2D, whose A(i, j) scans every stored entry: the
+/// preconditioners that read A(i, j) n or n bs times read its triplets once
+/// instead (issue 1103).
+template <typename M>
+inline constexpr bool is_coordinate2D_v = false;
+template <typename Value, typename Parameters>
+inline constexpr bool is_coordinate2D_v<mat::coordinate2D<Value, Parameters>> = true;
+
 /// The owned compressed2D copy, as a base constructed before the smoother.
 template <typename Value>
 struct owned_csr {
