@@ -832,3 +832,24 @@ TEST_CASE("pc::diagonal and block_diagonal reject a coordinate2D entry outside t
     CHECK_THROWS_AS(itl::pc::diagonal<coo>(D), std::out_of_range);
     CHECK_THROWS_AS(itl::pc::block_diagonal<coo>(D, 3), std::out_of_range);
 }
+
+TEST_CASE("block_diagonal with a block size beyond n is one block (#1108 review)", "[itl][pc][1103]") {
+    // (n + bs - 1) / bs wrapped to 0 blocks for bs = SIZE_MAX: compressed2D's
+    // solve() wrote nothing, and coordinate2D's triplets indexed an empty
+    // block list. Any bs >= n is one block, the whole matrix: exact LU.
+    const csr A = make(2, {{0, 0, 2.0}, {0, 1, 1.0}, {1, 0, 1.0}, {1, 1, 3.0}});
+    mat::coordinate2D<double> C(2, 2);
+    C.insert(0, 0, 2.0); C.insert(0, 1, 1.0); C.insert(1, 0, 1.0); C.insert(1, 1, 3.0);
+    vec_t b(2);
+    b(0) = 3.0; b(1) = 4.0;   // A (1, 1)
+    for (const std::size_t bs : {std::size_t(2), std::size_t(5), std::numeric_limits<std::size_t>::max()}) {
+        CAPTURE(bs);
+        vec_t x(2, -7.0), y(2, -7.0);
+        itl::pc::block_diagonal<csr>(A, bs).solve(x, b);
+        itl::pc::block_diagonal<mat::coordinate2D<double>>(C, bs).solve(y, b);
+        CHECK(x(0) == 1.0);
+        CHECK(x(1) == 1.0);
+        CHECK(y(0) == 1.0);
+        CHECK(y(1) == 1.0);
+    }
+}

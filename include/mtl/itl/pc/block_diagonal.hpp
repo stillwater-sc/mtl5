@@ -30,7 +30,10 @@ public:
         detail::require_square(A, "block_diagonal");
         if (block_size == 0)
             ::mtl::detail::throw_or_abort(std::invalid_argument("block_diagonal: block_size must be at least 1"));
-        nb_ = (n_ + bs_ - 1) / bs_;  // number of blocks (last may be smaller)
+        // The number of blocks, the last one possibly smaller. Not
+        // (n + bs - 1) / bs: for bs near SIZE_MAX that wraps to 0 blocks, and
+        // solve() wrote nothing (#1108 review).
+        nb_ = n_ / bs_ + (n_ % bs_ != 0 ? 1 : 0);
         extract_and_factor(A);
     }
 
