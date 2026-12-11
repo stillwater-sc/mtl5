@@ -8,6 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import check_example_output as c  # noqa: E402
 
+SIZES = [63, 255, 1023, 4095]
 SWEEP_HEAD = ("      n  3 levels: coarse      V-cycles      MG-PCG    full: levels   V-cycles    MG-PCG\n")
 SWEEP_TAIL = ("With 3 fixed levels the coarse grid grows with n, and 100 sweeps stop\n")
 
@@ -31,29 +32,37 @@ def multigrid(rows):
 
 class Multigrid(unittest.TestCase):
     def test_a_flat_converged_sweep_passes(self):
-        self.assertEqual(c.multigrid_claims(multigrid([row(n) for n in (63, 255, 1023, 4095)])), [])
+        self.assertEqual(c.multigrid_claims(multigrid([row(n) for n in SIZES]), SIZES), [])
 
     def test_a_full_v_cycle_that_did_not_converge_fails(self):
         out = multigrid([row(63), row(255), row(1023, vfull="not in 100"), row(4095, vfull="not in 100")])
-        self.assertIn("did not converge at n = 1023, 4095", " ".join(c.multigrid_claims(out)))
+        self.assertIn("did not converge at n = 1023, 4095", " ".join(c.multigrid_claims(out, SIZES)))
 
     def test_a_full_mg_pcg_that_did_not_converge_fails(self):
         # "not in 500" fills its column and touches the V-cycle count before it.
         out = multigrid([row(63), row(255), row(1023, pfull="not in 500"), row(4095, pfull="not in 500")])
         self.assertIn("5not in 500", out)
-        self.assertIn("did not converge at n = 1023, 4095", " ".join(c.multigrid_claims(out)))
+        self.assertIn("did not converge at n = 1023, 4095", " ".join(c.multigrid_claims(out, SIZES)))
 
     def test_a_row_that_cannot_be_read_fails(self):
         out = multigrid([row(63), row(255), "   1023   garbled\n", row(4095)])
-        self.assertIn("cannot read the multigrid sweep rows", " ".join(c.multigrid_claims(out)))
+        self.assertIn("cannot read the multigrid sweep rows", " ".join(c.multigrid_claims(out, SIZES)))
 
     def test_a_count_that_is_not_flat_fails(self):
-        out = multigrid([row(63, vfull="5"), row(255, vfull="9")])
-        self.assertIn("V-cycle counts are [5, 9]", " ".join(c.multigrid_claims(out)))
+        out = multigrid([row(63, vfull="5"), row(255, vfull="9"), row(1023), row(4095)])
+        self.assertIn("V-cycle counts are [5, 9, 5, 5]", " ".join(c.multigrid_claims(out, SIZES)))
+
+    def test_a_missing_size_fails(self):
+        out = multigrid([row(63), row(255)])
+        self.assertIn("has the sizes [63, 255]; the example sweeps [63, 255, 1023, 4095]",
+                      " ".join(c.multigrid_claims(out, SIZES)))
+
+    def test_the_sizes_come_from_the_example(self):
+        self.assertEqual(c.multigrid_sizes(), SIZES)
 
     def test_an_mg_pcg_count_that_grows_fails(self):
         out = multigrid([row(n, pfull=str(p)) for n, p in ((63, 4), (255, 8), (1023, 16), (4095, 32))])
-        self.assertIn("MG-PCG iteration counts are [4, 8, 16, 32]", " ".join(c.multigrid_claims(out)))
+        self.assertIn("MG-PCG iteration counts are [4, 8, 16, 32]", " ".join(c.multigrid_claims(out, SIZES)))
 
 
 class Traces(unittest.TestCase):

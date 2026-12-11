@@ -117,7 +117,14 @@ def check_traces(build):
 # -- the claims ---------------------------------------------------------------
 # Each takes the example's output and returns the claims that do not hold.
 
-def multigrid_claims(out):
+def multigrid_sizes():
+    """The sizes multigrid_poisson.cpp sweeps: its `for (std::size_t n : {...})`."""
+    src = (ROOT / "examples" / "phase13_krylov_multigrid" / "multigrid_poisson.cpp").read_text()
+    m = re.search(r"for \(std::size_t n : \{([0-9, ]+)\}\)", src)
+    return [int(v) for v in m.group(1).split(",")] if m else []
+
+
+def multigrid_claims(out, sizes=None):
     bad = []
     # "Only the symmetric smoother with the exact coarse solve gives a symmetric
     # B (to rounding)": that row's asymmetry at rounding level, the others not.
@@ -156,6 +163,11 @@ def multigrid_claims(out):
         unread = [ln.strip() for ln, r in zip(lines, rows) if not r]
         return bad + [f"cannot read the multigrid sweep rows {unread or '(none)'}"]
     rows = [r.groups() for r in rows]
+    # Every size the example sweeps, in order: a missing row hides its result.
+    want = multigrid_sizes() if sizes is None else sizes
+    got = [int(r[0]) for r in rows]
+    if not want or got != want:
+        return bad + [f"the multigrid sweep has the sizes {got}; the example sweeps {want}"]
     failed = [n for n, _, _, v, p in rows if not v.isdigit() or not p.isdigit()]
     if failed:
         bad.append(f"the full hierarchy did not converge at n = {', '.join(failed)}: the text says it does")
