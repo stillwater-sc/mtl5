@@ -19,6 +19,17 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
   - **Tested on the Jetson Orin Nano** in `float` and `double`, both orientations and both memory kinds.
   - `eigen_symmetric`'s result is now a named aggregate, `detail::eigen_symmetric_result`, with the same two members.
 
+- **The Adreno 623 on two Vulkan drivers** (issue 1088, #1095, #1098). `docs/benchmarks/adreno-vulkan-drivers.md` compares Mesa's Turnip (arduino-ventuno) and Qualcomm's driver (evk-iq8275) with one `mtl5_bench` binary.
+  - **The CPUs are the same chip** and measure within 1–5%.
+  - **Turnip's GPU gemm is about 1.4 times faster** (62–71 GFLOP/s against 46–49). The factorizations are within 3% on the two drivers.
+  - **The GPU loses to 4 CPU cores everywhere,** by 2.1 times (LU at 4096) to 3.9 times (Cholesky).
+- **The two Adreno boards' sessions in `benchmarks/data`** (issue 1088, #1099, #1100): two large Vulkan sessions each for evk-iq8275 and arduino-ventuno-q, one at `ec3258e` (the driver page's numbers) and one with #1097. The backends page now shows the Ventuno's GPU gemm at 62–72 GFLOP/s, up from about 17 in its earlier medium session.
+
+### Fixed
+
+- **`mtl5_bench` skips GPU entries larger than the Vulkan device's buffer limit** (issue 1088, #1097). `accel/gemv.n8192` failed in every GPU memory space on the Adreno 623: its 256 MiB matrix is larger than the device's `maxStorageBufferRange` of 128 MiB. Such entries are now listed as skipped, with the reason, which also keeps LU and Cholesky above the limit from being timed as GPU rows while the host routine runs them. New `runtime::vulkan::max_buffer_bytes()` (C: `mtl5_vulkan_max_buffer_bytes()`) reports the limit. CUDA, Metal and HIP report no limit. Verified on both Adreno drivers.
+- **The device backends page says plainly whether a GPU is faster** (issue 1034, #1101). A note read "the GPU beats the host in device memory at no size measured" when the GPU lost at every size. The notes now read, for example, "against its own CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU". The other forms are "faster from n = 1024 up", "faster only at" the sizes named, and "not faster" when a size ties. A size counts as compared only when both sides ran it and passed their checks.
+
 ### Performance
 
 - **A faster `strsm.comp`** for the Vulkan LU and Cholesky (issue 1088, #1093). The substitution reads L eight elements of a row at a time, needs one barrier per step instead of two, and holds its columns as `vec4`s; each sum keeps its order.
