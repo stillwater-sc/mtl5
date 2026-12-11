@@ -281,23 +281,9 @@ auto sqrtm_cond(const M& A) {
     for (std::size_t i = 0; i < A.num_rows(); ++i)
         for (std::size_t j = 0; j < A.num_rows(); ++j) Ad(i, j) = A(i, j);
     const auto F = sqrtm<Accumulator>(Ad);
-    // L_sqrt(A, E) solves X L + L X = E with X = sqrtm(A), and L_sqrt(A^H, E)
-    // the same with X^H = sqrtm(A^H). X and the Schur forms of X and X^H are
-    // computed once, not again for each of normest1's columns, as
-    // sqrtm_frechet would (issue 1105): three Schur decompositions per column.
-    const auto Fh = detail::frechet_impl::adjoint_of(F);
-    const auto [Q, S] = schur<Accumulator>(F);
-    const auto [Qh, Sh] = schur<Accumulator>(Fh);
-    auto deriv = [](const mat::dense2D<T>& Qx, const mat::dense2D<T>& Sx) {
-        return [&Qx, &Sx](const mat::dense2D<T>& E) {
-            auto s = detail::sylvester_schur_solve<Accumulator>(Qx, Sx, Qx, Sx, E, sylvester_sign::plus);
-            if (s.perturbed)
-                throw std::runtime_error("mtl::sqrtm_cond: the Sylvester equation X L + L X = E is singular "
-                                         "to working precision, so the derivative is not determined");
-            return std::move(s.X);
-        };
-    };
-    return detail::frechet_impl::cond_estimate_pair(Ad, F, deriv(Q, S), deriv(Qh, Sh));
+    return detail::frechet_impl::cond_estimate(Ad, F, [](const mat::dense2D<T>& X, const mat::dense2D<T>& E) {
+        return sqrtm_frechet<Accumulator>(X, E).L;
+    });
 }
 
 } // namespace mtl

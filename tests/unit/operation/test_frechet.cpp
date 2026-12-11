@@ -385,8 +385,8 @@ TEST_CASE("frechet: condition number estimates for complex A against the exact K
 }
 
 TEST_CASE("sqrtm_cond: a perturbed Sylvester solve throws (issue 1105)", "[operation][frechet]") {
-    // sqrtm_cond solves X L + L X = E from X's Schur form, computed once; a
-    // perturbed pivot still means the derivative is not determined.
+    // X L + L X = E with X = sqrtm(A) nearly singular: a perturbed pivot means
+    // the derivative is not determined, and sqrtm_cond says so.
     mat::dense2D<double> A(2, 2);
     A(0, 0) = 1e-17; A(0, 1) = 1.0; A(1, 0) = 0.0; A(1, 1) = 1e-17;
     CHECK_THROWS_AS(sqrtm_cond(A), std::runtime_error);
