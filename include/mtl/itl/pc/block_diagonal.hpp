@@ -124,9 +124,11 @@ private:
             // One pass over the triplets: A(i, j) scans every entry, so the
             // blocks cost O(n bs nnz) (issue 1103). Duplicates are summed from
             // zero in their stored order, as A(i, j) sums them: the same bits.
-            for (const auto& [r, c, v] : A.ref_entries())
+            for (const auto& [r, c, v] : A.ref_entries()) {
+                detail::require_entry_in_range(A, r, c, "block_diagonal");
                 if (r / bs_ == c / bs_)
                     blocks_[r / bs_](r % bs_, c % bs_) += v;
+            }
         }
 
         for (size_type blk = 0; blk < nb_; ++blk) {

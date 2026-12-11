@@ -72,9 +72,14 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
     // and u_hat[j] scale as K^j, and sigma(j) = r_hat[j]^H r_hat[j] as
     // K^(2j): with M or A scaled by 2^+-300 and ell = 2 that left double's
     // range (error 3 or 6 after one iteration), and at 2^+-600 r_hat[2]
-    // itself did. So the first product sets ks to the exponent of ||K||, as
-    // max |K u| / max |u| shows it, when K^(2 ell) at that scale would come
-    // within a square root of the range. Every quantity of the method then
+    // itself did. So the first product sets ks to its growth exponent,
+    // e = log2(max |K u| / max |u|), when K^(2 ell) at that scale would come
+    // within a square root of the range. That is K's scale as one vector
+    // shows it, and it is what a K scaled as a whole (an A or M off by a
+    // power of two) needs. It is not ||K||: where K's growth itself varies
+    // by more than about 2^(256 / ell) over the space, some power may still
+    // leave the range, as it did before; no single scale keeps every power
+    // of such a K in range. Every quantity of the method then
     // scales by a power of two of 2^-ks: exactly, without rounding, so the
     // iterates are those of the unscaled K, bit for bit, wherever those were
     // in range. Internal x tracks z' with (2^-ks K) z' = b, so z = 2^-ks z'.

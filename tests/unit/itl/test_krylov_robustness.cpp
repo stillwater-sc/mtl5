@@ -670,9 +670,14 @@ struct given_diagonal_1103 {
 
 template <typename T>
 double max_rel_diff(const vec::dense_vector<T>& x, const vec::dense_vector<T>& ref) {
+    // A NaN difference is infinitely far: std::max would keep the previous m
+    // and let an all-NaN x pass as equal (issue 1103).
     double m = 0.0;
-    for (std::size_t i = 0; i < x.size(); ++i)
-        m = std::max(m, double(std::abs(x(i) - ref(i)) / std::abs(ref(i))));
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        const double d = double(std::abs(x(i) - ref(i)) / std::abs(ref(i)));
+        if (!(d <= std::numeric_limits<double>::max())) return std::numeric_limits<double>::infinity();
+        m = std::max(m, d);
+    }
     return m;
 }
 

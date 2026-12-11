@@ -14,6 +14,10 @@
 // (a multigrid captures its smoothers by value).
 #include <cstddef>
 #include <memory>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <mtl/detail/exceptions.hpp>
 #include <mtl/mat/compressed2D.hpp>
 #include <mtl/mat/coordinate2D.hpp>
 #include <mtl/mat/ell_matrix.hpp>
@@ -62,6 +66,19 @@ template <typename M>
 inline constexpr bool is_coordinate2D_v = false;
 template <typename Value, typename Parameters>
 inline constexpr bool is_coordinate2D_v<mat::coordinate2D<Value, Parameters>> = true;
+
+/// Throws std::out_of_range unless the triplet (r, c) lies inside A. insert()
+/// does not check its indices; compress() does, and the smoothers' copy goes
+/// through it. A preconditioner that reads the triplets itself checks each
+/// one as it reads it, or an out-of-range row is a write past its arrays
+/// (issue 1103). std::cmp_less is right for a signed size_type too.
+template <typename Matrix, typename Index>
+void require_entry_in_range(const Matrix& A, Index r, Index c, const char* who) {
+    if (std::cmp_less(r, 0) || !std::cmp_less(r, A.num_rows())
+        || std::cmp_less(c, 0) || !std::cmp_less(c, A.num_cols()))
+        ::mtl::detail::throw_or_abort(
+            std::out_of_range(std::string(who) + ": coordinate2D entry index out of range"));
+}
 
 /// The owned compressed2D copy, as a base constructed before the smoother.
 template <typename Value>

@@ -33,8 +33,10 @@ public:
             // diagonal cost O(n nnz) (issue 1103). Duplicates are summed from
             // zero in their stored order, as A(i, i) sums them: the same bits.
             d = vec::dense_vector<value_type>(A.num_rows(), math::zero<value_type>());
-            for (const auto& [r, c, v] : A.ref_entries())
+            for (const auto& [r, c, v] : A.ref_entries()) {
+                detail::require_entry_in_range(A, r, c, "pc::diagonal");
                 if (r == c) d(r) += v;
+            }
         } else {
             d = mtl::diagonal(A);
         }

@@ -812,3 +812,23 @@ TEST_CASE("pc::diagonal and block_diagonal on coordinate2D read the triplets onc
         for (std::size_t i = 0; i < n; ++i) CHECK(xc(i) == xa(i));
     }
 }
+
+TEST_CASE("pc::diagonal and block_diagonal reject a coordinate2D entry outside the matrix (issue 1103)",
+          "[itl][pc][1103]") {
+    // insert() does not check indices; compress() does, and so did the
+    // A(i, j) lookups, which only ever asked for positions inside. Reading the
+    // triplets directly, a row of 5 in a 3 x 3 matrix wrote past the diagonal
+    // and past the blocks. It throws, as the smoothers' compress() does.
+    mat::coordinate2D<double> C(3, 3);
+    for (std::size_t i = 0; i < 3; ++i) C.insert(i, i, 2.0);
+    C.insert(5, 5, 1.0);
+    using coo = mat::coordinate2D<double>;
+    CHECK_THROWS_AS(itl::pc::diagonal<coo>(C), std::out_of_range);
+    CHECK_THROWS_AS(itl::pc::block_diagonal<coo>(C, 2), std::out_of_range);
+    CHECK_THROWS_AS(itl::smoother::jacobi<coo>(C), std::out_of_range);
+    mat::coordinate2D<double> D(3, 3);
+    for (std::size_t i = 0; i < 3; ++i) D.insert(i, i, 2.0);
+    D.insert(0, 7, 1.0);   // a column outside, in a row inside
+    CHECK_THROWS_AS(itl::pc::diagonal<coo>(D), std::out_of_range);
+    CHECK_THROWS_AS(itl::pc::block_diagonal<coo>(D, 3), std::out_of_range);
+}
