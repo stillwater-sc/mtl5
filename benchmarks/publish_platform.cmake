@@ -284,6 +284,12 @@ if(DATA_ONLY)
     endif()
     return()
 endif()
+# Published as a card session now: a marker left by an earlier DATA_ONLY publish
+# of this session would keep it out of the discovery below.
+if(NOT DRY_RUN AND EXISTS "${DATA}/${DATA_ONLY_MARKER}")
+    file(REMOVE "${DATA}/${DATA_ONLY_MARKER}")
+    note("removed ${DATA_REL}/${DATA_ONLY_MARKER}: this session is now a card session")
+endif()
 
 # -- 3. the card page --------------------------------------------------------------
 # One page per machine and class (#885). `medium` is the standard card,

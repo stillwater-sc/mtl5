@@ -55,7 +55,8 @@ def find_exe(build, target):
 def diff_json(a, b, path="$"):
     """The first difference between two parsed JSON values, or None."""
     if isinstance(a, bool) or isinstance(b, bool) or a is None or b is None or isinstance(a, str):
-        return None if a == b else f"{path}: {b!r} in the trace, {a!r} now"
+        # type() as well: True == 1 in Python, but a bool turned number is a change.
+        return None if type(a) is type(b) and a == b else f"{path}: {b!r} in the trace, {a!r} now"
     if isinstance(a, (int, float)) and isinstance(b, (int, float)):
         if isinstance(a, int) and isinstance(b, int):
             return None if a == b else f"{path}: {b} in the trace, {a} now"
