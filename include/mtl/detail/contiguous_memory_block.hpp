@@ -275,7 +275,7 @@ public:
                     // old storage (v = w where w views v), which must live until the
                     // copy is done (issue 1105). A copy that throws leaves *this as it was.
                     contiguous_memory_block fresh(other.store_.size_);
-                    if (has_elements(other))
+                    if (fresh.has_elements(other))
                         transfer(other.store_.data_, fresh.store_.size_, fresh.store_.data_, /*move=*/false);
                     swap(fresh);
                     return *this;
