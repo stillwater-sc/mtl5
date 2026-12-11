@@ -63,6 +63,8 @@ def diff_json(a, b, path="$"):
         fa, fb = float(a), float(b)
         if math.isnan(fa) and math.isnan(fb):
             return None
+        if math.isinf(fa) or math.isinf(fb):   # the tolerance below would accept inf against a finite value
+            return None if fa == fb else f"{path}: {b!r} in the trace, {a!r} now"
         if abs(fa - fb) <= REL * max(abs(fa), abs(fb)) + ABS:
             return None
         return f"{path}: {b!r} in the trace, {a!r} now"

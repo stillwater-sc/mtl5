@@ -161,7 +161,7 @@ class BackendsPage(unittest.TestCase):
         # The intro says what "from n up" covers, and what a size compared on
         # one side only does to it (issue 1105).
         flat = " ".join(page.split())
-        self.assertIn("**faster from n = 1024 up:** faster at n = 1024 and at every larger size in the table", flat)
+        self.assertIn("**faster from n = 1024 up:** faster at n = 1024 and at every larger size either side ran (a column only other machines have does not count)", flat)
         self.assertIn("A larger size that only one side ran, or where a result failed its check, shows nothing "
                       "either way, so it also ends a \"from n up\"", flat)
 

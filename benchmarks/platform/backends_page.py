@@ -552,8 +552,8 @@ says how each GPU did against its own CPU, and a second against the reference.
 Each note covers both GPU spaces: the data already in GPU memory (`device`)
 and counting the copies to and from the GPU (`copy`). It says one of:
 
-- **faster from n = 1024 up:** faster at n = 1024 and at every larger size in
-  the table;
+- **faster from n = 1024 up:** faster at n = 1024 and at every larger size
+  either side ran (a column only other machines have does not count);
 - **faster only at** the sizes named: faster there, but not at a larger size.
   A larger size that only one side ran, or where a result failed its check,
   shows nothing either way, so it also ends a "from n up"; the note names such
