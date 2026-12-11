@@ -35,7 +35,9 @@ and 1. Its conclusion is computed from the run.
   | 1 | 0 | 0 | 6.6e-5 |
 
   With α = 1, both float32 filters end at error 4.189, against 4.188 in
-  float64.
+  float64. The float32 digits are from GCC 15 at `-O3`; with every rounding
+  magnified about 10⁶ times, another compiler gives others (GCC 13: a gap of
+  1.5 at α = 1e-3 and 7.7e-5 at α = 1), with the same pattern.
 - **In low precision, keep W₀ small:** α near 1, or a κ for which n + λ is not
   tiny. Changing the factorization doesn't help.
 - **LDLᵀ doesn't avoid the square root.** Its sigma points are

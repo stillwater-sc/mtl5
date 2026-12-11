@@ -18,9 +18,10 @@ The build directory must have the examples built (MTL5_BUILD_EXAMPLES=ON, the
 default). Numbers in a trace are compared with a relative tolerance of 1e-6
 and an absolute one of 1e-10, so that a residual at rounding level may differ
 in its digits; everything else (keys, strings, integers, lengths) must match.
-The claims are checked on the values the example prints. CI runs this on one
-Linux GCC build: another compiler can round differently in the last digits the
-docs quote.
+The claims are checked on the values the example prints. Values that rounding
+magnifies (the bearing-only UKF's float32 filters) differ between compilers, so
+only the pattern the docs draw from them is checked. CI runs this on one Linux
+GCC build.
 
 Exit: 0 when everything matches, 1 when something does not, 2 on bad usage.
 """
@@ -146,15 +147,27 @@ def multigrid_claims(out):
 
 def bearing_claims(out):
     # docs/examples/ukf-cholesky-vs-ldlt.md and examples/ukf_bearing_only/README.md
-    # quote these values from the output.
+    # quote these values from the output. W_0, the step-0 bias and the float64
+    # gap are the same on every compiler; the float32 filters magnify each
+    # rounding about 1e6 times, so their digits are not (GCC 13 and GCC 15
+    # differ), and only the pattern the docs draw from them is checked.
+    bad = []
     quoted = {
         "W_0 = -986894 at alpha = 1e-3": r"^\s*0\.001\s+-986894\s",
         "the float32 step-0 bias 2.2e-2": r"step-0 bias is already 2\.2e-02",
-        "the float32 filters drift up to 1.9 apart": r"drift up to 1\.9e\+00 apart",
-        "cond(P) peaks at about 1e3": r"cond\(P\) peaks at 1\.0e\+03",
-        "the gap at alpha = 1 is 6.6e-5": r"from 1\.9e\+00 to 6\.6e-05",
+        "the float64 filters agree to 7.8e-8 at alpha = 1e-3": r"agree to 7\.8e-08 at alpha = 1e-3",
     }
-    return [f"the docs say {k}; the output does not" for k, rx in quoted.items() if not re.search(rx, out, re.M)]
+    bad += [f"the docs say {k}; the output does not" for k, rx in quoted.items() if not re.search(rx, out, re.M)]
+    m = re.search(r"from ([0-9.e+-]+) to ([0-9.e+-]+)\. With alpha = 1 both float32", out)
+    if not m:
+        return bad + ["the float32 gap sentence is missing"]
+    small_alpha, alpha_one = float(m.group(1)), float(m.group(2))
+    if small_alpha < 0.1:
+        bad.append(f"the float32 gap at alpha = 1e-3 is {small_alpha}: the docs say it is of order 1")
+    if alpha_one * 1000 > small_alpha:
+        bad.append(f"the float32 gap falls from {small_alpha} to {alpha_one} at alpha = 1: "
+                   "the docs say by more than 1000 times")
+    return bad
 
 
 def comparison_claims(out):
