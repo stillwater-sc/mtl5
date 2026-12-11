@@ -271,11 +271,13 @@ public:
                 // the allocation is compiled only there, so same-size copy
                 // assignment still works in a shared space whose runtime does not allocate.
                 if constexpr (AllocatingMemorySpace<Space, Value>) {
+                    // Copy into the new storage before the swap: other may view the
+                    // old storage (v = w where w views v), which must live until the
+                    // copy is done (issue 1105). A copy that throws leaves *this as it was.
                     contiguous_memory_block fresh(other.store_.size_);
-                    swap(fresh);   // fresh now holds the old storage, which other may
-                                   // view (v = w where w views v): it lives until the copy is done
                     if (has_elements(other))
-                        transfer(other.store_.data_, store_.size_, store_.data_, /*move=*/false);
+                        transfer(other.store_.data_, fresh.store_.size_, fresh.store_.data_, /*move=*/false);
+                    swap(fresh);
                     return *this;
                 } else {
                     throw_or_abort(std::domain_error(
