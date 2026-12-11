@@ -37,7 +37,7 @@ since every JSON under benchmarks/data carries a sidecar (check_sidecars.sh).
 previous: prints the session NEW is compared with, for track.sh: the latest
 session directory in DATA (benchmarks/data/<machine>/mtl5_bench) named before
 NEW's directory name, of NEW's class, with a CPU run (native, native-fast or
-blas). A device session (#1034: cuda, metal or hip runs only) shares no run
+blas) and a run in common with NEW (which compare needs). A device session (#1034: cuda, metal or hip runs only) shares no run
 with a tracking session, and another class measures other sizes, so both are
 passed over (issue 1105). Prints nothing when there is none: the machine's
 first session of that class.
@@ -410,8 +410,10 @@ def cmd_previous(a):
     data = Path(a.data)
     if not data.is_dir():
         return 0
+    new_runs = {p.name for p in new.glob("*-t*.json")}
     for s in sorted((d for d in data.iterdir() if d.is_dir() and d.name < new.name), reverse=True):
-        if not has_cpu_run(s):
+        # A CPU run, and a run in common with NEW, which compare needs.
+        if not has_cpu_run(s) or not new_runs & {p.name for p in s.glob("*-t*.json")}:
             continue
         try:
             _, scls, _ = session_info(s)

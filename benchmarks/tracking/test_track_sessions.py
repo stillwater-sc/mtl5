@@ -263,6 +263,13 @@ class Previous(unittest.TestCase):
         new = self.session("20260103T000000Z")
         self.assertEqual(run_previous(self.data, new)[:2], (0, "20260101T000000Z"))
 
+    def test_a_session_with_no_run_in_common_is_passed_over(self):
+        # Other --variants or --threads: compare would refuse the pair.
+        self.session("20260101T000000Z", runs=("native-t1", "blas-t1"))
+        self.session("20260102T000000Z", runs=("blas-t8",))
+        new = self.session("20260103T000000Z", runs=("native-t1",))
+        self.assertEqual(run_previous(self.data, new)[:2], (0, "20260101T000000Z"))
+
     def test_the_first_session_of_a_class_has_none(self):
         self.session("20260101T000000Z", "medium")
         new = self.session("20260102T000000Z", "large")
