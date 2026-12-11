@@ -159,9 +159,11 @@ def multigrid_claims(out):
     failed = [n for n, _, _, v, p in rows if not v.isdigit() or not p.isdigit()]
     if failed:
         bad.append(f"the full hierarchy did not converge at n = {', '.join(failed)}: the text says it does")
-    full = [int(v) for _, _, _, v, _ in rows if v.isdigit()]
-    if len(full) >= 2 and max(full) - min(full) > 1:
-        bad.append(f"the full hierarchy's V-cycle counts are {full}: the text says flat")
+    # "the cycle count flat", and "MG-PCG's above does not" grow with n.
+    for col, what in ((3, "V-cycle"), (4, "MG-PCG iteration")):
+        counts = [int(r[col]) for r in rows if r[col].isdigit()]
+        if len(counts) >= 2 and max(counts) - min(counts) > 1:
+            bad.append(f"the full hierarchy's {what} counts are {counts}: the text says they do not grow with n")
     return bad
 
 

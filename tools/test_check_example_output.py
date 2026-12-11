@@ -49,7 +49,11 @@ class Multigrid(unittest.TestCase):
 
     def test_a_count_that_is_not_flat_fails(self):
         out = multigrid([row(63, vfull="5"), row(255, vfull="9")])
-        self.assertIn("the text says flat", " ".join(c.multigrid_claims(out)))
+        self.assertIn("V-cycle counts are [5, 9]", " ".join(c.multigrid_claims(out)))
+
+    def test_an_mg_pcg_count_that_grows_fails(self):
+        out = multigrid([row(n, pfull=str(p)) for n, p in ((63, 4), (255, 8), (1023, 16), (4095, 32))])
+        self.assertIn("MG-PCG iteration counts are [4, 8, 16, 32]", " ".join(c.multigrid_claims(out)))
 
 
 class Traces(unittest.TestCase):
