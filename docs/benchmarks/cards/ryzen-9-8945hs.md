@@ -20,7 +20,7 @@ Repeatability: 733 of 816 entries within +-5% of the previous session, each sess
 | CPUs | `0,2,4,6,8,10,12,14` (pinned) |
 | clock policy | power scheme copy of Balanced with processor state 100-100% and EPP 0, boost aggressive; AC (governor `mtl5_performance_-_temporary_copy_of_Balanced`) |
 | raw data | [`benchmarks/data/ryzen-9-8945hs/mtl5_bench/20261128T045341Z/`](https://github.com/stillwater-sc/mtl5/tree/main/benchmarks/data/ryzen-9-8945hs/mtl5_bench/20261128T045341Z) |
-| earlier sessions | `20261108T231039Z`, `20261112T030915Z`, `20261112T032806Z`, `20261127T143612Z`, `20261128T014531Z`, `20261128T043319Z` |
+| earlier sessions | `20261108T231039Z`, `20261112T030915Z`, `20261112T032806Z`, `20261128T014531Z`, `20261128T043319Z` |
 
 ## Across the runs
 

@@ -324,13 +324,23 @@ struct lu_numeric {
     /// \throws std::invalid_argument on a size mismatch.
     template <typename VecX, typename VecB>
     void solve_transpose(VecX& x, const VecB& b) const {
+        std::vector<Value> w;
+        solve_transpose(x, b, w);
+    }
+
+    /// solve_transpose(x, b) with the caller's workspace `w`, resized to n, as
+    /// solve(x, b, w) is: native_klu's blocks reuse one buffer (issue 1105, as
+    /// issue 908 for solve). Same arithmetic. `w` must not share storage with
+    /// x or b.
+    template <typename VecX, typename VecB>
+    void solve_transpose(VecX& x, const VecB& b, std::vector<Value>& w) const {
         const std::size_t n = symbolic.n;
         if (static_cast<std::size_t>(x.size()) != n || static_cast<std::size_t>(b.size()) != n)
             throw std::invalid_argument(
                 "lu_numeric::solve_transpose: vector size mismatch (expected " + std::to_string(n) + ")");
         if (n == 0) return;
         require_factor("lu_numeric::solve_transpose");
-        std::vector<Value> w(n);
+        w.resize(n);
         for (std::size_t i = 0; i < n; ++i) w[i] = static_cast<Value>(b(symbolic.col_perm[i]));
         // U^T v = w, forward: column k of U holds U(i, k) for i <= k, diagonal last.
         for (std::size_t k = 0; k < n; ++k) {

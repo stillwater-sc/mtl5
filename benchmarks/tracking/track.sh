@@ -18,8 +18,8 @@
 #        benchmarks/data/<machine>/mtl5_bench/<session>/ of THIS checkout. The
 #        card page stays on its paired sessions (#737): one tracking session
 #        has no repeatability band;
-#      - compares it with the machine's previous published session
-#        (track_sessions.py compare), into benchmarks/data/<machine>/tracking/
+#      - compares it with the machine's previous published session of the
+#        same class (track_sessions.py previous, then compare), into benchmarks/data/<machine>/tracking/
 #        <session>.md and .json.
 #   4. Regenerates docs/benchmarks/tracking.md (track_sessions.py page).
 #   5. --pr: commits all of it on a new branch bench/track-<tag> off the
@@ -37,7 +37,8 @@
 #
 # A machine that cannot be reached, or whose session fails, is reported and
 # skipped; the others still publish. Exit 0 when every selected machine
-# published; 1 when some did not; 2 on bad usage or an unusable checkout.
+# published and, where it has an earlier session of its class, was compared
+# with it; 1 when some did not; 2 on bad usage or an unusable checkout.
 #
 # Run on demand, by hand, when the lab machines are powered on: their power is
 # managed manually, so nothing schedules this (benchmarks/tracking/README.md).
@@ -149,7 +150,7 @@ if [ "$PR" -eq 1 ]; then
     git -C "$ROOT" switch -q -c "bench/track-$TAG" "$SHA" || { log "cannot create the branch bench/track-$TAG"; exit 2; }
 fi
 PY=$(command -v python3 || command -v python) || { log "no python3"; exit 2; }
-published=() missing=()
+published=() missing=() uncompared=()
 for machine in "${MACHINES[@]}"; do
     res="$DEST/$machine/$TAG"
     if [ "${RC[$machine]}" -ne 0 ] || [ ! -f "$res/summary.md" ]; then
@@ -158,25 +159,25 @@ for machine in "${MACHINES[@]}"; do
     fi
     data="$ROOT/benchmarks/data/$machine/mtl5_bench"
     # The previous session: the latest one already published, before this one,
-    # that has a CPU run. A device session (#1034: cuda, metal or hip runs only)
-    # shares no run with a tracking session, so it is passed over.
-    prev=""
-    for s in $(ls -1 "$data" 2>/dev/null | grep -E '^[0-9]{8}T[0-9]{6}Z$' | awk -v t="$TAG" '$0 < t' | sort -r); do
-        if ls -1 "$data/$s" | grep -qE '^(native|native-fast|blas)-t[0-9]+\.json$'; then prev=$s; break; fi
-    done
+    # of its class and with a CPU run (track_sessions.py previous; issue 1105).
+    if ! prev=$("$PY" "$ROOT/benchmarks/tracking/track_sessions.py" previous "$data" "$res" 2>> "$LOGS/$machine.log"); then
+        log "$machine: cannot tell the session's class (see $LOGS/$machine.log)"
+        missing+=("$machine"); continue
+    fi
     if ! cmake -DRESULTS="$res" -DMACHINE="$machine" -DSESSION="$TAG" -DDATA_ONLY=ON \
             -P "$ROOT/benchmarks/publish_platform.cmake" >> "$LOGS/$machine.log" 2>&1; then
         log "$machine: publish_platform refused the session (see $LOGS/$machine.log)"
         missing+=("$machine"); continue
     fi
-    if [ -n "$prev" ]; then
-        "$PY" "$ROOT/benchmarks/tracking/track_sessions.py" compare "$data/$prev" "$data/$TAG" \
+    if [ -z "$prev" ]; then
+        log "$machine: published $TAG, the machine's first $CLASS session (nothing to compare)"
+    elif "$PY" "$ROOT/benchmarks/tracking/track_sessions.py" compare "$data/$prev" "$data/$TAG" \
             --markdown "$ROOT/benchmarks/data/$machine/tracking/$TAG.md" \
-            --json "$ROOT/benchmarks/data/$machine/tracking/$TAG.json" > /dev/null \
-            || log "$machine: published, but the comparison with $prev failed"
+            --json "$ROOT/benchmarks/data/$machine/tracking/$TAG.json" > /dev/null 2>> "$LOGS/$machine.log"; then
         log "$machine: published $TAG, compared with $prev"
     else
-        log "$machine: published $TAG, the machine's first session (nothing to compare)"
+        log "$machine: published $TAG, but the comparison with $prev failed (see $LOGS/$machine.log)"
+        uncompared+=("$machine")
     fi
     published+=("$machine")
 done
@@ -193,6 +194,7 @@ if [ "$PR" -eq 1 ] && [ "${#published[@]}" -gt 0 ]; then
 
 Published: ${published[*]}.
 Not published: ${missing[*]:-none}.
+Published, but the comparison failed: ${uncompared[*]:-none}.
 
 The comparisons are on docs/benchmarks/tracking.md. This is a report: nothing in it gates a merge."
     git -C "$ROOT" add -- "${paths[@]}" \
@@ -201,7 +203,7 @@ The comparisons are on docs/benchmarks/tracking.md. This is a report: nothing in
         && gh pr create --repo stillwater-sc/mtl5 --head "bench/track-$TAG" --base main --title "$msg" --body "$body" \
         || { log "the pull request was not created"; exit 1; }
 fi
-log "published: ${published[*]:-none}; not published: ${missing[*]:-none}"
-[ "${#missing[@]}" -eq 0 ]
+log "published: ${published[*]:-none}; not published: ${missing[*]:-none}; comparison failed: ${uncompared[*]:-none}"
+[ "${#missing[@]}" -eq 0 ] && [ "${#uncompared[@]}" -eq 0 ]
 exit $?
 }

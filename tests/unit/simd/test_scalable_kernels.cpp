@@ -296,4 +296,45 @@ TEST_CASE("a pool worker at another SVE vector length still computes the GEMM",
         }
     CHECK(ok);
 }
+
+// A vector length no vla_tile copy is built for (384 bits: 12 float, 6 double
+// lanes) takes batch's tile, the default in with_gemm_tile's switch (issue
+// 1105). SVE allows any multiple of 128 bits, but no shipping core has 384, so
+// this runs only where the length can be set: QEMU's `-cpu max`, not CI's
+// 128-bit runners, which offer one length.
+TEST_CASE("a vector length no tile is built for takes batch's tile", "[simd][scalable][gemm]") {
+    const int old_vl = prctl(PR_SVE_GET_VL) & PR_SVE_VL_LEN_MASK;
+    const int new_vl = 48;
+    if (prctl(PR_SVE_SET_VL, new_vl) < 0 || (prctl(PR_SVE_GET_VL) & PR_SVE_VL_LEN_MASK) != new_vl) {
+        prctl(PR_SVE_SET_VL, old_vl);
+        SKIP("this machine does not offer a 384-bit SVE vector length");
+    }
+    using mtl::detail::with_gemm_tile;
+    const std::size_t f32 = with_gemm_tile<float, float, float, false>(
+        [](auto tile) { return decltype(tile)::vla_lanes; });
+    const std::size_t f64 = with_gemm_tile<double, double, double, false>(
+        [](auto tile) { return decltype(tile)::vla_lanes; });
+    using T = double;
+    const std::size_t m = 37, n = 41, k = 29;
+    std::vector<T> A(m * k), B(k * n), C(m * n, T(0));
+    for (std::size_t i = 0; i < m * k; ++i) A[i] = value<T>(i, 13);
+    for (std::size_t i = 0; i < k * n; ++i) B[i] = value<T>(i, 14);
+    mtl::detail::gemm_blocked<T>(m, n, k, T(1), A.data(), std::ptrdiff_t(k), 1,
+                                 B.data(), std::ptrdiff_t(n), 1, T(0), C.data(), n, 1);
+    prctl(PR_SVE_SET_VL, old_vl);
+    CHECK(f32 == 0);
+    CHECK(f64 == 0);
+    bool ok = true;
+    for (std::size_t i = 0; i < m && ok; ++i)
+        for (std::size_t j = 0; j < n && ok; ++j) {
+            long double ref = 0, scale = 0;
+            for (std::size_t p = 0; p < k; ++p) {
+                const long double t = static_cast<long double>(A[i * k + p]) * B[p * n + j];
+                ref += t; scale += std::fabs(t);
+            }
+            ok = std::fabs(C[i * n + j] - ref) <= 64 * std::numeric_limits<T>::epsilon() * (scale + 1);
+            if (!ok) FAIL_CHECK("C(" << i << ", " << j << ") = " << C[i * n + j] << ", expected " << double(ref));
+        }
+    CHECK(ok);
+}
 #endif

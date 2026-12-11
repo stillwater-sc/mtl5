@@ -9,6 +9,7 @@ with the same machine's last published session. It reports; it never gates.
     track_sessions.py compare BASELINE NEW [--run-band 2] [--entry-band 10]
                                            [--markdown FILE] [--json FILE]
     track_sessions.py page [--data benchmarks/data] [--out docs/benchmarks/tracking.md]
+    track_sessions.py previous DATA NEW
 
 compare: BASELINE and NEW are session directories (platform.sh results, or
 published benchmarks/data/<machine>/mtl5_bench/<session>/) of the same machine
@@ -32,6 +33,14 @@ a new compiler is not a regression in MTL5.
 
 --json also writes FILE.sysinfo, the report's provenance (the two sessions),
 since every JSON under benchmarks/data carries a sidecar (check_sidecars.sh).
+
+previous: prints the session NEW is compared with, for track.sh: the latest
+session directory in DATA (benchmarks/data/<machine>/mtl5_bench) named before
+NEW's directory name, of NEW's class, with a CPU run (native, native-fast or
+blas). A device session (#1034: cuda, metal or hip runs only) shares no run
+with a tracking session, and another class measures other sizes, so both are
+passed over (issue 1105). Prints nothing when there is none: the machine's
+first session of that class.
 
 page: collects the --json reports under DATA/<machine>/tracking/ and writes
 the tracking page: per machine, the latest report's runs, and its history.
@@ -377,6 +386,43 @@ def cmd_page(a):
     return 0
 
 
+CPU_RUN = ("native", "native-fast", "blas")
+
+
+def has_cpu_run(sdir):
+    """Whether a session has a CPU run (<variant>-t<T>.json with a CPU variant)."""
+    return any(p.name.rsplit("-t", 1)[0] in CPU_RUN for p in sdir.glob("*-t*.json"))
+
+
+def cmd_previous(a):
+    new = Path(a.new)
+    if not new.is_dir():
+        print(f"track_sessions: no session directory {new}", file=sys.stderr)
+        return 2
+    try:
+        _, cls, _ = session_info(new)
+    except (OSError, ValueError) as e:
+        print(f"track_sessions: {new}: {e}", file=sys.stderr)
+        return 1
+    if cls is None:
+        print(f"track_sessions: {new} has no single class", file=sys.stderr)
+        return 1
+    data = Path(a.data)
+    if not data.is_dir():
+        return 0
+    for s in sorted((d for d in data.iterdir() if d.is_dir() and d.name < new.name), reverse=True):
+        if not has_cpu_run(s):
+            continue
+        try:
+            _, scls, _ = session_info(s)
+        except (OSError, ValueError):
+            continue   # an unreadable session is no baseline
+        if scls == cls:
+            print(s.name)
+            return 0
+    return 0
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -390,7 +436,12 @@ def main(argv=None):
     p = sub.add_parser("page", help="write the tracking page from the JSON reports")
     p.add_argument("--data", default="benchmarks/data")
     p.add_argument("--out", default="docs/benchmarks/tracking.md")
+    q = sub.add_parser("previous", help="name the session a new one is compared with")
+    q.add_argument("data", help="the machine's published sessions (benchmarks/data/<machine>/mtl5_bench)")
+    q.add_argument("new", help="the new session's directory")
     a = ap.parse_args(argv)
+    if a.cmd == "previous":
+        return cmd_previous(a)
     if a.cmd == "compare":
         if a.run_band <= 0 or a.entry_band <= 0:
             ap.error("the bands must be positive")

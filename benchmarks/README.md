@@ -322,9 +322,14 @@ Then it does three things:
      median %roof, and each entry's median time with the fastest run in bold.
    - The session's cards follow, one section per run. Each run's full entry
      table is folded into a `<details>` block.
-   - The page always shows the **latest** published session of its class.
-     Publishing an older one archives its data and leaves the page alone. So
-     does `DATA_ONLY=ON`, which the tracking sessions use.
+   - The page always shows the **latest** published card session of its class:
+     a session with a CPU run (`native`, `native-fast` or `blas`) that was not
+     published with `DATA_ONLY=ON`. Publishing an older one archives its data
+     and leaves the page alone. So does `DATA_ONLY=ON`, which the tracking
+     sessions use; it also writes `data-only.txt` into the session's
+     directory, so that no later card counts it, nor lists it among the
+     earlier sessions (issue 1105). A device-only session is not a card
+     session either.
    - **One page per class (#885).** `medium` is the standard card,
      `cards/<machine>.md`. Another class gets its own page,
      `cards/<machine>-<class>.md`, so a `large` session never replaces the
@@ -409,7 +414,7 @@ cmake -DRESULTS=<results dir> -DMACHINE=<machine> -DDATA_ONLY=ON -P benchmarks/p
 python3 benchmarks/platform/backends_page.py
 ```
 
-[`docs/benchmarks/backends.md`](../docs/benchmarks/backends.md) is generated from every machine's newest device session, at its highest thread count. It has one table per operation and type (machine, runtime and space down; size across), the size from which the GPU beats the host, and above each table a chart of the same numbers, written as an SVG to `docs/img/benchmarks/backends/` (log-log, colour per machine, line style per memory space). The i7-12700K's newest `cpu` session is the reference: a row in each table, a grey line in each chart, and a second note per GPU, the size from which it beats the i7's CPU. The `bench-data` workflow fails if the committed page or a chart differs from what the data gives (`backends_page.py --check`). `track.sh` skips device-only sessions when it picks the previous session to compare with.
+[`docs/benchmarks/backends.md`](../docs/benchmarks/backends.md) is generated from every machine's newest device session of each `mtl5_bench` class, at its highest thread count. It has a section per class, so that a table never compares sessions of different classes (issue 1105), and in it one table per operation and type (machine, runtime and space down; size across), the size from which the GPU beats the host, and above each table a chart of the same numbers, written as an SVG to `docs/img/benchmarks/backends/` (log-log, colour per machine, line style per memory space). The i7-12700K's newest `cpu` session is the reference: a row in each table, a grey line in each chart, and a second note per GPU, the size from which it beats the i7's CPU. The `bench-data` workflow fails if the committed page or a chart differs from what the data gives (`backends_page.py --check`). `track.sh` skips device-only sessions, and sessions of another class, when it picks the previous session to compare with.
 
 ### Unified-memory CPUs against the i7-12700K (issue 1034)
 

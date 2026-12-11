@@ -222,5 +222,62 @@ class Page(unittest.TestCase):
             self.assertIn("No tracking session has been published yet.", out.read_text())
 
 
+
+def run_previous(data, new):
+    out = io.StringIO()
+    err = io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        rc = track_sessions.main(["previous", str(data), str(new)])
+    return rc, out.getvalue().strip(), err.getvalue()
+
+
+class Previous(unittest.TestCase):
+    """The baseline track.sh picks (issue 1105): the latest earlier session of
+    the new one's class with a CPU run."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.data = Path(self.tmp.name) / "data" / "m1" / "mtl5_bench"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def session(self, name, cls="medium", runs=("native-t1",)):
+        for r in runs:
+            write_run(self.data / name, r, TIMES, cls=cls)
+        return self.data / name
+
+    def test_the_latest_earlier_session_of_the_class(self):
+        # As on xeon-e5-2420v2: a large session after a medium one compared
+        # the large against the medium.
+        self.session("20260101T000000Z", "large")
+        self.session("20260102T000000Z", "medium")
+        self.session("20260103T000000Z", "medium")
+        new = self.session("20260104T000000Z", "large")
+        self.session("20260105T000000Z", "large")   # later: not a baseline
+        self.assertEqual(run_previous(self.data, new)[:2], (0, "20260101T000000Z"))
+
+    def test_device_only_sessions_are_passed_over(self):
+        self.session("20260101T000000Z")
+        self.session("20260102T000000Z", runs=("cuda-t1",))
+        new = self.session("20260103T000000Z")
+        self.assertEqual(run_previous(self.data, new)[:2], (0, "20260101T000000Z"))
+
+    def test_the_first_session_of_a_class_has_none(self):
+        self.session("20260101T000000Z", "medium")
+        new = self.session("20260102T000000Z", "large")
+        self.assertEqual(run_previous(self.data, new)[:2], (0, ""))
+        # Nor does a machine with no published session yet.
+        self.assertEqual(run_previous(self.data.parent / "none", new)[:2], (0, ""))
+
+    def test_a_new_session_without_one_class_is_refused(self):
+        new = self.data / "20260102T000000Z"
+        write_run(new, "native-t1", TIMES, cls="medium")
+        write_run(new, "blas-t1", TIMES, cls="large")
+        rc, out, err = run_previous(self.data, new)
+        self.assertEqual((rc, out), (1, ""))
+        self.assertIn("no single class", err)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -245,6 +245,14 @@ jobs:
         if: runner.os != 'Windows'
         run: ctest --test-dir build --output-on-failure
 
+      # The examples' traces (docs-site/src/data/traces) and the conclusions the
+      # UKF and multigrid examples and their docs state, against what the
+      # examples print now (issue 1105). One compiler: another can round the
+      # last digits the docs quote differently.
+      - name: Examples match their traces and conclusions
+        if: matrix.name == 'Linux x64 (GCC 13)'
+        run: python3 tools/check_example_output.py build
+
       - name: Test (Windows)
         if: runner.os == 'Windows'
         run: ctest --test-dir build -C Release --output-on-failure

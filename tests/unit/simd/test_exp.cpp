@@ -15,6 +15,7 @@
 #include <cstring>
 #include <limits>
 #include <random>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -216,5 +217,117 @@ TEMPLATE_TEST_CASE("batch min and max follow std::min and std::max", "[simd]", f
         CHECK(lane0(max(B(T(2)), B(nan))) == T(2));
         CHECK(std::isnan(lane0(min(B(nan), B(T(2))))));
         CHECK(std::isnan(lane0(max(B(nan), B(T(2))))));
+    }
+}
+
+// Bit patterns (x, exp(x)) that every build must reproduce: the scalar and
+// Highway backends run one algorithm (#654), so they agree bit for bit
+// (issue 1105). Checked when written on x86-64 (scalar, Highway baseline and
+// -march=native, GCC and Clang) and on AArch64 under qemu (scalar, Highway
+// NEON, SVE_256 and scalable SVE2): all identical.
+namespace {
+constexpr std::uint64_t exp_bits_f64[][2] = {
+    {0xc087400000000000ULL, 0x0000000000000002ULL}, {0xc08543e367dc03ffULL, 0x02933de2f16e0272ULL},
+    {0xc08347c6cfb807fdULL, 0x084dcde2c83c3c12ULL}, {0xc0814baa37940bfcULL, 0x0e07151acf5afb17ULL},
+    {0xc07e9f1b3ee01ff4ULL, 0x13c1e06a0e7f32faULL}, {0xc07aa6e20e9827f2ULL, 0x197bb093586a7338ULL},
+    {0xc076aea8de502fefULL, 0x1f3571e086f7fd96ULL}, {0xc072b66fae0837ecULL, 0x24f09bbc59d477ebULL},
+    {0xc06d7c6cfb807fd2ULL, 0x2aa9b9ab4a022cc3ULL}, {0xc0658bfa9af08fceULL, 0x3063ec645645c439ULL},
+    {0xc05b371074c13f93ULL, 0x361edc2f0974114eULL}, {0xc046ac576742bf05ULL, 0x3bd7e6711d9cc61eULL},
+    {0x40322ae435fa0218ULL, 0x4192828a0cabe554ULL}, {0x40546b9dce9e6097ULL, 0x474cabb2661ba096ULL},
+    {0x4062264147df2050ULL, 0x4d06345ccfe964abULL}, {0x406a16b3a86f1054ULL, 0x52c1325bcc99b30aULL},
+    {0x40710393047f802eULL, 0x587aa2f96e055180ULL}, {0x4074fbcc34c77830ULL, 0x5e34a11456ecc429ULL},
+    {0x4078f405650f7032ULL, 0x63eff40ea6f0e4ffULL}, {0x407cec3e95576834ULL, 0x69a8bf31ec1c209fULL},
+    {0x4080723be2cfb01bULL, 0x6f632a685f045603ULL}, {0x40826e587af3ac1eULL, 0x751dafb6e5fedfcfULL},
+    {0x40846a751317a81fULL, 0x7ad6fdbce8291084ULL}, {0x40866691ab3ba420ULL, 0x7ff0000000000000ULL},
+    {0xbff0000000000000ULL, 0x3fd78b56362cef37ULL}, {0xbfe0000000000000ULL, 0x3fe368b2fc6f960aULL},
+    {0x01a56e1fc2f8f359ULL, 0x3ff0000000000000ULL}, {0x3fe62e42fefa39efULL, 0x4000000000000000ULL},
+    {0x3ff0000000000000ULL, 0x4005bf0a8b14576aULL}, {0x4004000000000000ULL, 0x40285d6fd931e0bbULL},
+    {0x4024000000000000ULL, 0x40d5829dcf950560ULL}, {0x4059000000000000ULL, 0x48f3494a9b171bf5ULL},
+    {0xc059000000000000ULL, 0x36ea8c1f14e2af5cULL}, {0x40862d999999999aULL, 0x7fed75ae7a50ee14ULL},
+};
+constexpr std::uint32_t exp_bits_f32[][2] = {
+    {0xc2cc0000U, 0x00000004U}, {0xc2bacc54U, 0x00004c4dU},
+    {0xc2a998a9U, 0x024a8be2U}, {0xc29864fdU, 0x08866bcdU},
+    {0xc2873152U, 0x0eb26ad5U}, {0xc26bfb4cU, 0x14ecd0baU},
+    {0xc24993f5U, 0x1b1d29ccU}, {0xc2272c9eU, 0x21509a93U},
+    {0xc204c546U, 0x278a70edU}, {0xc1c4bbdeU, 0x2db7c0f8U},
+    {0xc17fda60U, 0x33f3e5c8U}, {0xc0ec7a06U, 0x3a21dd13U},
+    {0x3f9b02ccU, 0x4056d7b8U}, {0x411cfdb6U, 0x468e94c2U},
+    {0x41934d8aU, 0x4cbd3fc9U}, {0x41d81c38U, 0x52fb310eU},
+    {0x420e7573U, 0x5926b442U}, {0x4230dccaU, 0x5f5d4478U},
+    {0x42534422U, 0x6592d86eU}, {0x4275ab79U, 0x6bc2e8acU},
+    {0x428c0968U, 0x72015a16U}, {0x429d3d14U, 0x782bb0b5U},
+    {0x42ae70bfU, 0x7e63e27dU}, {0x42bfa46bU, 0x7f800000U},
+    {0xbf800000U, 0x3ebc5ab2U}, {0xbf000000U, 0x3f1b4598U},
+    {0x0da24260U, 0x3f800000U}, {0x3f317218U, 0x40000000U},
+    {0x3f800000U, 0x402df854U}, {0x40200000U, 0x4142eb7fU},
+    {0x41200000U, 0x46ac14eeU}, {0x42480000U, 0x638c881fU},
+    {0xc2480000U, 0x1b692bebU}, {0x42b16666U, 0x7f7a37fcU},
+};
+
+template <typename T, typename U, std::size_t N>
+void check_exp_bits(const U (&table)[N][2]) {
+    std::vector<T> x(N), y(N);
+    for (std::size_t i = 0; i < N; ++i) std::memcpy(&x[i], &table[i][0], sizeof(T));
+    mtl::simd::exp(x.data(), y.data(), N);   // the vector body and its tail
+    for (std::size_t i = 0; i < N; ++i) {
+        U got;
+        std::memcpy(&got, &y[i], sizeof(T));
+        INFO("x = " << x[i]);
+        CHECK(got == table[i][1]);
+        CHECK(exp_one(x[i]) == y[i]);         // one value at a time: the same bits
+    }
+}
+} // namespace
+
+TEST_CASE("simd::exp gives the same bits on every backend (issue 1105)", "[simd][exp]") {
+    check_exp_bits<double>(exp_bits_f64);
+    check_exp_bits<float>(exp_bits_f32);
+}
+
+TEMPLATE_TEST_CASE("simd::exp special values in every lane (issue 1105)", "[simd][exp]", float, double) {
+    // Each special value at every position of a range that spans two full
+    // batches and a tail, among ordinary values: the special value's lane
+    // gives its result, and its neighbours are untouched. A NaN comes back as
+    // the input NaN, sign and payload (math.hpp).
+    using T = TestType;
+    using L = std::numeric_limits<T>;
+    using U = std::conditional_t<sizeof(T) == 8, std::uint64_t, std::uint32_t>;
+    constexpr std::size_t W = batch<T>::size;
+    const std::size_t n = 2 * W + 1;
+    const T e = exp_one(T(1));
+    U nan_bits;
+    {
+        const T q = L::quiet_NaN();
+        std::memcpy(&nan_bits, &q, sizeof(T));
+        nan_bits |= U(0x5);                        // a payload
+        nan_bits |= U(1) << (8 * sizeof(T) - 1);   // and the sign bit
+    }
+    T nan;
+    std::memcpy(&nan, &nan_bits, sizeof(T));
+    REQUIRE(std::isnan(nan));
+    const T hi = mtl::simd::detail::exp_constants<T>::hi;
+    for (std::size_t k = 0; k < n; ++k) {
+        for (const T v : {T(0), T(-0.0), L::infinity(), -L::infinity(), nan, std::nextafter(hi, L::infinity()),
+                          L::lowest()}) {
+            std::vector<T> x(n, T(1)), y(n, T(-7));
+            x[k] = v;
+            mtl::simd::exp(x.data(), y.data(), n);
+            INFO("lane " << k << " of " << n << ", x = " << v);
+            for (std::size_t i = 0; i < n; ++i)
+                if (i != k) CHECK(y[i] == e);
+            if (std::isnan(v)) {
+                U got;
+                std::memcpy(&got, &y[k], sizeof(T));
+                CHECK(got == nan_bits);
+            } else if (v == T(0)) {
+                CHECK(y[k] == T(1));
+            } else if (v == -L::infinity() || v == L::lowest()) {
+                CHECK(y[k] == T(0));
+                CHECK_FALSE(std::signbit(y[k]));
+            } else {
+                CHECK(y[k] == L::infinity());
+            }
+        }
     }
 }

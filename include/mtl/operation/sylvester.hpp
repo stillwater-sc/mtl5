@@ -743,76 +743,20 @@ int sylvester_downscale_exponent(const R& p, const R& bound) {
     return math::pow2_scaling<R>::exponent(p) - math::pow2_scaling<R>::exponent(bound) + 1;
 }
 
-} // namespace detail
-
-/// Solve A X + X B = C (sylvester_sign::plus, the default) or A X - X B = C
-/// (sylvester_sign::minus) for general square A (m x m) and B (n x n), and C
-/// (m x n), by the Bartels-Stewart method: A = Q_A T_A Q_A^H and
-/// B = Q_B T_B Q_B^H by schur(), then T_A Y + Y T_B = Q_A^H C Q_B by
-/// sylvester_triangular(), and X = Q_A Y Q_B^H. Use as
-/// `auto [X, perturbed] = mtl::sylvester(A, B, C);`.
-///
-/// Errors, each naming its cause:
-///   - std::invalid_argument when A or B is not square, when C is not m x n,
-///     or when an entry of A, B or C is NaN or infinite ("mtl::sylvester: C has
-///     a NaN or infinite entry"), checked here in the caller's basis;
-///   - std::overflow_error when the Schur form of A or B is not representable,
-///     although A and B are finite (an eigenvalue beyond the range);
-///   - std::overflow_error when X itself is too large to represent: an entry
-///     that is infinite, NaN, or at the type's largest value;
-///   - std::runtime_error from schur() when its QR iteration does not converge.
-///
-/// A large finite C, or a large Y, does not cause an error when X is
-/// representable (issue 991). The basis changes can grow an entry by up to
-/// sqrt(m n), and a real or imaginary part of a complex entry by sqrt(2 m n);
-/// so does each partial sum of the products. Where C, or Y before the
-/// back-transform, has a part above max / (m + n) (max / (2 (m + n)) for a
-/// complex type), it is scaled down by a power of two first, and X is scaled
-/// back at the end. In a binary type that scaling rounds nothing, unless it
-/// makes an entry much smaller than the largest subnormal or zero. Y is first
-/// solved unscaled; only when that solve overflows, in Y or in its own
-/// products of T_A or T_B with Y, is it solved again for 2^-k F, with k from
-/// m + n and the largest entry of the Schur forms. Input below these bounds
-/// takes none of these steps and gives the same X as before.
-///
-/// `Accumulator` (leading, default void) is forwarded to schur(),
-/// sylvester_triangular() and the four matrix products. Real and complex
-/// element types: for complex A and B the Schur forms are complex and
-/// triangular, and the transforms use Q^H (#650).
-template <typename Accumulator = void, FieldMatrix MA, FieldMatrix MB, FieldMatrix MC>
-auto sylvester(const MA& A, const MB& B, const MC& C, sylvester_sign sign = sylvester_sign::plus) {
-    using value_type = typename MC::value_type;
+/// The part of sylvester() after its two Schur decompositions, for callers that
+/// solve many equations with the same A and B (sqrtm_cond, issue 1105): A =
+/// QA TA QA^H and B = QB TB QB^H, as schur() returns them, and C (m x n)
+/// finite. Throws as sylvester() does after its schur() calls.
+template <typename Accumulator, typename Value, typename MC>
+sylvester_result<Value> sylvester_schur_solve(const mat::dense2D<Value>& QA, const mat::dense2D<Value>& TA,
+                                              const mat::dense2D<Value>& QB, const mat::dense2D<Value>& TB,
+                                              const MC& C, sylvester_sign sign) {
+    using value_type = Value;
     using real_type  = magnitude_t<value_type>;
     using size_type  = std::size_t;
-    static_assert(std::is_same_v<typename MA::value_type, value_type> &&
-                  std::is_same_v<typename MB::value_type, value_type>,
-                  "mtl::sylvester: A, B and C must have the same element type");
-    const size_type m = A.num_rows(), n = B.num_rows();
-    if (A.num_cols() != m || B.num_cols() != n)
-        throw std::invalid_argument("mtl::sylvester: A and B must be square");
-    if (C.num_rows() != m || C.num_cols() != n)
-        throw std::invalid_argument("mtl::sylvester: C must be A.num_rows() x B.num_rows()");
-
-    // Checked here, in the caller's basis: after the basis change a NaN would
-    // be reported for F, and a finite C that the change made overflow would
-    // be reported as a non-finite C (issue 991).
-    auto require_finite = [](const auto& M, size_type rows, size_type cols, const char* name) {
-        for (size_type i = 0; i < rows; ++i)
-            for (size_type j = 0; j < cols; ++j) {
-                const value_type x = M(i, j);
-                if (!(x - x == value_type(0)))
-                    throw std::invalid_argument(std::string("mtl::sylvester: ") + name +
-                                                " has a NaN or infinite entry");
-            }
-    };
-    require_finite(A, m, m, "A");
-    require_finite(B, n, n, "B");
-    require_finite(C, m, n, "C");
+    const size_type m = TA.num_rows(), n = TB.num_rows();
     if (m == 0 || n == 0)
         return sylvester_result<value_type>{mat::dense2D<value_type>(m, n), false};
-
-    auto [QA, TA] = schur<Accumulator>(A);
-    auto [QB, TB] = schur<Accumulator>(B);
 
     // The Schur form of a finite matrix can still overflow: T's diagonal holds
     // the eigenvalues, which can exceed the largest entry by up to a factor n.
@@ -926,6 +870,78 @@ auto sylvester(const MA& A, const MB& B, const MC& C, sylvester_sign sign = sylv
             if (!detail::sylvester_representable(X(i, j))) throw std::overflow_error(overflow_message);
         }
     return sylvester_result<value_type>{std::move(X), perturbed};
+}
+
+} // namespace detail
+
+/// Solve A X + X B = C (sylvester_sign::plus, the default) or A X - X B = C
+/// (sylvester_sign::minus) for general square A (m x m) and B (n x n), and C
+/// (m x n), by the Bartels-Stewart method: A = Q_A T_A Q_A^H and
+/// B = Q_B T_B Q_B^H by schur(), then T_A Y + Y T_B = Q_A^H C Q_B by
+/// sylvester_triangular(), and X = Q_A Y Q_B^H. Use as
+/// `auto [X, perturbed] = mtl::sylvester(A, B, C);`.
+///
+/// Errors, each naming its cause:
+///   - std::invalid_argument when A or B is not square, when C is not m x n,
+///     or when an entry of A, B or C is NaN or infinite ("mtl::sylvester: C has
+///     a NaN or infinite entry"), checked here in the caller's basis;
+///   - std::overflow_error when the Schur form of A or B is not representable,
+///     although A and B are finite (an eigenvalue beyond the range);
+///   - std::overflow_error when X itself is too large to represent: an entry
+///     that is infinite, NaN, or at the type's largest value;
+///   - std::runtime_error from schur() when its QR iteration does not converge.
+///
+/// A large finite C, or a large Y, does not cause an error when X is
+/// representable (issue 991). The basis changes can grow an entry by up to
+/// sqrt(m n), and a real or imaginary part of a complex entry by sqrt(2 m n);
+/// so does each partial sum of the products. Where C, or Y before the
+/// back-transform, has a part above max / (m + n) (max / (2 (m + n)) for a
+/// complex type), it is scaled down by a power of two first, and X is scaled
+/// back at the end. In a binary type that scaling rounds nothing, unless it
+/// makes an entry much smaller than the largest subnormal or zero. Y is first
+/// solved unscaled; only when that solve overflows, in Y or in its own
+/// products of T_A or T_B with Y, is it solved again for 2^-k F, with k from
+/// m + n and the largest entry of the Schur forms. Input below these bounds
+/// takes none of these steps and gives the same X as before.
+///
+/// `Accumulator` (leading, default void) is forwarded to schur(),
+/// sylvester_triangular() and the four matrix products. Real and complex
+/// element types: for complex A and B the Schur forms are complex and
+/// triangular, and the transforms use Q^H (#650).
+template <typename Accumulator = void, FieldMatrix MA, FieldMatrix MB, FieldMatrix MC>
+auto sylvester(const MA& A, const MB& B, const MC& C, sylvester_sign sign = sylvester_sign::plus) {
+    using value_type = typename MC::value_type;
+    using size_type  = std::size_t;
+    static_assert(std::is_same_v<typename MA::value_type, value_type> &&
+                  std::is_same_v<typename MB::value_type, value_type>,
+                  "mtl::sylvester: A, B and C must have the same element type");
+    const size_type m = A.num_rows(), n = B.num_rows();
+    if (A.num_cols() != m || B.num_cols() != n)
+        throw std::invalid_argument("mtl::sylvester: A and B must be square");
+    if (C.num_rows() != m || C.num_cols() != n)
+        throw std::invalid_argument("mtl::sylvester: C must be A.num_rows() x B.num_rows()");
+
+    // Checked here, in the caller's basis: after the basis change a NaN would
+    // be reported for F, and a finite C that the change made overflow would
+    // be reported as a non-finite C (issue 991).
+    auto require_finite = [](const auto& M, size_type rows, size_type cols, const char* name) {
+        for (size_type i = 0; i < rows; ++i)
+            for (size_type j = 0; j < cols; ++j) {
+                const value_type x = M(i, j);
+                if (!(x - x == value_type(0)))
+                    throw std::invalid_argument(std::string("mtl::sylvester: ") + name +
+                                                " has a NaN or infinite entry");
+            }
+    };
+    require_finite(A, m, m, "A");
+    require_finite(B, n, n, "B");
+    require_finite(C, m, n, "C");
+    if (m == 0 || n == 0)
+        return sylvester_result<value_type>{mat::dense2D<value_type>(m, n), false};
+
+    auto [QA, TA] = schur<Accumulator>(A);
+    auto [QB, TB] = schur<Accumulator>(B);
+    return detail::sylvester_schur_solve<Accumulator>(QA, TA, QB, TB, C, sign);
 }
 
 } // namespace mtl

@@ -20,7 +20,7 @@ Repeatability: 798 of 830 entries within +-5% of the previous session, measured 
 | CPUs | `0,1,2,3` (pinned) |
 | clock policy | governor performance on the A78C policies; performance 902-2112 MHz on cpus 0,1; performance 940-2361 MHz on cpus 2,3 (governor `performance,schedutil`) |
 | raw data | [`benchmarks/data/arduino-ventuno-q/mtl5_bench/20261128T020606Z/`](https://github.com/stillwater-sc/mtl5/tree/main/benchmarks/data/arduino-ventuno-q/mtl5_bench/20261128T020606Z) |
-| earlier sessions | `20261111T185721Z`, `20261111T191603Z`, `20261113T131507Z`, `20261113T135246Z`, `20261113T170450Z`, `20261113T174232Z`, `20261127T125653Z`, `20261128T014531Z` |
+| earlier sessions | `20261111T185721Z`, `20261111T191603Z`, `20261113T131507Z`, `20261113T135246Z`, `20261113T170450Z`, `20261113T174232Z`, `20261128T014531Z` |
 
 ## Across the runs
 

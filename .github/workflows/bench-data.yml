@@ -17,6 +17,7 @@ on:
     paths:
       - 'benchmarks/data/**'
       - 'benchmarks/check_sidecars.sh'
+      - 'benchmarks/test_check_sidecars.sh'
       - 'benchmarks/sidecar_keys.txt'
       - 'benchmarks/platform/backends_page.py'
       - 'benchmarks/platform/test_backends_page.py'
@@ -31,6 +32,7 @@ on:
     paths:
       - 'benchmarks/data/**'
       - 'benchmarks/check_sidecars.sh'
+      - 'benchmarks/test_check_sidecars.sh'
       - 'benchmarks/sidecar_keys.txt'
       - 'benchmarks/platform/backends_page.py'
       - 'benchmarks/platform/test_backends_page.py'
@@ -63,6 +65,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: The check rejects what it must (issue 1105)
+        run: benchmarks/test_check_sidecars.sh
       - name: Check every committed CSV has a provenance sidecar
         run: benchmarks/check_sidecars.sh
 

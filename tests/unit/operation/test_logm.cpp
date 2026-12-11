@@ -447,3 +447,47 @@ TEST_CASE("logm: a subnormal modulus, and a large entry without log", "[operatio
         CHECK(std::abs(ld(L(0, 0)) / std::log(1e308L) - 1.0L) <= 1e-12L);
     }
 }
+
+TEST_CASE("logm: complex close eigenvalues across the branch cut", "[operation][logm]") {
+    // l1 = -1 + 0.1i and l2 = -1 - 0.1i are close (|l2 - l1| = 0.2 is below
+    // |l1 + l2| / 2 = 1), so the superdiagonal comes from atanh, and
+    // log l2 - log l1 = -i (2 pi - 2 atan(0.1)) needs the unwinding number
+    // u = -1. The values are from mpmath at 40 digits.
+    using C = std::complex<double>;
+    mat::dense2D<C> A(2, 2);
+    A(0, 0) = C(-1.0, 0.1); A(0, 1) = C(1.0); A(1, 0) = C(0.0); A(1, 1) = C(-1.0, -0.1);
+    for (bool inhouse : {false, true}) {
+        INFO((inhouse ? "in-house" : "default"));
+        const auto L = inhouse ? logm<C>(A) : logm(A);
+        CHECK(std::abs(L(0, 0) - C(0.004975165426584042, 3.041924001098631)) <= 1e-14);
+        CHECK(std::abs(L(1, 1) - C(0.004975165426584042, -3.041924001098631)) <= 1e-14);
+        CHECK(std::abs(L(1, 0)) == 0.0);
+        CHECK(std::abs(L(0, 1) - C(30.41924001098631)) <= 1e-13);
+    }
+}
+
+// std::complex<class_log_double>: the close-eigenvalue superdiagonal from
+// atanh, as for complex<double>, not log l2 - log l1, which loses about
+// eps / |l2 - l1| (1e-7 here) to cancellation (issue 1105). Run where the
+// standard library's generic complex<R> works for a class type (see
+// test_schur_complex.cpp).
+#if defined(__GLIBCXX__)
+TEST_CASE("logm: complex close eigenvalues with a class-typed real part", "[operation][logm]") {
+    using CL = std::complex<class_log_double>;
+    const double e = 0x1.0p-30;
+    const CL l1(class_log_double(2.0), class_log_double(0.5));
+    const CL l2(class_log_double(2.0 + e), class_log_double(0.5 + e));
+    // (log l2 - log l1) / (l2 - l1), from mpmath at 40 digits.
+    const std::complex<double> expect(0.4705882351458794518, -0.1176470588686453842);
+    const CL s = detail::logm_impl::superdiagonal_log(l1, l2, CL(class_log_double(1.0)));
+    const std::complex<double> got(s.real().v, s.imag().v);
+    CHECK(std::abs(got - expect) <= 1e-15);
+
+    // The same through logm.
+    mat::dense2D<CL> A(2, 2);
+    A(0, 0) = l1; A(0, 1) = CL(class_log_double(1.0)); A(1, 0) = CL(class_log_double(0.0)); A(1, 1) = l2;
+    const auto L = logm(A);
+    const std::complex<double> l01(L(0, 1).real().v, L(0, 1).imag().v);
+    CHECK(std::abs(l01 - expect) <= 1e-15);
+}
+#endif

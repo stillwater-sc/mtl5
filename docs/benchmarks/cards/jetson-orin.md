@@ -20,7 +20,7 @@ Repeatability: 806 of 830 entries within +-5% of the previous session, measured 
 | CPUs | `0,1,2,3,4,5` (pinned) |
 | clock policy | nvpmodel 25W (mode 1), jetson_clocks; schedutil 1344-1344 MHz on cpus 0,1,2,3,4,5 (governor `schedutil`) |
 | raw data | [`benchmarks/data/jetson-orin/mtl5_bench/20261128T021057Z/`](https://github.com/stillwater-sc/mtl5/tree/main/benchmarks/data/jetson-orin/mtl5_bench/20261128T021057Z) |
-| earlier sessions | `20261111T190610Z`, `20261111T193624Z`, `20261113T131507Z`, `20261113T140622Z`, `20261127T125653Z`, `20261128T014531Z` |
+| earlier sessions | `20261111T190610Z`, `20261111T193624Z`, `20261113T131507Z`, `20261113T140622Z`, `20261128T014531Z` |
 
 ## Across the runs
 

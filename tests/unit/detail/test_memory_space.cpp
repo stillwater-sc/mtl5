@@ -661,3 +661,38 @@ TEST_CASE("memory spaces: a failed resize keeps the old storage (review of #1014
     CHECK(M(1, 1) == 4.0);
 }
 #endif
+
+TEST_CASE("memory spaces: an owner copy-assigned a same-space view of itself at another size (issue 1105)",
+          "[detail][memory_space]") {
+    // The resize frees the old buffer, which the view reads: the old buffer
+    // must live until the copy is done. scribbling_space overwrites freed
+    // storage, so a read after the free sees -999; ASan reports it as well.
+    using SV = vector_in<scribbling_space>;
+    SV s(6);
+    for (std::size_t i = 0; i < 6; ++i) s[i] = double(i + 1);
+    const SV half(3, s.data());
+    s = half;
+    REQUIRE(s.size() == 3);
+    CHECK(s[0] == 1.0);
+    CHECK(s[1] == 2.0);
+    CHECK(s[2] == 3.0);
+
+    using SM = matrix_in<scribbling_space>;
+    SM S(2, 3);
+    for (std::size_t r = 0; r < 2; ++r)
+        for (std::size_t c = 0; c < 3; ++c) S(r, c) = double(3 * r + c + 1);
+    const SM row0(1, 3, S.data());
+    S = row0;
+    REQUIRE(S.num_rows() == 1);
+    CHECK(S(0, 0) == 1.0);
+    CHECK(S(0, 1) == 2.0);
+    CHECK(S(0, 2) == 3.0);
+
+    // The host space, as the sweep found it.
+    vec::dense_vector<double> v(10);
+    for (std::size_t i = 0; i < 10; ++i) v[i] = double(i + 1);
+    const vec::dense_vector<double> w(5, v.data());
+    v = w;
+    REQUIRE(v.size() == 5);
+    CHECK(v[4] == 5.0);
+}
