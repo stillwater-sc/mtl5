@@ -27,6 +27,24 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Fixed
 
+- **The QA sweep's follow-ups** (issue 1105, from sweep #1096; #1106).
+  - **Use-after-free in copy assignment:** an owning container copy-assigned a same-space view of its own buffer at another size freed the buffer before reading it. It now copies into the new buffer, then swaps; a copy that throws leaves the container unchanged.
+  - **`logm` for complex class types:** close complex eigenvalues fell back to `log l2 - log l1` unless the type was a built-in float, losing about `eps / |l2 - l1|`. The branch is now gated on `has_atanh`, with a complex atanh built from the real `atanh` and `atan2`.
+  - **KLU `solve_transpose`** takes the 1x1 fast path and one workspace for every block, as `solve()` does; `lu_numeric::solve_transpose` gains the workspace overload.
+  - **The FMA and scalable-SVE build probes** share one CMake function, so a parent project's `CMAKE_CXX_FLAGS_<CONFIG>` is no longer unset under `add_subdirectory`, and the SVE probe sees each configuration's flags.
+  - **Benchmark tooling:**
+    - `track.sh` compares a session with the earlier one of its class that has a CPU run and a run in common (`track_sessions.py previous`), and fails when a comparison fails.
+    - The backends page has one section per class, documents its rule for a size only one side ran, and names such sizes in the note.
+    - `publish_platform.cmake` marks `DATA_ONLY` sessions (`data-only.txt`), counts only card sessions, and refuses a card publish of a session with no CPU run.
+    - The instruction-count gate retries main's baseline download, and fails if it still fails.
+  - **New checks in CI:**
+    - `tools/check_example_output.py` reruns the 14 traced examples against their committed traces, and checks the multigrid and UKF examples' stated conclusions against their output.
+    - `benchmarks/test_check_sidecars.sh` tests the sidecar check.
+    - `simd::exp` is pinned bit for bit across backends.
+  - **Left as they were:**
+    - **`sqrtm_cond`:** computing its Schur forms once needed `sylvester()`'s body in a `detail` function. The BLIS job's bit-for-bit `op_test_sylvester` then failed on CI, though not locally, so the change was withdrawn.
+    - **Nested dissection:** measured on grids up to 1024², it grows as n log n.
+
 - **`mtl5_bench` skips GPU entries larger than the Vulkan device's buffer limit** (issue 1088, #1097). `accel/gemv.n8192` failed in every GPU memory space on the Adreno 623: its 256 MiB matrix is larger than the device's `maxStorageBufferRange` of 128 MiB. Such entries are now listed as skipped, with the reason, which also keeps LU and Cholesky above the limit from being timed as GPU rows while the host routine runs them. New `runtime::vulkan::max_buffer_bytes()` (C: `mtl5_vulkan_max_buffer_bytes()`) reports the limit. CUDA, Metal and HIP report no limit. Verified on both Adreno drivers.
 - **The device backends page says plainly whether a GPU is faster** (issue 1034, #1101). A note read "the GPU beats the host in device memory at no size measured" when the GPU lost at every size. The notes now read, for example, "against its own CPU, the GPU is slower at every size compared (n = 1024, 2048 and 4096), both with the data already in GPU memory and counting the copies to and from the GPU". The other forms are "faster from n = 1024 up", "faster only at" the sizes named, and "not faster" when a size ties. A size counts as compared only when both sides ran it and passed their checks.
 
