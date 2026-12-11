@@ -338,7 +338,7 @@ struct lu_numeric {
         if (static_cast<std::size_t>(x.size()) != n || static_cast<std::size_t>(b.size()) != n)
             throw std::invalid_argument(
                 "lu_numeric::solve_transpose: vector size mismatch (expected " + std::to_string(n) + ")");
-        if (n == 0) return;
+        if (n == 0) { w.clear(); return; }
         require_factor("lu_numeric::solve_transpose");
         w.resize(n);
         for (std::size_t i = 0; i < n; ++i) w[i] = static_cast<Value>(b(symbolic.col_perm[i]));

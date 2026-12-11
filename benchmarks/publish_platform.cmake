@@ -241,6 +241,21 @@ if(NOT SESSION MATCHES "^[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9
     fail("SESSION must be YYYYMMDDTHHMMSSZ (UTC), got '${SESSION}'")
 endif()
 
+# A card session has a CPU run (issue 1105). A session of device runs alone
+# (cuda, metal, hip or vulkan) is published with DATA_ONLY=ON, so that it never
+# becomes the machine's latest card session.
+set(has_cpu_run OFF)
+foreach(src IN LISTS copy_list)
+    get_filename_component(fn "${src}" NAME)
+    if(fn MATCHES "^(native|native-fast|blas)-t[0-9]+\\.json\\.sysinfo$")
+        set(has_cpu_run ON)
+    endif()
+endforeach()
+if(NOT DATA_ONLY AND NOT has_cpu_run)
+    fail("${RESULTS} has no CPU run (native, native-fast or blas), so it is not a card session: "
+         "publish a device session with -DDATA_ONLY=ON")
+endif()
+
 # -- 2. copy to benchmarks/data, append-only -------------------------------------
 set(DATA_REL "benchmarks/data/${MACHINE}/mtl5_bench/${SESSION}")
 set(DATA "${REPO}/${DATA_REL}")
@@ -276,9 +291,15 @@ endif()
 # session has no repeatability band; benchmarks/tracking/ reports the session.
 set(DATA_ONLY_MARKER "data-only.txt")
 if(DATA_ONLY)
-    if(NOT DRY_RUN)
+    if(already AND NOT EXISTS "${DATA}/${DATA_ONLY_MARKER}")
+        # Published before, not DATA_ONLY: it may be a card session, which a
+        # mark would hide from the next card publish. Left as it is.
+        note("${DATA_REL} was published before without ${DATA_ONLY_MARKER}: not marked data-only")
+    elseif(NOT DRY_RUN)
         file(WRITE "${DATA}/${DATA_ONLY_MARKER}"
              "Published with publish_platform.cmake -DDATA_ONLY=ON: data only, not a card session.\n")
+    endif()
+    if(NOT DRY_RUN)
         message(STATUS "publish_platform: done (DATA_ONLY: the card page, FILE_MAP and systems.md "
                        "are left alone). Review, then commit:\n  git add ${DATA_REL}")
     endif()
@@ -288,6 +309,9 @@ endif()
 # of this session would keep it out of the discovery below.
 if(NOT DRY_RUN AND EXISTS "${DATA}/${DATA_ONLY_MARKER}")
     file(REMOVE "${DATA}/${DATA_ONLY_MARKER}")
+    if(EXISTS "${DATA}/${DATA_ONLY_MARKER}")
+        fail("cannot remove ${DATA_REL}/${DATA_ONLY_MARKER}: the next publish would not count this card session")
+    endif()
     note("removed ${DATA_REL}/${DATA_ONLY_MARKER}: this session is now a card session")
 endif()
 

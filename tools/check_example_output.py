@@ -141,9 +141,17 @@ def multigrid_claims(out):
     if fx > n0:
         bad.append(f"CG on f = x took {fx} iterations; the text says up to n = {n0}")
     # "Recursing to 3 points keeps ... the cycle count flat."
-    full = [int(c) for c in re.findall(r"^\s*\d+\s+\d+\s+(?:\d+|not in 100)\s+(?:\d+|not in 500)\s+\d+\s+(\d+)\s+\d+",
-                                       out, re.M)]
-    if len(full) < 2 or max(full) - min(full) > 1:
+    # Every row of the sweep, a solve that did not converge included ("not in
+    # 100"): the full hierarchy must converge at every size, in a flat count.
+    rows = re.findall(r"^\s*(\d+)\s+\d+\s+(\d+|not in 100)\s+(\d+|not in 500)\s+\d+"
+                      r"\s+(\d+|not in 100)\s+(\d+|not in 500)\s*$", out, re.M)
+    if len(rows) < 2:
+        return bad + [f"expected the multigrid sweep table, found {len(rows)} rows"]
+    failed = [n for n, _, _, v, p in rows if not v.isdigit() or not p.isdigit()]
+    if failed:
+        bad.append(f"the full hierarchy did not converge at n = {', '.join(failed)}: the text says it does")
+    full = [int(v) for _, _, _, v, _ in rows if v.isdigit()]
+    if len(full) >= 2 and max(full) - min(full) > 1:
         bad.append(f"the full hierarchy's V-cycle counts are {full}: the text says flat")
     return bad
 

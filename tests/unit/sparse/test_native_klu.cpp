@@ -914,6 +914,14 @@ TEST_CASE("native_klu: 1x1 blocks and a workspace in solve_transpose (issue 1105
         lu.solve_transpose(x1, b);
         lu.solve_transpose(x2, b, w);
         REQUIRE(w.size() == m);
+        {   // An empty system leaves the workspace at n = 0 as well.
+            const csr E(0, 0);
+            const auto lu0 = fz::sparse_lu_numeric(E, fz::sparse_lu_symbolic(E, reversed));
+            std::vector<double> w0{1.0};
+            vec::dense_vector<double> e0(0), x0(0);
+            lu0.solve_transpose(x0, e0, w0);
+            CHECK(w0.empty());
+        }
         // A^T x = b, and the same bits from both forms.
         vec::dense_vector<double> r(m, 0.0);
         const auto& rp = M.ref_major(); const auto& ci = M.ref_minor(); const auto& d = M.ref_data();

@@ -146,6 +146,10 @@ done
 # -- 3.-5. publish, compare, page ----------------------------------------------------------
 # Done with the measured commit's tree; publishing writes into this checkout.
 cleanup; trap - EXIT
+# This revision's helper, copied out first: --pr switches the checkout to the
+# measured commit, whose track_sessions.py may predate `previous` (issue 1105).
+HELPER="$LOGS/track_sessions.py"
+cp "$ROOT/benchmarks/tracking/track_sessions.py" "$HELPER" || { log "cannot copy track_sessions.py to $LOGS"; exit 2; }
 if [ "$PR" -eq 1 ]; then
     git -C "$ROOT" switch -q -c "bench/track-$TAG" "$SHA" || { log "cannot create the branch bench/track-$TAG"; exit 2; }
 fi
@@ -160,7 +164,7 @@ for machine in "${MACHINES[@]}"; do
     data="$ROOT/benchmarks/data/$machine/mtl5_bench"
     # The previous session: the latest one already published, before this one,
     # of its class and with a CPU run (track_sessions.py previous; issue 1105).
-    if ! prev=$("$PY" "$ROOT/benchmarks/tracking/track_sessions.py" previous "$data" "$res" 2>> "$LOGS/$machine.log"); then
+    if ! prev=$("$PY" "$HELPER" previous "$data" "$res" 2>> "$LOGS/$machine.log"); then
         log "$machine: cannot tell the session's class (see $LOGS/$machine.log)"
         missing+=("$machine"); continue
     fi
@@ -171,7 +175,7 @@ for machine in "${MACHINES[@]}"; do
     fi
     if [ -z "$prev" ]; then
         log "$machine: published $TAG, the machine's first $CLASS session (nothing to compare)"
-    elif "$PY" "$ROOT/benchmarks/tracking/track_sessions.py" compare "$data/$prev" "$data/$TAG" \
+    elif "$PY" "$HELPER" compare "$data/$prev" "$data/$TAG" \
             --markdown "$ROOT/benchmarks/data/$machine/tracking/$TAG.md" \
             --json "$ROOT/benchmarks/data/$machine/tracking/$TAG.json" > /dev/null 2>> "$LOGS/$machine.log"; then
         log "$machine: published $TAG, compared with $prev"
@@ -181,7 +185,7 @@ for machine in "${MACHINES[@]}"; do
     fi
     published+=("$machine")
 done
-( cd "$ROOT" && "$PY" benchmarks/tracking/track_sessions.py page ) || log "the tracking page was not written"
+( cd "$ROOT" && "$PY" "$HELPER" page ) || log "the tracking page was not written"
 
 if [ "$PR" -eq 1 ] && [ "${#published[@]}" -gt 0 ]; then
     paths=(docs/benchmarks/tracking.md)
