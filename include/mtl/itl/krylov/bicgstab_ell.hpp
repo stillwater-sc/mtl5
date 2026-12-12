@@ -11,6 +11,10 @@
 #include <mtl/operation/mult.hpp>
 #include <mtl/itl/krylov/apply_operator.hpp>
 #include <mtl/itl/krylov/scaled_rhs.hpp>
+#include <mtl/itl/krylov/pow2_rescale.hpp>
+#include <mtl/concepts/magnitude.hpp>
+#include <cstdlib>
+#include <limits>
 #include <mtl/detail/exceptions.hpp>
 #include <stdexcept>
 #include <mtl/math/identity.hpp>
@@ -55,6 +59,7 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
     std::vector<vec::dense_vector<value_type>> u_hat(ell + 1, vec::dense_vector<value_type>(n));
 
     vec::dense_vector<value_type> x0(n), r0_tilde(n), y(n);
+    vec::dense_vector<value_type> x_cycle(n);   // internal x at a scaled cycle's start
     value_type rho_0 = one, alpha = zero, omega = one;
 
     // MR part workspace
@@ -64,10 +69,77 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
     vec::dense_vector<value_type> gamma_a(ell + 1);
     vec::dense_vector<value_type> gamma_aa(ell + 1);
 
+    // The operator K = A M^{-1}, applied as 2^-ks K (issue 1103). r_hat[j]
+    // and u_hat[j] scale as K^j, and sigma(j) = r_hat[j]^H r_hat[j] as
+    // K^(2j): with M or A scaled by 2^+-300 and ell = 2 that left double's
+    // range (error 3 or 6 after one iteration), and at 2^+-600 r_hat[2]
+    // itself did. So the first product sets ks to its growth exponent,
+    // e = log2(max |K u| / max |u|), when K^(2 ell) at that scale would come
+    // within a square root of the range. That is K's scale as one vector
+    // shows it, and it is what a K scaled as a whole (an A or M off by a
+    // power of two) needs. It is not ||K||: where K's growth itself varies
+    // by more than about 2^(256 / ell) over the space, some power may still
+    // leave the range, as it did before; no single scale keeps every power
+    // of such a K in range. Every quantity of the method then
+    // scales by a power of two of 2^-ks: exactly, without rounding, so the
+    // iterates are those of the unscaled K, bit for bit, wherever those were
+    // in range. Internal x tracks z' with (2^-ks K) z' = b, so z = 2^-ks z'.
+    // A K whose powers stay in range keeps ks = 0, the original path.
+    //
+    // The scale must not break a system the unscaled method solves. For
+    // A = [[2^-300, 2^300], [2^-300, 0]], b = e1, the first product shows a
+    // growth of 2^-300, and with ks = -300 a later product overflowed (NaN,
+    // or a false breakdown when the growth is the other way round), where
+    // the unscaled method converges (#1108 review). The scale also squares
+    // in the MR part: for A = [[2^-300, 2^300], [2^-299, 2^300]], ell = 1,
+    // the scaled products were finite but sigma = r^H r overflowed, and the
+    // solve reported a false breakdown. So while a scale is in use, a cycle
+    // that leaves the range -- a product with a non-finite entry or a
+    // nonzero operand mapped below the smallest normal number, a breakdown
+    // (rho, gamma or omega = 0), or a non-finite x or residual at its end,
+    // which is where an overflow in the MR scalars shows -- is discarded:
+    // the solve goes back to the x the cycle started from and restarts
+    // from it on the unscaled K, for good. A breakdown there is the
+    // unscaled method's own. A first cycle discarded this way takes the
+    // unscaled method's path from the caller's x. The discarded cycle still
+    // counts as an iteration, as work done: the iteration types cannot
+    // take one back, so that path needs one iteration more than the
+    // unscaled method's (#1108 review). The checks cost a copy of x and two
+    // norms per cycle, and a norm per product, only while a scale is in use.
+    using mag_t = magnitude_t<value_type>;
+    int ks = 0;
+    bool ks_known = false;
+    bool left_range = false;   // a scaled cycle left the range: discard it, go on unscaled
+    auto finite = [](const vec::dense_vector<value_type>& v) {
+        return mtl::infinity_norm(v) <= std::numeric_limits<mag_t>::max();   // false for inf, NaN
+    };
+    auto product_left_range = [&](const vec::dense_vector<value_type>& src,
+                                  const vec::dense_vector<value_type>& dst) {
+        const mag_t d = mtl::infinity_norm(dst);
+        if (!(d <= std::numeric_limits<mag_t>::max())) return true;   // inf or NaN
+        return d < std::numeric_limits<mag_t>::min() && mtl::infinity_norm(src) > mag_t(0);
+    };
+    auto apply_K = [&](const vec::dense_vector<value_type>& src, vec::dense_vector<value_type>& dst) {
+        M.solve(y, src);
+        apply_operator<Accumulator>(A, y, dst);
+        if (!ks_known) {
+            ks_known = true;
+            const int e = detail::max_abs_exponent(dst) - detail::max_abs_exponent(src);
+            const auto limit = static_cast<std::size_t>(std::numeric_limits<mag_t>::max_exponent / 2);
+            if (static_cast<std::size_t>(std::abs(e)) * 2 * ell > limit) ks = e;
+        }
+        if (ks != 0) {
+            detail::scale_by_pow2(dst, -ks, dst);
+            if (product_left_range(src, dst)) left_range = true;
+        }
+    };
+
     // Helper lambda: convert internal x to real solution
-    // The algorithm solves (A * M^{-1}) * z = b; internal x tracks z.
+    // The algorithm solves (A * M^{-1}) * z = b; internal x tracks z
+    // (z' = 2^ks z when the operator is rescaled, above).
     // Real solution = M^{-1} * z + x0.
     auto finalize = [&]() {
+        if (ks != 0) detail::scale_by_pow2(x, -ks, x);
         M.solve(y, x);
         for (size_type i = 0; i < n; ++i)
             x(i) = y(i) + x0(i);
@@ -121,9 +193,24 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
             ++iter;
             r_is_true = false;
             rho_0 = -omega * rho_0;
+            if (ks != 0 || !ks_known) {
+                for (size_type k = 0; k < n; ++k)
+                    x_cycle(k) = x(k);
+            }
 
             // BiCG part
             for (std::size_t j = 0; j < ell; ++j) {
+                // rho_0 = 0 when the last rho_1 was 0: that step's alpha
+                // became 0, and this beta was 0 / 0, so x was NaN and the
+                // error 6 (issue 1103). A breakdown, as in bicgstab. The test
+                // is at the division, not at rho_1 = 0: the MR part can still
+                // use a step whose rho_1 is 0, and converge (#1108 review).
+                if (rho_0 == zero) {
+                    if (ks != 0) { left_range = true; break; }
+                    iter.fail(2, "bicgstab_ell breakdown: rho == 0");
+                    finalize();
+                    return iter;
+                }
                 value_type rho_1 = mtl::dot<Accumulator, value_type>(r0_tilde, r_hat[j]);
                 value_type beta = alpha * rho_1 / rho_0;
                 rho_0 = rho_1;
@@ -134,12 +221,18 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
                 }
 
                 // u_hat[j+1] = A * M^{-1} * u_hat[j]
-                M.solve(y, u_hat[j]);
-                apply_operator<Accumulator>(A, y, u_hat[j + 1]);
+                apply_K(u_hat[j], u_hat[j + 1]);
+                if (left_range) break;
 
                 value_type gamma_val = mtl::dot<Accumulator, value_type>(r0_tilde, u_hat[j + 1]);
                 if (gamma_val == zero) {
-                    iter.fail(3, "bicgstab_ell breakdown: gamma == 0");
+                    if (ks != 0) { left_range = true; break; }
+                    // With rho_0 = rho_1 = 0 too, alpha is 0 / 0: the
+                    // breakdown is rho's, code 2 as in bicgstab (issue 1103).
+                    if (rho_0 == zero)
+                        iter.fail(2, "bicgstab_ell breakdown: rho == 0");
+                    else
+                        iter.fail(3, "bicgstab_ell breakdown: gamma == 0");
                     finalize();
                     return iter;
                 }
@@ -165,31 +258,44 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
                 }
 
                 // r_hat[j+1] = A * M^{-1} * r_hat[j]
-                M.solve(y, r_hat[j]);
-                apply_operator<Accumulator>(A, y, r_hat[j + 1]);
+                apply_K(r_hat[j], r_hat[j + 1]);
+                if (left_range) break;
             }
-            if (converged_early) break;
+            if (converged_early || left_range) break;
 
             // Modified Gram-Schmidt (MR part). The dots conjugate their first
             // argument, so the projection of r_j on r_i is r_i^H r_j / sigma_i
             // and gamma'_j = r_j^H r_0 / sigma_j. The arguments were the other
             // way round, which is the same for a real system and the conjugate
             // coefficient for a complex one (issue 924).
+            //
+            // sigma(j) = 0 when r_hat[j] is zero after the projections, a
+            // direction already in the span of the earlier ones. It takes no
+            // part in the minimization: tau(j, .) and gamma'(j) are 0. tau
+            // kept the last cycle's value there, and gamma'(j) divided by the
+            // zero (issue 1103). A zero sigma(ell) gives omega = 0, the
+            // breakdown below.
             for (std::size_t j = 1; j <= ell; ++j) {
                 for (std::size_t i = 1; i < j; ++i) {
-                    if (sigma(i) == zero) continue;
+                    if (sigma(i) == zero) {
+                        tau(i, j) = zero;
+                        continue;
+                    }
                     tau(i, j) = mtl::dot<Accumulator, value_type>(r_hat[i], r_hat[j]) / sigma(i);
                     for (size_type k = 0; k < n; ++k)
                         r_hat[j](k) -= tau(i, j) * r_hat[i](k);
                 }
                 sigma(j) = mtl::dot<Accumulator, value_type>(r_hat[j], r_hat[j]);
-                gamma_a(j) = mtl::dot<Accumulator, value_type>(r_hat[j], r_hat[0]) / sigma(j);
+                gamma_a(j) = sigma(j) == zero
+                    ? zero
+                    : mtl::dot<Accumulator, value_type>(r_hat[j], r_hat[0]) / sigma(j);
             }
 
             gamma(ell) = gamma_a(ell);
             omega = gamma(ell);
 
             if (omega == zero) {
+                if (ks != 0) { left_range = true; break; }
                 iter.fail(3, "bicgstab_ell breakdown: omega == 0");
                 finalize();
                 return iter;
@@ -229,10 +335,27 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
                 for (size_type k = 0; k < n; ++k)
                     r_hat[0](k) -= gamma_a(j) * r_hat[j](k);
             }
+
+            if (ks != 0 && !(finite(x) && finite(r_hat[0]))) {
+                left_range = true;
+                break;
+            }
         }
 
-        // Convert to the real solution and undo the shift.
-        finalize();
+        if (left_range) {
+            // A scaled cycle left the range: it is discarded. x goes back
+            // to the cycle's start, is converted with the scale it was
+            // built with, and the solve restarts from it on the unscaled K
+            // (above).
+            for (size_type k = 0; k < n; ++k)
+                x(k) = x_cycle(k);
+            finalize();
+            ks = 0;
+            left_range = false;
+        } else {
+            // Convert to the real solution and undo the shift.
+            finalize();
+        }
         // Converged by the recurrence, or at the limit: the true residual
         // decides (finished() is true again at the limit).
         if (r_is_true) return iter;

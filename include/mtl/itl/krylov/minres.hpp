@@ -14,6 +14,7 @@
 #include <mtl/itl/krylov/scaled_rhs.hpp>
 #include <mtl/itl/krylov/spd_check.hpp>
 #include <mtl/itl/krylov/pow2_rescale.hpp>
+#include <utility>
 #include <mtl/math/identity.hpp>
 #include <mtl/math/pow2_scaling.hpp>
 
@@ -180,7 +181,7 @@ int minres(const LinearOp& A, VecX& x, const VecB& b, const PC& M, Iter& iter) {
     // tests (exactly so for M = I); when the estimate meets the tolerance the
     // true residual decides, and the recurrence goes on if it has not.
     value_type eta = beta;
-    const auto scale = r0_norm / abs(beta);
+    auto scale = r0_norm / abs(beta);
     auto true_residual = [&]() {
         apply_operator<Accumulator>(A, x, w);
         for (size_type i = 0; i < n; ++i)
@@ -192,7 +193,15 @@ int minres(const LinearOp& A, VecX& x, const VecB& b, const PC& M, Iter& iter) {
         if (iter.finished(abs(eta) * scale)) {
             // Converged by the estimate, or at the limit: the true residual
             // decides (finished() is true again at the limit).
-            if (iter.finished(true_residual())) return iter;
+            const auto r_true = true_residual();
+            if (iter.finished(r_true)) return iter;
+            // The estimate met the tolerance and the true residual did not.
+            // The estimate is calibrated to the true residual here, so it
+            // lies above the tolerance again and decreases from there, as
+            // gmres opens each cycle on the true residual (d4ff482). It
+            // stayed below with M != cI, and every later step paid a
+            // product with A for the true residual (issue 1103).
+            if (abs(eta) != decltype(abs(eta))(0)) scale = r_true / abs(eta);
         }
         ++iter;
 
@@ -257,11 +266,13 @@ int minres(const LinearOp& A, VecX& x, const VecB& b, const PC& M, Iter& iter) {
         value_type sn_new = g_new.s;
 
         // Update direction vectors
-        // d_new = (z - delta*d_old - epsilon*d_older) / gamma, z = M^{-1} v
-        for (size_type i = 0; i < n; ++i)
-            d_older(i) = d_old(i);
-        for (size_type i = 0; i < n; ++i)
-            d_old(i) = d(i);
+        // d_new = (z - delta*d_old - epsilon*d_older) / gamma, z = M^{-1} v.
+        // The shift d_older <- d_old <- d exchanges storage instead of
+        // copying two vectors (issue 1103); d then holds the old d_older,
+        // which the loop overwrites.
+        using std::swap;
+        swap(d_older, d_old);
+        swap(d_old, d);
         for (size_type i = 0; i < n; ++i)
             d(i) = (z(i) - delta * d_old(i) - epsilon * d_older(i)) / gamma;
 
@@ -274,9 +285,9 @@ int minres(const LinearOp& A, VecX& x, const VecB& b, const PC& M, Iter& iter) {
         eta = -sn_new * eta;
 
         // Shift Lanczos vectors: v_old <- v, (v, z) <- (v_new, z_new) / beta_new,
-        // formed as (v-hat, z-hat) / beta-hat (the same, see above).
-        for (size_type i = 0; i < n; ++i)
-            v_old(i) = v(i);
+        // formed as (v-hat, z-hat) / beta-hat (the same, see above). v_old
+        // takes v's storage, and v is overwritten below (issue 1103).
+        swap(v_old, v);
         if (beta_hat != zero) {
             for (size_type i = 0; i < n; ++i) {
                 v(i) = v_new(i) / beta_hat;
