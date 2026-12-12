@@ -260,6 +260,16 @@ TEST_CASE("hip: mult of matrices at the edges", "[hip][1019]") {
         mult(dA, dB, dA);
         CHECK(close(to_host(dA), ref, 1e-12));
     }
+    SECTION("C the same matrix as B goes through a temporary (#1104)") {
+        const auto A = filled<tag::row_major, double>(4, 4, 1);
+        const auto B = filled<tag::row_major, double>(4, 4, 2);
+        mat::dense2D<double> ref(4, 4);
+        mult(A, B, ref);
+        const auto dA = copy_to<dev>(A);
+        auto dB = copy_to<dev>(B);
+        mult(dA, dB, dB);
+        CHECK(close(to_host(dB), ref, 1e-12));
+    }
 }
 
 TEMPLATE_TEST_CASE("hip: mult of a matrix and a vector runs on rocBLAS", "[hip][1019]", float, double) {
@@ -295,6 +305,26 @@ TEMPLATE_TEST_CASE("hip: mult of a matrix and a vector runs on rocBLAS", "[hip][
         vec_in<dev, TestType> y = copy_to<dev>(vec::dense_vector<TestType>{TestType(5), TestType(6)});
         mult(A, e, y);
         CHECK(to_host(y)(1) == TestType(0));
+    }
+    SECTION("y in A's storage, or the same vector as x, goes through a temporary (#1104)") {
+        const auto A = filled<tag::row_major, TestType>(3, 3, 3);
+        vec::dense_vector<TestType> ref(3);
+        mult(A, x, ref);
+        {
+            auto dA = copy_to<dev>(A);
+            const auto dx = copy_to<dev>(x);
+            vec_in<dev, TestType> y(3, dA.data());   // A's first row
+            mult(dA, dx, y);
+            const auto h = to_host(y);
+            for (std::size_t i = 0; i < 3; ++i) CHECK(std::abs(h(i) - ref(i)) < tol<TestType>());
+        }
+        {
+            const auto dA = copy_to<dev>(A);
+            auto dx = copy_to<dev>(x);
+            mult(dA, dx, dx);
+            const auto h = to_host(dx);
+            for (std::size_t i = 0; i < 3; ++i) CHECK(std::abs(h(i) - ref(i)) < tol<TestType>());
+        }
     }
 }
 

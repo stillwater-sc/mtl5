@@ -202,6 +202,25 @@ bool encode_diagonal(id<MTLCommandBuffer> cb, id<MTLBuffer> f, std::size_t off, 
     return true;
 }
 
+// Copies the triangle of the n x n row-major matrix at (a, a_off) that a
+// Cholesky factor leaves alone into (f, f_off): the strictly upper one when the
+// factor is lower, the strictly lower one when it is upper. One blit per row.
+bool encode_other_triangle(id<MTLCommandBuffer> cb, id<MTLBuffer> a, std::size_t a_off,
+                           id<MTLBuffer> f, std::size_t f_off, std::size_t n, bool lower) {
+    id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
+    if (blit == nil) return false;
+    for (std::size_t i = 0; i < n; ++i) {
+        const std::size_t first = lower ? i + 1 : 0;      // first column of row i to copy
+        const std::size_t count = lower ? n - 1 - i : i;  // columns to copy
+        if (count == 0) continue;
+        const std::size_t at = (i * n + first) * sizeof(float);
+        [blit copyFromBuffer:a sourceOffset:a_off + at toBuffer:f destinationOffset:f_off + at
+                        size:count * sizeof(float)];
+    }
+    [blit endEncoding];
+    return true;
+}
+
 MPSVector* vector(const void* buf, std::size_t off, std::size_t n) {
     MPSVectorDescriptor* d = [MPSVectorDescriptor vectorDescriptorWithLength:n dataType:MPSDataTypeFloat32];
     return [[MPSVector alloc] initWithBuffer:buffer_of(buf) offset:off descriptor:d];
@@ -452,7 +471,10 @@ int mtl5_metal_sgetrs(int col_major, std::size_t n, const void* f, std::size_t f
 /// where nearly all the flops are. All of it is one command buffer. The update
 /// computes the whole trailing block, not only its lower triangle: the extra
 /// flops run on the fast multiply, and splitting it into panels measured no
-/// faster. So the strictly upper triangle of the factor is not the input's.
+/// faster. It overwrites the other triangle, which the host Cholesky leaves as
+/// it was, so when a and f differ that triangle is copied back from a at the
+/// end, one blit per row in the same command buffer (#1104): every backend
+/// leaves it untouched. In place (a == f) it is not restored.
 ///
 /// Row-major storage is factored as A = L*L^T. Column-major storage, read
 /// row-major, is A^T, which is factored as U^T*U: U lies where L does in A.
@@ -534,6 +556,8 @@ int mtl5_metal_spotrf(int col_major, std::size_t n, const void* a, std::size_t a
                 return fail(4, "mtl5_metal_spotrf: MPS could not copy the panel");
             [update encodeToCommandBuffer:cb leftMatrix:panel rightMatrix:panel resultMatrix:a22];
         }
+        if ((a != f || a_off != f_off) && !encode_other_triangle(cb, buffer_of(a), a_off, fb, f_off, n, lower))
+            return fail(5, "mtl5_metal_spotrf: no blit encoder");
         if (!encode_diagonal(cb, fb, f_off, n, dg)) return fail(5, "mtl5_metal_spotrf: no blit encoder");
         const int rc = run(cb, what);
         if (rc != 0) return rc;

@@ -45,8 +45,9 @@
 // fallback: when a pivot is zero or NaN (LU), or a diagonal entry not
 // positive (Cholesky), the host routine factors that copy instead, so the
 // return code and the contents of A are the host's (device_fallback.hpp). So
-// it does when A's buffer is larger than the shaders can bind
-// (maxStorageBufferRange), before the GPU has changed A. The pivots are the
+// it does when A's range is larger than the shaders can bind
+// (maxStorageBufferRange), before the GPU has changed A. A binding covers the
+// matrix's range, not its whole buffer (#1104). The pivots are the
 // host's convention, which is also LAPACK's: row i was interchanged with row
 // pivot[i].
 //

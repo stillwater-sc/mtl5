@@ -490,7 +490,7 @@ jobs:
           -DMTL5_WITH_VULKAN=ON
 
       - name: Build the Vulkan library and tests
-        run: cmake --build build --parallel 4 --target mtl5_vulkan vulkan_test_vulkan
+        run: cmake --build build --parallel 4 --target mtl5_vulkan vulkan_test_vulkan vulkan_test_vulkan_device_lost
 
       - name: Test
         env:

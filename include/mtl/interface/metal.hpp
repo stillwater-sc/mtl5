@@ -299,6 +299,10 @@ inline std::size_t cholesky_gpu_min_order = 6144;
 ///
 /// A column-major A needs no transpose: MPS sees its row-major transpose, whose
 /// upper factor U = L^T lies where L does in A.
+///
+/// The strictly upper triangle of A is left as it was, as by the host and the
+/// other backends (#1104): the GPU's trailing update overwrites it, and
+/// mtl5_metal_spotrf copies it back from the device copy of A it factors from.
 template <typename M, typename HostFactor>
 int potrf(M& A, HostFactor&& host_factor) {
     const auto n = static_cast<std::size_t>(A.num_rows());
