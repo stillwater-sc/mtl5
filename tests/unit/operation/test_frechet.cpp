@@ -425,7 +425,15 @@ TEST_CASE("sqrtm_cond: one Schur form gives the derivatives at A and A^H (issue 
         for (std::size_t i = 0; i < n; ++i)
             for (std::size_t j = 0; j < n; ++j) finite = finite && std::isfinite(std::abs(Lb(i, j)));
         CHECK(finite);
-        CHECK(rel(Lb, Rb) <= 1e-12);
+        // rel squares the entries, which would overflow here: compare copies
+        // scaled down by the same power of two (exact).
+        auto down = [&](const mat::dense2D<T>& M) {
+            mat::dense2D<T> D(n, n);
+            for (std::size_t i = 0; i < n; ++i)
+                for (std::size_t j = 0; j < n; ++j) D(i, j) = M(i, j) * T(0x1.0p-600);
+            return D;
+        };
+        CHECK(rel(down(Lb), down(Rb)) <= 1e-12);
     };
 
     auto Ar = positive_spectrum(n, g);
