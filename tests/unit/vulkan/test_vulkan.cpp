@@ -828,9 +828,9 @@ struct factor_setup {
 };
 
 template <typename Space, typename Orientation>
-void check_lu(std::size_t n) {
+void check_lu_of(const mat_in<memory_space::host, Orientation>& A) {
+    const std::size_t n = A.num_rows();
     INFO("n = " << n);
-    const auto A = nonsymmetric<Orientation>(n);
     auto ref = A;
     std::vector<std::size_t> ref_piv;
     REQUIRE(lu_factor(ref, ref_piv) == 0);
@@ -867,6 +867,11 @@ void check_lu(std::size_t n) {
     bool ok = true;
     for (std::size_t i = 0; i < n; ++i) ok = ok && std::abs(x(i) - ref_x(i)) <= 1e-4f * (1.0f + std::abs(ref_x(i)));
     CHECK(ok);
+}
+
+template <typename Space, typename Orientation>
+void check_lu(std::size_t n) {
+    check_lu_of<Space, Orientation>(nonsymmetric<Orientation>(n));
 }
 
 template <typename Space, typename Orientation>
@@ -1665,4 +1670,154 @@ TEST_CASE("vulkan: profiling times each dispatch by kernel and phase", "[vulkan]
         CHECK(p.dispatches[vp::first][vp::srowperm] == 3);
         CHECK(all_times_valid(p));
     }
+}
+
+TEST_CASE("vulkan: operands at an offset in a buffer larger than the shaders can bind (#1104)", "[vulkan][1104]") {
+    // Each binding covers its operand's range, not the whole buffer. A small
+    // matrix past the device's maxStorageBufferRange in a larger buffer was
+    // refused: mult and gemv threw, and the factorizations went to the host
+    // (status -1).
+    require_vulkan();
+    const std::size_t limit = vulkan::max_buffer_bytes();
+    if (limit > (std::size_t{1} << 28))
+        SKIP("maxStorageBufferRange is " << limit << " bytes: too large a buffer to allocate for this test");
+    const std::size_t pool_n = limit / sizeof(float) + (std::size_t{1} << 20);   // 4 MiB past the limit
+    vec_in<dev> pool(pool_n);
+    const std::size_t at = pool_n - 8192;   // every operand lies past the limit
+
+    const auto A = filled<tag::row_major>(6, 5, 1);
+    const auto B = filled<tag::col_major>(5, 7, 2);
+    mat::dense2D<float> ref(6, 7);
+    mult(A, B, ref);
+    mat_in<dev> dA(6, 5, vulkan::offset(pool.data(), at));
+    mat_in<dev, tag::col_major> dB(5, 7, vulkan::offset(pool.data(), at + 40));
+    mat_in<dev> dC(6, 7, vulkan::offset(pool.data(), at + 101));
+    copy(A, dA);
+    copy(B, dB);
+    mult(dA, dB, dC);
+    CHECK(close(to_host(dC), ref, 0.0f));
+    vec_in<dev> dx(7, vulkan::offset(pool.data(), at + 150));
+    vec_in<dev> dy(6, vulkan::offset(pool.data(), at + 160));
+    const vec::dense_vector<float> x = {1.0f, -1.0f, 2.0f, 0.0f, 3.0f, -2.0f, 1.0f};
+    copy(x, dx);
+    vec::dense_vector<float> y6(6);
+    mult(ref, x, y6);
+    mult(dC, dx, dy);
+    const auto y = to_host(dy);
+    for (std::size_t i = 0; i < 6; ++i) CHECK(y(i) == y6(i));
+
+    // The factorizations, on the GPU (status 0), at a nonzero a_off.
+    const factor_setup setup(8);
+    const std::size_t n = 20;
+    const auto N = nonsymmetric<tag::row_major>(n);
+    auto lu_ref = N;
+    std::vector<std::size_t> ref_piv;
+    REQUIRE(lu_factor(lu_ref, ref_piv) == 0);
+    mat_in<dev> dN(n, n, vulkan::offset(pool.data(), at + 1001));
+    copy(N, dN);
+    std::vector<std::uint32_t> piv(n);
+    std::vector<float> diag(n);
+    int status = -1;
+    const auto hn = dN.data();
+    REQUIRE(mtl5_vulkan_sgetrf(0, n, hn.object, hn.offset, piv.data(), diag.data(), &status) == 0);
+    CHECK(status == 0);
+    bool same_pivots = true;
+    for (std::size_t i = 0; i < n; ++i) same_pivots = same_pivots && piv[i] == ref_piv[i];
+    CHECK(same_pivots);
+    CHECK(close_rel(to_host(dN), lu_ref, 1e-4f));
+
+    const auto S = spd<tag::col_major>(n);
+    auto chol_ref = S;
+    REQUIRE(cholesky_factor(chol_ref) == 0);
+    mat_in<dev, tag::col_major> dS(n, n, vulkan::offset(pool.data(), at + 2003));
+    mat_in<dev, tag::col_major> dU(n, n, vulkan::offset(pool.data(), at + 2500));   // the input, for the upper triangle
+    copy(S, dS);
+    copy(S, dU);
+    status = -1;
+    const auto hs = dS.data();
+    const auto hu = dU.data();
+    REQUIRE(mtl5_vulkan_spotrf(1, n, hs.object, hs.offset, hu.object, hu.offset, diag.data(), &status) == 0);
+    CHECK(status == 0);
+    CHECK(close_rel(to_host(dS), chol_ref, 1e-4f));
+}
+
+TEST_CASE("vulkan: an operand larger than the shaders can bind is refused (#1104)", "[vulkan][1104]") {
+    // The limit applies to an operand's own range: gemv binds all of A in
+    // one dispatch, so a matrix of more than maxStorageBufferRange bytes
+    // cannot run. (mult can: each submission binds only its block of rows.)
+    require_vulkan();
+    const std::size_t limit = vulkan::max_buffer_bytes();
+    if (limit > (std::size_t{1} << 28))
+        SKIP("maxStorageBufferRange is " << limit << " bytes: too large a matrix to allocate for this test");
+    const std::size_t m = limit / (64 * sizeof(float)) + 1;   // m x 64 floats: just past the limit
+    mat_in<dev> dA(m, 64);
+    vec_in<dev> dx(64), dy(m);
+    CHECK_THROWS_AS(mult(dA, dx, dy), std::runtime_error);
+}
+
+TEST_CASE("vulkan: a product taller than the device's workgroup grid runs in blocks of rows (#1104)", "[vulkan][1104]") {
+    // 64-row tiles: 65537 rows of them, more than the 65535 workgroups in y
+    // that Vulkan guarantees, in one product. Each submission's block fits;
+    // the whole product was refused before.
+    require_vulkan();
+    struct budget_guard {
+        double previous = mtl5_vulkan_set_dispatch_budget(1e300);   // one block would take every row of tiles
+        ~budget_guard() { mtl5_vulkan_set_dispatch_budget(previous); }
+    } guard;
+    const std::size_t m = 65536 * 64 + 1, k = 4, n = 4;
+    mat::dense2D<float> A(m, k), B(k, n);
+    for (std::size_t i = 0; i < m; ++i)
+        for (std::size_t j = 0; j < k; ++j) A(i, j) = float(int((i + 2 * j) % 5) - 2);
+    for (std::size_t i = 0; i < k; ++i)
+        for (std::size_t j = 0; j < n; ++j) B(i, j) = float(int(i * n + j) - 7);
+    const auto dA = copy_to<dev>(A);
+    const auto dB = copy_to<dev>(B);
+    mat_in<dev> dC(m, n);
+    mult(dA, dB, dC);
+    const auto C = to_host(dC);
+    std::size_t wrong = 0;   // small integers: every sum is exact
+    for (std::size_t i = 0; i < m; ++i)
+        for (std::size_t j = 0; j < n; ++j) {
+            float s = 0.0f;
+            for (std::size_t p = 0; p < k; ++p) s += A(i, p) * B(p, j);
+            wrong += C(i, j) != s;
+        }
+    CHECK(wrong == 0);
+}
+
+TEST_CASE("vulkan: LU with a general row permutation, many rows moved per panel (#1104)", "[vulkan][1104]") {
+    // The other LU tests pivot on the next row. Here the rows of a matrix
+    // that needs no interchanges (diagonally dominant by columns, which
+    // elimination keeps) are scattered by i -> (37 i + 11) mod 64, so partial
+    // pivoting brings far rows up, and each panel of 8 moves up to 16 rows
+    // through srowperm.comp.
+    require_vulkan();
+    const factor_setup setup(8);
+    const std::size_t n = 64;
+    auto build = [&](auto A) {
+        for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j < n; ++j)
+                A((i * 37 + 11) % n, j) = i == j ? float(200 + i) : float(int((i * 7 + j * 3) % 5) - 2);
+        return A;
+    };
+    const auto R = build(mat_in<memory_space::host, tag::row_major>(n, n));
+    auto ref = R;
+    std::vector<std::size_t> ref_piv;
+    REQUIRE(lu_factor(ref, ref_piv) == 0);
+    std::size_t far = 0;
+    for (std::size_t i = 0; i < n; ++i) far += ref_piv[i] > i + 1;
+    CAPTURE(far);
+    CHECK(far >= n / 2);   // mostly not the next row
+    check_lu_of<dev, tag::row_major>(R);
+    check_lu_of<dev, tag::col_major>(build(mat_in<memory_space::host, tag::col_major>(n, n)));
+}
+
+TEST_CASE("vulkan: Cholesky splits a wide trailing update into blocks of rows (#1104)", "[vulkan][1104]") {
+    // cholesky_update_rows splits an update of w >= 1024 rows into up to 4
+    // blocks; the largest other test is n = 700, one block. n = 1200 with
+    // 128-wide panels starts at w = 1072: two blocks.
+    require_vulkan();
+    const factor_setup setup(128);
+    check_cholesky<dev, tag::row_major>(1200);
+    check_cholesky<dev, tag::col_major>(1200);
 }

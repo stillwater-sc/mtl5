@@ -70,7 +70,8 @@ enum code : int {
 /// the next call at the armed site fails as described there, once; with
 /// mtl5_vulkan_inject_fault_after, the call after `fault_skips` more.
 enum fault : int {
-    no_fault = 0, fault_allocate_memory = 1, fault_reset_fences = 2, fault_unbindable = 3, fault_batch_submit = 4
+    no_fault = 0, fault_allocate_memory = 1, fault_reset_fences = 2, fault_unbindable = 3, fault_batch_submit = 4,
+    fault_device_lost = 5
 };
 std::atomic<int> armed_fault{no_fault};
 std::atomic<int> fault_skips{0};
@@ -885,8 +886,10 @@ int queue_submit_locked(VkCommandBuffer cb, VkFence fence, const char* what) {
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
     si.pCommandBuffers    = &cb;
-    // VK_ERROR_UNKNOWN (-13), as for fault site 2.
+    // VK_ERROR_UNKNOWN (-13), as for fault site 2; site 5 reports a lost
+    // device instead of submitting.
     const VkResult r = fence != c.fence && take_fault(fault_batch_submit) ? static_cast<VkResult>(-13)
+                     : take_fault(fault_device_lost)                      ? VK_ERROR_DEVICE_LOST
                                                                           : vkQueueSubmit(c.queue, 1, &si, fence);
     if (r == VK_SUCCESS) {
         queue_submissions.fetch_add(1);
@@ -1222,25 +1225,71 @@ bool fits_u32(std::initializer_list<std::size_t> values) {
     return true;
 }
 
-/// Bind three buffers as the shader's operands and dispatch groups_x x groups_y
-/// workgroups. The caller holds the mutex.
-int dispatch_locked(VkPipeline pipeline, VkPipelineLayout layout, const allocation* const (&buffers)[3],
+/// A matrix operand as the shaders address it: element (i, j) is element
+/// off + i * rs + j * cs of the allocation's buffer, counted in floats.
+struct strided {
+    const allocation* a;
+    std::size_t       off, rs, cs;
+};
+
+/// Where a binding of the elements from `lo` on starts, in bytes: lo rounded
+/// down to the device's minStorageBufferOffsetAlignment.
+std::size_t binding_base(std::size_t lo) {
+    const std::size_t align =
+        std::max<std::size_t>(static_cast<std::size_t>(ctx().props.limits.minStorageBufferOffsetAlignment), 4);
+    return lo * sizeof(float) / align * align;
+}
+
+/// The bytes a binding of the elements [lo, hi) of a buffer covers.
+std::size_t bound_bytes(std::size_t lo, std::size_t hi) { return hi * sizeof(float) - binding_base(lo); }
+
+/// One operand of a dispatch: its buffer, the elements [lo, hi) the shader
+/// may touch, and the push-constant word that holds its element offset
+/// (nullptr for a binding that repeats another's, or none).
+struct operand {
+    const allocation* a;
+    std::size_t       lo, hi;
+    std::uint32_t*    off;
+};
+
+/// The operand of the rows x cols block of s, whose element offset is the
+/// push-constant word *off.
+operand operand_of(const strided& s, std::size_t rows, std::size_t cols, std::uint32_t* off) {
+    return {s.a, s.off, s.off + (rows - 1) * s.rs + (cols - 1) * s.cs + 1, off};
+}
+
+/// Bind three operands and dispatch groups_x x groups_y workgroups. Each
+/// binding covers the operand's range, from binding_base(lo), not its whole
+/// buffer, and the operand's offset word in `push` is made relative to it
+/// (#1104): a small block at an offset in a buffer larger than
+/// maxStorageBufferRange (128 MiB on the Adreno 623) was refused. The caller
+/// holds the mutex.
+int dispatch_locked(VkPipeline pipeline, VkPipelineLayout layout, const operand (&ops)[3],
                     const void* push, std::uint32_t push_bytes, std::uint32_t groups_x, std::uint32_t groups_y,
                     const char* what, double flops = 0) {
     auto& c = ctx();
-    for (const allocation* b : buffers)
-        if (b == nullptr) return fail(unsupported, std::string(what) + ": an operand names no buffer");
-    for (const allocation* b : buffers)
-        if (b->size > c.props.limits.maxStorageBufferRange)
-            return fail(unsupported, std::string(what) + ": an operand's buffer (" + std::to_string(b->size) +
+    VkDeviceSize base[3], range[3];
+    for (std::size_t i = 0; i < 3; ++i) {
+        const operand& o = ops[i];
+        if (o.a == nullptr) return fail(unsupported, std::string(what) + ": an operand names no buffer");
+        if (o.hi <= o.lo || o.hi > o.a->size / sizeof(float))
+            return fail(unsupported, std::string(what) + ": an operand's elements lie outside its buffer");
+        base[i]  = binding_base(o.lo);
+        range[i] = bound_bytes(o.lo, o.hi);
+        if (range[i] > c.props.limits.maxStorageBufferRange)
+            return fail(unsupported, std::string(what) + ": an operand's range (" + std::to_string(range[i]) +
                                " bytes) exceeds the device's maxStorageBufferRange (" +
                                std::to_string(c.props.limits.maxStorageBufferRange) + ")");
+    }
+    for (std::size_t i = 0; i < 3; ++i)
+        if (ops[i].off != nullptr) *ops[i].off -= static_cast<std::uint32_t>(base[i] / sizeof(float));
     // Binding 3 is the result again (see the descriptor set layout in init).
     auto bind = [&](VkDescriptorSet set) {
         VkDescriptorBufferInfo info[4];
         VkWriteDescriptorSet writes[4];
         for (std::uint32_t i = 0; i < 4; ++i) {
-            info[i]   = {buffers[i < 3 ? i : 2]->buffer, 0, VK_WHOLE_SIZE};
+            const std::uint32_t o = i < 3 ? i : 2;
+            info[i]   = {ops[o].a->buffer, base[o], range[o]};
             writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             writes[i].dstSet          = set;
             writes[i].dstBinding      = i;
@@ -1329,12 +1378,6 @@ void strides(bool trans, std::size_t cols, std::size_t& rs, std::size_t& cs) {
     cs = trans ? cols : 1;
 }
 
-/// A matrix operand as the shaders address it: element (i, j) is element
-/// off + i * rs + j * cs of the allocation's buffer, counted in floats.
-struct strided {
-    const allocation* a;
-    std::size_t       off, rs, cs;
-};
 
 /// The builds of each sgemm shader, the second index of gemm_pipeline:
 ///   - store: C = A * B, with C writeonly;
@@ -1364,11 +1407,14 @@ int sgemm_locked(std::size_t m, std::size_t n, std::size_t k, strided a, strided
     const strided y = swap ? strided{b.a, b.off, b.cs, b.rs} : a;
     const strided z = swap ? strided{a.a, a.off, a.cs, a.rs} : b;
     const strided x = swap ? strided{c.a, c.off, c.cs, c.rs} : c;
-    const allocation* const buffers[3] = {y.a, z.a, x.a};
     const std::size_t gx = (cols + gemm_tile_cols - 1) / gemm_tile_cols;
     const std::size_t gy = (rows + gemm_tile_rows - 1) / gemm_tile_rows;
+    // Each submission dispatches gx workgroups across and at most most_tiles
+    // down (below), so only gx is bound by the whole product. gy was checked
+    // too, and a tall product (5,000,000 x 4 times 4 x 4: gy = 78125) was
+    // refused though each block of rows fits (#1104).
     const auto& limits = ctx().props.limits;
-    if (gx > limits.maxComputeWorkGroupCount[0] || gy > limits.maxComputeWorkGroupCount[1])
+    if (gx > limits.maxComputeWorkGroupCount[0])
         return fail(unsupported, std::string(what) + ": the product needs more workgroups than the device allows");
     // The work of a submission is counted as the shader does it: every
     // invocation of a 64 x 128 tile runs the whole inner loop, even past the
@@ -1399,9 +1445,11 @@ int sgemm_locked(std::size_t m, std::size_t n, std::size_t k, strided a, strided
                                                                   : (k - 1) / static_cast<std::size_t>(steps_fit) + 1;
     const std::size_t part      = (k - 1) / parts + 1;   // steps of k per submission
     const double      tiles_fit = budget / (step_cost * static_cast<double>(part));
-    const std::size_t most_tiles = tiles_fit >= static_cast<double>(gy) ? gy
-                                 : !(tiles_fit >= 1.0)                  ? std::size_t{1}
-                                                                        : static_cast<std::size_t>(tiles_fit);
+    const std::size_t most_tiles = std::min<std::size_t>(
+        tiles_fit >= static_cast<double>(gy) ? gy
+        : !(tiles_fit >= 1.0)                ? std::size_t{1}
+                                             : static_cast<std::size_t>(tiles_fit),
+        limits.maxComputeWorkGroupCount[1]);   // a block's workgroups down
     const std::size_t blocks = (gy - 1) / most_tiles + 1;
     const std::size_t block  = ((gy - 1) / blocks + 1) * gemm_tile_rows;   // rows of X per submission
     const auto u32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
@@ -1409,15 +1457,20 @@ int sgemm_locked(std::size_t m, std::size_t n, std::size_t k, strided a, strided
         const std::size_t mb = std::min(block, rows - r0);
         for (std::size_t k0 = 0; k0 < k; k0 += part) {
             const std::size_t kb = std::min(part, k - k0);
-            const gemm_shape shape{u32(mb), u32(cols), u32(kb),
-                                   u32(y.off + r0 * y.rs + k0 * y.cs), u32(y.rs), u32(y.cs),
-                                   u32(z.off + k0 * z.rs), u32(z.rs), u32(z.cs),
-                                   u32(x.off + r0 * x.rs), u32(x.rs), u32(x.cs)};
+            const strided yb{y.a, y.off + r0 * y.rs + k0 * y.cs, y.rs, y.cs};
+            const strided zb{z.a, z.off + k0 * z.rs, z.rs, z.cs};
+            const strided xb{x.a, x.off + r0 * x.rs, x.rs, x.cs};
+            gemm_shape shape{u32(mb), u32(cols), u32(kb),
+                             u32(yb.off), u32(y.rs), u32(y.cs),
+                             u32(zb.off), u32(z.rs), u32(z.cs),
+                             u32(xb.off), u32(x.rs), u32(x.cs)};
+            const operand ops[3] = {operand_of(yb, mb, kb, &shape.a_off), operand_of(zb, kb, cols, &shape.b_off),
+                                    operand_of(xb, mb, cols, &shape.c_off)};
             // A later part of a product continues the sums in X; every part
             // of an update adds to X.
             const int acc = add ? update : k0 != 0 ? accumulate : store;
             const std::size_t tiles = (mb - 1) / gemm_tile_rows + 1;
-            const int rc = dispatch_locked(ctx().gemm_pipeline[staged][acc], ctx().gemm_layout[staged][acc], buffers,
+            const int rc = dispatch_locked(ctx().gemm_pipeline[staged][acc], ctx().gemm_layout[staged][acc], ops,
                                            &shape, sizeof shape, u32(gx), u32(tiles), what,
                                            step_cost * static_cast<double>(kb) * static_cast<double>(tiles));
             if (rc != 0) return rc;
@@ -1441,10 +1494,11 @@ int axpy_locked(std::size_t m, std::size_t n, strided x, strided y, float alpha,
     if (gx > limits.maxComputeWorkGroupCount[0] || gy > limits.maxComputeWorkGroupCount[1])
         return fail(unsupported, std::string(what) + ": the block needs more workgroups than the device allows");
     const auto u32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
-    const axpy_shape shape{u32(m), u32(n), u32(x.off), u32(x.rs), u32(x.cs), u32(y.off), u32(y.rs), u32(y.cs),
-                           alpha, beta, which};
-    const allocation* const buffers[3] = {x.a, x.a, y.a};
-    return dispatch_locked(ctx().axpy_pipeline, ctx().axpy_layout, buffers, &shape, sizeof shape, u32(gx), u32(gy),
+    axpy_shape shape{u32(m), u32(n), u32(x.off), u32(x.rs), u32(x.cs), u32(y.off), u32(y.rs), u32(y.cs),
+                     alpha, beta, which};
+    const operand xo = operand_of(x, m, n, &shape.x_off);
+    const operand ops[3] = {xo, {xo.a, xo.lo, xo.hi, nullptr}, operand_of(y, m, n, &shape.y_off)};
+    return dispatch_locked(ctx().axpy_pipeline, ctx().axpy_layout, ops, &shape, sizeof shape, u32(gx), u32(gy),
                            what);
 }
 
@@ -1457,8 +1511,8 @@ constexpr std::size_t widest_panel = most_moved_rows / 2;
 /// Row dst[t] of A receives what row src[t] held, t < count, in the columns
 /// [col_begin, col_end) of A but [skip_begin, skip_end), through
 /// srowperm.comp. The rows are uint32 in `rows` from element rows_off:
-/// src[count], then dst[count]. The caller holds the mutex.
-int rowperm_locked(strided a, std::size_t col_begin, std::size_t col_end, const allocation* rows,
+/// src[count], then dst[count]; A has a_rows rows. The caller holds the mutex.
+int rowperm_locked(strided a, std::size_t a_rows, std::size_t col_begin, std::size_t col_end, const allocation* rows,
                    std::size_t rows_off, std::size_t count, std::size_t skip_begin, std::size_t skip_end,
                    const char* what) {
     if (count == 0 || col_end <= col_begin) return 0;
@@ -1466,10 +1520,12 @@ int rowperm_locked(strided a, std::size_t col_begin, std::size_t col_end, const 
     if (gx > ctx().props.limits.maxComputeWorkGroupCount[0])
         return fail(unsupported, std::string(what) + ": the matrix needs more workgroups than the device allows");
     const auto u32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
-    const rowperm_shape shape{u32(col_begin), u32(col_end), u32(a.off), u32(a.rs), u32(a.cs), u32(rows_off), u32(count),
-                              u32(skip_begin), u32(skip_end)};
-    const allocation* const buffers[3] = {rows, rows, a.a};
-    return dispatch_locked(ctx().rowperm_pipeline, ctx().rowperm_layout, buffers, &shape, sizeof shape, u32(gx), 1,
+    rowperm_shape shape{u32(col_begin), u32(col_end), u32(a.off), u32(a.rs), u32(a.cs), u32(rows_off), u32(count),
+                        u32(skip_begin), u32(skip_end)};
+    // Any row of A may move, in the columns before col_end.
+    const operand ro{rows, rows_off, rows_off + 2 * count, &shape.rows_off};
+    const operand ops[3] = {ro, {ro.a, ro.lo, ro.hi, nullptr}, operand_of(a, a_rows, col_end, &shape.a_off)};
+    return dispatch_locked(ctx().rowperm_pipeline, ctx().rowperm_layout, ops, &shape, sizeof shape, u32(gx), 1,
                            what);
 }
 
@@ -1482,10 +1538,11 @@ int trsm_locked(std::size_t kb, std::size_t w, strided l, bool unit, strided b, 
     if (gx > ctx().props.limits.maxComputeWorkGroupCount[0])
         return fail(unsupported, std::string(what) + ": the block needs more workgroups than the device allows");
     const auto u32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
-    const trsm_shape shape{u32(kb), u32(w), u32(l.off), u32(l.rs), u32(l.cs), u32(b.off), u32(b.rs), u32(b.cs),
-                           unit ? 1u : 0u};
-    const allocation* const buffers[3] = {l.a, l.a, b.a};
-    return dispatch_locked(ctx().trsm_pipeline, ctx().trsm_layout, buffers, &shape, sizeof shape, u32(gx), 1, what);
+    trsm_shape shape{u32(kb), u32(w), u32(l.off), u32(l.rs), u32(l.cs), u32(b.off), u32(b.rs), u32(b.cs),
+                     unit ? 1u : 0u};
+    const operand lo = operand_of(l, kb, kb, &shape.l_off);
+    const operand ops[3] = {lo, {lo.a, lo.lo, lo.hi, nullptr}, operand_of(b, kb, w, &shape.b_off)};
+    return dispatch_locked(ctx().trsm_pipeline, ctx().trsm_layout, ops, &shape, sizeof shape, u32(gx), 1, what);
 }
 
 /// The width of the panels of the blocked factorizations; see
@@ -1563,9 +1620,10 @@ std::size_t panel_lu(panel P, std::size_t c0, std::size_t nc, std::uint32_t* piv
     return panel_lu(P, c1, n2, piv, diag);
 }
 
-/// Whether the shaders can bind buffers of these sizes, in bytes: a binding
-/// covers a whole buffer, and the device caps it (maxStorageBufferRange,
-/// 128 MiB on the Adreno 623). A factorization checks before it changes A,
+/// Whether the shaders can bind ranges of these sizes, in bytes (see
+/// bound_bytes): the device caps a binding (maxStorageBufferRange, 128 MiB on
+/// the Adreno 623). A binding covers its operand's range, not its whole
+/// buffer (#1104), so a matrix at an offset in a larger buffer qualifies. A factorization checks before it changes A,
 /// so a matrix the shaders cannot bind goes to the host routine untouched.
 /// Fault site 3 makes the next check fail, for tests.
 bool bindable(std::initializer_list<std::size_t> bytes) {
@@ -1620,7 +1678,7 @@ int sgetrf_locked(strided A, std::size_t n, std::uint32_t* piv, float* diag, int
     // interchanges move (2 * most_moved_rows uint32). scratch: -L21 (n x nb).
     const std::size_t r_off = n * nb;
     const std::size_t host_bytes = (r_off + 2 * most_moved_rows) * sizeof(float), l_bytes = n * nb * sizeof(float);
-    if (!bindable({static_cast<std::size_t>(A.a->size), host_bytes, l_bytes})) {
+    if (!bindable({bound_bytes(A.off, A.off + (n - 1) * (A.rs + A.cs) + 1), host_bytes, l_bytes})) {
         *status = -1;
         return 0;
     }
@@ -1676,13 +1734,13 @@ int sgetrf_locked(strided A, std::size_t n, std::uint32_t* piv, float* diag, int
             if (where[i] != i) moved[count + t++] = static_cast<std::uint32_t>(k + i);
         if (int rc = copy_block_locked(A, k, k, rows, kb, {host, 0, kb, 1}, true, what); rc != 0) return rc;
         if (w == 0) {   // the last panel: its interchanges in the columns to its left
-            if (int rc = rowperm_locked(A, 0, k, host, r_off, count, 0, 0, what); rc != 0) return rc;
+            if (int rc = rowperm_locked(A, n, 0, k, host, r_off, count, 0, 0, what); rc != 0) return rc;
             break;
         }
         const std::size_t next = k + kb, kb2 = std::min(nb, w);
         // The interchanges in the next panel's columns now, the others in the
         // second phase: the host waits only for these.
-        if (int rc = rowperm_locked(A, next, next + kb2, host, r_off, count, 0, 0, what); rc != 0) return rc;
+        if (int rc = rowperm_locked(A, n, next, next + kb2, host, r_off, count, 0, 0, what); rc != 0) return rc;
         if (int rc = trsm_locked(kb, kb2, at(A, k, k), true, at(A, k, next), what); rc != 0) return rc;
         const strided negl{scratch, 0, kb, 1};
         if (int rc = axpy_locked(w, kb, {host, kb * kb, kb, 1}, negl, -1.0f, 0.0f, whole, what); rc != 0) return rc;
@@ -1693,7 +1751,7 @@ int sgetrf_locked(strided A, std::size_t n, std::uint32_t* piv, float* diag, int
         current_phase = phase_second;
         // The interchanges in the columns to the left of this panel and
         // right of the next one. `moved` stays as it is until the next wait.
-        if (int rc = rowperm_locked(A, 0, n, host, r_off, count, k, next + kb2, what); rc != 0) return rc;
+        if (int rc = rowperm_locked(A, n, 0, n, host, r_off, count, k, next + kb2, what); rc != 0) return rc;
         if (w > kb2) {
             if (int rc = trsm_locked(kb, w - kb2, at(A, k, k), true, at(A, k, next + kb2), what); rc != 0) return rc;
             if (int rc = sgemm_locked(w, w - kb2, kb, negl, at(A, k, next + kb2), at(A, next, next + kb2), true,
@@ -1776,7 +1834,8 @@ int spotrf_locked(strided A, strided upper, std::size_t n, float* diag, int* sta
     // (n x nb), L21^T (nb x n).
     const std::size_t w_off = 0, t_off = n * nb;
     const std::size_t host_bytes = nb * nb * sizeof(float), scratch_bytes = (t_off + nb * n) * sizeof(float);
-    if (!bindable({static_cast<std::size_t>(A.a->size), static_cast<std::size_t>(upper.a->size), host_bytes,
+    if (!bindable({bound_bytes(A.off, A.off + (n - 1) * (A.rs + A.cs) + 1),
+                   bound_bytes(upper.off, upper.off + (n - 1) * (upper.rs + upper.cs) + 1), host_bytes,
                    scratch_bytes})) {
         *status = -1;
         return 0;
@@ -1861,7 +1920,10 @@ int mtl5_vulkan_last_error_code() { return last_code; }
 /// type it tries. 2: the next fence reset returns VK_ERROR_UNKNOWN.
 /// 3: the next factorization finds A's buffer too large for the shaders to
 /// bind. 4: the next submission a factorization's recorder makes returns
-/// VK_ERROR_UNKNOWN. 0 disarms. Returns the site armed before.
+/// VK_ERROR_UNKNOWN. 5: the next submission reports VK_ERROR_DEVICE_LOST,
+/// without submitting, which disables the backend for the rest of the process
+/// (test_vulkan_device_lost.cpp runs it in a process of its own). 0 disarms.
+/// Returns the site armed before.
 int mtl5_vulkan_inject_fault(int site) {
     fault_skips.store(0);
     return armed_fault.exchange(site);
@@ -1949,9 +2011,10 @@ int mtl5_vulkan_available() { return ready() ? 1 : 0; }
 
 const char* mtl5_vulkan_device_name() { return ready() ? ctx().props.deviceName : ""; }
 
-/// The largest buffer, in bytes, a shader can bind (maxStorageBufferRange,
+/// The largest range, in bytes, a shader can bind (maxStorageBufferRange,
 /// 128 MiB on the Adreno 623): an operand larger than this cannot run on the
-/// GPU. 0 when the backend cannot run.
+/// GPU. A binding covers the operand's range, not its whole buffer (#1104),
+/// so a buffer may be larger. 0 when the backend cannot run.
 std::size_t mtl5_vulkan_max_buffer_bytes() { return ready() ? ctx().props.limits.maxStorageBufferRange : 0; }
 
 /// The reason the context could not be created; empty when it was.
@@ -2086,11 +2149,13 @@ int mtl5_vulkan_sgemv(int trans_a, std::size_t m, std::size_t n,
     const std::size_t gx = std::min(m, max_x), gy = (m + gx - 1) / gx;
     if (gy > ctx().props.limits.maxComputeWorkGroupCount[1])
         return fail(unsupported, "mtl5_vulkan_sgemv: the product needs more workgroups than the device allows");
-    const gemv_shape shape{static_cast<std::uint32_t>(m), static_cast<std::uint32_t>(n),
-                           static_cast<std::uint32_t>(a_off / 4), static_cast<std::uint32_t>(a_rs), static_cast<std::uint32_t>(a_cs),
-                           static_cast<std::uint32_t>(x_off / 4), static_cast<std::uint32_t>(y_off / 4)};
-    const allocation* const buffers[3] = {alloc_of(a), alloc_of(x), alloc_of(y)};
-    return dispatch_locked(ctx().gemv_pipeline, ctx().gemv_layout, buffers, &shape, sizeof shape,
+    gemv_shape shape{static_cast<std::uint32_t>(m), static_cast<std::uint32_t>(n),
+                     static_cast<std::uint32_t>(a_off / 4), static_cast<std::uint32_t>(a_rs), static_cast<std::uint32_t>(a_cs),
+                     static_cast<std::uint32_t>(x_off / 4), static_cast<std::uint32_t>(y_off / 4)};
+    const operand ops[3] = {operand_of({alloc_of(a), a_off / 4, a_rs, a_cs}, m, n, &shape.a_off),
+                            {alloc_of(x), x_off / 4, x_off / 4 + n, &shape.x_off},
+                            {alloc_of(y), y_off / 4, y_off / 4 + m, &shape.y_off}};
+    return dispatch_locked(ctx().gemv_pipeline, ctx().gemv_layout, ops, &shape, sizeof shape,
                            static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy), "mtl5_vulkan_sgemv");
 }
 
@@ -2107,7 +2172,7 @@ std::size_t mtl5_vulkan_set_factor_block(std::size_t nb) {
 /// are in bytes. piv[i] (0-based) is the row interchanged with row i, and
 /// diag receives U's diagonal. *status is 0 on success, the 1-based index
 /// of the first pivot that is zero or NaN, where the factorization stopped
-/// and A is partly factored, or -1 when the shaders cannot bind A's buffer
+/// and A is partly factored, or -1 when the shaders cannot bind A's range
 /// (maxStorageBufferRange) or address it with 32-bit indices, and A is
 /// unchanged. See sgetrf_locked.
 int mtl5_vulkan_sgetrf(int col_major, std::size_t n, void* a, std::size_t a_off, std::uint32_t* piv, float* diag,
