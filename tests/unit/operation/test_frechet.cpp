@@ -392,6 +392,56 @@ TEST_CASE("sqrtm_cond: a perturbed Sylvester solve throws (issue 1105)", "[opera
     CHECK_THROWS_AS(sqrtm_cond(A), std::runtime_error);
 }
 
+TEST_CASE("sqrtm_cond: one Schur form gives the derivatives at A and A^H (issue 1105)", "[operation][frechet]") {
+    // sqrtm_cond solves X L + L X = E from one Schur form of X = sqrtm(A), and
+    // takes the derivative at A^H as L(A, E^H)^H. Both must agree with
+    // sqrtm_frechet, which factors X (or sqrtm(A^H)) on every call. The real A
+    // has a complex pair, so its Schur form is quasi-triangular.
+    std::mt19937_64 g(97);
+    const std::size_t n = 5;
+    auto check = [&](const auto& A) {
+        using T = typename std::decay_t<decltype(A)>::value_type;
+        const auto X = sqrtm(A);
+        const detail::frechet_impl::sqrtm_derivative<void, T> L(X);
+        mat::dense2D<T> Ah(n, n);
+        for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j < n; ++j) {
+                if constexpr (std::is_same_v<T, C>) Ah(i, j) = std::conj(A(j, i));
+                else Ah(i, j) = A(j, i);
+            }
+        for (int k = 0; k < 3; ++k) {
+            const auto E = random<T>(n, n, g);
+            CHECK(rel(L.at_a(E), sqrtm_frechet(A, E).L) <= 1e-12);
+            CHECK(rel(L.at_ah(E), sqrtm_frechet(Ah, E).L) <= 1e-12);
+        }
+        // An E whose basis change overflows goes to sylvester(), which scales
+        // it: the triangular solve would see an infinite right-hand side.
+        mat::dense2D<T> Eb(n, n);
+        for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j < n; ++j) Eb(i, j) = T(0.9 * std::numeric_limits<double>::max());
+        const auto Lb = L.at_a(Eb);
+        const auto Rb = sqrtm_frechet(A, Eb).L;
+        bool finite = true;
+        for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j < n; ++j) finite = finite && std::isfinite(std::abs(Lb(i, j)));
+        CHECK(finite);
+        CHECK(rel(Lb, Rb) <= 1e-12);
+    };
+
+    auto Ar = positive_spectrum(n, g);
+    Ar(0, 1) = 0.8;
+    Ar(1, 0) = -0.8;   // eigenvalues 1 +- 0.8i (with the 1.4 beside them)
+    const auto [Q, T] = schur(sqrtm(Ar));
+    bool quasi = false;
+    for (std::size_t i = 0; i + 1 < n; ++i) quasi = quasi || T(i + 1, i) != 0.0;
+    REQUIRE(quasi);
+    check(Ar);
+
+    auto Ac = random<C>(n, n, g, 0.6);
+    for (std::size_t i = 0; i < n; ++i) Ac(i, i) = C(1.0 + 2.0 * double(i) / double(n), 0.3 * double(i));
+    check(Ac);
+}
+
 TEST_CASE("normest1: the number of columns t (issue 1105)", "[operation][normest1]") {
     std::mt19937_64 g(89);
     const std::size_t n = 6;
