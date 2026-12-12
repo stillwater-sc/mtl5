@@ -27,6 +27,30 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Fixed
 
+- **Iterative solvers and preconditioners** (issue 1103, from sweep #1096; #1108).
+  - **`bicgstab_ell` on badly scaled operators:**
+    - **The fix:** an operator whose powers leave the floating-point range is now applied as `2^-ks K`, a power of two chosen from the first product, exactly, so the results are bit-identical to the unscaled run.
+    - **What it fixes:** A or M scaled by 2^±600 no longer ends in error 3 or 6.
+    - **The fallback:** while a scale is in use, a cycle that leaves the range, breaks down, or ends with a non-finite x or residual is discarded. The solve then continues unscaled from that cycle's start, so the scale never breaks a system the unscaled method solves.
+  - **`bicgstab_ell` breakdowns:**
+    - `rho = 0` is error 2, tested where it is divided by;
+    - a zero `sigma` takes no part in the minimization, where x was NaN.
+  - **Smoothers and preconditioners:**
+    - **Temporaries rejected:** `sor`, `gauss_seidel`, `jacobi` and `ssor` delete their rvalue constructors (decision: option (a)), since they kept a reference to a matrix that a temporary would leave dangling. The coordinate2D forms, which keep a copy, still accept one.
+    - **Square only:** the smoothers and `pc::diagonal` reject a non-square matrix.
+    - **coordinate2D in one pass:** `pc::diagonal` and `block_diagonal` read a coordinate2D's triplets in one pass, checking each index. Setup at 128² was 263 times its 32² cost, and is now within the expected 16. `block_diagonal` counts its blocks without overflow.
+  - **Multigrid:** `vcycle` and `wcycle` check their level and throw `std::out_of_range`.
+  - **`minres`:** recalibrates its residual estimate after a false convergence, so it tests the true residual 3 times on the test system instead of 34.
+  - **`basic_iteration`:** converts the norm of `r0` to its own real type.
+- **GPU backends** (issue 1104, from sweep #1096; #1109).
+  - **Metal Cholesky keeps the upper triangle** (decision: option (a), one contract for every backend). The blocked factorization's trailing update overwrote the strictly upper triangle. `mtl5_metal_spotrf` now copies it back from the device copy of A, one blit per row. This costs 3.6% at n = 6144 on an Apple M2, and 0.5% at 8192.
+  - **Vulkan binds each operand's range.** A binding used to cover the whole buffer, so a small matrix at an offset in a buffer over `maxStorageBufferRange` (128 MiB on the Adreno 623) was refused by `mult` and gemv, and the factorizations handed it to the host. Each binding now starts at the operand's offset, rounded down to `minStorageBufferOffsetAlignment`, and the shader's offset is made relative to that start.
+  - **Vulkan `mult` within the workgroup limit:** the whole product's y workgroup count was checked, so a product of more than 65535 rows of tiles was refused. Each block of rows is now capped at the limit.
+  - **New tests:**
+    - the Metal upper triangle, and the 128-wide blocks at n = 4160;
+    - device gemv and gemm aliasing, on Metal, CUDA and HIP;
+    - Vulkan operands past the limit, a tall product, LU with a general permutation, a split Cholesky update, and device loss (in its own executable).
+
 - **The QA sweep's follow-ups** (issue 1105, from sweep #1096; #1106).
   - **Use-after-free in copy assignment:** an owning container copy-assigned a same-space view of its own buffer at another size freed the buffer before reading it. It now copies into the new buffer, then swaps; a copy that throws leaves the container unchanged.
   - **`logm` for complex class types:** close complex eigenvalues fell back to `log l2 - log l1` unless the type was a built-in float, losing about `eps / |l2 - l1|`. The branch is now gated on `has_atanh`, with a complex atanh built from the real `atanh` and `atan2`.
