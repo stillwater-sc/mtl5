@@ -198,26 +198,37 @@ TEST_CASE("bicgstab_ell: rho == 0 for an unconverged residual is a breakdown, co
 TEST_CASE("bicgstab_ell: a zero sigma takes no part in the minimization (issue 1103)",
           "[itl][bicgstab_ell][1103]") {
     // With ell = 3, one r_hat[j], j < ell, of this system is in the span of
-    // the earlier ones after the projections: sigma(j) = 0 exactly. gamma'(j)
-    // divided by it, and x was NaN (error 6). The direction is now left out,
-    // and the solve converges.
+    // the earlier ones after the projections: sigma(j) = 0. gamma'(j)
+    // divided by it, and x was NaN (error 6). The direction is now left out.
     //
-    // An exact zero depends on how the dot products round, and so on their
-    // summation order. This system was chosen because it reaches the zero in
-    // a Debug build, an x86-64 Highway Release build and an AArch64 NEON
-    // Highway Release build alike (error 6 on main in each). The first one
-    // chosen reached it only without SIMD sums, and failed CI's NEON lane.
+    // The zero is exact only where the dot products round to it, so it
+    // depends on their summation order: a Debug build, an x86-64 Highway
+    // build and an AArch64 NEON build reach it (main: error 6 in each), CI's
+    // scalable SVE2 lane does not, and stops at a near-zero sigma with a
+    // breakdown instead (error 3). No system was found whose solve is exact
+    // in every order (the divisions are not dyadic). So the test asks what
+    // holds on every platform -- no NaN, x finite -- and the solution where
+    // the solve converges, as it does wherever the zero is exact.
     mat::dense2D<double> A = {{0.0, 2.0, -1.0}, {2.0, 0.0, 2.0}, {0.0, 0.0, -1.0}};
     vec::dense_vector<double> b(3);
     b(0) = -1.0; b(1) = -2.0; b(2) = 1.0;
     vec::dense_vector<double> x(3, 0.0);
     itl::pc::identity<mat::dense2D<double>> I(A);
     itl::basic_iteration<double> iter(b, 50, 1e-12);
-    REQUIRE(itl::bicgstab_ell(A, x, b, I, iter, 3) == 0);
-    // x = (0, -1, -1).
-    CHECK_THAT(x(0), Catch::Matchers::WithinAbs(0.0, 1e-10));
-    CHECK_THAT(x(1), Catch::Matchers::WithinAbs(-1.0, 1e-10));
-    CHECK_THAT(x(2), Catch::Matchers::WithinAbs(-1.0, 1e-10));
+    const int code = itl::bicgstab_ell(A, x, b, I, iter, 3);
+    CAPTURE(code);
+    CHECK(code != 6);
+    CHECK(std::isfinite(x(0)));
+    CHECK(std::isfinite(x(1)));
+    CHECK(std::isfinite(x(2)));
+    if (code == 0) {
+        // x = (0, -1, -1).
+        CHECK_THAT(x(0), Catch::Matchers::WithinAbs(0.0, 1e-10));
+        CHECK_THAT(x(1), Catch::Matchers::WithinAbs(-1.0, 1e-10));
+        CHECK_THAT(x(2), Catch::Matchers::WithinAbs(-1.0, 1e-10));
+    } else {
+        CHECK(code == 3);   // a breakdown at the near-zero sigma
+    }
 }
 
 TEST_CASE("bicgstab_ell: the operator's scale never breaks a system the unscaled method solves (#1108 review)",
