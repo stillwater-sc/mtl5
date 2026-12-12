@@ -558,11 +558,19 @@ void check_large_gpu_cholesky(std::size_t n) {
     mat_in<dev, tag::row_major> dP(n, n);
     mult(dL, dLt, dP);
     const auto P = to_host(dP);
+    // Relative to the diagonal, 2n. Counted with a negated comparison, so a
+    // NaN counts: std::max would keep the finite value it already had.
+    const float tol = 1e-5f * float(2 * n);
     float worst = 0.0f;
+    std::size_t off = 0;
     for (std::size_t i = 0; i < n; ++i)
-        for (std::size_t j = 0; j <= i; ++j) worst = std::max(worst, std::abs(P(i, j) - A(i, j)));
+        for (std::size_t j = 0; j <= i; ++j) {
+            const float e = std::abs(P(i, j) - A(i, j));
+            if (!(e < tol)) ++off;
+            else worst = std::max(worst, e);
+        }
     CAPTURE(worst);
-    CHECK(worst < 1e-5f * float(2 * n));   // relative to the diagonal, 2n
+    CHECK(off == 0);
 }
 
 TEST_CASE("metal: Cholesky with 128-wide blocks keeps the upper triangle (#1104)", "[metal][1104]") {
