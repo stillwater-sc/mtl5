@@ -59,6 +59,7 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
     std::vector<vec::dense_vector<value_type>> u_hat(ell + 1, vec::dense_vector<value_type>(n));
 
     vec::dense_vector<value_type> x0(n), r0_tilde(n), y(n);
+    vec::dense_vector<value_type> x_cycle(n);   // internal x at a scaled cycle's start
     value_type rho_0 = one, alpha = zero, omega = one;
 
     // MR part workspace
@@ -97,12 +98,14 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
     // nonzero operand mapped below the smallest normal number, a breakdown
     // (rho, gamma or omega = 0), or a non-finite x or residual at its end,
     // which is where an overflow in the MR scalars shows -- is discarded:
-    // the solve goes back to the x the cycle started from (x0) and runs on
-    // the unscaled K from there, for good. A breakdown there is the
+    // the solve goes back to the x the cycle started from and restarts
+    // from it on the unscaled K, for good. A breakdown there is the
     // unscaled method's own. A first cycle discarded this way takes the
-    // unscaled method's path from the caller's x, one iteration later. The
-    // checks cost two norms per product and per cycle, only while a scale
-    // is in use.
+    // unscaled method's path from the caller's x. The discarded cycle still
+    // counts as an iteration, as work done: the iteration types cannot
+    // take one back, so that path needs one iteration more than the
+    // unscaled method's (#1108 review). The checks cost a copy of x and two
+    // norms per cycle, and a norm per product, only while a scale is in use.
     using mag_t = magnitude_t<value_type>;
     int ks = 0;
     bool ks_known = false;
@@ -190,19 +193,25 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
             ++iter;
             r_is_true = false;
             rho_0 = -omega * rho_0;
+            if (ks != 0 || !ks_known) {
+                for (size_type k = 0; k < n; ++k)
+                    x_cycle(k) = x(k);
+            }
 
             // BiCG part
             for (std::size_t j = 0; j < ell; ++j) {
-                value_type rho_1 = mtl::dot<Accumulator, value_type>(r0_tilde, r_hat[j]);
-                // rho_1 = 0 for an unconverged r_hat: alpha became 0 and the
-                // next beta 0 / 0, so x was NaN and the error 6 (issue 1103).
-                // A breakdown, as in bicgstab.
-                if (rho_1 == zero) {
+                // rho_0 = 0 when the last rho_1 was 0: that step's alpha
+                // became 0, and this beta was 0 / 0, so x was NaN and the
+                // error 6 (issue 1103). A breakdown, as in bicgstab. The test
+                // is at the division, not at rho_1 = 0: the MR part can still
+                // use a step whose rho_1 is 0, and converge (#1108 review).
+                if (rho_0 == zero) {
                     if (ks != 0) { left_range = true; break; }
                     iter.fail(2, "bicgstab_ell breakdown: rho == 0");
                     finalize();
                     return iter;
                 }
+                value_type rho_1 = mtl::dot<Accumulator, value_type>(r0_tilde, r_hat[j]);
                 value_type beta = alpha * rho_1 / rho_0;
                 rho_0 = rho_1;
 
@@ -218,7 +227,12 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
                 value_type gamma_val = mtl::dot<Accumulator, value_type>(r0_tilde, u_hat[j + 1]);
                 if (gamma_val == zero) {
                     if (ks != 0) { left_range = true; break; }
-                    iter.fail(3, "bicgstab_ell breakdown: gamma == 0");
+                    // With rho_0 = rho_1 = 0 too, alpha is 0 / 0: the
+                    // breakdown is rho's, code 2 as in bicgstab (issue 1103).
+                    if (rho_0 == zero)
+                        iter.fail(2, "bicgstab_ell breakdown: rho == 0");
+                    else
+                        iter.fail(3, "bicgstab_ell breakdown: gamma == 0");
                     finalize();
                     return iter;
                 }
@@ -329,10 +343,13 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
         }
 
         if (left_range) {
-            // A scaled cycle left the range: it is discarded, and
-            // the solve resumes from its start on the unscaled K (above).
-            for (size_type i = 0; i < n; ++i)
-                x(i) = x0(i);
+            // A scaled cycle left the range: it is discarded. x goes back
+            // to the cycle's start, is converted with the scale it was
+            // built with, and the solve restarts from it on the unscaled K
+            // (above).
+            for (size_type k = 0; k < n; ++k)
+                x(k) = x_cycle(k);
+            finalize();
             ks = 0;
             left_range = false;
         } else {

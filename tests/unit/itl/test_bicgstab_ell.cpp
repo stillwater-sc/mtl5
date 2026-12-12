@@ -266,3 +266,20 @@ TEST_CASE("bicgstab_ell: an overflow in the scaled MR part goes on unscaled (#11
         CHECK(x(1) == std::ldexp(1.0, -299));
     }
 }
+
+TEST_CASE("bicgstab_ell: a step with rho = 0 still reaches the MR part (#1108 review)",
+          "[itl][bicgstab_ell][1103]") {
+    // With ell = 2, the second BiCG step of this system has rho = 0. Its beta
+    // and alpha are 0 without a division by zero, and the MR part brings the
+    // residual to 6.7e-7: converged at rtol 1e-6. A breakdown test on rho
+    // itself returned error 2 at a residual of 1; the test is now at the
+    // division by rho that follows.
+    mat::dense2D<double> A = {{1.0, 0.0, 1.0}, {1.0, 1.0, 0.0}, {0.0, std::ldexp(1.0, -20), 1.0}};
+    vec::dense_vector<double> b(3, 0.0), x(3, 0.0);
+    b(0) = 1.0;
+    itl::pc::identity<mat::dense2D<double>> I(A);
+    itl::basic_iteration<double> iter(b, 50, 1e-6);
+    REQUIRE(itl::bicgstab_ell(A, x, b, I, iter, 2) == 0);
+    vec::dense_vector<double> r(b - A * x);
+    CHECK(mtl::two_norm(r) < 1e-6);
+}
