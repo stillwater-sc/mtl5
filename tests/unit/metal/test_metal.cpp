@@ -174,6 +174,16 @@ TEST_CASE("metal: mult of matrices at the edges", "[metal][1021]") {
         mult(dA, dB, dA);
         CHECK(close(to_host(dA), ref));
     }
+    SECTION("C the same matrix as B goes through a temporary (#1104)") {
+        const auto A = filled<tag::row_major>(4, 4, 1);
+        const auto B = filled<tag::row_major>(4, 4, 2);
+        mat::dense2D<float> ref(4, 4);
+        mult(A, B, ref);
+        const auto dA = copy_to<dev>(A);
+        mat_in<dev> dB = copy_to<dev>(B);
+        mult(dA, dB, dB);
+        CHECK(close(to_host(dB), ref));
+    }
 }
 
 TEST_CASE("metal: mult of a matrix and a vector runs on MPS", "[metal][1021]") {
@@ -206,6 +216,26 @@ TEST_CASE("metal: mult of a matrix and a vector runs on MPS", "[metal][1021]") {
         vec_in<dev> y = copy_to<dev>(vec::dense_vector<float>{5.0f, 6.0f});
         mult(A, e, y);
         CHECK(to_host(y)(1) == 0.0f);
+    }
+    SECTION("y in A's storage, or the same vector as x, goes through a temporary (#1104)") {
+        const auto A = filled<tag::row_major>(3, 3, 3);
+        vec::dense_vector<float> ref(3);
+        mult(A, x, ref);
+        {
+            mat_in<dev> dA = copy_to<dev>(A);
+            const auto dx = copy_to<dev>(x);
+            vec_in<dev> y(3, dA.data());   // A's first row
+            mult(dA, dx, y);
+            const auto h = to_host(y);
+            for (std::size_t i = 0; i < 3; ++i) CHECK(std::abs(h(i) - ref(i)) < 1e-4f);
+        }
+        {
+            const auto dA = copy_to<dev>(A);
+            vec_in<dev> dx = copy_to<dev>(x);
+            mult(dA, dx, dx);
+            const auto h = to_host(dx);
+            for (std::size_t i = 0; i < 3; ++i) CHECK(std::abs(h(i) - ref(i)) < 1e-4f);
+        }
     }
 }
 
@@ -388,6 +418,11 @@ void check_cholesky(std::size_t n, float tol = 1e-4f) {
     const auto L = to_host(dA);
     for (std::size_t i = 0; i < n; ++i)
         for (std::size_t j = 0; j <= i; ++j) CHECK(std::abs(L(i, j) - ref(i, j)) < tol);
+    // The strictly upper triangle is the input's, as on the host (#1104).
+    std::size_t changed = 0;
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = i + 1; j < n; ++j) changed += L(i, j) != A(i, j);
+    CHECK(changed == 0);
 
     const auto db = copy_to<Space>(rhs(n));
     vec_in<Space> dx(n);
@@ -446,7 +481,7 @@ TEST_CASE("metal: cholesky_factor and cholesky_solve on Metal memory, in either 
 // cholesky_factor, a GPU path that always failed would still pass, finished by
 // the host (review of #1042).
 template <typename Space, typename Orientation>
-void check_gpu_cholesky_succeeds(std::size_t n) {
+void check_gpu_cholesky_succeeds(std::size_t n, float tol = 1e-3f) {
     const auto A = spd<Orientation>(n);
     auto ref = A;
     REQUIRE(cholesky_factor(ref) == 0);
@@ -461,8 +496,14 @@ void check_gpu_cholesky_succeeds(std::size_t n) {
     CHECK(status == 0);
     for (std::size_t i = 0; i < n; ++i) CHECK(diag[i] > 0.0f);
     const auto F = to_host(dF);
+    std::size_t off = 0, changed = 0;
     for (std::size_t i = 0; i < n; ++i)
-        for (std::size_t j = 0; j <= i; ++j) CHECK(std::abs(F(i, j) - ref(i, j)) < 1e-3f);
+        for (std::size_t j = 0; j < n; ++j) {
+            if (j <= i) off += !(std::abs(F(i, j) - ref(i, j)) < tol);
+            else        changed += F(i, j) != A(i, j);   // the input's, as on the host (#1104)
+        }
+    CHECK(off == 0);
+    CHECK(changed == 0);
 }
 
 TEST_CASE("metal: cholesky_factor factors blocks on the GPU, across the block edges (#1036)", "[metal][1036]") {
@@ -484,6 +525,66 @@ TEST_CASE("metal: cholesky_factor factors blocks on the GPU, across the block ed
     }
     CHECK(dt::count(dt::path::potrf_metal) == 20);
     CHECK(dt::count(dt::path::potrf_metal_host) == 0);
+}
+
+// Factors A = spd(n) on the GPU with mtl5_metal_spotrf and checks the result
+// without a host factorization, which at n = 4160 took over 10 s per run:
+// L * L^T, formed by MPS, against A, and the strictly upper triangle against
+// A's, exactly (#1104).
+template <typename Space, typename Orientation>
+void check_large_gpu_cholesky(std::size_t n) {
+    const auto A = spd<Orientation>(n);
+    const auto dA = copy_to<Space>(A);
+    mat_in<Space, Orientation> dF(n, n);
+    std::vector<float> diag(n, -1.0f);
+    int status = -1;
+    const auto ha = dA.data();
+    const auto hf = dF.data();
+    REQUIRE(mtl5_metal_spotrf(std::is_same_v<Orientation, tag::col_major> ? 1 : 0, n, ha.object, ha.offset,
+                              hf.object, hf.offset, diag.data(), &status) == 0);
+    REQUIRE(status == 0);
+    const auto F = to_host(dF);
+    mat_in<memory_space::host, tag::row_major> L(n, n), Lt(n, n);
+    std::size_t changed = 0;
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j) {
+            L(i, j)  = j <= i ? F(i, j) : 0.0f;
+            Lt(j, i) = L(i, j);
+            if (j > i) changed += F(i, j) != A(i, j);
+        }
+    CHECK(changed == 0);
+    const auto dL = copy_to<dev>(L);
+    const auto dLt = copy_to<dev>(Lt);
+    mat_in<dev, tag::row_major> dP(n, n);
+    mult(dL, dLt, dP);
+    const auto P = to_host(dP);
+    float worst = 0.0f;
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j <= i; ++j) worst = std::max(worst, std::abs(P(i, j) - A(i, j)));
+    CAPTURE(worst);
+    CHECK(worst < 1e-5f * float(2 * n));   // relative to the diagonal, 2n
+}
+
+TEST_CASE("metal: Cholesky with 128-wide blocks keeps the upper triangle (#1104)", "[metal][1104]") {
+    // From n = 4096 the blocks are 128 wide (mtl5_metal_spotrf). 4160 is 32
+    // full blocks and a partial one of 64.
+    require_metal();
+    namespace dt = detail::dispatch_trace;
+    const gpu_cholesky_from every_order(0);
+    check_large_gpu_cholesky<dev, tag::row_major>(4160);
+    check_large_gpu_cholesky<shrd, tag::col_major>(4160);
+    // Through cholesky_factor too: the GPU path, and the triangle kept.
+    dt::reset();
+    const auto A = spd<tag::row_major>(4160);
+    auto dA = copy_to<dev>(A);
+    REQUIRE(cholesky_factor(dA) == 0);
+    CHECK(dt::count(dt::path::potrf_metal) == 1);
+    CHECK(dt::count(dt::path::potrf_metal_host) == 0);
+    const auto F = to_host(dA);
+    std::size_t changed = 0;
+    for (std::size_t i = 0; i < 4160; ++i)
+        for (std::size_t j = i + 1; j < 4160; ++j) changed += F(i, j) != A(i, j);
+    CHECK(changed == 0);
 }
 
 TEST_CASE("metal: a failure in a later block returns the host's code and factor (#1036)", "[metal][1036]") {
