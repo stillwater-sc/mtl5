@@ -246,3 +246,23 @@ TEST_CASE("bicgstab_ell: the operator's scale never breaks a system the unscaled
         }
     }
 }
+
+TEST_CASE("bicgstab_ell: an overflow in the scaled MR part goes on unscaled (#1108 review)",
+          "[itl][bicgstab_ell][1103]") {
+    // A = [[2^-300, 2^300], [2^-299, 2^300]], b = e1. The first product sets
+    // a scale of 2^299. The scaled products stay finite, but sigma = r^H r of
+    // the next one overflowed, and ell = 1 reported a false breakdown (error
+    // 3) where the unscaled method converges to x = (-2^300, 2^-299).
+    const double B = std::ldexp(1.0, 300);
+    mat::dense2D<double> A = {{1.0 / B, B}, {2.0 / B, B}};
+    for (const std::size_t ell : {std::size_t(1), std::size_t(2), std::size_t(3)}) {
+        CAPTURE(ell);
+        vec::dense_vector<double> b(2), x(2, 0.0);
+        b(0) = 1.0; b(1) = 0.0;
+        itl::pc::identity<mat::dense2D<double>> I(A);
+        itl::basic_iteration<double> iter(b, 50, 1e-12);
+        REQUIRE(itl::bicgstab_ell(A, x, b, I, iter, ell) == 0);
+        CHECK(x(0) == -B);
+        CHECK(x(1) == std::ldexp(1.0, -299));
+    }
+}

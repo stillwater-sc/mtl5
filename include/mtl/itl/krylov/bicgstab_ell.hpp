@@ -89,18 +89,27 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
     // A = [[2^-300, 2^300], [2^-300, 0]], b = e1, the first product shows a
     // growth of 2^-300, and with ks = -300 a later product overflowed (NaN,
     // or a false breakdown when the growth is the other way round), where
-    // the unscaled method converges (#1108 review). So a scaled product
-    // that leaves the range -- a non-finite entry, or a nonzero operand
-    // mapped below the smallest normal number -- discards its cycle: the
-    // solve goes back to the x the cycle started from (x0) and runs on the
-    // unscaled K from there, for good. A first cycle that fails this way
-    // then takes the unscaled method's path from the caller's x, one
-    // iteration later. The test costs one norm per product, and only while
-    // a scale is in use.
+    // the unscaled method converges (#1108 review). The scale also squares
+    // in the MR part: for A = [[2^-300, 2^300], [2^-299, 2^300]], ell = 1,
+    // the scaled products were finite but sigma = r^H r overflowed, and the
+    // solve reported a false breakdown. So while a scale is in use, a cycle
+    // that leaves the range -- a product with a non-finite entry or a
+    // nonzero operand mapped below the smallest normal number, a breakdown
+    // (rho, gamma or omega = 0), or a non-finite x or residual at its end,
+    // which is where an overflow in the MR scalars shows -- is discarded:
+    // the solve goes back to the x the cycle started from (x0) and runs on
+    // the unscaled K from there, for good. A breakdown there is the
+    // unscaled method's own. A first cycle discarded this way takes the
+    // unscaled method's path from the caller's x, one iteration later. The
+    // checks cost two norms per product and per cycle, only while a scale
+    // is in use.
     using mag_t = magnitude_t<value_type>;
     int ks = 0;
     bool ks_known = false;
-    bool left_range = false;   // a scaled product left the range: restart unscaled
+    bool left_range = false;   // a scaled cycle left the range: discard it, go on unscaled
+    auto finite = [](const vec::dense_vector<value_type>& v) {
+        return mtl::infinity_norm(v) <= std::numeric_limits<mag_t>::max();   // false for inf, NaN
+    };
     auto product_left_range = [&](const vec::dense_vector<value_type>& src,
                                   const vec::dense_vector<value_type>& dst) {
         const mag_t d = mtl::infinity_norm(dst);
@@ -189,6 +198,7 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
                 // next beta 0 / 0, so x was NaN and the error 6 (issue 1103).
                 // A breakdown, as in bicgstab.
                 if (rho_1 == zero) {
+                    if (ks != 0) { left_range = true; break; }
                     iter.fail(2, "bicgstab_ell breakdown: rho == 0");
                     finalize();
                     return iter;
@@ -207,6 +217,7 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
 
                 value_type gamma_val = mtl::dot<Accumulator, value_type>(r0_tilde, u_hat[j + 1]);
                 if (gamma_val == zero) {
+                    if (ks != 0) { left_range = true; break; }
                     iter.fail(3, "bicgstab_ell breakdown: gamma == 0");
                     finalize();
                     return iter;
@@ -270,6 +281,7 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
             omega = gamma(ell);
 
             if (omega == zero) {
+                if (ks != 0) { left_range = true; break; }
                 iter.fail(3, "bicgstab_ell breakdown: omega == 0");
                 finalize();
                 return iter;
@@ -309,10 +321,15 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
                 for (size_type k = 0; k < n; ++k)
                     r_hat[0](k) -= gamma_a(j) * r_hat[j](k);
             }
+
+            if (ks != 0 && !(finite(x) && finite(r_hat[0]))) {
+                left_range = true;
+                break;
+            }
         }
 
         if (left_range) {
-            // A scaled product left the range: the cycle is discarded, and
+            // A scaled cycle left the range: it is discarded, and
             // the solve resumes from its start on the unscaled K (above).
             for (size_type i = 0; i < n; ++i)
                 x(i) = x0(i);
