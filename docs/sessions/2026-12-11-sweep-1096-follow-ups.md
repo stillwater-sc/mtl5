@@ -55,6 +55,19 @@ Resolve tracking issue #1105, the follow-ups of QA sweep #1096, in one PR, with 
 
 ## Still open
 
-- **#1105 is still open;** nothing in #1106 closes it. Left from its checklist: `sqrtm_cond`'s Schur forms computed once. That needs a way that does not move `sylvester()`'s body, or an understanding of why the move changes the BLIS job's bits.
+- **#1105, closed 2026-12-12 by #1111.** Its last item, `sqrtm_cond`'s Schur forms computed once, needed a way that does not move `sylvester()`'s body. See the addendum below.
 - **`op_test_sylvester`'s bit-for-bit check on the BLIS runner** depends on something about the build that this machine cannot reproduce. It is worth its own issue.
 - **#1096**, the sweep, stays open until its tracking issues close.
+
+## Addendum, 2026-12-12: `sqrtm_cond` (#1111)
+
+| PR | Merged | What |
+|---|---|---|
+| #1111 | 2026-12-12 04:46 UTC | `sqrtm_cond` factors `sqrtm(A)` once for every derivative; closes #1105 |
+
+- **The way around `sylvester()`:** `detail::frechet_impl::sqrtm_derivative` takes one Schur form of `X = sqrtm(A)` and calls the public `sylvester_triangular` per column, with the basis changes around it. `sylvester()` is not touched, so the BLIS job's bit-for-bit test is unaffected.
+- **The adjoint direction from the same factor:** `sqrtm(A^H) = X^H`, and `X^H L + L X^H = E` is the adjoint of `X L' + L' X = E^H`. So `L(A^H, E) = L(A, E^H)^H`.
+- **The fallback:** a column whose basis change overflows, or whose triangular solve throws `overflow_error`, goes to `sylvester()`, which scales. The test's E near the largest double fails without it.
+- **Speed:** 0.5, 2.7 and 9.9 ms on main against 0.1, 0.6 and 2.5 ms, at n = 10, 20 and 40, with the same estimates.
+- **CodeRabbit's local review:** the test's relative error squared entries near the largest double; it now compares copies scaled by 2^-600. The GitHub review had no findings.
+- **#1096,** the sweep: its three tracking issues (#1103, #1104, #1105) are now closed.

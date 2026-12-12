@@ -65,8 +65,8 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
     - `tools/check_example_output.py` reruns the 14 traced examples against their committed traces, and checks the multigrid and UKF examples' stated conclusions against their output.
     - `benchmarks/test_check_sidecars.sh` tests the sidecar check.
     - `simd::exp` is pinned bit for bit across backends.
+  - **`sqrtm_cond` computes one Schur form** (#1111). Each column of its estimate went through `sqrtm_frechet`, which took three Schur forms: about 60 per estimate. It now factors `X = sqrtm(A)` once, solves each column with `sylvester_triangular`, and takes the derivative at `A^H` as `L(A, E^H)^H` from the same factor. A column whose basis change or solve overflows goes to `sylvester()`, which scales. The estimates are unchanged, and it is about 4 times faster at n = 10 to 40. `sylvester()` is not changed: moving its body broke the BLIS job's bit-for-bit `op_test_sylvester` in #1106.
   - **Left as they were:**
-    - **`sqrtm_cond`:** computing its Schur forms once needed `sylvester()`'s body in a `detail` function. The BLIS job's bit-for-bit `op_test_sylvester` then failed on CI, though not locally, so the change was withdrawn.
     - **Nested dissection:** measured on grids up to 1024², it grows as n log n.
 
 - **`mtl5_bench` skips GPU entries larger than the Vulkan device's buffer limit** (issue 1088, #1097). `accel/gemv.n8192` failed in every GPU memory space on the Adreno 623: its 256 MiB matrix is larger than the device's `maxStorageBufferRange` of 128 MiB. Such entries are now listed as skipped, with the reason, which also keeps LU and Cholesky above the limit from being timed as GPU rows while the host routine runs them. New `runtime::vulkan::max_buffer_bytes()` (C: `mtl5_vulkan_max_buffer_bytes()`) reports the limit. CUDA, Metal and HIP report no limit. Verified on both Adreno drivers.
