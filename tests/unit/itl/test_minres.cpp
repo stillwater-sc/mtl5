@@ -297,10 +297,15 @@ TEST_CASE("minres tests the true residual once per false convergence, not every 
     // With M != cI the M^-1-norm estimate, scaled by ||r0|| / ||r0||_M^-1,
     // can meet the tolerance before the true residual does. The estimate then
     // stayed below it, and every later step paid a product with A for the
-    // true residual: 34 of them here, on top of the 92 steps. The estimate is
+    // true residual: 13 of them here, on top of the 59 steps. The estimate is
     // now recalibrated to the true residual each time, as gmres opens each
     // cycle on it; 3 here. Dyadic entries and a power-of-two M, so the
     // system is the same on every platform.
+    //
+    // The tolerance stays well above what minres can reach here: with M
+    // spanning 2^+-13 the true residual stalls near 4e-11 relative. At 1e-10
+    // the test had a margin of 2.5, and CI's BLIS lane, summing the dot
+    // products in another order, did not converge in 2000 steps.
     const std::size_t n = 16;
     mat::compressed2D<double> A(n, n);
     {
@@ -322,12 +327,12 @@ TEST_CASE("minres tests the true residual once per false convergence, not every 
     vec::dense_vector<double> x(n, 0.0);
     std::size_t products = 0;
     const counting_op_1103 op{A, &products};
-    itl::basic_iteration<double> iter(b, 2000, 1e-10);
+    itl::basic_iteration<double> iter(b, 2000, 1e-7);
     REQUIRE(itl::minres(op, x, b, M, iter) == 0);
     // One product for r0 and one per step; the rest are true residuals.
     const std::size_t true_residuals = products - 1 - std::size_t(iter.iterations());
     CAPTURE(iter.iterations(), true_residuals);
-    CHECK(true_residuals <= 8);
+    CHECK(true_residuals <= 6);
     // Converged on the true residual.
     vec::dense_vector<double> r(n);
     mtl::mult(A, x, r);
@@ -336,5 +341,5 @@ TEST_CASE("minres tests the true residual once per false convergence, not every 
         rr += (b(i) - r(i)) * (b(i) - r(i));
         bb += b(i) * b(i);
     }
-    CHECK(std::sqrt(rr / bb) <= 1e-10);
+    CHECK(std::sqrt(rr / bb) <= 1e-7);
 }
