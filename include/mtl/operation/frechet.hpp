@@ -47,6 +47,8 @@
 #include <mtl/operation/sqrtm.hpp>
 #include <mtl/operation/sylvester.hpp>
 #include <mtl/operation/normest1.hpp>
+#include <mtl/operation/schur.hpp>
+#include <mtl/operation/mult.hpp>
 
 namespace mtl {
 
@@ -203,6 +205,66 @@ typename real_of<T>::type cond_estimate(const mat::dense2D<T>& A, const mat::den
         [&](const mat::dense2D<T>& E) { return deriv(Ah, E); });
 }
 
+/// L_sqrt(A, E) and L_sqrt(A^H, E) from one Schur form of X = sqrtm(A), for
+/// sqrtm_cond, which needs one per column of the Kronecker form. L solves
+/// X L + L X = E; with X = Q T Q^H that is T Y + Y T = Q^H E Q, L = Q Y Q^H.
+/// sqrtm(A^H) = X^H, and X^H L + L X^H = E is the adjoint of X L' + L' X = E^H,
+/// so the derivative at A^H is (L_sqrt(A, E^H))^H: the same Schur form serves.
+/// sylvester() is not reused because it computes the Schur forms of both of
+/// its coefficients on every call. A column whose triangular solve overflows
+/// is solved again by sylvester(), which scales its right-hand side.
+template <typename Accumulator, typename T>
+class sqrtm_derivative {
+public:
+    explicit sqrtm_derivative(const mat::dense2D<T>& X) : X_(X) {
+        if (X.num_rows() == 0) return;
+        auto [Q, Tm] = schur<Accumulator>(X);
+        Q_ = std::move(Q);
+        T_ = std::move(Tm);
+        Qh_ = adjoint_of(Q_);
+        schur_ok_ = all_finite(Q_) && all_finite(T_);
+    }
+
+    /// L_sqrt(A, E).
+    mat::dense2D<T> at_a(const mat::dense2D<T>& E) const { return solve(E); }
+
+    /// L_sqrt(A^H, E) = L_sqrt(A, E^H)^H.
+    mat::dense2D<T> at_ah(const mat::dense2D<T>& E) const { return adjoint_of(solve(adjoint_of(E))); }
+
+private:
+    static void require_determined(bool perturbed) {
+        if (perturbed)
+            throw std::runtime_error("mtl::sqrtm_cond: the Sylvester equation X L + L X = E is singular "
+                                     "to working precision, so the derivative is not determined");
+    }
+
+    mat::dense2D<T> solve(const mat::dense2D<T>& E) const {
+        const std::size_t n = X_.num_rows();
+        if (schur_ok_) {
+            mat::dense2D<T> W(n, n), F(n, n);
+            mult<Accumulator>(Qh_, E, W);
+            mult<Accumulator>(W, Q_, F);
+            // A basis change can overflow a large finite E; sylvester() scales it.
+            if (all_finite(F)) try {
+                auto y = sylvester_triangular<Accumulator>(T_, T_, F);
+                require_determined(y.perturbed);
+                mat::dense2D<T> L(n, n);
+                mult<Accumulator>(Q_, y.X, W);
+                mult<Accumulator>(W, Qh_, L);
+                if (all_finite(L)) return L;
+            } catch (const std::overflow_error&) {
+            }
+        }
+        auto s = sylvester<Accumulator>(X_, X_, E);
+        require_determined(s.perturbed);
+        return std::move(s.X);
+    }
+
+    const mat::dense2D<T>& X_;
+    mat::dense2D<T> Q_, T_, Qh_;
+    bool schur_ok_ = false;
+};
+
 } // namespace detail::frechet_impl
 
 /// exp(A) and the Frechet derivative L_exp(A, E), by expm on [A E; 0 A].
@@ -272,7 +334,8 @@ auto logm_cond(const M& A) {
 }
 
 /// An estimate of the relative condition number of the principal square root
-/// at A in the 1-norm. Throws as sqrtm() does.
+/// at A in the 1-norm. Throws as sqrtm() does, and std::runtime_error when the
+/// Sylvester equation of a derivative is singular to working precision.
 template <typename Accumulator = void, FieldMatrix M>
 auto sqrtm_cond(const M& A) {
     using T = typename M::value_type;
@@ -281,9 +344,12 @@ auto sqrtm_cond(const M& A) {
     for (std::size_t i = 0; i < A.num_rows(); ++i)
         for (std::size_t j = 0; j < A.num_rows(); ++j) Ad(i, j) = A(i, j);
     const auto F = sqrtm<Accumulator>(Ad);
-    return detail::frechet_impl::cond_estimate(Ad, F, [](const mat::dense2D<T>& X, const mat::dense2D<T>& E) {
-        return sqrtm_frechet<Accumulator>(X, E).L;
-    });
+    // One square root and one Schur form of it, for every column and both
+    // directions (issue 1105): sqrtm_frechet per column took three Schur forms.
+    const detail::frechet_impl::sqrtm_derivative<Accumulator, T> L(F);
+    return detail::frechet_impl::cond_estimate_pair(
+        Ad, F, [&](const mat::dense2D<T>& E) { return L.at_a(E); },
+        [&](const mat::dense2D<T>& E) { return L.at_ah(E); });
 }
 
 } // namespace mtl
