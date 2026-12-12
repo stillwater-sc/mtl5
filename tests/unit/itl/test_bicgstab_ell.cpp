@@ -219,3 +219,30 @@ TEST_CASE("bicgstab_ell: a zero sigma takes no part in the minimization (issue 1
     CHECK_THAT(x(1), Catch::Matchers::WithinAbs(-1.0, 1e-10));
     CHECK_THAT(x(2), Catch::Matchers::WithinAbs(-1.0, 1e-10));
 }
+
+TEST_CASE("bicgstab_ell: the operator's scale never breaks a system the unscaled method solves (#1108 review)",
+          "[itl][bicgstab_ell][1103]") {
+    // A = [[2^-300, 2^300], [2^-300, 0]], b = e1. The first product shows a
+    // growth of 2^-300, so the operator was scaled by 2^300, and a later
+    // product overflowed: x = NaN (error 6), or with the exponents the other
+    // way round a false breakdown (error 3). The unscaled method converges to
+    // x = (0, 2^-+300). A scaled product that leaves the range now discards
+    // its cycle, and the solve goes on unscaled from the cycle's start.
+    for (const int sgn : {1, -1}) {
+        for (const std::size_t ell : {std::size_t(2), std::size_t(3)}) {
+            CAPTURE(sgn, ell);
+            mat::dense2D<double> A(2, 2);
+            A(0, 0) = std::ldexp(1.0, -300 * sgn);
+            A(0, 1) = std::ldexp(1.0, 300 * sgn);
+            A(1, 0) = std::ldexp(1.0, -300 * sgn);
+            A(1, 1) = 0.0;
+            vec::dense_vector<double> b(2), x(2, 0.0);
+            b(0) = 1.0; b(1) = 0.0;
+            itl::pc::identity<mat::dense2D<double>> I(A);
+            itl::basic_iteration<double> iter(b, 50, 1e-12);
+            REQUIRE(itl::bicgstab_ell(A, x, b, I, iter, ell) == 0);
+            CHECK(x(0) == 0.0);
+            CHECK(x(1) == std::ldexp(1.0, -300 * sgn));
+        }
+    }
+}

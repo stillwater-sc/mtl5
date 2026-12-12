@@ -84,9 +84,29 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
     // iterates are those of the unscaled K, bit for bit, wherever those were
     // in range. Internal x tracks z' with (2^-ks K) z' = b, so z = 2^-ks z'.
     // A K whose powers stay in range keeps ks = 0, the original path.
+    //
+    // The scale must not break a system the unscaled method solves. For
+    // A = [[2^-300, 2^300], [2^-300, 0]], b = e1, the first product shows a
+    // growth of 2^-300, and with ks = -300 a later product overflowed (NaN,
+    // or a false breakdown when the growth is the other way round), where
+    // the unscaled method converges (#1108 review). So a scaled product
+    // that leaves the range -- a non-finite entry, or a nonzero operand
+    // mapped below the smallest normal number -- discards its cycle: the
+    // solve goes back to the x the cycle started from (x0) and runs on the
+    // unscaled K from there, for good. A first cycle that fails this way
+    // then takes the unscaled method's path from the caller's x, one
+    // iteration later. The test costs one norm per product, and only while
+    // a scale is in use.
     using mag_t = magnitude_t<value_type>;
     int ks = 0;
     bool ks_known = false;
+    bool left_range = false;   // a scaled product left the range: restart unscaled
+    auto product_left_range = [&](const vec::dense_vector<value_type>& src,
+                                  const vec::dense_vector<value_type>& dst) {
+        const mag_t d = mtl::infinity_norm(dst);
+        if (!(d <= std::numeric_limits<mag_t>::max())) return true;   // inf or NaN
+        return d < std::numeric_limits<mag_t>::min() && mtl::infinity_norm(src) > mag_t(0);
+    };
     auto apply_K = [&](const vec::dense_vector<value_type>& src, vec::dense_vector<value_type>& dst) {
         M.solve(y, src);
         apply_operator<Accumulator>(A, y, dst);
@@ -96,7 +116,10 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
             const auto limit = static_cast<std::size_t>(std::numeric_limits<mag_t>::max_exponent / 2);
             if (static_cast<std::size_t>(std::abs(e)) * 2 * ell > limit) ks = e;
         }
-        if (ks != 0) detail::scale_by_pow2(dst, -ks, dst);
+        if (ks != 0) {
+            detail::scale_by_pow2(dst, -ks, dst);
+            if (product_left_range(src, dst)) left_range = true;
+        }
     };
 
     // Helper lambda: convert internal x to real solution
@@ -180,6 +203,7 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
 
                 // u_hat[j+1] = A * M^{-1} * u_hat[j]
                 apply_K(u_hat[j], u_hat[j + 1]);
+                if (left_range) break;
 
                 value_type gamma_val = mtl::dot<Accumulator, value_type>(r0_tilde, u_hat[j + 1]);
                 if (gamma_val == zero) {
@@ -210,8 +234,9 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
 
                 // r_hat[j+1] = A * M^{-1} * r_hat[j]
                 apply_K(r_hat[j], r_hat[j + 1]);
+                if (left_range) break;
             }
-            if (converged_early) break;
+            if (converged_early || left_range) break;
 
             // Modified Gram-Schmidt (MR part). The dots conjugate their first
             // argument, so the projection of r_j on r_i is r_i^H r_j / sigma_i
@@ -286,8 +311,17 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
             }
         }
 
-        // Convert to the real solution and undo the shift.
-        finalize();
+        if (left_range) {
+            // A scaled product left the range: the cycle is discarded, and
+            // the solve resumes from its start on the unscaled K (above).
+            for (size_type i = 0; i < n; ++i)
+                x(i) = x0(i);
+            ks = 0;
+            left_range = false;
+        } else {
+            // Convert to the real solution and undo the shift.
+            finalize();
+        }
         // Converged by the recurrence, or at the limit: the true residual
         // decides (finished() is true again at the limit).
         if (r_is_true) return iter;
