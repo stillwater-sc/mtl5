@@ -197,19 +197,25 @@ TEST_CASE("bicgstab_ell: rho == 0 for an unconverged residual is a breakdown, co
 
 TEST_CASE("bicgstab_ell: a zero sigma takes no part in the minimization (issue 1103)",
           "[itl][bicgstab_ell][1103]") {
-    // With ell = 3, r_hat[2] of this system is in the span of r_hat[1] after
-    // the projection: sigma(2) = 0 exactly. gamma'(2) divided by it, and x
-    // was NaN (error 6). The direction is now left out, and the solve
-    // converges.
-    mat::dense2D<double> A = {{1.0, 2.0, -2.0}, {-2.0, -1.0, -2.0}, {0.0, -1.0, 1.0}};
+    // With ell = 3, one r_hat[j], j < ell, of this system is in the span of
+    // the earlier ones after the projections: sigma(j) = 0 exactly. gamma'(j)
+    // divided by it, and x was NaN (error 6). The direction is now left out,
+    // and the solve converges.
+    //
+    // An exact zero depends on how the dot products round, and so on their
+    // summation order. This system was chosen because it reaches the zero in
+    // a Debug build, an x86-64 Highway Release build and an AArch64 NEON
+    // Highway Release build alike (error 6 on main in each). The first one
+    // chosen reached it only without SIMD sums, and failed CI's NEON lane.
+    mat::dense2D<double> A = {{0.0, 2.0, -1.0}, {2.0, 0.0, 2.0}, {0.0, 0.0, -1.0}};
     vec::dense_vector<double> b(3);
-    b(0) = -2.0; b(1) = -1.0; b(2) = 0.0;
+    b(0) = -1.0; b(1) = -2.0; b(2) = 1.0;
     vec::dense_vector<double> x(3, 0.0);
     itl::pc::identity<mat::dense2D<double>> I(A);
     itl::basic_iteration<double> iter(b, 50, 1e-12);
     REQUIRE(itl::bicgstab_ell(A, x, b, I, iter, 3) == 0);
-    // x = (-2, 5/3, 5/3).
-    CHECK_THAT(x(0), Catch::Matchers::WithinAbs(-2.0, 1e-10));
-    CHECK_THAT(x(1), Catch::Matchers::WithinAbs(5.0 / 3.0, 1e-10));
-    CHECK_THAT(x(2), Catch::Matchers::WithinAbs(5.0 / 3.0, 1e-10));
+    // x = (0, -1, -1).
+    CHECK_THAT(x(0), Catch::Matchers::WithinAbs(0.0, 1e-10));
+    CHECK_THAT(x(1), Catch::Matchers::WithinAbs(-1.0, 1e-10));
+    CHECK_THAT(x(2), Catch::Matchers::WithinAbs(-1.0, 1e-10));
 }
