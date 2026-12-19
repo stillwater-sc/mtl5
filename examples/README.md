@@ -138,7 +138,7 @@ All examples are auto-discovered by CMake. Each `.cpp` file produces a target na
 | Example | Description |
 |---------|-------------|
 | `expression_benchmark.cpp` | Cache-efficient fused operations vs manual loops |
-| `expression_concepts.cpp` | Expression template mechanics: lazy capture, type inspection, printing the tree with `mtl::debug::tree_dump` |
+| `expression_concepts.cpp` | Expression template mechanics: lazy capture, type inspection, printing the tree with `MTL_TREE_DUMP` |
 
 ---
 

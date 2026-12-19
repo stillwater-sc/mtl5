@@ -8,7 +8,10 @@
 // the tree with the operand accessors that the matrix expression nodes expose.
 //
 //   auto e = 3.0f * b + 4.0f * c + 5.0f * d;   // b, c, d are dense2D
-//   mtl::debug::tree_dump(e, std::cout);
+//   MTL_TREE_DUMP(e, std::cout);
+//
+// When NDEBUG is defined (release builds) MTL_TREE_DUMP expands to a no-op and
+// neither the expression nor the stream is evaluated.
 //
 // Limitations (mirroring what the expression nodes expose):
 //   - Matrix element-wise nodes (mat_mat_op_expr), the lazy product
@@ -22,8 +25,7 @@
 //   - Scalar operands are printed by type, not value (the nodes store them
 //     privately with no getter).
 //
-// This is a developer/diagnostic utility; it is not part of the hot path and is
-// intentionally not pulled in by <mtl/mtl.hpp>.
+// MTL_TREE_DUMP compiles to nothing under NDEBUG so it never affects release code.
 
 #include <mtl/functor/scalar/divide.hpp>
 #include <mtl/functor/scalar/minus.hpp>
@@ -133,11 +135,22 @@ void dump_expr(const T& e, int depth, std::ostream& os) {
 
 } // namespace detail
 
-/// Print the expression-template tree rooted at `expr` to `os`.
+namespace detail {
+
 template <typename T>
 void tree_dump(const T& expr, std::ostream& os) {
     os << "expression tree rooted at: " << type_name<T>() << "\n";
-    detail::dump_expr(expr, 0, os);
+    dump_expr(expr, 0, os);
 }
 
+} // namespace detail
+
 } // namespace mtl::debug
+
+/// Print the expression-template tree rooted at `expr` to `os`.
+/// No-op when NDEBUG is defined.
+#ifdef NDEBUG
+#define MTL_TREE_DUMP(expr, os) ((void)0)
+#else
+#define MTL_TREE_DUMP(expr, os) ::mtl::debug::detail::tree_dump((expr), (os))
+#endif
