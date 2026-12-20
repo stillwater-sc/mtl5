@@ -31,9 +31,13 @@ static_assert(std::is_same_v<mtl::parallel::thread_pool, mtl::parallel::pool_ser
 static_assert(mtl::parallel::thread_pool::spin_us == 0);
 
 TEST_CASE("serial pool: a pool of one, whatever is asked for", "[parallel][serial_pool]") {
-    CHECK(mtl::parallel::configure(8));          // clamped to the one hardware thread
+    // Before the pool exists, configure() takes the request, clamped to the one
+    // hardware thread. Another test case may have created the pool first (a
+    // random order), so this part runs only if none has.
+    if (!mtl::parallel::detail::config().created)
+        CHECK(mtl::parallel::configure(8));
     CHECK(mtl::parallel::pool().size() == 1u);
-    CHECK_FALSE(mtl::parallel::configure(2));    // the pool exists now
+    CHECK_FALSE(mtl::parallel::configure(2));    // the pool exists now, in any order
     mtl::parallel::thread_pool p(16);
     CHECK(p.size() == 1u);
 }
