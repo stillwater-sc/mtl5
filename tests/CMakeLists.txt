@@ -58,7 +58,14 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT CMAKE_CXX_COMPILER_FRONTEND
             set_target_properties(${_tgt} PROPERTIES FOLDER "Tests/build")
         endforeach()
     endif()
-    foreach(_pool default spin shared serial)
+    # spin and shared need threads (an #error without them, issue 1114): on a
+    # toolchain whose C++ library has none, only default and serial are built.
+    find_package(Threads)
+    set(_pools default serial)
+    if(Threads_FOUND)
+        list(APPEND _pools spin shared)
+    endif()
+    foreach(_pool IN LISTS _pools)
         set(_tgt build_test_no_exceptions_${_pool})
         add_executable(${_tgt} no_exceptions/test_no_exceptions.cpp)
         target_link_libraries(${_tgt} PRIVATE MTL5::mtl5)
