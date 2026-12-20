@@ -39,6 +39,9 @@
 // guarantee.
 //
 // No OpenMP/TBB -- just the C++ standard concurrency runtime, for portability.
+// A C++ library without that runtime (MTL5_HAS_THREADS 0, <mtl/detail/threads.hpp>:
+// bare-metal and Zephyr toolchains) gets a serial pool of the same interface
+// instead, defined below the threaded one's helpers.
 //
 // One pool across shared libraries (#639): the pool and configure()'s state
 // are function-local statics in inline functions, so each shared object built
@@ -62,19 +65,23 @@
 // in every translation unit alike. The chunked loops (parallel_for,
 // parallel_reduce, parallel_accumulate) are the detail:: templates below,
 // shared by both pools, so a kernel's partition is the same on either.
+#include <mtl/detail/threads.hpp>
+
 #include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <exception>
 #include <memory>
-#include <mutex>
-#include <thread>
 #include <type_traits>
 #include <utility>
 #include <vector>
+#if MTL5_HAS_THREADS
+#  include <condition_variable>
+#  include <mutex>
+#  include <thread>
+#endif
 
 #if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86) || defined(_M_ARM64))
 #  include <intrin.h>
@@ -87,6 +94,10 @@
 /// every translation unit, as MTL5_POOL_SPIN.
 #ifndef MTL5_THREAD_POOL_SPIN_US
 #define MTL5_THREAD_POOL_SPIN_US 1000
+#endif
+
+#if !MTL5_HAS_THREADS && (defined(MTL5_SHARED_POOL) || defined(MTL5_POOL_SPIN))
+#  error "MTL5_SHARED_POOL and MTL5_POOL_SPIN need a C++ library with threads (MTL5_HAS_THREADS is 0)"
 #endif
 
 #if defined(MTL5_SHARED_POOL)
@@ -118,7 +129,11 @@ namespace mtl::parallel {
 // name, a module built the other way from the mtl5_pool library fails to link
 // against it, and two translation units of one module built different ways
 // get a pool each instead of sharing one worker_loop().
-#if defined(MTL5_SHARED_POOL) && MTL5_HAS_EXCEPTIONS
+#if !MTL5_HAS_THREADS && MTL5_HAS_EXCEPTIONS
+inline namespace pool_serial {
+#elif !MTL5_HAS_THREADS
+inline namespace pool_serial_noexc {
+#elif defined(MTL5_SHARED_POOL) && MTL5_HAS_EXCEPTIONS
 inline namespace pool_shared {
 #elif defined(MTL5_SHARED_POOL)
 inline namespace pool_shared_noexc {
@@ -134,7 +149,11 @@ namespace detail {
 
 /// Clamp a requested thread count to [1, hardware concurrency].
 inline unsigned clamp_pool_threads(unsigned long v) {
+#if MTL5_HAS_THREADS
     unsigned hw = std::thread::hardware_concurrency();
+#else
+    unsigned hw = 1;   // no threads: the pool is serial (MTL5_HAS_THREADS)
+#endif
     if (hw == 0) hw = 1;
     if (v < 1) return 1u;
     return static_cast<unsigned>(v < hw ? v : hw);
@@ -173,7 +192,9 @@ inline unsigned resolve_pool_threads() {
 /// orders configure() against the pool's construction, so a configure() that
 /// returns true is the size the pool gets.
 struct pool_config {
+#if MTL5_HAS_THREADS
     std::mutex mtx;
+#endif
     unsigned requested = 0;   // 0: not configured, use MTL5_NUM_THREADS
     bool created = false;
 };
@@ -217,8 +238,11 @@ struct region_thread {
 inline region_thread& this_region_thread() noexcept {
 #if defined(MTL5_SHARED_POOL)
     return shared_region_thread_v1();
-#else
+#elif MTL5_HAS_THREADS
     thread_local region_thread t{};
+    return t;
+#else
+    static region_thread t{};   // no threads: one thread, one state
     return t;
 #endif
 }
@@ -257,7 +281,9 @@ private:
 
 inline unsigned claim_pool_size() {
     pool_config& c = config();
+#if MTL5_HAS_THREADS
     std::lock_guard<std::mutex> lk(c.mtx);
+#endif
     c.created = true;
     return c.requested != 0 ? c.requested : resolve_pool_threads();
 }
@@ -364,11 +390,91 @@ inline void cpu_relax() noexcept {
 /// so a thread the scheduler has queued on this core behind the spinner runs
 /// within a few microseconds instead of after the whole spin.
 inline void spin_step(unsigned i) noexcept {
+#if MTL5_HAS_THREADS
     if ((i & 63u) == 63u) std::this_thread::yield();
     else cpu_relax();
+#else
+    (void)i;
+    cpu_relax();   // no threads: nothing to yield to (MTL5_HAS_THREADS)
+#endif
 }
 
 } // namespace detail
+
+#if !MTL5_HAS_THREADS
+
+/// The pool without threads (MTL5_HAS_THREADS is 0, <mtl/detail/threads.hpp>):
+/// thread_pool's interface and contract with size() always 1. run() and the
+/// chunked loops take the threaded pool's serial fast path, so every region
+/// runs on the caller, in tid order, and a kernel's result is its one-thread
+/// result. Nothing here allocates or synchronizes.
+class thread_pool {
+public:
+    /// A pool of one, whatever `n` asks for: there are no threads to start.
+    explicit thread_pool(unsigned /*n*/) noexcept {}
+
+    /// Process-wide pool.
+    static thread_pool& instance() {
+        static thread_pool pool(detail::claim_pool_size());
+        return pool;
+    }
+
+    /// Total logical workers: the caller alone.
+    unsigned size() const noexcept { return 1; }
+
+    /// No worker ever waits, so nothing spins.
+    static constexpr unsigned spin_us = 0;
+
+    /// Run task(tid) for tid in [0, count), count clamped to size(): task(0)
+    /// once, on the caller, when count >= 1. As in the threaded pool's serial
+    /// fast path, the region state (detail::in_region()) is left as it was.
+    template <typename Fn>
+    void run(unsigned count, Fn&& fn) {
+        if (count != 0) fn(0u);
+    }
+
+    template <typename Body>
+    void parallel_for(std::size_t n, std::size_t grain, Body&& body) {
+        parallel_for(n, grain, 0u, std::forward<Body>(body));
+    }
+
+    template <typename Body>
+    void parallel_for(std::size_t n, std::size_t grain, unsigned max_threads, Body&& body) {
+        detail::chunked_for(*this, n, grain, max_threads, std::forward<Body>(body));
+    }
+
+    template <typename T, typename MapFn>
+    T parallel_reduce(std::size_t n, std::size_t grain, MapFn&& map) {
+        return parallel_reduce<T>(n, grain, 0u, std::forward<MapFn>(map));
+    }
+
+    template <typename T, typename MapFn>
+    T parallel_reduce(std::size_t n, std::size_t grain, unsigned max_threads, MapFn&& map) {
+        return detail::chunked_reduce<T>(*this, n, grain, max_threads, std::forward<MapFn>(map));
+    }
+
+    template <typename Acc, typename InitFn, typename MapFn, typename CombineFn>
+    Acc parallel_accumulate(std::size_t n, std::size_t grain,
+                            InitFn&& init, MapFn&& map, CombineFn&& combine) {
+        return parallel_accumulate<Acc>(n, grain, 0u, std::forward<InitFn>(init),
+                                        std::forward<MapFn>(map),
+                                        std::forward<CombineFn>(combine));
+    }
+
+    template <typename Acc, typename InitFn, typename MapFn, typename CombineFn>
+    Acc parallel_accumulate(std::size_t n, std::size_t grain, unsigned max_threads,
+                            InitFn&& init, MapFn&& map, CombineFn&& combine) {
+        return detail::chunked_accumulate<Acc>(*this, n, grain, max_threads,
+                                               std::forward<InitFn>(init),
+                                               std::forward<MapFn>(map),
+                                               std::forward<CombineFn>(combine));
+    }
+
+    thread_pool(const thread_pool&) = delete;
+    thread_pool& operator=(const thread_pool&) = delete;
+};
+
+#else // MTL5_HAS_THREADS
 
 class thread_pool {
 public:
@@ -659,6 +765,8 @@ private:
     std::exception_ptr worker_exc_;
 };
 
+#endif // MTL5_HAS_THREADS
+
 #if !defined(MTL5_POOL_SPIN)
 // The selection is part of the name, as the shared mode is: a module that
 // defines MTL5_POOL_SPIN and one that does not cannot have their pool()
@@ -685,7 +793,9 @@ inline default_pool& pool() { return thread_pool::instance(); }
 inline bool configure(unsigned threads) {
     if (threads == 0) return false;
     detail::pool_config& c = detail::config();
+#if MTL5_HAS_THREADS
     std::lock_guard<std::mutex> lk(c.mtx);
+#endif
     if (c.created) return false;
     c.requested = detail::clamp_pool_threads(threads);
     return true;

@@ -26,6 +26,7 @@
 // Generic in the element type, as schur() is: + - * /, comparisons, and abs
 // and sqrt of the real type by ADL. The complex square roots and divisions are
 // computed from real and imaginary parts (detail/complex_qr.hpp).
+#include <mtl/detail/exceptions.hpp>
 #include <complex>
 #include <cstddef>
 #include <limits>
@@ -114,13 +115,13 @@ void require_finite_result(const mat::dense2D<T>& X, const char* who, const char
     for (std::size_t i = 0; i < X.num_rows(); ++i)
         for (std::size_t j = 0; j < X.num_cols(); ++j)
             if (!(X(i, j) - X(i, j) == T(0)))
-                throw std::overflow_error(std::string(who) + ": " + what + " is too large to represent");
+                ::mtl::detail::throw_or_abort(std::overflow_error(std::string(who) + ": " + what + " is too large to represent"));
 }
 
 [[noreturn]] inline void no_principal_root(const char* who) {
-    throw std::domain_error(std::string(who) +
+    ::mtl::detail::throw_or_abort(std::domain_error(std::string(who) +
                             ": the matrix has an eigenvalue on the closed negative real axis, "
-                            "so it has no principal square root");
+                            "so it has no principal square root"));
 }
 
 /// R with R R = T for T upper quasi-triangular (real) or upper triangular
@@ -200,8 +201,8 @@ mat::dense2D<T> sqrt_quasi_triangular(const mat::dense2D<T>& Tm, const char* who
                     }
                 R scaloc(1);
                 if (solve_sylvester_block(a, int(p), b, int(q), R(1), rhs, smin, lim, false, scaloc))
-                    throw std::runtime_error(std::string(who) +
-                                             ": a pivot of the triangular recurrence underflowed");
+                    ::mtl::detail::throw_or_abort(std::runtime_error(std::string(who) +
+                                             ": a pivot of the triangular recurrence underflowed"));
                 for (size_type x = 0; x < p; ++x)
                     for (size_type y = 0; y < q; ++y) Rm(i + x, j + y) = rhs[x][y];
             }

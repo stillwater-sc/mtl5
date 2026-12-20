@@ -400,7 +400,6 @@ int ldlt_bk_factor(M& A, bk_pivot_info& pivots) {
 
         // Step 2: Determine pivot type
         bool use_1x1 = false;
-        bool use_2x2 = false;
         std::size_t swap_r = r;
 
         if (lambda_val == math::zero<value_type>()) {
@@ -439,7 +438,6 @@ int ldlt_bk_factor(M& A, bk_pivot_info& pivots) {
             } else {
                 // Use 2x2 pivot from rows/cols {k, r}
                 // Swap r <-> k+1 to put the 2x2 block at positions {k, k+1}
-                use_2x2 = true;
                 if (r != k + 1)
                     // first_col = k: column k belongs to the 2x2 block being
                     // formed and must be swapped; columns < k must not.

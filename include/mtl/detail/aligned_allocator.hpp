@@ -37,7 +37,7 @@ template <typename T>
     if (n == 0) return nullptr;
     // n * sizeof(U) must not wrap into a small allocation (#838).
     if (n > std::numeric_limits<std::size_t>::max() / sizeof(U))
-        throw_or_abort(std::bad_array_new_length());
+        throw_bad_array_new_length();
     void* raw = ::operator new(n * sizeof(U), std::align_val_t(block_alignment<U>));
     U* p = static_cast<U*>(raw);
 #if MTL5_HAS_EXCEPTIONS
@@ -82,7 +82,7 @@ public:
     [[nodiscard]] T* allocate(std::size_t n) {
         if (n == 0) return nullptr;
         if (n > std::numeric_limits<std::size_t>::max() / sizeof(T))
-            throw_or_abort(std::bad_array_new_length());   // n * sizeof(T) would wrap (#838)
+            throw_bad_array_new_length();   // n * sizeof(T) would wrap (#838)
         return static_cast<T*>(::operator new(n * sizeof(T), std::align_val_t(Align)));
     }
     void deallocate(T* p, std::size_t /*n*/) noexcept {

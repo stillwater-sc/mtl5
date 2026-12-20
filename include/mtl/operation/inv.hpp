@@ -1,5 +1,6 @@
 #pragma once
 // MTL5 -- Matrix inverse via LU factorization
+#include <mtl/detail/exceptions.hpp>
 #include <cassert>
 #include <stdexcept>
 #include <string>
@@ -23,7 +24,7 @@ auto inv(const M& A) {
     using size_type  = typename M::size_type;
     const size_type n = A.num_rows();
     if (A.num_cols() != n)   // in every build (#854): it was an assert
-        throw std::invalid_argument("inv: matrix must be square");
+        ::mtl::detail::throw_or_abort(std::invalid_argument("inv: matrix must be square"));
 
     // Copy A for in-place LU
     mat::dense2D<value_type> LU(n, n);
@@ -34,8 +35,8 @@ auto inv(const M& A) {
     std::vector<size_type> pivot;
     int info = lu_factor<Accumulator>(LU, pivot);
     if (info != 0)
-        throw std::runtime_error("inv: singular matrix (zero pivot at row " +
-                                 std::to_string(info - 1) + ")");
+        ::mtl::detail::throw_or_abort(std::runtime_error("inv: singular matrix (zero pivot at row " +
+                                 std::to_string(info - 1) + ")"));
 
     // Solve A * X = I column by column
     mat::dense2D<value_type> Ainv(n, n);

@@ -134,7 +134,6 @@ int lu_factor_acc(M& A, std::vector<typename M::size_type>& pivot) {
 /// (left-looking, see the top of this file) and never dispatches to LAPACK.
 template <typename Accumulator = void, FieldMatrix M>
 int lu_factor(M& A, std::vector<typename M::size_type>& pivot) {
-    using value_type = typename M::value_type;
     using size_type  = typename M::size_type;
     const size_type n = A.num_rows();
     assert(A.num_cols() == n);
