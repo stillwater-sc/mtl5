@@ -44,13 +44,50 @@
 #include <mtl/traits/is_expression.hpp>
 #include <mtl/vec/expr/vec_expr.hpp>
 
+#include <cctype>
 #include <cstddef>
 #include <ostream>
 #include <string>
 #include <string_view>
 #include <typeinfo>
+#include <utility>
 
 namespace mtl::debug {
+
+/// Remove every `name<...>` template argument (and its separating comma) from
+/// `s`, matching nested angle brackets. Used to drop verbose implementation
+/// details such as `parameters<tag::row_major, ..., memory_space::host>`.
+inline std::string elide_template_arg(std::string s, std::string_view name) {
+    const std::string needle = std::string(name) + "<";
+    for (std::size_t i = s.find(needle); i != std::string::npos; i = s.find(needle, i)) {
+        const bool boundary =
+            i == 0 || !(std::isalnum(static_cast<unsigned char>(s[i - 1])) || s[i - 1] == '_');
+        if (!boundary) {
+            i += needle.size();
+            continue;
+        }
+        std::size_t depth = 0;
+        std::size_t j = i + name.size();
+        for (; j < s.size(); ++j) {
+            if (s[j] == '<') ++depth;
+            else if (s[j] == '>' && --depth == 0) { ++j; break; }
+        }
+        std::size_t start = i;
+        while (start > 0 && s[start - 1] == ' ') --start;
+        const bool has_comma = start > 0 && s[start - 1] == ',';
+        if (has_comma) --start;
+        std::size_t end = j;
+        if (has_comma) {
+            if (end < s.size() && s[end] == ' ') ++end;  // "...> >" -> "...>"
+        } else if (end < s.size() && s[end] == ',') {
+            ++end;
+            if (end < s.size() && s[end] == ' ') ++end;
+        }
+        s.erase(start, end - start);
+        i = start;
+    }
+    return s;
+}
 
 /// Drop the MTL namespace noise from a type name so the tree reads like
 /// `mat_mat_op_expr<mat_scal_op_expr<double, const dense2D<double>&, times>, ...>`.
@@ -63,7 +100,7 @@ inline std::string compress_type(std::string s) {
     for (const std::string_view n : noise) {
         for (std::size_t i = s.find(n); i != std::string::npos; i = s.find(n, i)) s.erase(i, n.size());
     }
-    return s;
+    return elide_template_arg(std::move(s), "parameters");
 }
 
 /// Human-readable type name for T, extracted from __PRETTY_FUNCTION__.
