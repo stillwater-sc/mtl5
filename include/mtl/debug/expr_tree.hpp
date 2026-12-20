@@ -25,7 +25,7 @@
 //   - Scalar operands are printed by type, not value (the nodes store them
 //     privately with no getter).
 //
-// MTL_TREE_DUMP compiles to nothing under NDEBUG so it never affects release code.
+// MTL_TREE_DUMP compiles to no-op under NDEBUG so it never affects release code.
 
 #include <mtl/functor/scalar/divide.hpp>
 #include <mtl/functor/scalar/minus.hpp>
@@ -43,6 +43,20 @@
 
 namespace mtl::debug {
 
+/// Drop the MTL namespace noise from a type name so the tree reads like
+/// `mat_mat_op_expr<mat_scal_op_expr<double, const dense2D<double>&, times>, ...>`.
+/// Longest prefixes first: `mtl::mat::expr::` before `mtl::mat::` before `mtl::`.
+inline std::string compress_type(std::string s) {
+    static constexpr std::string_view noise[] = {
+        "mtl::mat::expr::",   "mtl::vec::expr::", "mtl::functor::scalar::",
+        "mtl::mat::",         "mtl::vec::",       "mtl::",
+    };
+    for (const std::string_view n : noise) {
+        for (std::size_t i = s.find(n); i != std::string::npos; i = s.find(n, i)) s.erase(i, n.size());
+    }
+    return s;
+}
+
 /// Human-readable type name for T, extracted from __PRETTY_FUNCTION__.
 /// GCC:  "... [with T = <type>; std::string = ...]"
 /// Clang: "... [T = <type>]"
@@ -56,7 +70,7 @@ std::string type_name() {
     const std::size_t c = p.find(']', a);
     if (b == std::string_view::npos || (c != std::string_view::npos && c < b)) b = c;
     if (b == std::string_view::npos) b = p.size();
-    return std::string(p.substr(a, b - a));
+    return compress_type(std::string(p.substr(a, b - a)));
 }
 
 namespace detail {
@@ -139,7 +153,7 @@ namespace detail {
 
 template <typename T>
 void tree_dump(const T& expr, std::ostream& os) {
-    os << "expression tree rooted at: " << type_name<T>() << "\n";
+    os << type_name<T>() << "\n";
     dump_expr(expr, 0, os);
 }
 
@@ -152,5 +166,6 @@ void tree_dump(const T& expr, std::ostream& os) {
 #ifdef NDEBUG
 #define MTL_TREE_DUMP(expr, os) ((void)0)
 #else
-#define MTL_TREE_DUMP(expr, os) ::mtl::debug::detail::tree_dump((expr), (os))
+#define MTL_TREE_DUMP(expr, os)                                                                    \
+    ((os) << "MTL_TREE_DUMP(" #expr ")\n", ::mtl::debug::detail::tree_dump((expr), (os)))
 #endif
