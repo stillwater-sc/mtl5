@@ -131,17 +131,17 @@ int main() {
     std::cout << "      /   \\\n";
     std::cout << "   (2*A)   B\n\n";
 
-    auto nested = 2.0 * A + B - C;
+    auto twoA_plus_B_minus_C = 2.0 * A + B - C;
     std::cout << "is_expression_v<decltype(nested)>: "
-              << std::boolalpha << traits::is_expression_v<decltype(nested)> << "\n\n";
+              << std::boolalpha << traits::is_expression_v<decltype(twoA_plus_B_minus_C)> << "\n\n";
 
     // The tree is the expression's type. MTL_TREE_DUMP walks that type and prints
     // one line per node, with the scalar and matrix leaves it contains.
     std::cout << "Tree of 2.0*A + B - C, from the expression type:\n";
-    MTL_TREE_DUMP(nested, std::cout);
+    MTL_TREE_DUMP(twoA_plus_B_minus_C, std::cout);
     std::cout << "\n";
 
-    mat::dense2D<double> R3 = nested;
+    mat::dense2D<double> R3 = twoA_plus_B_minus_C;
     print_matrix("2.0*A + B - C", R3, n, n);
 
     // Verify element-by-element
