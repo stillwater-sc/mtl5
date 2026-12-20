@@ -148,4 +148,9 @@ void tree_dump(const T& expr, std::ostream& os) {
 } // namespace mtl::debug
 
 /// Print the expression-template tree rooted at `expr` to `os`.
+/// No-op when NDEBUG is defined in the calling code
+#ifdef NDEBUG
+#define MTL_TREE_DUMP(expr, os) ((void)0)
+#else
 #define MTL_TREE_DUMP(expr, os) ::mtl::debug::detail::tree_dump((expr), (os))
+#endif
