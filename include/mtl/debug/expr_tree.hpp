@@ -10,14 +10,14 @@
 //   auto e = 3.0f * b + 4.0f * c + 5.0f * d;   // b, c, d are dense2D
 //   MTL_TREE_DUMP(e, std::cout);
 //
-// The tree is drawn with ASCII connectors (`|-`, `` `- `` and `|`), e.g.
+// The tree is drawn with file-tree connectors (├──, └──, │), e.g.
 //
 //   -  mat_mat_op_expr
-//   |- +  mat_mat_op_expr
-//   |  |- *  mat_scal_op_expr
-//   |  |  `- leaf  dense2D<double>
-//   |  `- leaf  dense2D<double>
-//   `- leaf  dense2D<double>
+//   ├── +  mat_mat_op_expr
+//   │   ├── *  mat_scal_op_expr
+//   │   │   └── leaf  dense2D<double>
+//   │   └── leaf  dense2D<double>
+//   └── leaf  dense2D<double>
 //
 // When NDEBUG is defined (release builds) MTL_TREE_DUMP expands to a no-op and
 // neither the expression nor the stream is evaluated.
@@ -250,8 +250,8 @@ inline constexpr const char* op_symbol_v<mtl::mat::expr::mat_rscal_op_expr<M, S,
 
 template <typename T>
 void dump_expr(const T& e, std::ostream& os, const std::string& prefix, bool last, bool root = false) {
-    const std::string branch = root ? std::string{} : prefix + (last ? "`- " : "|- ");
-    const std::string child_prefix = root ? std::string{} : prefix + (last ? "   " : "|  ");
+    const std::string branch = root ? std::string{} : prefix + (last ? "└── " : "├── ");
+    const std::string child_prefix = root ? std::string{} : prefix + (last ? "    " : "│   ");
     if constexpr (is_mat_binary_v<T>) {
         os << branch << op_symbol_v<T> << "  mat_mat_op_expr\n";
         dump_expr(e.first(), os, child_prefix, false);
