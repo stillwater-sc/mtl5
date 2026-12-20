@@ -10,14 +10,14 @@
 //   auto e = 3.0f * b + 4.0f * c + 5.0f * d;   // b, c, d are dense2D
 //   MTL_TREE_DUMP(e, std::cout);
 //
-// The tree is drawn with file-tree connectors (├──, └──, │), e.g.
+// The tree is drawn with ASCII connectors (`|-`, `` `- `` and `|`), e.g.
 //
 //   -  mat_mat_op_expr
-//   ├── +  mat_mat_op_expr
-//   │   ├── *  mat_scal_op_expr
-//   │   │   └── leaf  dense2D<double>
-//   │   └── leaf  dense2D<double>
-//   └── leaf  dense2D<double>
+//   |- +  mat_mat_op_expr
+//   |  |- *  mat_scal_op_expr
+//   |  |  `- leaf  dense2D<double>
+//   |  `- leaf  dense2D<double>
+//   `- leaf  dense2D<double>
 //
 // When NDEBUG is defined (release builds) MTL_TREE_DUMP expands to a no-op and
 // neither the expression nor the stream is evaluated.
@@ -35,6 +35,13 @@
 //     getter, and internal nodes show only their kind.
 //
 // MTL_TREE_DUMP compiles to nothing under NDEBUG so it never affects release code.
+#include <cctype>
+#include <cstddef>
+#include <ostream>
+#include <string>
+#include <string_view>
+#include <typeinfo>
+#include <utility>
 
 #include <mtl/functor/scalar/divide.hpp>
 #include <mtl/functor/scalar/minus.hpp>
@@ -43,14 +50,6 @@
 #include <mtl/mat/expr/mat_expr.hpp>
 #include <mtl/traits/is_expression.hpp>
 #include <mtl/vec/expr/vec_expr.hpp>
-
-#include <cctype>
-#include <cstddef>
-#include <ostream>
-#include <string>
-#include <string_view>
-#include <typeinfo>
-#include <utility>
 
 namespace mtl::debug {
 
@@ -89,6 +88,48 @@ inline std::string elide_template_arg(std::string s, std::string_view name) {
     return s;
 }
 
+namespace detail {
+
+/// True when position `i` in `s` starts a fresh type token, i.e. it is not the
+/// tail of a longer identifier (`my_mtl::`) or of a nested namespace
+/// (`foo::mtl::`). Used before erasing namespace prefixes or keywords.
+inline bool type_token_boundary(const std::string& s, std::size_t i) {
+    if (i == 0) return true;
+    const char c = s[i - 1];
+    return !(std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == ':');
+}
+
+/// MSVC spells type names with elaborated-type keywords: "struct mtl::mat::dense2D".
+inline void strip_msvc_type_keywords(std::string& s) {
+    for (const std::string_view kw : {"class ", "struct ", "union ", "enum "}) {
+        for (std::size_t i = s.find(kw); i != std::string::npos; i = s.find(kw, i)) {
+            if (type_token_boundary(s, i)) s.erase(i, kw.size());
+            else i += kw.size();
+        }
+    }
+}
+
+/// Extract T from an MSVC __FUNCSIG__ of the form
+///   "... mtl::debug::type_name<struct foo::bar<float> >(void)"
+inline std::string msvc_type_name(const char* signature) {
+    const std::string s = signature;
+    const std::string marker = "type_name<";
+    std::size_t a = s.find(marker);
+    if (a == std::string::npos) return {};
+    a += marker.size();
+    std::size_t depth = 1;
+    std::size_t b = a;
+    for (; b < s.size(); ++b) {
+        if (s[b] == '<') ++depth;
+        else if (s[b] == '>' && --depth == 0) break;
+    }
+    std::string t = s.substr(a, b - a);
+    strip_msvc_type_keywords(t);
+    return t;
+}
+
+} // namespace detail
+
 /// Drop the MTL namespace noise from a type name so the tree reads like
 /// `mat_mat_op_expr<mat_scal_op_expr<double, const dense2D<double>&, times>, ...>`.
 /// Longest prefixes first: `mtl::mat::expr::` before `mtl::mat::` before `mtl::`.
@@ -98,25 +139,59 @@ inline std::string compress_type(std::string s) {
         "mtl::mat::",         "mtl::vec::",       "mtl::",
     };
     for (const std::string_view n : noise) {
-        for (std::size_t i = s.find(n); i != std::string::npos; i = s.find(n, i)) s.erase(i, n.size());
+        for (std::size_t i = s.find(n); i != std::string::npos; i = s.find(n, i)) {
+            if (!detail::type_token_boundary(s, i)) { i += n.size(); continue; }
+            s.erase(i, n.size());
+        }
     }
     return elide_template_arg(std::move(s), "parameters");
 }
 
-/// Human-readable type name for T, extracted from __PRETTY_FUNCTION__.
-/// GCC:  "... [with T = <type>; std::string = ...]"
+/// Last-resort type name, used only if the compiler signature cannot be parsed.
+template <typename T>
+std::string type_name_fallback() {
+#if defined(__cpp_rtti) || defined(_CPPRTTI)
+    return typeid(T).name();
+#else
+    return "<type>";
+#endif
+}
+
+/// Human-readable type name for T, extracted from the compiler's function
+/// signature.
+/// GCC:   "... [with T = <type>; std::string = ...]"
 /// Clang: "... [T = <type>]"
+/// MSVC:  "... mtl::debug::type_name<struct foo::bar<float> >(void)"
 template <typename T>
 std::string type_name() {
+#if defined(_MSC_VER)
+    std::string t = detail::msvc_type_name(__FUNCSIG__);
+    if (!t.empty()) return compress_type(std::move(t));
+    return type_name_fallback<T>();
+#else
     const std::string_view p = __PRETTY_FUNCTION__;
     std::size_t a = p.find("T = ");
-    if (a == std::string_view::npos) return typeid(T).name();  // MSVC etc.
+    if (a == std::string_view::npos) return type_name_fallback<T>();
     a += 4;
-    std::size_t b = p.find(';', a);
-    const std::size_t c = p.find(']', a);
-    if (b == std::string_view::npos || (c != std::string_view::npos && c < b)) b = c;
-    if (b == std::string_view::npos) b = p.size();
+    // Walk to the end of T, tracking template/paren/array nesting so that a
+    // type containing ';', ']' or '>' is not truncated.
+    std::size_t b = a;
+    int depth = 0;
+    for (; b < p.size(); ++b) {
+        const char c = p[b];
+        if (c == '<' || c == '(' || c == '[') {
+            ++depth;
+        } else if (c == '>' || c == ')') {
+            if (depth > 0) --depth;
+        } else if (c == ']') {
+            if (depth == 0) break;  // closing bracket of "[with ...]" / "[T = ...]"
+            --depth;
+        } else if (c == ';' && depth == 0) {
+            break;  // GCC's "[with T = ...; std::string = ...]"
+        }
+    }
     return compress_type(std::string(p.substr(a, b - a)));
+#endif
 }
 
 namespace detail {
@@ -155,10 +230,28 @@ inline constexpr const char* op_symbol_v<mtl::mat::expr::mat_mat_op_expr<E1, E2,
 template <typename E1, typename E2>
 inline constexpr const char* op_symbol_v<mtl::mat::expr::mat_mat_op_expr<E1, E2, mtl::functor::scalar::divide>> = "/";
 
+template <typename S, typename M>
+inline constexpr const char* op_symbol_v<mtl::mat::expr::mat_scal_op_expr<S, M, mtl::functor::scalar::plus>> = "+";
+template <typename S, typename M>
+inline constexpr const char* op_symbol_v<mtl::mat::expr::mat_scal_op_expr<S, M, mtl::functor::scalar::minus>> = "-";
+template <typename S, typename M>
+inline constexpr const char* op_symbol_v<mtl::mat::expr::mat_scal_op_expr<S, M, mtl::functor::scalar::times>> = "*";
+template <typename S, typename M>
+inline constexpr const char* op_symbol_v<mtl::mat::expr::mat_scal_op_expr<S, M, mtl::functor::scalar::divide>> = "/";
+
+template <typename M, typename S>
+inline constexpr const char* op_symbol_v<mtl::mat::expr::mat_rscal_op_expr<M, S, mtl::functor::scalar::plus>> = "+";
+template <typename M, typename S>
+inline constexpr const char* op_symbol_v<mtl::mat::expr::mat_rscal_op_expr<M, S, mtl::functor::scalar::minus>> = "-";
+template <typename M, typename S>
+inline constexpr const char* op_symbol_v<mtl::mat::expr::mat_rscal_op_expr<M, S, mtl::functor::scalar::times>> = "*";
+template <typename M, typename S>
+inline constexpr const char* op_symbol_v<mtl::mat::expr::mat_rscal_op_expr<M, S, mtl::functor::scalar::divide>> = "/";
+
 template <typename T>
 void dump_expr(const T& e, std::ostream& os, const std::string& prefix, bool last, bool root = false) {
-    const std::string branch = root ? std::string{} : prefix + (last ? "└── " : "├── ");
-    const std::string child_prefix = root ? std::string{} : prefix + (last ? "    " : "│   ");
+    const std::string branch = root ? std::string{} : prefix + (last ? "`- " : "|- ");
+    const std::string child_prefix = root ? std::string{} : prefix + (last ? "   " : "|  ");
     if constexpr (is_mat_binary_v<T>) {
         os << branch << op_symbol_v<T> << "  mat_mat_op_expr\n";
         dump_expr(e.first(), os, child_prefix, false);
@@ -171,10 +264,10 @@ void dump_expr(const T& e, std::ostream& os, const std::string& prefix, bool las
         os << branch << "-  mat_negate_expr\n";
         dump_expr(e.operand(), os, child_prefix, true);
     } else if constexpr (is_mat_scal_v<T>) {
-        os << branch << "*  mat_scal_op_expr\n";
+        os << branch << op_symbol_v<T> << "  mat_scal_op_expr\n";
         dump_expr(e.operand(), os, child_prefix, true);
     } else if constexpr (is_mat_rscal_v<T>) {
-        os << branch << "*  mat_rscal_op_expr\n";
+        os << branch << op_symbol_v<T> << "  mat_rscal_op_expr\n";
         dump_expr(e.operand(), os, child_prefix, true);
     } else if constexpr (mtl::traits::is_expression_v<T>) {
         // Vector expression nodes (and any future expression kind) expose no
