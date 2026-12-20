@@ -18,7 +18,7 @@ Two macros describe the target. Each is detected, and you can define either one 
 Two tests are built with `-fno-exceptions -fno-rtti -Werror`, each with the default pool and with `MTL5_HAS_THREADS=0`.
 
 - **`test_firmware_kernels`** runs these kernels in float and double, with GCC and Clang: `mult` (matrix and matrix-vector, also with `trans`), `cholesky_factor` and `cholesky_solve`, `lu_factor` and `lu_solve`, `inv`, `copy`, `dot` and `two_norm`.
-- **`test_no_exceptions_all_headers`** includes all of `<mtl/mtl.hpp>`, with GCC and with Clang 21 or later. No non-template function in the library throws on such a build.
+- **`test_no_exceptions_all_headers`** includes all of `<mtl/mtl.hpp>`, with GCC and with Clang 21 or later. No non-template function in the library throws on such a build. The sparse direct solvers' bindings (UMFPACK, SuperLU, KLU, CHOLMOD, SPQR) are left out: they wrap host libraries that no firmware links.
 
 **Clang before 21 can include only the kernels' headers.** It rejects a `throw` in any template whose expression does not depend on the template's parameters, when it parses the template, and hundreds of MTL5's templates throw that way. GCC, the compiler of the bare-metal and Zephyr toolchains, and newer Clang reject a `throw` only in a template that is instantiated.
 

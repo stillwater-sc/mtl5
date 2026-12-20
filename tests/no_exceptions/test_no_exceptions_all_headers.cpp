@@ -7,7 +7,9 @@
 // Clang also rejects a throw in a template whose expression does not depend
 // on its parameters, when it parses the template, and hundreds of MTL5's
 // templates throw that way, so tests/CMakeLists.txt does not build this file
-// with Clang before 21.
+// with Clang before 21. Nor with the sparse direct solver bindings enabled
+// (UMFPACK, SuperLU, KLU, CHOLMOD, SPQR): they wrap host libraries that no
+// firmware links, and throw on those libraries' errors.
 #include <mtl/mtl.hpp>
 
 #if MTL5_HAS_EXCEPTIONS

@@ -42,7 +42,11 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT CMAKE_CXX_COMPILER_FRONTEND
         set_target_properties(${_tgt} PROPERTIES FOLDER "Tests/build")
         add_test(NAME ${_tgt} COMMAND ${_tgt})
     endforeach()
-    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 21)
+    # Not with the sparse direct solver bindings, which wrap host libraries
+    # (SuiteSparse, SuperLU) that no firmware links, and throw on their errors.
+    if((CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 21)
+       AND NOT (MTL5_WITH_UMFPACK OR MTL5_WITH_SUPERLU OR MTL5_WITH_SUITESPARSE_KLU
+                OR MTL5_WITH_SUITESPARSE_CHOLMOD OR MTL5_WITH_SUITESPARSE_SPQR))
         foreach(_pool default serial)
             set(_tgt build_test_no_exceptions_all_headers_${_pool})
             add_executable(${_tgt} no_exceptions/test_no_exceptions_all_headers.cpp)
