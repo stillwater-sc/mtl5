@@ -40,6 +40,7 @@
 #include <ostream>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <typeinfo>
 #include <utility>
 
@@ -218,42 +219,75 @@ template <typename T> inline constexpr bool is_mat_rscal_v = false;
 template <typename M, typename S, template <typename, typename> class SF>
 inline constexpr bool is_mat_rscal_v<mtl::mat::expr::mat_rscal_op_expr<M, S, SF>> = true;
 
-// -- Operation symbol for the binary element-wise functor --------------------
+// -- Operation symbol -------------------------------------------------------
 
-template <typename T> inline constexpr const char* op_symbol_v = "op";
-template <typename E1, typename E2>
-inline constexpr const char* op_symbol_v<mtl::mat::expr::mat_mat_op_expr<E1, E2, mtl::functor::scalar::plus>> = "+";
-template <typename E1, typename E2>
-inline constexpr const char* op_symbol_v<mtl::mat::expr::mat_mat_op_expr<E1, E2, mtl::functor::scalar::minus>> = "-";
-template <typename E1, typename E2>
-inline constexpr const char* op_symbol_v<mtl::mat::expr::mat_mat_op_expr<E1, E2, mtl::functor::scalar::times>> = "*";
-template <typename E1, typename E2>
-inline constexpr const char* op_symbol_v<mtl::mat::expr::mat_mat_op_expr<E1, E2, mtl::functor::scalar::divide>> = "/";
+/// Readable name of a scalar functor template. SF is a template, not a type,
+/// so it is instantiated with the node's actual operand types just to obtain a
+/// printable name ("plus", "foo::my_functor", ...). Known functors map to
+/// their operator.
+template <template <typename, typename> class SF, typename A, typename B>
+struct functor_symbol {
+    static std::string get() {
+        std::string n = type_name<SF<A, B>>();
+        if (const auto lt = n.find('<'); lt != std::string::npos) n.erase(lt);
+        return n.empty() ? std::string("op") : n;
+    }
+};
 
-template <typename S, typename M>
-inline constexpr const char* op_symbol_v<mtl::mat::expr::mat_scal_op_expr<S, M, mtl::functor::scalar::plus>> = "+";
-template <typename S, typename M>
-inline constexpr const char* op_symbol_v<mtl::mat::expr::mat_scal_op_expr<S, M, mtl::functor::scalar::minus>> = "-";
-template <typename S, typename M>
-inline constexpr const char* op_symbol_v<mtl::mat::expr::mat_scal_op_expr<S, M, mtl::functor::scalar::times>> = "*";
-template <typename S, typename M>
-inline constexpr const char* op_symbol_v<mtl::mat::expr::mat_scal_op_expr<S, M, mtl::functor::scalar::divide>> = "/";
+template <typename A, typename B>
+struct functor_symbol<mtl::functor::scalar::plus, A, B> {
+    static std::string get() { return "+"; }
+};
+template <typename A, typename B>
+struct functor_symbol<mtl::functor::scalar::minus, A, B> {
+    static std::string get() { return "-"; }
+};
+template <typename A, typename B>
+struct functor_symbol<mtl::functor::scalar::times, A, B> {
+    static std::string get() { return "*"; }
+};
+template <typename A, typename B>
+struct functor_symbol<mtl::functor::scalar::divide, A, B> {
+    static std::string get() { return "/"; }
+};
 
-template <typename M, typename S>
-inline constexpr const char* op_symbol_v<mtl::mat::expr::mat_rscal_op_expr<M, S, mtl::functor::scalar::plus>> = "+";
-template <typename M, typename S>
-inline constexpr const char* op_symbol_v<mtl::mat::expr::mat_rscal_op_expr<M, S, mtl::functor::scalar::minus>> = "-";
-template <typename M, typename S>
-inline constexpr const char* op_symbol_v<mtl::mat::expr::mat_rscal_op_expr<M, S, mtl::functor::scalar::times>> = "*";
-template <typename M, typename S>
-inline constexpr const char* op_symbol_v<mtl::mat::expr::mat_rscal_op_expr<M, S, mtl::functor::scalar::divide>> = "/";
+template <typename T>
+struct op_symbol_traits {
+    static std::string get() { return "op"; }
+};
+
+template <typename E1, typename E2, template <typename, typename> class SF>
+struct op_symbol_traits<mtl::mat::expr::mat_mat_op_expr<E1, E2, SF>> {
+    static std::string get() {
+        return functor_symbol<SF,
+                              typename std::remove_cvref_t<E1>::value_type,
+                              typename std::remove_cvref_t<E2>::value_type>::get();
+    }
+};
+
+template <typename S, typename M, template <typename, typename> class SF>
+struct op_symbol_traits<mtl::mat::expr::mat_scal_op_expr<S, M, SF>> {
+    static std::string get() {
+        return functor_symbol<SF, S, typename std::remove_cvref_t<M>::value_type>::get();
+    }
+};
+
+template <typename M, typename S, template <typename, typename> class SF>
+struct op_symbol_traits<mtl::mat::expr::mat_rscal_op_expr<M, S, SF>> {
+    static std::string get() {
+        return functor_symbol<SF, typename std::remove_cvref_t<M>::value_type, S>::get();
+    }
+};
+
+template <typename T>
+std::string op_symbol() { return op_symbol_traits<T>::get(); }
 
 template <typename T>
 void dump_expr(const T& e, std::ostream& os, const std::string& prefix, bool last, bool root = false) {
     const std::string branch = root ? std::string{} : prefix + (last ? "`- " : "|- ");
     const std::string child_prefix = root ? std::string{} : prefix + (last ? "   " : "|  ");
     if constexpr (is_mat_binary_v<T>) {
-        os << branch << op_symbol_v<T> << "  mat_mat_op_expr\n";
+        os << branch << op_symbol<T>() << "  mat_mat_op_expr\n";
         dump_expr(e.first(), os, child_prefix, false);
         dump_expr(e.second(), os, child_prefix, true);
     } else if constexpr (is_mat_product_v<T>) {
@@ -264,10 +298,10 @@ void dump_expr(const T& e, std::ostream& os, const std::string& prefix, bool las
         os << branch << "-  mat_negate_expr\n";
         dump_expr(e.operand(), os, child_prefix, true);
     } else if constexpr (is_mat_scal_v<T>) {
-        os << branch << op_symbol_v<T> << "  mat_scal_op_expr\n";
+        os << branch << op_symbol<T>() << "  mat_scal_op_expr\n";
         dump_expr(e.operand(), os, child_prefix, true);
     } else if constexpr (is_mat_rscal_v<T>) {
-        os << branch << op_symbol_v<T> << "  mat_rscal_op_expr\n";
+        os << branch << op_symbol<T>() << "  mat_rscal_op_expr\n";
         dump_expr(e.operand(), os, child_prefix, true);
     } else if constexpr (mtl::traits::is_expression_v<T>) {
         // Vector expression nodes (and any future expression kind) expose no
