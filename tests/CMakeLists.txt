@@ -58,11 +58,22 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT CMAKE_CXX_COMPILER_FRONTEND
             set_target_properties(${_tgt} PROPERTIES FOLDER "Tests/build")
         endforeach()
     endif()
-    # spin and shared need threads (an #error without them, issue 1114): on a
-    # toolchain whose C++ library has none, only default and serial are built.
-    find_package(Threads)
+    # spin and shared need threads (an #error without them, issue 1114). What
+    # decides is MTL5_HAS_THREADS as the build sees it: detected from the C++
+    # library, or forced to 0 in the build's flags. Without threads, only
+    # default and serial are built.
+    include(CheckCXXSourceCompiles)
+    set(CMAKE_REQUIRED_INCLUDES ${PROJECT_SOURCE_DIR}/include)
+    check_cxx_source_compiles([[
+        #include <mtl/detail/threads.hpp>
+        #if !MTL5_HAS_THREADS
+        #  error "no threads"
+        #endif
+        int main() { return 0; }
+    ]] MTL5_TEST_HAS_THREADS)
+    unset(CMAKE_REQUIRED_INCLUDES)
     set(_pools default serial)
-    if(Threads_FOUND)
+    if(MTL5_TEST_HAS_THREADS)
         list(APPEND _pools spin shared)
     endif()
     foreach(_pool IN LISTS _pools)
