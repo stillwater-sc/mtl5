@@ -117,6 +117,7 @@ void trsv_blocked(const M& A, VX& x, bool upper, bool unit_diag) {
 /// Solve A*x = x in place, A upper/lower triangular.
 template <typename Accumulator = void, Matrix M, Vector VX>
 void trsv(const M& A, VX& x, bool upper, bool unit_diag = false) {
+    using value_type [[maybe_unused]] = typename VX::value_type;  // the blocked paths
     using size_type  = typename M::size_type;
     const size_type n = A.num_rows();
     assert(A.num_cols() == n && x.size() == n);

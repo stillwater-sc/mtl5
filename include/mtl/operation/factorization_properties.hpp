@@ -41,6 +41,7 @@ bool is_positive_definite(const M& A, magnitude_t<typename M::value_type> sym_to
 /// matrix. Runs LU on a copy; O(n^3).
 template <Matrix M>
 bool is_singular(const M& A, magnitude_t<typename M::value_type> tol = magnitude_t<typename M::value_type>(0)) {
+    using value_type [[maybe_unused]] = typename M::value_type;
     using size_type  = typename M::size_type;
     using std::abs;
     const size_type n = A.num_rows();

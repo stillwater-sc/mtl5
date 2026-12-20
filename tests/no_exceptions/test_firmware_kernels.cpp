@@ -1,18 +1,27 @@
-// MTL5 -- all of MTL5 builds without exceptions and RTTI, and the kernels that
-// firmware runs work there (eaw issue 79)
+// MTL5 -- the kernels that firmware runs build and work without exceptions,
+// RTTI or threads (issue 1114, eaw issue 79)
 //
 // Built like test_no_exceptions.cpp (-fno-exceptions -fno-rtti -Werror, GCC
 // and Clang), with the default pool and with MTL5_HAS_THREADS 0, the serial
 // pool of a C++ library without threads (a bare-metal toolchain's). It
-// includes <mtl/mtl.hpp>, so a raw throw in a non-template function anywhere
-// in the library fails the build, and it instantiates the kernels the
-// embodied-ai-workloads MCU firmware uses in float and double, so a raw throw
-// on their paths does too. A plain executable: Catch2 itself needs exceptions.
+// instantiates the kernels the embodied-ai-workloads MCU firmware uses, in
+// float and double, so a raw throw on their paths fails the build. (That all
+// of <mtl/mtl.hpp> can be included is test_no_exceptions_all_headers.cpp.) A
+// plain executable: Catch2 itself needs exceptions.
 #ifdef NDEBUG
 #  undef NDEBUG
 #endif
 
-#include <mtl/mtl.hpp>
+#include <mtl/mat/dense2D.hpp>
+#include <mtl/memory/copy.hpp>
+#include <mtl/operation/cholesky.hpp>
+#include <mtl/operation/dot.hpp>
+#include <mtl/operation/inv.hpp>
+#include <mtl/operation/lu.hpp>
+#include <mtl/operation/mult.hpp>
+#include <mtl/operation/norms.hpp>
+#include <mtl/operation/trans.hpp>
+#include <mtl/vec/dense_vector.hpp>
 
 #if MTL5_HAS_EXCEPTIONS
 #  error "this test must be built with exceptions disabled"

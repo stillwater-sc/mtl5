@@ -25,9 +25,11 @@ add_subdirectory(integration)
 # way. Built once per pool mode: the default, MTL5_POOL_SPIN's spin_pool,
 # MTL5_SHARED_POOL with the pool defined in the test itself, and the serial
 # pool of a C++ library without threads (MTL5_HAS_THREADS 0, eaw issue 79).
-# test_firmware_kernels includes all of MTL5 that way and runs the kernels MCU
-# firmware uses, with the default and the serial pool. GCC and Clang only:
-# MSVC and Clang-CL spell the flags differently.
+# test_firmware_kernels runs the kernels MCU firmware uses that way, with the
+# default and the serial pool; test_no_exceptions_all_headers includes all of
+# MTL5 that way, with GCC and Clang 21+ (older Clang rejects a non-dependent
+# throw in any template when it parses it). GCC and Clang only: MSVC and
+# Clang-CL spell the flags differently.
 if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
     foreach(_pool default serial)
         set(_tgt build_test_firmware_kernels_${_pool})
@@ -40,6 +42,18 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT CMAKE_CXX_COMPILER_FRONTEND
         set_target_properties(${_tgt} PROPERTIES FOLDER "Tests/build")
         add_test(NAME ${_tgt} COMMAND ${_tgt})
     endforeach()
+    if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 21)
+        foreach(_pool default serial)
+            set(_tgt build_test_no_exceptions_all_headers_${_pool})
+            add_executable(${_tgt} no_exceptions/test_no_exceptions_all_headers.cpp)
+            target_link_libraries(${_tgt} PRIVATE MTL5::mtl5)
+            target_compile_options(${_tgt} PRIVATE -fno-exceptions -fno-rtti -Wall -Wextra -Werror)
+            if(_pool STREQUAL "serial")
+                target_compile_definitions(${_tgt} PRIVATE MTL5_HAS_THREADS=0)
+            endif()
+            set_target_properties(${_tgt} PROPERTIES FOLDER "Tests/build")
+        endforeach()
+    endif()
     foreach(_pool default spin shared serial)
         set(_tgt build_test_no_exceptions_${_pool})
         add_executable(${_tgt} no_exceptions/test_no_exceptions.cpp)
