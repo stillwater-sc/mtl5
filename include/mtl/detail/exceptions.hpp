@@ -15,6 +15,10 @@
 //     would have done.
 //   * detail::contract_abort(msg) prints msg and aborts in every build, for a
 //     broken contract where throwing is not possible (a noexcept move).
+//   * detail::throw_bad_alloc() and detail::throw_bad_array_new_length() throw
+//     those std:: exceptions, or abort. Without exceptions they do not name the
+//     types, which a minimal C++ library's <new> may lack (Zephyr's, which an
+//     Arduino Zephyr core builds sketches against: eaw issue 79).
 //
 // With exceptions enabled, behaviour is unchanged.
 
@@ -30,6 +34,10 @@
 #  endif
 #endif
 
+#if MTL5_HAS_EXCEPTIONS
+#  include <new>
+#endif
+
 namespace mtl::detail {
 
 /// Throw `e`; with exceptions disabled, abort instead.
@@ -39,6 +47,24 @@ template <typename E>
     throw std::forward<E>(e);
 #else
     (void)e;
+    std::abort();
+#endif
+}
+
+/// Throw std::bad_alloc; with exceptions disabled, abort instead.
+[[noreturn]] inline void throw_bad_alloc() {
+#if MTL5_HAS_EXCEPTIONS
+    throw std::bad_alloc();
+#else
+    std::abort();
+#endif
+}
+
+/// Throw std::bad_array_new_length; with exceptions disabled, abort instead.
+[[noreturn]] inline void throw_bad_array_new_length() {
+#if MTL5_HAS_EXCEPTIONS
+    throw std::bad_array_new_length();
+#else
     std::abort();
 #endif
 }

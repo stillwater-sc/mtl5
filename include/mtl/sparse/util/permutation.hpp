@@ -8,6 +8,7 @@
 // a short permutation or an index past n read or wrote out of bounds. This is
 // the index-check policy of #825/#826, one O(n) pass per call.
 
+#include <mtl/detail/exceptions.hpp>
 #include <algorithm>
 #include <cassert>
 #include <cstddef>
@@ -29,8 +30,8 @@ inline std::vector<std::size_t> invert_permutation(const std::vector<std::size_t
     std::vector<std::size_t> pinv(n, n);   // n: not yet seen
     for (std::size_t i = 0; i < n; ++i) {
         if (p[i] >= n || pinv[p[i]] != n)
-            throw std::invalid_argument("invert_permutation: not a permutation of [0, "
-                + std::to_string(n) + "): entry " + std::to_string(i) + " is " + std::to_string(p[i]));
+            ::mtl::detail::throw_or_abort(std::invalid_argument("invert_permutation: not a permutation of [0, "
+                + std::to_string(n) + "): entry " + std::to_string(i) + " is " + std::to_string(p[i])));
         pinv[p[i]] = i;
     }
     return pinv;
@@ -49,13 +50,13 @@ inline std::vector<std::size_t> compose_permutations(
     const std::vector<std::size_t>& b)
 {
     if (a.size() != b.size())
-        throw std::invalid_argument("compose_permutations: sizes differ");
+        ::mtl::detail::throw_or_abort(std::invalid_argument("compose_permutations: sizes differ"));
     std::size_t n = b.size();
     std::vector<std::size_t> result(n);
     for (std::size_t i = 0; i < n; ++i) {
         if (b[i] >= n)
-            throw std::invalid_argument("compose_permutations: index " + std::to_string(b[i])
-                                        + " out of range");
+            ::mtl::detail::throw_or_abort(std::invalid_argument("compose_permutations: index " + std::to_string(b[i])
+                                        + " out of range"));
         result[i] = a[b[i]];
     }
     return result;
@@ -115,9 +116,9 @@ mat::compressed2D<Value, Parameters> symmetric_permute(
     using size_type = typename mat::compressed2D<Value, Parameters>::size_type;
     std::size_t n = A.num_rows();
     if (A.num_rows() != A.num_cols())
-        throw std::invalid_argument("symmetric_permute: matrix must be square");
+        ::mtl::detail::throw_or_abort(std::invalid_argument("symmetric_permute: matrix must be square"));
     if (perm.size() != n)
-        throw std::invalid_argument("symmetric_permute: permutation size does not match the matrix");
+        ::mtl::detail::throw_or_abort(std::invalid_argument("symmetric_permute: permutation size does not match the matrix"));
 
     auto pinv = invert_permutation(perm);   // checks perm
 
@@ -141,7 +142,7 @@ mat::compressed2D<Value, Parameters> column_permute(
     std::size_t nrows = A.num_rows();
     std::size_t ncols = A.num_cols();
     if (perm.size() != ncols)
-        throw std::invalid_argument("column_permute: permutation size does not match the columns");
+        ::mtl::detail::throw_or_abort(std::invalid_argument("column_permute: permutation size does not match the columns"));
 
     auto pinv = invert_permutation(perm);   // checks perm
 
@@ -165,7 +166,7 @@ mat::compressed2D<Value, Parameters> row_permute(
     std::size_t nrows = A.num_rows();
     std::size_t ncols = A.num_cols();
     if (perm.size() != nrows)
-        throw std::invalid_argument("row_permute: permutation size does not match the rows");
+        ::mtl::detail::throw_or_abort(std::invalid_argument("row_permute: permutation size does not match the rows"));
 
     (void)invert_permutation(perm);   // checks perm (the rows are read through perm itself)
 
@@ -187,11 +188,11 @@ std::vector<Value> permute_vector(
     const std::vector<std::size_t>& perm)
 {
     if (x.size() != perm.size())
-        throw std::invalid_argument("permute_vector: sizes differ");
+        ::mtl::detail::throw_or_abort(std::invalid_argument("permute_vector: sizes differ"));
     std::size_t n = x.size();
     std::vector<Value> y(n);
     for (std::size_t i = 0; i < n; ++i) {
-        if (perm[i] >= n) throw std::invalid_argument("permute_vector: index out of range");
+        if (perm[i] >= n) ::mtl::detail::throw_or_abort(std::invalid_argument("permute_vector: index out of range"));
         y[i] = x[perm[i]];
     }
     return y;
@@ -204,11 +205,11 @@ std::vector<Value> ipermute_vector(
     const std::vector<std::size_t>& perm)
 {
     if (x.size() != perm.size())
-        throw std::invalid_argument("ipermute_vector: sizes differ");
+        ::mtl::detail::throw_or_abort(std::invalid_argument("ipermute_vector: sizes differ"));
     std::size_t n = x.size();
     std::vector<Value> y(n);
     for (std::size_t i = 0; i < n; ++i) {
-        if (perm[i] >= n) throw std::invalid_argument("ipermute_vector: index out of range");
+        if (perm[i] >= n) ::mtl::detail::throw_or_abort(std::invalid_argument("ipermute_vector: index out of range"));
         y[perm[i]] = x[i];
     }
     return y;

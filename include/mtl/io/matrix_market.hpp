@@ -14,6 +14,7 @@
 // copy that coordinate2D::compress() makes -- roughly halving transient peak
 // memory on very large matrices (e.g. circuit5M) while producing identical
 // output (same (row,col) order, same duplicate accumulation).
+#include <mtl/detail/exceptions.hpp>
 #include <algorithm>
 #include <cctype>
 #include <complex>
@@ -57,19 +58,19 @@ public:
 #ifdef MTL5_HAS_ZLIB
             gz_ = gzopen(filename.c_str(), "rb");
             if (!gz_)
-                throw std::runtime_error("mm_read: cannot open gzip file: " + filename);
+                ::mtl::detail::throw_or_abort(std::runtime_error("mm_read: cannot open gzip file: " + filename));
             gzbuf_.resize(1u << 16);
             use_gz_ = true;
             return;
 #else
-            throw std::runtime_error(
+            ::mtl::detail::throw_or_abort(std::runtime_error(
                 "mm_read: '" + filename + "' is gzip-compressed but MTL5 was built "
-                "without zlib support (configure with -DMTL5_WITH_ZLIB=ON)");
+                "without zlib support (configure with -DMTL5_WITH_ZLIB=ON)"));
 #endif
         }
         plain_.open(filename);
         if (!plain_.is_open())
-            throw std::runtime_error("mm_read: cannot open file: " + filename);
+            ::mtl::detail::throw_or_abort(std::runtime_error("mm_read: cannot open file: " + filename));
         std::error_code ec;
         const auto bytes = std::filesystem::file_size(filename, ec);
         if (!ec) bytes_ = static_cast<std::uintmax_t>(bytes);
@@ -117,8 +118,8 @@ public:
                         int err = Z_OK;
                         const char* msg = gzerror(gz_, &err);
                         if (n < 0 || (err != Z_OK && err != Z_STREAM_END))
-                            throw std::runtime_error(std::string("mm_read: corrupt or truncated "
-                                                                 "gzip stream: ") + (msg ? msg : ""));
+                            ::mtl::detail::throw_or_abort(std::runtime_error(std::string("mm_read: corrupt or truncated "
+                                                                 "gzip stream: ") + (msg ? msg : "")));
                         gzpos_ = gzlen_ = 0;
                         if (out.empty()) return false;
                         if (out.back() == '\r') out.pop_back();
@@ -185,32 +186,32 @@ inline mm_header parse_mm_banner(const std::string& banner_line) {
         return std::runtime_error("mm_read: " + why + " in banner: '" + banner_line + "'");
     };
     if (n < 5 || !cur.done())
-        throw bad("expected '%%MatrixMarket matrix <format> <field> <symmetry>'");
-    if (tok[0] != "%%matrixmarket") throw bad("unrecognized tag");
-    if (tok[1] != "matrix")         throw bad("unsupported object (only 'matrix')");
+        ::mtl::detail::throw_or_abort(bad("expected '%%MatrixMarket matrix <format> <field> <symmetry>'"));
+    if (tok[0] != "%%matrixmarket") ::mtl::detail::throw_or_abort(bad("unrecognized tag"));
+    if (tok[1] != "matrix")         ::mtl::detail::throw_or_abort(bad("unsupported object (only 'matrix')"));
 
     mm_header h;
     if (tok[2] == "coordinate")  h.coordinate = true;
     else if (tok[2] == "array")  h.coordinate = false;
-    else throw bad("unrecognized format");
+    else ::mtl::detail::throw_or_abort(bad("unrecognized format"));
 
     using F = mm_header::field_t;
     if (tok[3] == "real")         h.field = F::real;
     else if (tok[3] == "integer") h.field = F::integer;
     else if (tok[3] == "complex") h.field = F::complex;
     else if (tok[3] == "pattern")
-        throw bad("unsupported field 'pattern' (only real, integer and complex)");
-    else throw bad("unrecognized field");
+        ::mtl::detail::throw_or_abort(bad("unsupported field 'pattern' (only real, integer and complex)"));
+    else ::mtl::detail::throw_or_abort(bad("unrecognized field"));
 
     using S = mm_header::symmetry_t;
     if (tok[4] == "general")             h.symmetry = S::general;
     else if (tok[4] == "symmetric")      h.symmetry = S::symmetric;
     else if (tok[4] == "skew-symmetric") h.symmetry = S::skew_symmetric;
     else if (tok[4] == "hermitian")      h.symmetry = S::hermitian;
-    else throw bad("unrecognized symmetry");
+    else ::mtl::detail::throw_or_abort(bad("unrecognized symmetry"));
 
     if (h.symmetry == S::hermitian && h.field != F::complex)
-        throw bad("'hermitian' needs the 'complex' field");
+        ::mtl::detail::throw_or_abort(bad("'hermitian' needs the 'complex' field"));
     return h;
 }
 
@@ -244,8 +245,8 @@ inline std::size_t mm_value_count(const mm_header& h, std::size_t nrows, std::si
             ok = (a % 2 == 0) ? checked_mul(a / 2, b, count, max) : checked_mul(a, b / 2, count, max);
     }
     if (!ok)
-        throw std::runtime_error(std::string(who) + ": matrix dimensions overflow: "
-                                 + std::to_string(nrows) + " x " + std::to_string(ncols));
+        ::mtl::detail::throw_or_abort(std::runtime_error(std::string(who) + ": matrix dimensions overflow: "
+                                 + std::to_string(nrows) + " x " + std::to_string(ncols)));
     return count;
 }
 
@@ -253,8 +254,8 @@ inline std::size_t mm_value_count(const mm_header& h, std::size_t nrows, std::si
 template <typename Value>
 void check_mm_field(const mm_header& h, const char* who) {
     if (h.field == mm_header::field_t::complex && !is_complex_v<Value>)
-        throw std::runtime_error(std::string(who) + ": a 'complex' file needs a std::complex "
-                                 "value type");
+        ::mtl::detail::throw_or_abort(std::runtime_error(std::string(who) + ": a 'complex' file needs a std::complex "
+                                 "value type"));
 }
 
 /// The next non-blank line, or false at EOF.
@@ -307,7 +308,7 @@ inline mm_sizes read_mm_sizes(mm_reader& in, const mm_header& h, std::size_t max
         break;
     }
     if (!have_dimensions)
-        throw std::runtime_error(std::string(who) + ": missing dimension line: " + filename);
+        ::mtl::detail::throw_or_abort(std::runtime_error(std::string(who) + ": missing dimension line: " + filename));
 
     mm_sizes z;
     token_cursor cur(line);
@@ -320,12 +321,12 @@ inline mm_sizes read_mm_sizes(mm_reader& in, const mm_header& h, std::size_t max
                     (!h.coordinate || (cur.next(tok) && parse_index(tok, z.nnz, max_index))) &&
                     cur.done();
     if (!ok)
-        throw std::runtime_error(std::string(who) + ": malformed dimension line (expected "
+        ::mtl::detail::throw_or_abort(std::runtime_error(std::string(who) + ": malformed dimension line (expected "
                                  + (h.coordinate ? "rows cols nnz" : "rows cols")
-                                 + " as non-negative integers): '" + line + "'");
+                                 + " as non-negative integers): '" + line + "'"));
     if (h.mirrored() && z.nrows != z.ncols)
-        throw std::runtime_error(std::string(who) + ": a symmetric, skew-symmetric or "
-                                 "hermitian matrix must be square");
+        ::mtl::detail::throw_or_abort(std::runtime_error(std::string(who) + ": a symmetric, skew-symmetric or "
+                                 "hermitian matrix must be square"));
 
     // An array file stores `count` values, which must fit the index type. A
     // coordinate file is not bounded by m*n at all: it may repeat an entry
@@ -343,8 +344,8 @@ inline void check_mm_trailer(mm_reader& in, std::size_t expected, const char* wh
     std::string line;
     while (in.next_line(line)) {
         if (is_blank(line) || line[0] == '%') continue;
-        throw std::runtime_error(std::string(who) + ": more data than the header's "
-                                 + std::to_string(expected) + " entries: '" + line + "'");
+        ::mtl::detail::throw_or_abort(std::runtime_error(std::string(who) + ": more data than the header's "
+                                 + std::to_string(expected) + " entries: '" + line + "'"));
     }
 }
 
@@ -361,13 +362,13 @@ void read_mm_array(mm_reader& in, const mm_header& h, const mm_sizes& z, const c
         else if (h.mirrored())               i0 = j;
         for (std::size_t i = i0; i < z.nrows; ++i) {
             if (!next_data_line(in, line))
-                throw std::runtime_error(std::string(who) + ": unexpected EOF in array data "
-                                         "(expected " + std::to_string(z.nnz) + " values)");
+                ::mtl::detail::throw_or_abort(std::runtime_error(std::string(who) + ": unexpected EOF in array data "
+                                         "(expected " + std::to_string(z.nnz) + " values)"));
             token_cursor cur(line);
             Value v{};
             if (!read_mm_value(cur, h, v) || !cur.done())
-                throw std::runtime_error(std::string(who) + ": malformed array value: '"
-                                         + line + "'");
+                ::mtl::detail::throw_or_abort(std::runtime_error(std::string(who) + ": malformed array value: '"
+                                         + line + "'"));
             f(i, j, v);
         }
     }
@@ -382,22 +383,22 @@ void read_mm_coordinate(mm_reader& in, const mm_header& h, const mm_sizes& z, co
     std::string line;
     for (std::size_t k = 0; k < z.nnz; ++k) {
         if (!next_data_line(in, line))
-            throw std::runtime_error(std::string(who) + ": unexpected EOF in entries (expected "
-                                     + std::to_string(z.nnz) + ")");
+            ::mtl::detail::throw_or_abort(std::runtime_error(std::string(who) + ": unexpected EOF in entries (expected "
+                                     + std::to_string(z.nnz) + ")"));
         token_cursor cur(line);
         std::string_view tok;
         std::size_t r1 = 0, c1 = 0;
         Value v{};
         if (!(cur.next(tok) && parse_index(tok, r1) && cur.next(tok) && parse_index(tok, c1) &&
               read_mm_value(cur, h, v) && cur.done()))
-            throw std::runtime_error(std::string(who) + ": malformed coordinate entry: '"
-                                     + line + "'");
+            ::mtl::detail::throw_or_abort(std::runtime_error(std::string(who) + ": malformed coordinate entry: '"
+                                     + line + "'"));
         if (r1 == 0 || r1 > z.nrows || c1 == 0 || c1 > z.ncols)
-            throw std::runtime_error(std::string(who) + ": coordinate index out of range: '"
-                                     + line + "'");
+            ::mtl::detail::throw_or_abort(std::runtime_error(std::string(who) + ": coordinate index out of range: '"
+                                     + line + "'"));
         if (h.symmetry == mm_header::symmetry_t::skew_symmetric && r1 == c1)
-            throw std::runtime_error(std::string(who) + ": a skew-symmetric file stores no "
-                                     "diagonal entry: '" + line + "'");
+            ::mtl::detail::throw_or_abort(std::runtime_error(std::string(who) + ": a skew-symmetric file stores no "
+                                     "diagonal entry: '" + line + "'"));
         f(r1 - 1, c1 - 1, v);
     }
     check_mm_trailer(in, z.nnz, who);
@@ -421,7 +422,7 @@ mat::compressed2D<Value, Parameters> mm_read(const std::string& filename) {
 
     std::string line;
     if (!in.next_line(line))                       // banner line
-        throw std::runtime_error("mm_read: empty file: " + filename);
+        ::mtl::detail::throw_or_abort(std::runtime_error("mm_read: empty file: " + filename));
     const detail::mm_header h = detail::parse_mm_banner(line);
     detail::check_mm_field<Value>(h, who);
 
@@ -484,8 +485,8 @@ mat::compressed2D<Value, Parameters> mm_read(const std::string& filename) {
         // Duplicates are summed, so at most m*n entries remain, but a mirrored
         // file's entries are doubled first: check the result fits size_type.
         if (data.size() > max_index)
-            throw std::runtime_error(std::string(who) + ": " + std::to_string(data.size())
-                                     + " stored entries exceed the index type");
+            ::mtl::detail::throw_or_abort(std::runtime_error(std::string(who) + ": " + std::to_string(data.size())
+                                     + " stored entries exceed the index type"));
         for (size_type i = 0; i < nrows; ++i) starts[i + 1] += starts[i];
 
         return mat::compressed2D<Value, Parameters>(
@@ -515,7 +516,7 @@ mat::dense2D<Value> mm_read_dense(const std::string& filename) {
 
     std::string line;
     if (!in.next_line(line))
-        throw std::runtime_error("mm_read_dense: empty file: " + filename);
+        ::mtl::detail::throw_or_abort(std::runtime_error("mm_read_dense: empty file: " + filename));
     const detail::mm_header h = detail::parse_mm_banner(line);
     detail::check_mm_field<Value>(h, who);
 
@@ -523,14 +524,14 @@ mat::dense2D<Value> mm_read_dense(const std::string& filename) {
         in, h, std::numeric_limits<std::size_t>::max(), filename, who);
     std::size_t cells = 0;
     if (!detail::checked_mul(z.nrows, z.ncols, cells))
-        throw std::runtime_error("mm_read_dense: matrix dimensions overflow");
+        ::mtl::detail::throw_or_abort(std::runtime_error("mm_read_dense: matrix dimensions overflow"));
     // An array file's values must fit in the file before the dense result is
     // allocated: "100000 100000" with no data would otherwise allocate 80 GB
     // before the missing data is noticed. A coordinate file may legitimately
     // ask for a large dense result, so it is not bounded this way.
     if (!h.coordinate && z.nnz > in.max_values())
-        throw std::runtime_error("mm_read_dense: the file is too short for the "
-                                 + std::to_string(z.nnz) + " values its header declares");
+        ::mtl::detail::throw_or_abort(std::runtime_error("mm_read_dense: the file is too short for the "
+                                 + std::to_string(z.nnz) + " values its header declares"));
 
     mat::dense2D<Value> A(z.nrows, z.ncols);
     for (std::size_t i = 0; i < z.nrows; ++i)
@@ -602,7 +603,7 @@ void mm_write(const std::string& filename, const Matrix& A,
     using Value = std::remove_cvref_t<typename Matrix::value_type>;
     std::ofstream out(filename);
     if (!out.is_open())
-        throw std::runtime_error("mm_write: cannot open file: " + filename);
+        ::mtl::detail::throw_or_abort(std::runtime_error("mm_write: cannot open file: " + filename));
 
     out << "%%MatrixMarket matrix array " << detail::mm_field_name<Value>() << " general\n";
     if (!comment.empty())
@@ -617,7 +618,7 @@ void mm_write(const std::string& filename, const Matrix& A,
         }
     out.close();   // flush first: a full disk shows only when the buffer is written
     if (out.fail())
-        throw std::runtime_error("mm_write: write failed: " + filename);
+        ::mtl::detail::throw_or_abort(std::runtime_error("mm_write: write failed: " + filename));
 }
 
 /// Write a sparse matrix in Matrix Market coordinate format, with the field
@@ -628,7 +629,7 @@ void mm_write_sparse(const std::string& filename,
                      const std::string& comment = "") {
     std::ofstream out(filename);
     if (!out.is_open())
-        throw std::runtime_error("mm_write_sparse: cannot open file: " + filename);
+        ::mtl::detail::throw_or_abort(std::runtime_error("mm_write_sparse: cannot open file: " + filename));
 
     out << "%%MatrixMarket matrix coordinate " << detail::mm_field_name<Value>()
         << " general\n";
@@ -649,7 +650,7 @@ void mm_write_sparse(const std::string& filename,
         }
     out.close();   // flush first: a full disk shows only when the buffer is written
     if (out.fail())
-        throw std::runtime_error("mm_write_sparse: write failed: " + filename);
+        ::mtl::detail::throw_or_abort(std::runtime_error("mm_write_sparse: write failed: " + filename));
 }
 
 } // namespace mtl::io

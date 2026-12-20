@@ -12,6 +12,7 @@
 //
 // PNG multi-byte integers are big-endian; DEFLATE stored-block LEN/NLEN are
 // little-endian. Bytes are written through a binary std::ofstream.
+#include <mtl/detail/exceptions.hpp>
 #include <array>
 #include <algorithm>
 #include <cstddef>
@@ -129,22 +130,22 @@ inline void write_chunk(std::ofstream& os, const char type[4],
 inline void write_png(const std::filesystem::path& path, const std::uint8_t* pixels,
                       std::size_t w, std::size_t h, int channels) {
     if (w == 0 || h == 0)
-        throw std::runtime_error("write_png: zero image dimension");
+        ::mtl::detail::throw_or_abort(std::runtime_error("write_png: zero image dimension"));
     if (channels != 1 && channels != 3)
-        throw std::runtime_error("write_png: channels must be 1 (gray) or 3 (RGB)");
+        ::mtl::detail::throw_or_abort(std::runtime_error("write_png: channels must be 1 (gray) or 3 (RGB)"));
     // The PNG header stores each dimension in 31 bits; a larger one used to be
     // truncated into a wrong header (#843). The scanline buffer is also sized
     // here, so h * (1 + w*channels) must not overflow.
     constexpr std::size_t png_max_dim = 0x7FFFFFFFu;
     if (w > png_max_dim || h > png_max_dim)
-        throw std::runtime_error("write_png: image dimension exceeds the PNG limit of 2^31 - 1");
+        ::mtl::detail::throw_or_abort(std::runtime_error("write_png: image dimension exceeds the PNG limit of 2^31 - 1"));
     if (w > (static_cast<std::size_t>(-1) - 1) / static_cast<std::size_t>(channels) ||
         h > static_cast<std::size_t>(-1) / (1 + w * static_cast<std::size_t>(channels)))
-        throw std::runtime_error("write_png: image too large");
+        ::mtl::detail::throw_or_abort(std::runtime_error("write_png: image too large"));
 
     std::ofstream os(path, std::ios::binary);
     if (!os)
-        throw std::runtime_error("write_png: cannot open file: " + path.string());
+        ::mtl::detail::throw_or_abort(std::runtime_error("write_png: cannot open file: " + path.string()));
 
     static const std::uint8_t signature[8] = {137, 80, 78, 71, 13, 10, 26, 10};
     os.write(reinterpret_cast<const char*>(signature), 8);
@@ -172,7 +173,7 @@ inline void write_png(const std::filesystem::path& path, const std::uint8_t* pix
     write_chunk(os, "IEND", {});
 
     if (!os)
-        throw std::runtime_error("write_png: write failed: " + path.string());
+        ::mtl::detail::throw_or_abort(std::runtime_error("write_png: write failed: " + path.string()));
 }
 
 } // namespace detail

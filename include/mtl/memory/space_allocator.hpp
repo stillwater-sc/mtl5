@@ -69,12 +69,12 @@ public:
     [[nodiscard]] T* allocate(std::size_t n) {
         if (n == 0) return nullptr;
         if (n > std::numeric_limits<std::size_t>::max() / sizeof(T))
-            throw_or_abort(std::bad_array_new_length());
+            throw_bad_array_new_length();
         std::byte* raw = Space::template allocate<std::byte>(n * sizeof(T));
-        if (raw == nullptr) throw_or_abort(std::bad_alloc());
+        if (raw == nullptr) throw_bad_alloc();
         if (reinterpret_cast<std::uintptr_t>(raw) % alignof(T) != 0) {
             Space::template deallocate<std::byte>(raw, n * sizeof(T));
-            throw_or_abort(std::bad_alloc());
+            throw_bad_alloc();
         }
         return reinterpret_cast<T*>(raw);
     }
