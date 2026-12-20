@@ -7,6 +7,13 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Added
 
+- **MTL5 builds for microcontrollers whose C++ library has no threads** (issue 1114, for branes-ai/embodied-ai-workloads#79). Found on the Arduino Ventuno Q's STM32H5F5 (Cortex-M33), whose Arduino Zephyr core builds sketches with `-fno-exceptions -fno-rtti` against a libstdc++ without gthreads and Zephyr's minimal C++ library. A sketch that includes `<mtl/mtl.hpp>` now builds and runs there (with the board's GCC 14.3), and LU matches the host to six digits. `docs/getting-started/microcontrollers.md` has the details.
+  - **`MTL5_HAS_THREADS`** (`mtl/detail/threads.hpp`) is detected like `MTL5_HAS_EXCEPTIONS`: it is 0 for libstdc++ without gthreads, and you can override it.
+  - **A serial `thread_pool` when it is 0.** It has the same interface and contract with a size of always 1, so every region runs on the caller and kernels give their one-thread results. `MTL5_SHARED_POOL` and `MTL5_POOL_SPIN` are an error in that mode.
+  - **Allocation failures without exceptions** abort without naming `std::bad_alloc` or `std::bad_array_new_length`, which a minimal `<new>` lacks (`detail::throw_bad_alloc`, `detail::throw_bad_array_new_length`).
+  - **The raw `throw`s** of `io/matrix_market.hpp`, `io/png.hpp`, `sparse/util/permutation.hpp`, `operation/sqrtm.hpp`, `operation/logm.hpp` and `operation/inv.hpp` go through `throw_or_abort`. With exceptions on, they throw what they threw before. All of `mtl.hpp` can now be included without exceptions with GCC and Clang 21 or later. Clang before 21 rejects hundreds of throws in templates when it parses them, so it can include only the kernels' headers.
+  - **Tests.** `test_no_exceptions` has a serial variant. Two new tests are built with `-fno-exceptions -fno-rtti -Werror`, with the default and the serial pool. `test_firmware_kernels` checks the kernels that firmware runs, with GCC and Clang. `test_no_exceptions_all_headers` includes all of `mtl.hpp`, with GCC and Clang 21 or later. The new `parallel_test_serial_pool` pins the serial pool's contract.
+
 - **The Vulkan backend on Qualcomm's own driver** (issue 1088). The Vulkan tests pass on a Qualcomm IQ-8275 evaluation kit: the same Adreno 623 as the Arduino board, under Qualcomm's `kgsl` and proprietary Vulkan driver instead of Mesa's Turnip. All 32 test cases passed, built with gcc and with clang. Recorded in `vulkan-backend.md`:
   - **What the driver reports:** its device memory is a type the host cannot map, so copies take the staging path; its subgroups are 64 wide.
   - **The board's setup:** the user needs the `render` group, and the loader's interface warning can be ignored.

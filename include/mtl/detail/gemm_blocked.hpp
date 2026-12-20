@@ -51,6 +51,7 @@
 
 #include <mtl/concepts/scalar.hpp>
 #include <mtl/detail/aligned_allocator.hpp>
+#include <mtl/detail/exceptions.hpp>
 #include <mtl/detail/gemm_microkernel.hpp>
 #include <mtl/detail/gemm_pack.hpp>
 #include <mtl/detail/gemm_quad_microkernel.hpp>
@@ -972,13 +973,17 @@ void gemm_blocked_tiled(std::size_t m, std::size_t n, std::size_t k,
     // every bar.wait() UNCONDITIONAL so barrier participation never desyncs. The
     // first exception is rethrown after the region joins. `first_exc` has a single
     // writer (the CAS winner) and is published to the caller by the pool's join.
+    // Built without exceptions (MTL5_HAS_EXCEPTIONS 0, issue 1114) nothing can
+    // throw, so there is no try/catch and `failed` stays false.
     std::atomic<bool> failed{false};
+#if MTL5_HAS_EXCEPTIONS
     std::exception_ptr first_exc;
     auto record_failure = [&](std::exception_ptr e) noexcept {
         bool expected = false;
         if (failed.compare_exchange_strong(expected, true, std::memory_order_relaxed))
             first_exc = e;   // single-writer; visible to the caller after run() joins
     };
+#endif
 
     // tid -> (jc_id, ic_id): threads sharing jc_id form one jc-team of ic_nt
     // members. Teams take jc-blocks round-robin by jc_id; members take ic-blocks
@@ -1009,7 +1014,9 @@ void gemm_blocked_tiled(std::size_t m, std::size_t n, std::size_t k,
                 // bytes -- and therefore the GEMM result -- are identical to
                 // the serial pack for any split.
                 if (!failed.load(std::memory_order_relaxed)) {
+#if MTL5_HAS_EXCEPTIONS
                     try {
+#endif
                         const std::size_t per = (npanels + ic_nt - 1) / ic_nt;
                         const std::size_t q0  = std::min<std::size_t>(npanels, ic_id * per);
                         const std::size_t q1  = std::min<std::size_t>(npanels, q0 + per);
@@ -1023,20 +1030,28 @@ void gemm_blocked_tiled(std::size_t m, std::size_t n, std::size_t k,
                                 pack_B_panels<TB, NR>(Bblock, b_rs, b_cs, kci, nci,
                                                       Bteam, q0, q1);
                         }
+#if MTL5_HAS_EXCEPTIONS
                     } catch (...) { record_failure(std::current_exception()); }
+#endif
                 }
                 bar.wait();                                       // publish B to the team
                 if (!failed.load(std::memory_order_relaxed)) {
+#if MTL5_HAS_EXCEPTIONS
                     try {
+#endif
                         for (std::size_t ib = ic_id; ib < nib_eff; ib += ic_nt)
                             do_ic_block(ic_starts[ib], jc, nci, npanels, kci, pc, Bteam, Aloc);
+#if MTL5_HAS_EXCEPTIONS
                     } catch (...) { record_failure(std::current_exception()); }
+#endif
                 }
                 bar.wait();                                       // all done reading B before repack
             }
         }
     });
+#if MTL5_HAS_EXCEPTIONS
     if (first_exc) std::rethrow_exception(first_exc);
+#endif
 }
 
 /// The blocked GEMM, on the tile this machine runs (see gemm_blocked_tiled for

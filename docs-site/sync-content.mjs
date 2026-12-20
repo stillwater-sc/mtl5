@@ -49,6 +49,7 @@ const FILE_MAP = {
   // ── Getting Started ─────────────────────────────────────────────
   'getting-started/index.md':        'getting-started/index.md',
   'getting-started/build-options.md': 'getting-started/build-options.md',
+  'getting-started/microcontrollers.md': 'getting-started/microcontrollers.md',
 
   // ── Architecture ────────────────────────────────────────────────
   'architecture/index.md':           'architecture/index.md',

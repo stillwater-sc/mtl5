@@ -3,7 +3,8 @@
 //
 // Firmware builds with -fno-exceptions -fno-rtti. tests/CMakeLists.txt builds
 // this file with those flags and -Werror on GCC and Clang, with the default
-// thread pool, with MTL5_POOL_SPIN, and with MTL5_SHARED_POOL, so every CI job on those
+// thread pool, with MTL5_POOL_SPIN, with MTL5_SHARED_POOL, and with the serial
+// pool (MTL5_HAS_THREADS 0, eaw issue 79), so every CI job on those
 // compilers fails if a try, catch or throw reaches these headers again. It is
 // a plain executable: Catch2 itself needs exceptions.
 //
@@ -33,7 +34,10 @@
 
 // The pool's names carry the exception mode, so a module built with exceptions
 // cannot link to this pool, whose workers have no catch.
-#if defined(MTL5_SHARED_POOL)
+#if !MTL5_HAS_THREADS
+static_assert(std::is_same_v<mtl::parallel::thread_pool,
+                             mtl::parallel::pool_serial_noexc::thread_pool>);
+#elif defined(MTL5_SHARED_POOL)
 static_assert(std::is_same_v<mtl::parallel::thread_pool,
                              mtl::parallel::pool_shared_noexc::thread_pool>);
 #else

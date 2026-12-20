@@ -47,6 +47,7 @@
 // real type, and atan2 for a complex A or a 2x2 block, found by ADL; a type
 // without them keeps the Pade values there. atanh, when found, sharpens the
 // superdiagonal of close eigenvalues.
+#include <mtl/detail/exceptions.hpp>
 #include <array>
 #include <cmath>
 #include <complex>
@@ -451,9 +452,9 @@ T superdiagonal_log(const T& l1, const T& l2, const T& t) {
 }
 
 [[noreturn]] inline void no_principal_log(const char* who) {
-    throw std::domain_error(std::string(who) +
+    ::mtl::detail::throw_or_abort(std::domain_error(std::string(who) +
                             ": the matrix has an eigenvalue on the closed negative real axis, "
-                            "so it has no principal logarithm");
+                            "so it has no principal logarithm"));
 }
 
 /// log of quasi-triangular (real) or triangular (complex) T, the principal
@@ -525,7 +526,7 @@ mat::dense2D<T> log_quasi_triangular(const mat::dense2D<T>& T0, const char* who)
         Tm = sqrtm_impl::sqrt_quasi_triangular(Tm, who);
         ++s;
     }
-    if (m == 0) throw std::runtime_error(std::string(who) + ": the square-root phase did not converge");
+    if (m == 0) ::mtl::detail::throw_or_abort(std::runtime_error(std::string(who) + ": the square-root phase did not converge"));
 
     // X = T^(1/2^s) - I, the 1x1 diagonal entries by the Briggs helper.
     // Only the diagonal cancels when I is subtracted. Al-Mohy & Higham also
