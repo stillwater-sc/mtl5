@@ -62,7 +62,10 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT CMAKE_CXX_COMPILER_FRONTEND
     # decides is MTL5_HAS_THREADS as the build sees it: detected from the C++
     # library, or forced to 0 in the build's flags. Without threads, only
     # default and serial are built.
+    # Probed on every configure: check_cxx_source_compiles caches its result,
+    # which would outlive a change to the flags.
     include(CheckCXXSourceCompiles)
+    unset(MTL5_TEST_HAS_THREADS CACHE)
     set(CMAKE_REQUIRED_INCLUDES ${PROJECT_SOURCE_DIR}/include)
     check_cxx_source_compiles([[
         #include <mtl/detail/threads.hpp>
