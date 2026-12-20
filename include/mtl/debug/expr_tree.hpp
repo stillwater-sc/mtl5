@@ -10,9 +10,14 @@
 //   auto e = 3.0f * b + 4.0f * c + 5.0f * d;   // b, c, d are dense2D
 //   MTL_TREE_DUMP(e, std::cout);
 //
-// Each line is prefixed with the edge that reached it ("root", "lhs"/"rhs" for
-// a binary node's first()/second(), "operand" for unary/scaling nodes), so a
-// leaf can be paired with the operator and edge just above it.
+// The tree is drawn with file-tree connectors (├──, └──, │), e.g.
+//
+//   -  mat_mat_op_expr
+//   ├── +  mat_mat_op_expr
+//   │   ├── *  mat_scal_op_expr
+//   │   │   └── leaf  dense2D<double>
+//   │   └── leaf  dense2D<double>
+//   └── leaf  dense2D<double>
 //
 // When NDEBUG is defined (release builds) MTL_TREE_DUMP expands to a no-op and
 // neither the expression nor the stream is evaluated.
@@ -26,10 +31,10 @@
 //   - Vector expression nodes (vec_vec_op_expr, vec_scal_op_expr, vec_negate_expr)
 //     expose no operand accessors, so they are printed type-only; the full type
 //     still encodes the tree, just not broken out per level.
-//   - Scalar operands are printed by type, not value (the nodes store them
-//     privately with no getter).
+//   - Scalar operands are not printed: the nodes store them privately with no
+//     getter, and internal nodes show only their kind.
 //
-// MTL_TREE_DUMP compiles to no-op under NDEBUG so it never affects release code.
+// MTL_TREE_DUMP compiles to nothing under NDEBUG so it never affects release code.
 
 #include <mtl/functor/scalar/divide.hpp>
 #include <mtl/functor/scalar/minus.hpp>
@@ -113,44 +118,33 @@ inline constexpr const char* op_symbol_v<mtl::mat::expr::mat_mat_op_expr<E1, E2,
 template <typename E1, typename E2>
 inline constexpr const char* op_symbol_v<mtl::mat::expr::mat_mat_op_expr<E1, E2, mtl::functor::scalar::divide>> = "/";
 
-// -- Scalar type of a scaling node -------------------------------------------
-
-template <typename T> struct scalar_of;
-template <typename S, typename M, template <typename, typename> class SF>
-struct scalar_of<mtl::mat::expr::mat_scal_op_expr<S, M, SF>> { using type = S; };
-template <typename M, typename S, template <typename, typename> class SF>
-struct scalar_of<mtl::mat::expr::mat_rscal_op_expr<M, S, SF>> { using type = S; };
-
-inline std::string indent(int depth) { return std::string(static_cast<std::size_t>(depth) * 4, ' '); }
-
 template <typename T>
-void dump_expr(const T& e, int depth, std::ostream& os, const char* edge = "root") {
+void dump_expr(const T& e, std::ostream& os, const std::string& prefix, bool last, bool root = false) {
+    const std::string branch = root ? std::string{} : prefix + (last ? "└── " : "├── ");
+    const std::string child_prefix = root ? std::string{} : prefix + (last ? "    " : "│   ");
     if constexpr (is_mat_binary_v<T>) {
-        os << indent(depth) << edge << ": " << op_symbol_v<T> << "  mat_mat_op_expr  (" << type_name<T>()
-           << ")\n";
-        dump_expr(e.first(), depth + 1, os, "lhs");
-        dump_expr(e.second(), depth + 1, os, "rhs");
+        os << branch << op_symbol_v<T> << "  mat_mat_op_expr\n";
+        dump_expr(e.first(), os, child_prefix, false);
+        dump_expr(e.second(), os, child_prefix, true);
     } else if constexpr (is_mat_product_v<T>) {
-        os << indent(depth) << edge << ": *  mat_mat_times_expr  (" << type_name<T>() << ")\n";
-        dump_expr(e.first(), depth + 1, os, "lhs");
-        dump_expr(e.second(), depth + 1, os, "rhs");
+        os << branch << "*  mat_mat_times_expr\n";
+        dump_expr(e.first(), os, child_prefix, false);
+        dump_expr(e.second(), os, child_prefix, true);
     } else if constexpr (is_mat_negate_v<T>) {
-        os << indent(depth) << edge << ": -  mat_negate_expr  (" << type_name<T>() << ")\n";
-        dump_expr(e.operand(), depth + 1, os, "operand");
+        os << branch << "-  mat_negate_expr\n";
+        dump_expr(e.operand(), os, child_prefix, true);
     } else if constexpr (is_mat_scal_v<T>) {
-        os << indent(depth) << edge << ": *  mat_scal_op_expr  (scalar = "
-           << type_name<typename scalar_of<T>::type>() << ")\n";
-        dump_expr(e.operand(), depth + 1, os, "operand");
+        os << branch << "*  mat_scal_op_expr\n";
+        dump_expr(e.operand(), os, child_prefix, true);
     } else if constexpr (is_mat_rscal_v<T>) {
-        os << indent(depth) << edge << ": *  mat_rscal_op_expr  (scalar = "
-           << type_name<typename scalar_of<T>::type>() << ")\n";
-        dump_expr(e.operand(), depth + 1, os, "operand");
+        os << branch << "*  mat_rscal_op_expr\n";
+        dump_expr(e.operand(), os, child_prefix, true);
     } else if constexpr (mtl::traits::is_expression_v<T>) {
         // Vector expression nodes (and any future expression kind) expose no
         // operand accessors, so print the type only -- it still encodes the tree.
-        os << indent(depth) << edge << ": (expression, no accessors)  " << type_name<T>() << "\n";
+        os << branch << "(expression, no accessors)  " << type_name<T>() << "\n";
     } else {
-        os << indent(depth) << edge << ": leaf  " << type_name<T>() << "\n";
+        os << branch << "leaf  " << type_name<T>() << "\n";
     }
 }
 
@@ -161,7 +155,7 @@ namespace detail {
 template <typename T>
 void tree_dump(const T& expr, std::ostream& os) {
     os << type_name<T>() << "\n";
-    dump_expr(expr, 0, os);
+    dump_expr(expr, os, "", true, true);
 }
 
 } // namespace detail
