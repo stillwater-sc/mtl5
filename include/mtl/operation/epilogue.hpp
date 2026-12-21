@@ -136,13 +136,15 @@ void epilogue(MC& C, const VB* b, activation act, const MR* R, const char* who) 
             // dense2D's operator= walks an expression (#824), so a residual
             // such as trans(C) + Z is copied too. A bias that is not a
             // contiguous leaf, such as a vector expression, is copied
-            // regardless: its n elements cost little. Each is copied at most
+            // regardless, and so is any bias when C's storage cannot be seen
+            // (as R is): its n elements cost little. Each is copied at most
             // once and the host loop runs on the copies, with no second
             // check: a C whose storage cannot be seen answers "copy" every
             // time, and a recheck of the copy would never end.
             auto with_bias = [&](const auto* r) {
                 if constexpr (!std::is_void_v<VB>)
-                    if (b != nullptr && (!contiguous_storage<VB> || storage_overlaps(C, *b))) {
+                    if (b != nullptr &&
+                        (!contiguous_storage<VB> || !contiguous_storage<MC> || storage_overlaps(C, *b))) {
                         using SB = decltype(b->size());
                         vec::dense_vector<typename VB::value_type> v(b->size());
                         for (SB j = 0; j < b->size(); ++j) v(std::size_t(j)) = (*b)(j);

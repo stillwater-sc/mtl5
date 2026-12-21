@@ -213,6 +213,18 @@ TEST_CASE("epilogue: a C without contiguous storage takes one copy of R and b", 
     CHECK(C(1, 2) == 5 + 2 + 100);
     residual_add(C, R);
     CHECK(C(1, 2) == 207);
+    // A bias over C's row 0: row 1 must add the bias as it was, not as row
+    // 0's write left it.
+    row_lists D(2, 3);
+    for (std::size_t j = 0; j < 3; ++j) {
+        D(0, j) = double(j + 1);
+        D(1, j) = 10.0;
+    }
+    vec::dense_vector<double> over(3, D.rows[0].data());
+    bias_add(D, over);
+    CHECK(D(0, 2) == 6);
+    CHECK(D(1, 0) == 11);
+    CHECK(D(1, 2) == 13);
 }
 
 TEST_CASE("epilogue: float, column-major and one-based operands", "[epilogue][1122]") {
