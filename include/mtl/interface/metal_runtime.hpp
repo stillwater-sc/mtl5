@@ -37,6 +37,9 @@ int         mtl5_metal_sgemm(int trans_a, int trans_b, std::size_t m, std::size_
 int         mtl5_metal_srow_reduce(int op, std::size_t m, std::size_t n, int col_major,
                                    const void* a, std::size_t a_off, std::size_t a_rows, std::size_t a_cols,
                                    void* r, std::size_t r_off);
+int         mtl5_metal_srow_softmax(std::size_t m, std::size_t n, int masked, std::size_t offset,
+                                    int x_col_major, const void* x, std::size_t x_off, std::size_t x_cols,
+                                    int y_col_major, void* y, std::size_t y_off, std::size_t y_cols);
 int         mtl5_metal_sgemv(int trans_a, std::size_t m, std::size_t n,
                              const void* a, std::size_t a_off, std::size_t a_rows, std::size_t a_cols,
                              const void* x, std::size_t x_off, void* y, std::size_t y_off);

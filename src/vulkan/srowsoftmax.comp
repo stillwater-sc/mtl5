@@ -1,0 +1,75 @@
+#version 450
+// MTL5 -- Y = the softmax of each row of X, in float, for the Vulkan backend
+// (#1120)
+//
+// X and Y are m x n, each addressed by an element offset and a row and a
+// column stride (see sgemm.comp). Under a causal mask (masked != 0) row i
+// spreads over its columns j <= i + offset, and the rest of the row is 0;
+// every row keeps column 0. The host passes masked = 0 for an offset that
+// keeps every column, so offset fits in 32 bits.
+//
+// One workgroup of 64 invocations takes one row, as srowreduce.comp does, in
+// three passes: its maximum, which keeps a NaN (max() of a NaN is undefined
+// in GLSL); the sum of exp(x - max); and y = exp(x - max) / sum. Y may be X:
+// each element is read and then written by the same invocation, after the
+// passes that read the row. The grid is two-dimensional, so a workgroup past
+// the last row computes nothing but still meets every barrier.
+layout(local_size_x = 64) in;
+
+// No readonly or writeonly: X and Y are the same buffer for the softmax in
+// place. Binding 2 is every shader's result (see the descriptor set layout in
+// mtl5_vulkan.cpp); binding 1, a second input elsewhere, is not used here.
+layout(std430, set = 0, binding = 0) buffer X_ { float x[]; };
+layout(std430, set = 0, binding = 2) buffer Y_ { float y[]; };
+
+layout(push_constant) uniform Shape {
+    uint m, n;
+    uint x_off, x_rs, x_cs;
+    uint y_off, y_rs, y_cs;
+    uint masked, offset;
+} p;
+
+const uint WG = 64;
+shared float partial[WG];
+
+float maxnan(float a, float b) {
+    if (isnan(a)) return a;
+    if (isnan(b)) return b;
+    return max(a, b);
+}
+
+void main() {
+    const uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    const uint t = gl_LocalInvocationID.x;
+    const bool valid = row < p.m;
+    const uint k = (p.masked == 0u || p.offset >= p.n || row >= p.n - 1u - p.offset) ? p.n : row + p.offset + 1u;
+    const uint xb = p.x_off + row * p.x_rs;
+
+    float mx = valid ? x[xb] : 0.0;
+    if (valid)
+        for (uint j = t; j < k; j += WG) mx = maxnan(mx, x[xb + j * p.x_cs]);
+    partial[t] = mx;
+    barrier();
+    for (uint s = WG / 2; s > 0; s >>= 1) {
+        if (t < s) partial[t] = maxnan(partial[t], partial[t + s]);
+        barrier();
+    }
+    mx = partial[0];
+    barrier();
+
+    float sum = 0.0;
+    if (valid)
+        for (uint j = t; j < k; j += WG) sum += exp(x[xb + j * p.x_cs] - mx);
+    partial[t] = sum;
+    barrier();
+    for (uint s = WG / 2; s > 0; s >>= 1) {
+        if (t < s) partial[t] += partial[t + s];
+        barrier();
+    }
+    sum = partial[0];
+
+    if (valid) {
+        const uint yb = p.y_off + row * p.y_rs;
+        for (uint j = t; j < p.n; j += WG) y[yb + j * p.y_cs] = j < k ? exp(x[xb + j * p.x_cs] - mx) / sum : 0.0;
+    }
+}

@@ -38,6 +38,8 @@ TEST_CASE("hip: MTL5's kernels compile through hipRTC, with no device", "[hip][r
         const std::string text(code.begin(), code.end());
         CHECK(text.find("mtl5_srow_reduce") != std::string::npos);
         CHECK(text.find("mtl5_drow_reduce") != std::string::npos);
+        CHECK(text.find("mtl5_srow_softmax") != std::string::npos);   // #1120
+        CHECK(text.find("mtl5_drow_softmax") != std::string::npos);
     }
     CHECK_THROWS(mtl::interface::hip::detail::compile_code("gfx_not_a_target"));
 }

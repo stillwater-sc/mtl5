@@ -10,6 +10,8 @@
 //
 // It defines MTL5_HAS_DEVICE_BACKEND when a backend is linked. Without one it
 // declares nothing, and the operations compile as before.
+#include <cstddef>
+
 #include <mtl/detail/dispatch_trace.hpp>
 #include <mtl/detail/row_reduction.hpp>
 
@@ -138,6 +140,23 @@ inline constexpr bool row_reduce_dispatches_v = false
 #endif
 #if defined(MTL5_HAS_VULKAN)
     || vulkan::row_reduce_dispatches_v<Accumulator, M, V>
+#endif
+    ;
+
+/// Whether row_softmax(X, Y) runs on a device backend (#1120).
+template <typename MX, typename MY>
+inline constexpr bool row_softmax_dispatches_v = false
+#if defined(MTL5_HAS_METAL)
+    || metal::row_softmax_dispatches_v<MX, MY>
+#endif
+#if defined(MTL5_HAS_CUDA)
+    || cuda::row_softmax_dispatches_v<MX, MY>
+#endif
+#if defined(MTL5_HAS_HIP)
+    || hip::row_softmax_dispatches_v<MX, MY>
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    || vulkan::row_softmax_dispatches_v<MX, MY>
 #endif
     ;
 
@@ -342,6 +361,36 @@ void row_reduce(const M& A, V& r, row_reduction kind) {
     if constexpr (vulkan::row_reduce_dispatches_v<void, M, V>) {
         MTL5_DISPATCH_HIT(row_reduce_vulkan);
         return vulkan::row_reduce(A, r, kind);
+    }
+#endif
+}
+
+/// Y = the softmax of each row of X, on the device (#1120); under a causal
+/// mask (masked), over row i's columns j <= i + offset.
+template <typename MX, typename MY>
+void row_softmax(const MX& X, MY& Y, bool masked, std::size_t offset) {
+#if defined(MTL5_HAS_METAL)
+    if constexpr (metal::row_softmax_dispatches_v<MX, MY>) {
+        MTL5_DISPATCH_HIT(row_softmax_metal);
+        return metal::row_softmax(X, Y, masked, offset);
+    }
+#endif
+#if defined(MTL5_HAS_CUDA)
+    if constexpr (cuda::row_softmax_dispatches_v<MX, MY>) {
+        MTL5_DISPATCH_HIT(row_softmax_cuda);
+        return cuda::row_softmax(X, Y, masked, offset);
+    }
+#endif
+#if defined(MTL5_HAS_HIP)
+    if constexpr (hip::row_softmax_dispatches_v<MX, MY>) {
+        MTL5_DISPATCH_HIT(row_softmax_hip);
+        return hip::row_softmax(X, Y, masked, offset);
+    }
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    if constexpr (vulkan::row_softmax_dispatches_v<MX, MY>) {
+        MTL5_DISPATCH_HIT(row_softmax_vulkan);
+        return vulkan::row_softmax(X, Y, masked, offset);
     }
 #endif
 }

@@ -30,6 +30,8 @@
 //   - row_max, row_sum and row_sum_squares(A, r) for a dense2D<float> and a
 //     dense_vector<float> in Vulkan memory, through src/vulkan/srowreduce.comp
 //     (#1123).
+//   - row_softmax(X, Y) for dense2D<float>s in Vulkan memory, through
+//     src/vulkan/srowsoftmax.comp (#1120).
 //   - lu_factor and cholesky_factor for a dense2D<float> in Vulkan memory,
 //     blocked: the host factors each narrow panel, and the GPU, through
 //     MTL5's shaders, interchanges the rows, solves the panel's block row or
@@ -71,6 +73,7 @@
 #include <mtl/detail/dispatch_trace.hpp>
 #include <mtl/detail/pivot_test.hpp>
 #include <mtl/detail/row_reduction.hpp>
+#include <mtl/detail/same_object.hpp>
 #include <mtl/interface/device_fallback.hpp>
 #include <mtl/mat/dense2D.hpp>
 #include <mtl/memory/copy.hpp>
@@ -275,6 +278,36 @@ void row_reduce(const M& A, V& r, row_reduction kind) {
     const auto hr = r.data();
     runtime::vulkan::check(mtl5_vulkan_srow_reduce(static_cast<int>(kind), m, n, a.col_major, a.object, a.offset,
                                                    a.stored_rows, a.stored_cols, hr.object, hr.offset));
+}
+
+/// Whether row_softmax(X, Y) runs on Vulkan (#1120): two dense2D<float> in
+/// Vulkan memory.
+template <typename MX, typename MY>
+inline constexpr bool row_softmax_dispatches_v =
+    detail::is_vulkan_dense2D_float<MX>::value && detail::is_vulkan_dense2D_float<MY>::value;
+
+/// Y = the softmax of each row of X, on the GPU, through
+/// src/vulkan/srowsoftmax.comp; under a causal mask (masked), over row i's
+/// columns j <= i + offset. The caller (mtl::row_softmax) has checked the
+/// shapes. Y may be X; any other Y that shares storage with X goes through a
+/// temporary.
+template <typename MX, typename MY>
+void row_softmax(const MX& X, MY& Y, bool masked, std::size_t offset) {
+    if (!::mtl::detail::same_object(X, Y) && detail::shares_storage(Y, X)) {
+        detail::temporary_of_t<MY> t(Y.num_rows(), Y.num_cols());   // see gemm
+        row_softmax(X, t, masked, offset);
+        ::mtl::copy(t, Y);
+        return;
+    }
+    const auto m = static_cast<std::size_t>(X.num_rows());
+    const auto n = static_cast<std::size_t>(X.num_cols());
+    if (m == 0 || n == 0) return;
+    const auto x  = detail::operand(X);
+    const auto hy = Y.data();   // a result is contiguous, as gemm's C is
+    constexpr bool y_col_major = std::is_same_v<typename MY::orientation, tag::col_major>;
+    runtime::vulkan::check(mtl5_vulkan_srow_softmax(m, n, masked ? 1 : 0, offset, x.col_major, x.object, x.offset,
+                                                    x.stored_rows, x.stored_cols, y_col_major ? 1 : 0, hy.object,
+                                                    hy.offset, y_col_major ? n : m, y_col_major ? m : n));
 }
 
 /// Whether lu_factor<Accumulator>(A, pivot) and cholesky_factor<Accumulator>(A)

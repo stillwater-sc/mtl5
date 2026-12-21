@@ -796,11 +796,11 @@ if(MTL5_WITH_VULKAN)
     # also built with ACCUMULATE, for the later parts of a long inner index,
     # and with UPDATE (C += A * B), for the factorizations' trailing updates.
     # saxpy2d, srowperm and strsm serve the blocked LU and Cholesky; srowreduce is
-    # the row reductions (#1123).
+    # the row reductions (#1123), and srowsoftmax the row softmax (#1120).
     foreach(entry sgemm:sgemm sgemm_acc:sgemm:ACCUMULATE sgemm_staged:sgemm_staged
                   sgemm_staged_acc:sgemm_staged:ACCUMULATE sgemm_upd:sgemm:UPDATE
                   sgemm_staged_upd:sgemm_staged:UPDATE sgemv:sgemv saxpy2d:saxpy2d srowperm:srowperm strsm:strsm
-                  srowreduce:srowreduce)
+                  srowreduce:srowreduce srowsoftmax:srowsoftmax)
         string(REPLACE ":" ";" _parts "${entry}")
         list(GET _parts 0 _name)
         list(GET _parts 1 shader)

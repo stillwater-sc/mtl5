@@ -44,6 +44,8 @@ TEST_CASE("cuda: MTL5's kernels compile through NVRTC, with no device", "[cuda][
         const std::string ptx = mtl::interface::cuda::detail::compile_ptx(arch);
         CHECK(ptx.find("mtl5_srow_reduce") != std::string::npos);
         CHECK(ptx.find("mtl5_drow_reduce") != std::string::npos);
+        CHECK(ptx.find("mtl5_srow_softmax") != std::string::npos);   // #1120
+        CHECK(ptx.find("mtl5_drow_softmax") != std::string::npos);
     }
     // A device newer than NVRTC compiles for the newest architecture it knows.
     CHECK(mtl::interface::cuda::detail::nvrtc_arch(1000) == newest);

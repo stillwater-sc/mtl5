@@ -50,6 +50,7 @@
 
 #include <mtl/detail/pivot_test.hpp>
 #include <mtl/detail/row_reduction.hpp>
+#include <mtl/detail/same_object.hpp>
 #include <mtl/interface/hip_rtc.hpp>
 #include <mtl/interface/device_fallback.hpp>
 #include <mtl/mat/dense2D.hpp>
@@ -405,6 +406,50 @@ void row_reduce(const M& A, V& r, row_reduction kind) {
                                               1, 1, 0, nullptr, args, nullptr),
                         "row reduction");
     detail::finish("row reduction");
+}
+
+/// Whether row_softmax(X, Y) runs on HIP (#1120): two dense2D of one value
+/// type, float or double, in HIP memory the GPU reads.
+template <typename MX, typename MY>
+inline constexpr bool row_softmax_dispatches_v = [] {
+    if constexpr (detail::is_hip_dense2D<MX>::value && detail::is_hip_dense2D<MY>::value)
+        return detail::same_value_v<MX, MY>;
+    else
+        return false;
+}();
+
+/// Y = the softmax of each row of X, on the GPU, through MTL5's kernel
+/// (device_kernel_source.hpp), compiled by hipRTC at first use; under a
+/// causal mask (masked), over row i's columns j <= i + offset. The caller
+/// (mtl::row_softmax) has checked the shapes. Y may be X; any other Y that
+/// shares storage with X goes through a temporary.
+template <typename MX, typename MY>
+void row_softmax(const MX& X, MY& Y, bool masked, std::size_t offset) {
+    using T = typename MY::value_type;
+    if (!::mtl::detail::same_object(X, Y) && detail::shares_storage(Y, X)) {
+        MY t(Y.num_rows(), Y.num_cols());
+        row_softmax(X, t, masked, offset);
+        ::mtl::copy(t, Y);
+        return;
+    }
+    unsigned long long m = static_cast<std::size_t>(X.num_rows());
+    unsigned long long n = static_cast<std::size_t>(X.num_cols());
+    if (m == 0 || n == 0) return;
+    // One block per row, as in row_reduce.
+    if (m * interface::detail::row_reduce_threads >= (1ull << 32))
+        throw std::length_error("row softmax: more rows than one HIP launch can take (2^25 - 1 at most)");
+    unsigned long long xrs = detail::row_major_v<MX> ? n : 1, xcs = detail::row_major_v<MX> ? 1 : m;
+    unsigned long long yrs = detail::row_major_v<MY> ? n : 1, ycs = detail::row_major_v<MY> ? 1 : m;
+    const T* x = X.data();
+    T*       y = Y.data();
+    unsigned           mask = masked ? 1u : 0u;
+    unsigned long long off  = offset;
+    void* args[] = {&x, &y, &m, &n, &xrs, &xcs, &yrs, &ycs, &mask, &off};
+    const hipFunction_t f = detail::kernel(std::is_same_v<T, float> ? "mtl5_srow_softmax" : "mtl5_drow_softmax");
+    runtime::hip::check(hipModuleLaunchKernel(f, static_cast<unsigned>(m), 1, 1, interface::detail::row_reduce_threads,
+                                              1, 1, 0, nullptr, args, nullptr),
+                        "row softmax");
+    detail::finish("row softmax");
 }
 
 /// lu_factor on the GPU: P*A = L*U, with L (unit diagonal) below the diagonal

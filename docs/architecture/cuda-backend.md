@@ -59,6 +59,7 @@ auto C = mtl::to_host(dC);
 | `eigenvalue_symmetric(A)`, `eigen_symmetric(A)` | `dense2D` in CUDA memory | `cusolverDn<t>syevd` |
 | `svd(A, U, S, V)`, `svd(A, U, s, V)`, `svd(A, s, V)`, `svd(A)` | `dense2D` in CUDA memory | `cusolverDn<t>gesvd` |
 | `row_max(A, r)`, `row_sum(A, r)`, `row_sum_squares(A, r)` | `dense2D` and `dense_vector`, all in CUDA memory | MTL5's kernel, through NVRTC: one block of 128 threads per row |
+| `row_softmax(X, Y)`, `row_softmax(X, Y, causal{offset})` | two `dense2D`, all in CUDA memory; `Y` may be `X` | MTL5's kernel, through NVRTC: one block of 128 threads per row, in three passes (#1120) |
 
 - **`float` and `double`,** one value type across the operands of a call. Other element types, and custom number types, take the host routines in shared memory and do not compile in device memory. A non-default `Accumulator` (#585) never reaches the GPU either.
 - **Placement follows the operands.** Every operand in CUDA device or shared memory, mixed freely, runs on the GPU. A pinned operand keeps the call off the GPU: with shared and pinned operands it runs on the host, and with a device-memory operand it does not compile, since the host cannot read that operand. Copy it to device or shared memory first. The dispatch trace counts `gemm_cuda`, `gemv_cuda`, `getrf_cuda`, `getrs_cuda`, `potrf_cuda`, `potrs_cuda`, `syevd_cuda`, `gesvd_cuda` and `row_reduce_cuda`.

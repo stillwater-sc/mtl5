@@ -178,6 +178,7 @@
 #include <mtl/operation/sqrt.hpp>
 #include <mtl/operation/max.hpp>
 #include <mtl/operation/row_reduce.hpp>
+#include <mtl/operation/row_softmax.hpp>
 #include <mtl/operation/min.hpp>
 #include <mtl/operation/trans.hpp>
 #include <mtl/operation/mult.hpp>

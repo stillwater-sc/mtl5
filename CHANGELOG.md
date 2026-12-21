@@ -7,6 +7,13 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Added
 
+- **Row-wise softmax on the host and on every GPU backend** (issue 1120, for branes-ai/embodied-ai-workloads#6). `row_softmax(X, Y)` sets each row of `Y` to the softmax of that row of `X`, with the row's maximum subtracted first so that no exponential overflows (`mtl/operation/row_softmax.hpp`). `Y` may be `X`, for the softmax in place.
+  - **A causal mask:** `row_softmax(X, Y, causal{offset})` spreads row `i` over its columns `j <= i + offset` and sets the rest of the row to 0, as a decoder's attention needs. `causal{}` is the square lower-triangular mask; a block of queries after `offset` earlier positions passes that count.
+  - **Special values follow the formula:** a NaN in a row's kept columns makes the row NaN, a -inf has probability 0, and a row that is all -inf, or has a +inf, is NaN.
+  - **On the GPU,** when `X` and `Y` are `dense2D`s in one backend's memory: `float` everywhere and `double` on CUDA and HIP, through the same kernel mechanism as the row reductions (a Vulkan shader `srowsoftmax.comp`, an MSL kernel, and the CUDA C++ source that NVRTC and hipRTC compile). One workgroup takes a row in three passes: its maximum, the sum of the exponentials, then the scaled exponentials. A fused one-pass kernel can replace them later without changing the API. The issue's f16 input waits for an f16 element type, as the row reductions' does.
+  - **The dispatch trace** counts `row_softmax_metal`, `row_softmax_cuda`, `row_softmax_hip` and `row_softmax_vulkan`. Vulkan's profiler has an eighth kernel, `srowsoftmax`, and `examples/vulkan/vulkan_profile.cpp` now names the seventh and eighth, which it was missing.
+  - **Tests.** `test_row_softmax` checks the host operation against the formula. One set of device cases, `tests/unit/device/row_softmax_cases.hpp`, runs on each backend: sizes off the workgroup size, mixed orientations, shared memory, 70,000 rows, masks, in place, special values and empty matrices.
+
 - **Row reductions on the host and on every GPU backend** (issue 1123, for branes-ai/embodied-ai-workloads#6). `row_max(A, r)`, `row_sum(A, r)` and `row_sum_squares(A, r)` set `r[i]` to the maximum, the sum or the sum of squares of row `i` of `A` (`mtl/operation/row_reduce.hpp`). Softmax (issue 1120) and the layer and RMS norms (issue 1121) will be built on them.
   - **On the host,** for any `Matrix` and `Vector`. The row sums take an `Accumulator` (#585), as `sum` does. `row_max` keeps a NaN, as `max` does (#690), and refuses a matrix that has rows but no columns.
   - **On the GPU,** when `A` and `r` are a `dense2D` and a `dense_vector` in one backend's memory. These are MTL5's first kernels of its own on CUDA, HIP and Metal:

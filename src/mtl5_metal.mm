@@ -268,9 +268,48 @@ kernel void srowreduce(device const float* a [[buffer(0)]], device float* r [[bu
     }
     if (t == 0u && row < p.m) r[p.r_off + row] = partial[0];
 }
+
+struct rowsoftmax_shape { uint m, n, x_off, x_rs, x_cs, y_off, y_rs, y_cs, masked, offset; };
+
+// y = the softmax of each row of x (#1120), one threadgroup of 64 threads a
+// row, in three passes: the maximum, which keeps a NaN; the sum of
+// exp(x - max); and y = exp(x - max) / sum. Under a causal mask row i keeps
+// its columns j <= i + offset, and the rest of the row is 0 (the caller
+// passes masked = 0 for an offset that keeps every column). y may be x: each
+// element is read and then written by the same thread, after the passes that
+// read the row.
+kernel void srowsoftmax(device const float* x [[buffer(0)]], device float* y [[buffer(1)]],
+                        constant rowsoftmax_shape& p [[buffer(2)]],
+                        uint row [[threadgroup_position_in_grid]], uint t [[thread_position_in_threadgroup]]) {
+    threadgroup float partial[64];
+    const uint k = (p.masked == 0u || p.offset >= p.n || row >= p.n - 1u - p.offset) ? p.n : row + p.offset + 1u;
+    const uint xb = p.x_off + row * p.x_rs;
+    float mx = x[xb];
+    for (uint j = t; j < k; j += 64u) mx = combine(0u, mx, x[xb + j * p.x_cs]);
+    partial[t] = mx;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 32u; s > 0u; s >>= 1) {
+        if (t < s) partial[t] = combine(0u, partial[t], partial[t + s]);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    mx = partial[0];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    float sum = 0.0f;
+    for (uint j = t; j < k; j += 64u) sum += exp(x[xb + j * p.x_cs] - mx);
+    partial[t] = sum;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 32u; s > 0u; s >>= 1) {
+        if (t < s) partial[t] += partial[t + s];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    sum = partial[0];
+    const uint yb = p.y_off + row * p.y_rs;
+    for (uint j = t; j < p.n; j += 64u) y[yb + j * p.y_cs] = j < k ? exp(x[xb + j * p.x_cs] - mx) / sum : 0.0f;
+}
 )MSL";
 
 struct rowreduce_shape { std::uint32_t m, n, a_off, a_rs, a_cs, r_off, op; };
+struct rowsoftmax_shape { std::uint32_t m, n, x_off, x_rs, x_cs, y_off, y_rs, y_cs, masked, offset; };
 
 /// The pipeline of a kernel in kernels_msl, compiled at its first use; nil,
 /// with the error in last_error, if it does not compile.
@@ -515,6 +554,48 @@ int mtl5_metal_srow_reduce(int op, std::size_t m, std::size_t n, int col_major,
         [enc setComputePipelineState:p];
         [enc setBuffer:buffer_of(a) offset:0 atIndex:0];
         [enc setBuffer:buffer_of(r) offset:0 atIndex:1];
+        [enc setBytes:&shape length:sizeof shape atIndex:2];
+        [enc dispatchThreadgroups:MTLSizeMake(m, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        [enc endEncoding];
+        return run(cb, what);
+    }
+}
+
+/// y = the softmax of each row of the m x n matrix x (#1120); under a causal
+/// mask (masked != 0), over row i's columns j <= i + offset, with the rest
+/// of the row 0. x is stored row-major with x_cols columns (n x m when
+/// x_col_major, else m x n), and y likewise. Offsets are in bytes. y may be
+/// x, for the softmax in place; any other overlap is the caller's to avoid.
+int mtl5_metal_srow_softmax(std::size_t m, std::size_t n, int masked, std::size_t offset,
+                            int x_col_major, const void* x, std::size_t x_off, std::size_t x_cols,
+                            int y_col_major, void* y, std::size_t y_off, std::size_t y_cols) {
+    @autoreleasepool {
+        const char* what = "mtl5_metal_srow_softmax";
+        if (m == 0 || n == 0) return 0;
+        if (offset >= n) masked = 0;   // keeps every column: no mask, and offset fits
+        constexpr std::size_t u32 = 0xffffffffu;
+        const std::size_t x_rs = x_col_major ? 1 : x_cols, x_cs = x_col_major ? x_cols : 1;
+        const std::size_t y_rs = y_col_major ? 1 : y_cols, y_cs = y_col_major ? y_cols : 1;
+        // The kernel's indices are 32-bit: the last element of x and of y must
+        // fit, and a lane's column index, stepping by 64, must not wrap.
+        if (m > u32 || n > u32 - 64 || x_cols > u32 || y_cols > u32 || x_off / 4 > u32 || y_off / 4 > u32 ||
+            (m - 1) * x_rs + (n - 1) * x_cs > u32 - x_off / 4 || (m - 1) * y_rs + (n - 1) * y_cs > u32 - y_off / 4)
+            return fail(4, "mtl5_metal_srow_softmax: a size or offset exceeds 32 bits");
+        id<MTLComputePipelineState> p = pipeline("srowsoftmax");
+        if (p == nil) return 4;
+        const rowsoftmax_shape shape{static_cast<std::uint32_t>(m),        static_cast<std::uint32_t>(n),
+                                     static_cast<std::uint32_t>(x_off / 4), static_cast<std::uint32_t>(x_rs),
+                                     static_cast<std::uint32_t>(x_cs),     static_cast<std::uint32_t>(y_off / 4),
+                                     static_cast<std::uint32_t>(y_rs),     static_cast<std::uint32_t>(y_cs),
+                                     static_cast<std::uint32_t>(masked != 0 ? 1 : 0),
+                                     static_cast<std::uint32_t>(masked != 0 ? offset : 0)};
+        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        if (cb == nil) return fail(5, what);
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        if (enc == nil) return fail(5, what);
+        [enc setComputePipelineState:p];
+        [enc setBuffer:buffer_of(x) offset:0 atIndex:0];
+        [enc setBuffer:buffer_of(y) offset:0 atIndex:1];
         [enc setBytes:&shape length:sizeof shape atIndex:2];
         [enc dispatchThreadgroups:MTLSizeMake(m, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
         [enc endEncoding];
