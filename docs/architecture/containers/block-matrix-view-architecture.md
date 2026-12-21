@@ -216,7 +216,8 @@ prefill's activations, stored tokens x features row-major, are the same memory
 as a column-major `X`. On the host, `W` is decoded 64 rows at a time into a
 tile, and `mult` multiplies the tile by `X`, so the product runs at the dense
 gemm's rate (BLAS where linked). On a GPU, with `X` and `Y` `dense2D<float>` in
-the backend's memory, a workgroup of 256 threads computes a 32 x 32 tile of
+the backend's memory, a workgroup of 256 threads (128 on Vulkan, the most it
+guarantees) computes a 32 x 32 tile of
 `Y`. It decodes the tile's weights into shared memory 32 steps of k at a time,
 so each weight is decoded once per 32 columns of `Y` and never stored decoded.
 The kernels are `sblockgemm.comp`, the MSL kernel `sblockgemm`, and

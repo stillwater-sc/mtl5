@@ -79,6 +79,12 @@ template <typename M>
     requires requires { M::index_type::base; }
 struct block_gemm_index_base<M> : std::integral_constant<std::size_t, M::index_type::base> {};
 
+/// Whether M is a dense2D, whose elements the tiles can read in place.
+template <typename M>
+struct block_gemm_dense : std::false_type {};
+template <typename V, typename P>
+struct block_gemm_dense<mat::dense2D<V, P>> : std::true_type {};
+
 inline void check_block_gemm_sizes(std::size_t m, std::size_t k, std::size_t xr, std::size_t xc, std::size_t yr,
                                    std::size_t yc) {
     if (xr != k || yr != m || yc != xc)
@@ -99,6 +105,18 @@ void mult(const mat::block_matrix_view<S>& W, const MX& X, MY& Y) {
     using T  = std::common_type_t<float, typename MX::value_type>;
     using YS = typename MY::size_type;
     constexpr std::size_t b = detail::block_gemm_index_base<MY>::value;   // Y's first index
+    // Any other X, an expression such as Y + Y above all, is evaluated once:
+    // each tile would evaluate it again, after earlier tiles wrote Y, and
+    // storage_overlaps cannot see the storage an expression reads.
+    if constexpr (!detail::block_gemm_dense<MX>::value) {
+        if (m == 0 || n == 0) return;
+        mat::dense2D<T> x(k, n);
+        for (std::size_t i = 0; i < k; ++i)
+            for (std::size_t j = 0; j < n; ++j)
+                x(i, j) = static_cast<T>(X(static_cast<typename MX::size_type>(i), static_cast<typename MX::size_type>(j)));
+        mult(W, x, Y);
+        return;
+    } else {
     // Each tile writes its rows of Y while later tiles still read X.
     if (detail::storage_overlaps(Y, X) || detail::storage_overlaps(Y, W)) {
         mat::dense2D<T> t(m, n);
@@ -125,6 +143,7 @@ void mult(const mat::block_matrix_view<S>& W, const MX& X, MY& Y) {
         for (std::size_t r = 0; r < rb; ++r)
             for (std::size_t j = 0; j < n; ++j)
                 Y(static_cast<YS>(b + i0 + r), static_cast<YS>(b + j)) = part(r, j);
+    }
     }
 }
 

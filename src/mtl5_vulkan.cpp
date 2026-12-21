@@ -2704,10 +2704,12 @@ int mtl5_vulkan_sblock_gemm(int scheme, std::size_t m, std::size_t n, std::size_
         limits.maxComputeWorkGroupCount[1]);
     // A row-major Y's block is bound from its first row, so its rows must
     // also fit one binding (maxStorageBufferRange, 128 MiB on the Adreno
-    // 623): at least one tile.
+    // 623), less the padding binding_base puts before an unaligned start:
+    // at least one tile.
+    const std::size_t align = std::max<std::size_t>(static_cast<std::size_t>(limits.minStorageBufferOffsetAlignment), 4);
+    const std::size_t range = limits.maxStorageBufferRange > align ? limits.maxStorageBufferRange - align : 0;
     const std::size_t range_tiles =
-        y_col_major != 0 ? gy
-                         : std::max<std::size_t>(1, limits.maxStorageBufferRange / (sizeof(float) * n * 32));
+        y_col_major != 0 ? gy : std::max<std::size_t>(1, range / (sizeof(float) * n * 32));
     const std::size_t blocks = (gy - 1) / std::min(most_tiles, range_tiles) + 1;
     const std::size_t block  = ((gy - 1) / blocks + 1) * 32;   // rows per submission
     const auto u32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };

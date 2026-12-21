@@ -1,5 +1,6 @@
 // Y = W X for block-quantized W on the host (#1124): mult(block_matrix_view,
 // X, Y) and mult(block_matrix, X, Y), against the decoded weights.
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -143,4 +144,24 @@ TEST_CASE("block gemm on the host: Y over X, empty shapes, and the refusals", "[
     mat::dense2D<float> e(0, n);
     mult(E, X0, e);
     CHECK(e.num_rows() == 0);
+}
+
+TEST_CASE("block gemm on the host: an expression X that reads Y is evaluated once", "[block_gemm][1124]") {
+    // Y = W (Y + Y) over 130 rows, three tiles: each tile must read Y as it
+    // was at the call, not the rows earlier tiles have written.
+    using S = ggml::q8_0;
+    const std::size_t m = 128, n = 3;
+    const auto b = random_blocks<S>(m * 4, 11);
+    const mat::block_matrix_view<S> V(m, m, b);
+    mat::dense2D<float> Y(m, n), twice(m, n), want(m, n);
+    fill(Y, 12);
+    for (std::size_t i = 0; i < m; ++i)
+        for (std::size_t j = 0; j < n; ++j) twice(i, j) = Y(i, j) + Y(i, j);
+    mult(V, twice, want);
+    mult(V, Y + Y, Y);
+    double worst = 0;
+    for (std::size_t i = 0; i < m; ++i)
+        for (std::size_t j = 0; j < n; ++j) worst = std::max(worst, double(std::fabs(Y(i, j) - want(i, j))) / (1e-30 + std::fabs(want(i, j))));
+    UNSCOPED_INFO("worst relative difference " << worst);
+    CHECK(worst == 0);
 }

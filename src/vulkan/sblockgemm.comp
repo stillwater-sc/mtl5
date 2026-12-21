@@ -13,12 +13,12 @@
 // long product so each dispatch stays within the driver's time, and its
 // products are still added in the order of the inner index.
 //
-// A workgroup of 256 invocations computes a 32 x 32 tile of Y, four entries
-// an invocation. For each 32 steps of k it decodes the tile's 32 x 32
+// A workgroup of 128 invocations (the most Vulkan guarantees) computes a
+// 32 x 32 tile of Y, eight entries an invocation. For each 32 steps of k it decodes the tile's 32 x 32
 // weights into shared memory, as sblockgemv.comp decodes them (the helpers
 // below are its own), and loads the matching tile of X, so the weights are
 // never stored decoded in memory. k and kp are multiples of 32.
-layout(local_size_x = 256) in;
+layout(local_size_x = 128) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer W_ { uint w[]; };
 layout(std430, set = 0, binding = 1) readonly buffer X_ { float x[]; };
@@ -102,16 +102,16 @@ float weight(uint r, uint j) {
 }
 
 void main() {
-    const uint t = gl_LocalInvocationID.x, tr = t / 32u, tc = t % 32u;
+    const uint t = gl_LocalInvocationID.x, tr = t / 32u, tc = t % 32u;   // tr in [0, 4)
     const uint i0 = p.row0 + gl_WorkGroupID.y * 32u, j0 = gl_WorkGroupID.x * 32u;
-    float acc[4] = float[4](0.0, 0.0, 0.0, 0.0);
+    float acc[8] = float[8](0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
     if (p.accumulate != 0u)
-        for (uint q = 0u; q < 4u; ++q) {
-            const uint i = i0 + tr + 8u * q, j = j0 + tc;
+        for (uint q = 0u; q < 8u; ++q) {
+            const uint i = i0 + tr + 4u * q, j = j0 + tc;
             if (i < p.m && j < p.n) acc[q] = y[p.y_off + (i - p.row0) * p.y_rs + j * p.y_cs];
         }
     for (uint kk = 0u; kk < p.kp; kk += 32u) {
-        for (uint e = t; e < 1024u; e += 256u) {
+        for (uint e = t; e < 1024u; e += 128u) {
             const uint r = e / 32u, c = e % 32u;
             ws[r][c] = i0 + r < p.m ? weight(i0 + r, p.k0 + kk + c) : 0.0;
             xs[r][c] = j0 + c < p.n ? x[p.x_off + (kk + r) * p.x_rs + (j0 + c) * p.x_cs] : 0.0;
@@ -119,12 +119,12 @@ void main() {
         barrier();
         for (uint l = 0u; l < 32u; ++l) {
             const float b = xs[l][tc];
-            for (uint q = 0u; q < 4u; ++q) acc[q] += ws[tr + 8u * q][l] * b;
+            for (uint q = 0u; q < 8u; ++q) acc[q] += ws[tr + 4u * q][l] * b;
         }
         barrier();
     }
-    for (uint q = 0u; q < 4u; ++q) {
-        const uint i = i0 + tr + 8u * q, j = j0 + tc;
+    for (uint q = 0u; q < 8u; ++q) {
+        const uint i = i0 + tr + 4u * q, j = j0 + tc;
         if (i < p.m && j < p.n) {
             y[p.y_off + (i - p.row0) * p.y_rs + j * p.y_cs] = acc[q];
         }
