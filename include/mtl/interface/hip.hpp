@@ -757,7 +757,7 @@ void block_gemm(const W& A, const MX& X, MY& Y) {
     // HIP needs a grid's work items, blocks times threads, below 2^32 in
     // each dimension, and 65535 blocks down at most is kept as on CUDA:
     // taller products go in blocks of rows.
-    if (gx * 32 >= (1ull << 32))
+    if (gx * 256 >= (1ull << 32))
         throw std::length_error("block gemm: more columns than one HIP launch can take");
     constexpr unsigned long long most_rows = 65535ull * 32;
     const float* px = X.data();

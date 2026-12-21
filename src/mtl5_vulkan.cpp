@@ -2702,7 +2702,13 @@ int mtl5_vulkan_sblock_gemm(int scheme, std::size_t m, std::size_t n, std::size_
         : !(tiles_fit >= 1.0)                ? std::size_t{1}
                                              : static_cast<std::size_t>(tiles_fit),
         limits.maxComputeWorkGroupCount[1]);
-    const std::size_t blocks = (gy - 1) / most_tiles + 1;
+    // A row-major Y's block is bound from its first row, so its rows must
+    // also fit one binding (maxStorageBufferRange, 128 MiB on the Adreno
+    // 623): at least one tile.
+    const std::size_t range_tiles =
+        y_col_major != 0 ? gy
+                         : std::max<std::size_t>(1, limits.maxStorageBufferRange / (sizeof(float) * n * 32));
+    const std::size_t blocks = (gy - 1) / std::min(most_tiles, range_tiles) + 1;
     const std::size_t block  = ((gy - 1) / blocks + 1) * 32;   // rows per submission
     const auto u32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
     for (std::size_t r0 = 0; r0 < m; r0 += block) {
@@ -2711,15 +2717,15 @@ int mtl5_vulkan_sblock_gemm(int scheme, std::size_t m, std::size_t n, std::size_
             const std::size_t k0 = s0 * 32, kb = std::min(part, steps - s0) * 32;
             blockgemm_shape shape{u32(scheme), u32(m), u32(n), u32(kb), u32(row_bytes), u32(w_off / 4),
                                   u32(x_off / 4 + k0 * x_rs), u32(x_rs), u32(x_cs),
-                                  u32(y_off / 4), u32(y_rs), u32(y_cs),
+                                  u32(y_off / 4 + r0 * y_rs), u32(y_rs), u32(y_cs),
                                   u32(r0), u32(k0), u32(k0 != 0 ? 1 : 0)};
             // W as words: the ones its bytes touch; X's part of the inner
-            // index; Y from its first element to this block's last row,
-            // since the shader addresses Y by the absolute row.
+            // index; Y's rows of this block, from its first row, as the
+            // shader addresses Y (by the row less row0).
             const operand ops[3] = {
                 operand_of({alloc_of(w), w_off / 4, 0, 1}, 1, (w_off % 4 + bytes + 3) / 4, &shape.w_off),
                 operand_of({alloc_of(x), x_off / 4 + k0 * x_rs, x_rs, x_cs}, kb, n, &shape.x_off),
-                operand_of({alloc_of(y), y_off / 4, y_rs, y_cs}, r0 + mb, n, &shape.y_off)};
+                operand_of({alloc_of(y), y_off / 4 + r0 * y_rs, y_rs, y_cs}, mb, n, &shape.y_off)};
             const std::size_t tiles = (mb - 1) / 32 + 1;
             const int rc = dispatch_locked(ctx().blockgemm_pipeline, ctx().blockgemm_layout, ops, &shape,
                                            sizeof shape, u32(gx), u32(tiles), what,

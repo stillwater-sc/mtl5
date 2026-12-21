@@ -123,7 +123,8 @@ TEMPLATE_LIST_TEST_CASE("block gemm on the device equals the host's decode", "[b
         const mat::block_matrix_view<S> V(m, k, bytes);
         const mat::block_matrix<S, dev> W(V);
         const auto hx = random_floats(k, n, 5);
-        SECTION("row-major X and Y") {
+        // A section is matched by its name, so each block count needs its own.
+        DYNAMIC_SECTION("row-major X and Y, " << blocks << " blocks") {
             const auto X = on<dev>(hx);
             fmat<dev> Y(m, n);
             dt::reset();
@@ -131,13 +132,13 @@ TEMPLATE_LIST_TEST_CASE("block gemm on the device equals the host's decode", "[b
             CHECK(dt::count(block_gemm_backend::path) == 1);
             CHECK(mismatches(V, hx, back(Y)) == 0);
         }
-        SECTION("column-major X and Y") {
+        DYNAMIC_SECTION("column-major X and Y, " << blocks << " blocks") {
             const auto X = on<dev, tag::col_major>(hx);
             fmat<dev, tag::col_major> Y(m, n);
             mtl::mult(W, X, Y);
             CHECK(mismatches(V, hx, back(Y)) == 0);
         }
-        SECTION("column-major X, row-major Y") {
+        DYNAMIC_SECTION("column-major X, row-major Y, " << blocks << " blocks") {
             const auto X = on<dev, tag::col_major>(hx);
             fmat<dev> Y(m, n);
             mtl::mult(W, X, Y);

@@ -18,8 +18,10 @@
 // tile, which mult() multiplies by X, so the product runs at the dense gemm's
 // rate (BLAS where linked). On a GPU, with X and Y dense2D<float> in the
 // backend's memory, each workgroup decodes tiles of W into shared memory as
-// the product reads them. A Y that shares storage with X, or with the
-// encoded bytes, is computed through a temporary.
+// the product reads them. A Y that shares storage with X, or on the host with
+// a view's encoded bytes (memory the caller owns), is computed through a
+// temporary. A block_matrix owns its bytes and exposes them only as const,
+// so no Y is over them. Y may be one-based.
 
 #include <algorithm>
 #include <cstddef>
@@ -69,6 +71,13 @@ void mult(const mat::block_matrix<S, Space>& W, const VX& x, VY& y) {
 }
 
 namespace detail {
+/// The index base of a matrix type, 0 for a type without an index_type.
+template <typename M>
+struct block_gemm_index_base : std::integral_constant<std::size_t, 0> {};
+template <typename M>
+    requires requires { M::index_type::base; }
+struct block_gemm_index_base<M> : std::integral_constant<std::size_t, M::index_type::base> {};
+
 inline void check_block_gemm_sizes(std::size_t m, std::size_t k, std::size_t xr, std::size_t xc, std::size_t yr,
                                    std::size_t yc) {
     if (xr != k || yr != m || yc != xc)
@@ -88,12 +97,13 @@ void mult(const mat::block_matrix_view<S>& W, const MX& X, MY& Y) {
                                    static_cast<std::size_t>(Y.num_rows()), static_cast<std::size_t>(Y.num_cols()));
     using T  = std::common_type_t<float, typename MX::value_type>;
     using YS = typename MY::size_type;
+    constexpr std::size_t b = detail::block_gemm_index_base<MY>::value;   // Y's first index
     // Each tile writes its rows of Y while later tiles still read X.
     if (detail::storage_overlaps(Y, X) || detail::storage_overlaps(Y, W)) {
         mat::dense2D<T> t(m, n);
         mult(W, X, t);
         for (std::size_t i = 0; i < m; ++i)
-            for (std::size_t j = 0; j < n; ++j) Y(static_cast<YS>(i), static_cast<YS>(j)) = t(i, j);
+            for (std::size_t j = 0; j < n; ++j) Y(static_cast<YS>(b + i), static_cast<YS>(b + j)) = t(i, j);
         return;
     }
     if (m == 0 || n == 0) return;
@@ -112,7 +122,8 @@ void mult(const mat::block_matrix_view<S>& W, const MX& X, MY& Y) {
         }
         mult(tile, X, part);
         for (std::size_t r = 0; r < rb; ++r)
-            for (std::size_t j = 0; j < n; ++j) Y(static_cast<YS>(i0 + r), static_cast<YS>(j)) = part(r, j);
+            for (std::size_t j = 0; j < n; ++j)
+                Y(static_cast<YS>(b + i0 + r), static_cast<YS>(b + j)) = part(r, j);
     }
 }
 

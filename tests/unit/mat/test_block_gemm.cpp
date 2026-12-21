@@ -98,6 +98,18 @@ TEMPLATE_LIST_TEST_CASE("block gemm on the host: W X against the decoded weights
         mult(V, X, Y);
         CHECK(mismatches(V, X, Y, 1e-13) == 0);
     }
+    SECTION("a one-based Y") {
+        // Y alone: the copy-out writes it. The tile product is mult()'s,
+        // whose dense kernels take zero-based operands.
+        using one = mat::parameters<tag::row_major, mtl::detail::f_index>;
+        mat::dense2D<float, one> Y(m, n);
+        mat::dense2D<float> X0(k, n), Y0(m, n);
+        fill(X0, 8);
+        mult(V, X0, Y);
+        for (std::size_t i = 0; i < m; ++i)
+            for (std::size_t j = 0; j < n; ++j) Y0(i, j) = Y(i + 1, j + 1);
+        CHECK(mismatches(V, X0, Y0, 1e-5) == 0);
+    }
     SECTION("block_matrix on the host is the view's product") {
         const mat::block_matrix<S> W(V);
         mat::dense2D<float> X(k, n), Y(m, n), Z(m, n);
