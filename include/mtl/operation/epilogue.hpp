@@ -1,0 +1,215 @@
+#pragma once
+// MTL5 -- element-wise operations on a gemm's result: bias add, GELU, SiLU
+// and residual add, one at a time or fused into one pass (#1122)
+//
+//   bias_add(C, b):            C(i, j) += b[j], b broadcast over the rows;
+//   gelu(C):                   C = x Phi(x), Phi the normal CDF (the erf form);
+//   gelu(C, gelu_approximation::tanh):
+//                              the tanh approximation,
+//                              x / 2 (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)));
+//   silu(C):                   C = x / (1 + e^-x);
+//   residual_add(C, R):        C += R;
+//   epilogue(C, b, act[, R]):  C = act(C + b) + R, in one pass: the bias,
+//                              then the activation, then the residual, as a
+//                              transformer's layers apply them after a gemm.
+//
+// Every activation here is x s(x), with s in [0, 1]: the normal CDF, or a
+// logistic sigmoid (the tanh form, since 1 + tanh(u) = 2 / (1 + e^-2u)). s is
+// computed so that it does not cancel for negative x: erfc, not 1 + erf, and
+// the sigmoid as e^z / (1 + e^z) below 0. Where s is 0 the result is 0, so
+// that -inf maps to the limit 0, not to -inf * 0; +inf stays +inf, and a NaN
+// stays NaN.
+//
+// Operands that are all in one device backend's memory run on its GPU (#1017),
+// through interface/device_dispatch.hpp, as row_norm does: dense2D<float> C
+// and R and a dense_vector<float> b in CUDA, HIP, Metal or Vulkan memory, and
+// on CUDA and HIP also double. Every other operand computes here, on the host,
+// in C's value type, which is an ordered Field.
+#include <cmath>
+#include <concepts>
+#include <cstddef>
+#include <numbers>
+#include <stdexcept>
+#include <string>
+#include <type_traits>
+
+#include <mtl/concepts/matrix.hpp>
+#include <mtl/concepts/vector.hpp>
+#include <mtl/detail/activation.hpp>
+#include <mtl/detail/exceptions.hpp>
+#include <mtl/detail/same_object.hpp>
+#include <mtl/math/identity.hpp>
+#include <mtl/mat/dense2D.hpp>
+#include <mtl/vec/dense_vector.hpp>
+#include <mtl/operation/row_reduce.hpp>
+#include <mtl/interface/device_dispatch.hpp>
+
+namespace mtl {
+
+namespace detail {
+
+/// The logistic sigmoid 1 / (1 + e^-z), without overflow: e^z / (1 + e^z) for
+/// z < 0.
+template <typename T>
+T stable_sigmoid(T z) {
+    using std::exp;
+    if (z < math::zero<T>()) {
+        const T e = exp(z);
+        return e / (math::one<T>() + e);
+    }
+    return math::one<T>() / (math::one<T>() + exp(-z));
+}
+
+/// act(x) for one element (see the header comment).
+template <typename T>
+T activate(T x, activation act) {
+    if (act == activation::identity) return x;
+    T s;
+    if (act == activation::silu) {
+        s = stable_sigmoid(x);
+    } else if (act == activation::gelu) {
+        using std::erfc;
+        using std::sqrt;
+        s = erfc(-x / sqrt(T(2))) / T(2);
+    } else {
+        using std::sqrt;
+        const T c = sqrt(T(2) / static_cast<T>(std::numbers::pi));
+        s = stable_sigmoid(T(2) * c * (x + T(0.044715) * x * x * x));
+    }
+    return s == math::zero<T>() ? math::zero<T>() : x * s;
+}
+
+template <typename MC, typename VB, typename MR>
+void check_epilogue(const MC& C, const VB* b, const MR* R, const char* who) {
+    // Checked in every build: a device kernel takes its sizes from these.
+    if constexpr (!std::is_void_v<VB>)
+        if (b != nullptr && static_cast<std::size_t>(b->size()) != static_cast<std::size_t>(C.num_cols()))
+            throw_or_abort(std::invalid_argument(std::string(who) + ": the bias's size is not the matrix's column count"));
+    if constexpr (!std::is_void_v<MR>)
+        if (R != nullptr && (static_cast<std::size_t>(R->num_rows()) != static_cast<std::size_t>(C.num_rows()) ||
+                             static_cast<std::size_t>(R->num_cols()) != static_cast<std::size_t>(C.num_cols())))
+            throw_or_abort(std::invalid_argument(std::string(who) + ": the residual's shape is not the matrix's"));
+}
+
+// C = act(C + b) + R, element by element; b and R may be absent (null). Each
+// element of C is read and then written once, so C in place is safe; b or R
+// over C's storage goes through a copy first (see epilogue).
+template <typename MC, typename VB, typename MR>
+void epilogue_host(MC& C, const VB* b, activation act, const MR* R) {
+    using T  = typename MC::value_type;
+    using SR = decltype(C.num_rows());
+    using SC = decltype(C.num_cols());
+    constexpr std::size_t bc = index_base_of<MC>();
+    for (SR i = 0; i < C.num_rows(); ++i)
+        for (SC j = 0; j < C.num_cols(); ++j) {
+            T v = static_cast<T>(C(i + SR(bc), j + SC(bc)));
+            if constexpr (!std::is_void_v<VB>)
+                if (b != nullptr) v += static_cast<T>((*b)[j]);
+            v = activate(v, act);
+            if constexpr (!std::is_void_v<MR>)
+                if (R != nullptr) {
+                    constexpr std::size_t br = index_base_of<MR>();
+                    v += static_cast<T>((*R)(i + SR(br), j + SC(br)));
+                }
+            C(i + SR(bc), j + SC(bc)) = v;
+        }
+}
+
+template <typename MC, typename VB, typename MR>
+void epilogue(MC& C, const VB* b, activation act, const MR* R, const char* who) {
+    check_epilogue(C, b, R, who);
+    if (C.num_rows() == 0 || C.num_cols() == 0) return;
+#ifdef MTL5_HAS_DEVICE_BACKEND
+    if constexpr (interface::device::epilogue_dispatches_v<MC, VB, MR>) {
+        interface::device::epilogue(C, b, act, R);
+        return;
+    } else
+#endif
+    {
+        if constexpr (FieldMatrix<MC>) {
+            // b or R over C's storage is read after C's element is written,
+            // unless it is C itself: copy it first, as mult's results are
+            // (#840).
+            if constexpr (!std::is_void_v<MR>)
+                if (R != nullptr && !same_object(*R, C) && storage_overlaps(C, *R)) {
+                    using SR = decltype(R->num_rows());
+                    using SC = decltype(R->num_cols());
+                    constexpr std::size_t br = index_base_of<MR>();
+                    mat::dense2D<typename MR::value_type> r(R->num_rows(), R->num_cols());
+                    for (SR i = 0; i < R->num_rows(); ++i)
+                        for (SC j = 0; j < R->num_cols(); ++j) r(i, j) = (*R)(i + SR(br), j + SC(br));
+                    epilogue(C, b, act, static_cast<const decltype(r)*>(&r), who);
+                    return;
+                }
+            if constexpr (!std::is_void_v<VB>)
+                if (b != nullptr && storage_overlaps(C, *b)) {
+                    vec::dense_vector<typename VB::value_type> v(b->size());
+                    for (std::size_t j = 0; j < static_cast<std::size_t>(b->size()); ++j) v[j] = (*b)[j];
+                    epilogue(C, static_cast<const decltype(v)*>(&v), act, R, who);
+                    return;
+                }
+            epilogue_host(C, b, act, R);
+        }
+    }
+}
+
+template <typename M>
+concept OrderedFieldMatrix = FieldMatrix<M> && std::totally_ordered<typename M::value_type>;
+
+} // namespace detail
+
+#ifdef MTL5_HAS_DEVICE_BACKEND
+#define MTL5_EPILOGUE_DEVICE(MC, VB, MR) || interface::device::epilogue_dispatches_v<MC, VB, MR>
+#else
+#define MTL5_EPILOGUE_DEVICE(MC, VB, MR)
+#endif
+
+/// C = act(C + b) + R, in one pass.
+template <typename MC, typename VB, typename MR>
+    requires ((detail::OrderedFieldMatrix<MC> && Vector<VB> && Matrix<MR>) MTL5_EPILOGUE_DEVICE(MC, VB, MR))
+void epilogue(MC& C, const VB& b, activation act, const MR& R) {
+    detail::epilogue(C, &b, act, &R, "mtl::epilogue");
+}
+
+/// C = act(C + b), in one pass.
+template <typename MC, typename VB>
+    requires ((detail::OrderedFieldMatrix<MC> && Vector<VB>) MTL5_EPILOGUE_DEVICE(MC, VB, void))
+void epilogue(MC& C, const VB& b, activation act) {
+    detail::epilogue(C, &b, act, static_cast<const void*>(nullptr), "mtl::epilogue");
+}
+
+/// C(i, j) += b[j].
+template <typename MC, typename VB>
+    requires ((detail::OrderedFieldMatrix<MC> && Vector<VB>) MTL5_EPILOGUE_DEVICE(MC, VB, void))
+void bias_add(MC& C, const VB& b) {
+    detail::epilogue(C, &b, activation::identity, static_cast<const void*>(nullptr), "mtl::bias_add");
+}
+
+/// C += R.
+template <typename MC, typename MR>
+    requires ((detail::OrderedFieldMatrix<MC> && Matrix<MR>) MTL5_EPILOGUE_DEVICE(MC, void, MR))
+void residual_add(MC& C, const MR& R) {
+    detail::epilogue(C, static_cast<const void*>(nullptr), activation::identity, &R, "mtl::residual_add");
+}
+
+/// C = GELU(C), the erf form, or with gelu_approximation::tanh its tanh
+/// approximation.
+template <typename MC>
+    requires (detail::OrderedFieldMatrix<MC> MTL5_EPILOGUE_DEVICE(MC, void, void))
+void gelu(MC& C, gelu_approximation form = gelu_approximation::none) {
+    detail::epilogue(C, static_cast<const void*>(nullptr),
+                     form == gelu_approximation::tanh ? activation::gelu_tanh : activation::gelu,
+                     static_cast<const void*>(nullptr), "mtl::gelu");
+}
+
+/// C = SiLU(C) = C / (1 + e^-C).
+template <typename MC>
+    requires (detail::OrderedFieldMatrix<MC> MTL5_EPILOGUE_DEVICE(MC, void, void))
+void silu(MC& C) {
+    detail::epilogue(C, static_cast<const void*>(nullptr), activation::silu, static_cast<const void*>(nullptr),
+                     "mtl::silu");
+}
+
+#undef MTL5_EPILOGUE_DEVICE
+
+} // namespace mtl

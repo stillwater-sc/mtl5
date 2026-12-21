@@ -1,0 +1,183 @@
+// bias_add, gelu, silu, residual_add and the fused epilogue on the host
+// (#1122): against the formulas, special values, accuracy far below zero,
+// and operands over the result's storage.
+#include <catch2/catch_test_macros.hpp>
+
+#include <cmath>
+#include <complex>
+#include <cstddef>
+#include <limits>
+#include <numbers>
+#include <stdexcept>
+#include <vector>
+
+#include <mtl/mtl.hpp>
+
+using namespace mtl;
+
+// Integer and complex matrices are refused at compile time: the activations
+// compare and divide.
+template <typename M>
+concept gelu_compiles = requires(M& C) { gelu(C); };
+static_assert(gelu_compiles<mat::dense2D<double>>);
+static_assert(!gelu_compiles<mat::dense2D<int>>);
+static_assert(!gelu_compiles<mat::dense2D<std::complex<double>>>);
+
+namespace {
+
+long double gelu_ref(long double x) { return x * std::erfc(-x / std::sqrt(2.0L)) / 2; }
+long double gelu_tanh_ref(long double x) {
+    const long double c = std::sqrt(2.0L / std::numbers::pi_v<long double>);
+    return x / 2 * (1 + std::tanh(c * (x + 0.044715L * x * x * x)));
+}
+long double silu_ref(long double x) { return x / (1 + std::exp(-x)); }
+
+bool near(double got, long double want, double rel = 1e-14) {
+    return std::abs(got - double(want)) <= rel * std::max(1.0, double(std::abs(want)));
+}
+
+mat::dense2D<double> sample(std::size_t m, std::size_t n) {
+    mat::dense2D<double> X(m, n);
+    for (std::size_t i = 0; i < m; ++i)
+        for (std::size_t j = 0; j < n; ++j) X(i, j) = 0.375 * double(int((i * 7 + j * 3) % 23) - 11);
+    return X;
+}
+
+} // namespace
+
+TEST_CASE("epilogue: each activation against its formula", "[epilogue][1122]") {
+    const auto X = sample(5, 9);
+    auto G = X, T = X, S = X;
+    gelu(G);
+    gelu(T, gelu_approximation::tanh);
+    silu(S);
+    for (std::size_t i = 0; i < 5; ++i)
+        for (std::size_t j = 0; j < 9; ++j) {
+            INFO("x = " << X(i, j));
+            CHECK(near(G(i, j), gelu_ref(X(i, j))));
+            CHECK(near(T(i, j), gelu_tanh_ref(X(i, j)), 1e-13));
+            CHECK(near(S(i, j), silu_ref(X(i, j))));
+        }
+}
+
+TEST_CASE("epilogue: bias, residual, and the fused pass equals the three in turn", "[epilogue][1122]") {
+    const auto X = sample(4, 7), R = sample(4, 7);
+    vec::dense_vector<double> b(7);
+    for (std::size_t j = 0; j < 7; ++j) b(j) = 0.25 * double(j) - 0.5;
+    for (const activation act : {activation::identity, activation::gelu, activation::gelu_tanh, activation::silu}) {
+        INFO("activation " << int(act));
+        auto F = X, P = X;
+        epilogue(F, b, act, R);
+        bias_add(P, b);
+        if (act == activation::gelu) gelu(P);
+        if (act == activation::gelu_tanh) gelu(P, gelu_approximation::tanh);
+        if (act == activation::silu) silu(P);
+        residual_add(P, R);
+        bool same = true;
+        for (std::size_t i = 0; i < 4; ++i)
+            for (std::size_t j = 0; j < 7; ++j) same = same && F(i, j) == P(i, j);
+        CHECK(same);
+        auto Q = X;
+        epilogue(Q, b, act);
+        CHECK(Q(1, 2) + R(1, 2) == F(1, 2));
+    }
+    auto B = X;
+    bias_add(B, b);
+    CHECK(B(2, 3) == X(2, 3) + b(3));
+    auto C = X;
+    residual_add(C, R);
+    CHECK(C(3, 6) == X(3, 6) + R(3, 6));
+}
+
+TEST_CASE("epilogue: special values, and accuracy far below zero", "[epilogue][1122]") {
+    const double inf = std::numeric_limits<double>::infinity(), nan = std::numeric_limits<double>::quiet_NaN();
+    mat::dense2D<double> X = {{-inf, inf, nan, -40.0, -10.0, 0.0}};
+    for (const activation act : {activation::gelu, activation::gelu_tanh, activation::silu}) {
+        INFO("activation " << int(act));
+        auto Y = X;
+        vec::dense_vector<double> z(6);
+        for (std::size_t j = 0; j < 6; ++j) z(j) = 0.0;
+        epilogue(Y, z, act);
+        CHECK(Y(0, 0) == 0.0);      // the limit, not -inf * 0
+        CHECK(Y(0, 1) == inf);
+        CHECK(std::isnan(Y(0, 2)));
+        CHECK(Y(0, 5) == 0.0);
+        // Far below zero the result is tiny but not 0, and keeps its relative
+        // accuracy, which 1 + erf(x) or 1 + tanh(u) would cancel away.
+        const long double want = act == activation::gelu        ? gelu_ref(-10.0L)
+                                 : act == activation::gelu_tanh ? -10.0L / (1 + std::exp(-2 * std::sqrt(2.0L / std::numbers::pi_v<long double>) *
+                                                                                          (-10.0L + 0.044715L * -1000.0L)))
+                                                                : silu_ref(-10.0L);
+        INFO("at -10: " << Y(0, 4) << " against " << double(want));
+        CHECK(Y(0, 4) < 0.0);
+        CHECK(std::abs(Y(0, 4) - double(want)) <= 1e-12 * std::abs(double(want)));
+    }
+}
+
+TEST_CASE("epilogue: a residual or a bias over the result's storage", "[epilogue][1122]") {
+    // C += C, with R the same object, doubles C.
+    auto C = sample(3, 4);
+    const auto X = C;
+    residual_add(C, C);
+    CHECK(C(2, 3) == 2 * X(2, 3));
+    // R over part of C's storage: R's elements are read before C overwrites
+    // them.
+    std::vector<double> buf = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+    mat::dense2D<double> A(2, 3, buf.data()), R(2, 3, buf.data() + 3);
+    residual_add(A, R);
+    CHECK(buf[0] == 1 + 4);
+    CHECK(buf[3] == 4 + 7);
+    CHECK(buf[5] == 6 + 9);
+    // A bias over C's storage: its row 0.
+    std::vector<double> buf2 = {1, 2, 3, 10, 20, 30};
+    mat::dense2D<double> D(2, 3, buf2.data());
+    vec::dense_vector<double> b(3, buf2.data());
+    bias_add(D, b);
+    CHECK(buf2[0] == 2);
+    CHECK(buf2[3] == 11);
+    CHECK(buf2[5] == 33);
+}
+
+TEST_CASE("epilogue: float, column-major and one-based operands", "[epilogue][1122]") {
+    const auto X = sample(3, 7), R = sample(3, 7);
+    vec::dense_vector<double> b(7);
+    for (std::size_t j = 0; j < 7; ++j) b(j) = 0.125 * double(j);
+    auto want = X;
+    epilogue(want, b, activation::silu, R);
+
+    mat::dense2D<double, mat::parameters<tag::col_major>> C(3, 7);
+    using P1 = mat::parameters<tag::row_major, mtl::detail::f_index>;
+    mat::dense2D<double, P1> O(3, 7);
+    mat::dense2D<float> F(3, 7), FR(3, 7);
+    vec::dense_vector<float> fb(7);
+    for (std::size_t i = 0; i < 3; ++i)
+        for (std::size_t j = 0; j < 7; ++j) {
+            C(i, j)         = X(i, j);
+            O(i + 1, j + 1) = X(i, j);
+            F(i, j)         = float(X(i, j));
+            FR(i, j)        = float(R(i, j));
+            fb(j)           = float(b(j));
+        }
+    epilogue(C, b, activation::silu, R);
+    epilogue(O, b, activation::silu, R);
+    epilogue(F, fb, activation::silu, FR);
+    for (std::size_t i = 0; i < 3; ++i)
+        for (std::size_t j = 0; j < 7; ++j) {
+            INFO("(" << i << ", " << j << ")");
+            CHECK(C(i, j) == want(i, j));
+            CHECK(O(i + 1, j + 1) == want(i, j));
+            CHECK(std::abs(F(i, j) - want(i, j)) <= 1e-5 * std::max(1.0, std::abs(want(i, j))));
+        }
+}
+
+TEST_CASE("epilogue: empty matrices and wrong sizes", "[epilogue][1122]") {
+    mat::dense2D<double> E(0, 4), F(3, 0);
+    vec::dense_vector<double> b4(4), b0(0), b5(5);
+    epilogue(E, b4, activation::gelu, E);
+    epilogue(F, b0, activation::silu);
+    gelu(E);
+    mat::dense2D<double> C(3, 4), wrong(2, 4);
+    CHECK_THROWS_AS(bias_add(C, b5), std::invalid_argument);
+    CHECK_THROWS_AS(residual_add(C, wrong), std::invalid_argument);
+    CHECK_THROWS_AS(epilogue(C, b4, activation::gelu, wrong), std::invalid_argument);
+}

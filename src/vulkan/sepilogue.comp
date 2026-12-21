@@ -1,0 +1,73 @@
+#version 450
+// MTL5 -- C = act(C + b) + R, element by element, in float, for the Vulkan
+// backend (#1122)
+//
+// C and R are m x n, each addressed by an element offset and a row and a
+// column stride (see sgemm.comp); b has n elements. has_b and has_r say
+// whether b and R are read. act is mtl::activation's code: 0 none, 1 GELU
+// (erf form), 2 GELU (tanh form), 3 SiLU. Each is x s(x), s computed without
+// cancellation (see operation/epilogue.hpp), and 0 where s is 0.
+//
+// C is binding 2, read and written; R binding 0 and b binding 1, read only.
+// Where a call has no R or no b, C is bound there and not read. A grid-stride
+// loop over C's elements in its storage order (c_col_major), so that each
+// invocation reads and writes its own elements only.
+layout(local_size_x = 256) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer R_ { float rv[]; };
+layout(std430, set = 0, binding = 1) readonly buffer B_ { float bv[]; };
+layout(std430, set = 0, binding = 2) buffer C_ { float cv[]; };
+
+layout(push_constant) uniform Shape {
+    uint m, n;
+    uint c_off, c_rs, c_cs;
+    uint r_off, r_rs, r_cs;
+    uint b_off;
+    uint c_col_major, act, has_b, has_r;
+} p;
+
+// erfc(x) for float: Numerical Recipes' erfcc, a Chebyshev fit with a
+// fractional error below 1.2e-7 everywhere. GLSL has no erf.
+float erfc_f(float x) {
+    const float z = abs(x);
+    const float t = 1.0 / (1.0 + 0.5 * z);
+    const float r = t * exp(-z * z - 1.26551223 +
+                            t * (1.00002368 +
+                            t * (0.37409196 +
+                            t * (0.09678418 +
+                            t * (-0.18628806 +
+                            t * (0.27886807 +
+                            t * (-1.13520398 +
+                            t * (1.48851587 +
+                            t * (-0.82215223 +
+                            t * 0.17087277)))))))));
+    return x >= 0.0 ? r : 2.0 - r;
+}
+
+void main() {
+    const uint total = p.m * p.n;
+    const uint step = gl_NumWorkGroups.x * 256u;
+    for (uint k = gl_GlobalInvocationID.x; k < total; k += step) {
+        const uint i = p.c_col_major != 0u ? k % p.m : k / p.n;
+        const uint j = p.c_col_major != 0u ? k / p.m : k % p.n;
+        const uint ci = p.c_off + i * p.c_rs + j * p.c_cs;
+        float v = cv[ci];
+        if (p.has_b != 0u) v += bv[p.b_off + j];
+        if (p.act != 0u) {
+            float z = v;
+            if (p.act == 2u) z = 1.5957691216057307 * (v + 0.044715 * v * v * v);
+            float s;
+            if (p.act == 1u) {
+                s = 0.5 * erfc_f(-v * 0.70710678118654752);
+            } else if (z < 0.0) {
+                const float e = exp(z);
+                s = e / (1.0 + e);
+            } else {
+                s = 1.0 / (1.0 + exp(-z));
+            }
+            v = s == 0.0 ? 0.0 : v * s;
+        }
+        if (p.has_r != 0u) v += rv[p.r_off + i * p.r_rs + j * p.r_cs];
+        cv[ci] = v;
+    }
+}

@@ -50,6 +50,7 @@
 
 #include <mtl/detail/pivot_test.hpp>
 #include <mtl/detail/row_reduction.hpp>
+#include <mtl/detail/activation.hpp>
 #include <mtl/detail/same_object.hpp>
 #include <mtl/interface/hip_rtc.hpp>
 #include <mtl/interface/device_fallback.hpp>
@@ -250,6 +251,12 @@ struct temporary_of<mat::dense2D<V, P>> {
     using type = mat::dense2D<V, mat::parameters<typename P::orientation, typename P::index_type,
                                                  mat::non_fixed::dimensions, tag::on_heap, typename P::size_type,
                                                  memory_space::device<runtime::hip>>>;
+};
+template <typename V, typename P>
+struct temporary_of<vec::dense_vector<V, P>> {
+    using type = vec::dense_vector<V, vec::parameters<typename P::orientation, vec::non_fixed::dimension,
+                                                      tag::on_heap, typename P::size_type,
+                                                      memory_space::device<runtime::hip>>>;
 };
 template <typename M>
 using temporary_of_t = typename temporary_of<M>::type;
@@ -515,6 +522,88 @@ void row_norm(const MX& X, const VG& gamma, const VB* beta, MY& Y, typename MX::
                                               1, 1, 0, nullptr, args, nullptr),
                         "row norm");
     detail::finish("row norm");
+}
+
+namespace detail {
+template <typename V, typename M>
+constexpr bool epilogue_operand_v() {
+    if constexpr (std::is_void_v<V>) return true;
+    else if constexpr (is_hip_dense_vector<V>::value) return same_value_v<V, M>;
+    else return false;
+}
+template <typename R, typename M>
+constexpr bool epilogue_residual_v() {
+    if constexpr (std::is_void_v<R>) return true;
+    else if constexpr (is_hip_dense2D<R>::value) return same_value_v<R, M>;
+    else return false;
+}
+} // namespace detail
+
+/// Whether epilogue(C, b, act, R) and its parts run on HIP (#1122): C a
+/// dense2D of float or double in HIP memory the GPU reads, b (when VB is
+/// not void) a dense_vector and R (when MR is not void) a dense2D of the same
+/// value type, there too.
+template <typename MC, typename VB, typename MR>
+inline constexpr bool epilogue_dispatches_v = [] {
+    if constexpr (detail::is_hip_dense2D<MC>::value)
+        return detail::epilogue_operand_v<VB, MC>() && detail::epilogue_residual_v<MR, MC>();
+    else
+        return false;
+}();
+
+/// C = act(C + b) + R on the GPU, through MTL5's kernel (device_kernel_source.hpp),
+/// compiled by hipRTC at first use; b and R may be null. The caller
+/// (mtl::epilogue and its parts) has checked the sizes, and that C has rows
+/// and columns. A b or an R over C's storage, C itself included, is copied
+/// first.
+template <typename MC, typename VB, typename MR>
+void epilogue(MC& C, const VB* b, ::mtl::activation act, const MR* R) {
+    using T = typename MC::value_type;
+    if constexpr (!std::is_void_v<MR>)
+        if (R != nullptr && detail::shares_storage(C, *R)) {
+            detail::temporary_of_t<MR> t(R->num_rows(), R->num_cols());
+            ::mtl::copy(*R, t);
+            epilogue(C, b, act, static_cast<const decltype(t)*>(&t));
+            return;
+        }
+    if constexpr (!std::is_void_v<VB>)
+        if (b != nullptr && detail::shares_storage(C, *b)) {
+            detail::temporary_of_t<VB> t(b->size());
+            ::mtl::copy(*b, t);
+            epilogue(C, static_cast<const decltype(t)*>(&t), act, R);
+            return;
+        }
+    unsigned long long m = static_cast<std::size_t>(C.num_rows());
+    unsigned long long n = static_cast<std::size_t>(C.num_cols());
+    if (m == 0 || n == 0) return;
+    unsigned long long crs = detail::row_major_v<MC> ? n : 1, ccs = detail::row_major_v<MC> ? 1 : m;
+    unsigned long long rrs = 0, rcs = 0;
+    T*       c = C.data();
+    const T* bp = c;   // not read when has_b is 0
+    const T* rp = c;   // not read when has_r is 0
+    unsigned has_b = 0, has_r = 0;
+    if constexpr (!std::is_void_v<VB>)
+        if (b != nullptr) {
+            bp    = b->data();
+            has_b = 1;
+        }
+    if constexpr (!std::is_void_v<MR>)
+        if (R != nullptr) {
+            rp    = R->data();
+            rrs   = detail::row_major_v<MR> ? n : 1;
+            rcs   = detail::row_major_v<MR> ? 1 : m;
+            has_r = 1;
+        }
+    unsigned c_col_major = detail::row_major_v<MC> ? 0u : 1u;
+    unsigned a = static_cast<unsigned>(act);
+    void* args[] = {&c, &bp, &rp, &m, &n, &crs, &ccs, &rrs, &rcs, &c_col_major, &a, &has_b, &has_r};
+    const unsigned long long blocks64 = (m * n + interface::detail::row_reduce_threads - 1) / interface::detail::row_reduce_threads;
+    const unsigned blocks = static_cast<unsigned>(blocks64 < (1ull << 20) ? blocks64 : (1ull << 20));
+    const hipFunction_t f = detail::kernel(std::is_same_v<T, float> ? "mtl5_sepilogue" : "mtl5_depilogue");
+    runtime::hip::check(hipModuleLaunchKernel(f, blocks, 1, 1, interface::detail::row_reduce_threads, 1, 1, 0, nullptr,
+                                              args, nullptr),
+                        "epilogue");
+    detail::finish("epilogue");
 }
 
 /// lu_factor on the GPU: P*A = L*U, with L (unit diagonal) below the diagonal

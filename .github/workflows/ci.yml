@@ -377,7 +377,7 @@ jobs:
           -DMTL5_WITH_LAPACK=${{ matrix.lapack }}
 
       - name: Build the Metal library and tests
-        run: cmake --build build --parallel 2 --target mtl5_metal metal_test_metal metal_test_metal_row_reduce metal_test_metal_row_softmax metal_test_metal_row_norm
+        run: cmake --build build --parallel 2 --target mtl5_metal metal_test_metal metal_test_metal_row_reduce metal_test_metal_row_softmax metal_test_metal_row_norm metal_test_metal_epilogue
 
       - name: Test
         env:
@@ -416,7 +416,7 @@ jobs:
           -DCUDAToolkit_ROOT=/usr/local/cuda-12.9
 
       - name: Build the CUDA tests
-        run: cmake --build build --parallel 4 --target cuda_test_cuda cuda_test_cuda_row_reduce cuda_test_cuda_row_softmax cuda_test_cuda_row_norm
+        run: cmake --build build --parallel 4 --target cuda_test_cuda cuda_test_cuda_row_reduce cuda_test_cuda_row_softmax cuda_test_cuda_row_norm cuda_test_cuda_epilogue
 
       - name: Run (each test skips without a device)
         run: ctest --test-dir build --output-on-failure -R '^cuda_'
@@ -456,7 +456,7 @@ jobs:
           -DCMAKE_PREFIX_PATH=/opt/rocm
 
       - name: Build the HIP tests
-        run: cmake --build build --parallel 4 --target hip_test_hip hip_test_hip_row_reduce hip_test_hip_row_softmax hip_test_hip_row_norm
+        run: cmake --build build --parallel 4 --target hip_test_hip hip_test_hip_row_reduce hip_test_hip_row_softmax hip_test_hip_row_norm hip_test_hip_epilogue
 
       - name: Run (each test skips without a device)
         run: ctest --test-dir build --output-on-failure -R '^hip_'
@@ -490,7 +490,7 @@ jobs:
           -DMTL5_WITH_VULKAN=ON
 
       - name: Build the Vulkan library and tests
-        run: cmake --build build --parallel 4 --target mtl5_vulkan vulkan_test_vulkan vulkan_test_vulkan_device_lost vulkan_test_vulkan_row_reduce vulkan_test_vulkan_row_softmax vulkan_test_vulkan_row_norm
+        run: cmake --build build --parallel 4 --target mtl5_vulkan vulkan_test_vulkan vulkan_test_vulkan_device_lost vulkan_test_vulkan_row_reduce vulkan_test_vulkan_row_softmax vulkan_test_vulkan_row_norm vulkan_test_vulkan_epilogue
 
       - name: Test
         env:
