@@ -46,6 +46,28 @@ struct counted {
     double operator()(std::size_t, std::size_t) const { ++reads; return 1.0; }
 };
 
+// A row-major adapter over a padded buffer: row r starts at data() + pitch*r.
+// It has data(), so its storage is visible, but its rows are not packed.
+struct padded {
+    using value_type      = double;
+    using size_type       = std::size_t;
+    using const_reference = const double&;
+    using reference       = double&;
+    using orientation     = tag::row_major;
+    using memory_space    = mtl::memory_space::host;
+    double* p;
+    std::size_t rows, cols, pitch;
+    size_type num_rows() const { return rows; }
+    size_type num_cols() const { return cols; }
+    size_type size() const { return rows * cols; }
+    double* data() const { return p; }
+    double& operator()(std::size_t r, std::size_t c) const { return p[r * pitch + c]; }
+};
+
+// Whether mult_strided_batched takes a C of type MC.
+template <typename MC>
+concept strided_result = requires(const mat::dense2D<double>& w, MC& c) { mult_strided_batched(w, w, c, std::size_t(1)); };
+
 namespace {
 
 // Small integers, so every product and sum below is exact in double.
@@ -247,6 +269,24 @@ TEST_CASE("mult_batched: alpha == 0 copies no input, and results returned by val
                        }));
     CHECK(buf[0] == 8);
     CHECK(buf[1] == 15);
+}
+
+TEST_CASE("mult_strided_batched: padded rows, and read-only results", "[mult_batched][1119]") {
+    // A 2x1 operand over {2, 99, 3, 99}, pitch 2, batch 2: products 2*4 and
+    // 3*5. Taking its rows as packed would read the 99.
+    std::vector<double> a = {2, 99, 3, 99}, c = {0, -1, 0, -1};
+    padded A{a.data(), 2, 1, 2}, C{c.data(), 2, 1, 2};
+    mat::dense2D<double> B{{4}, {5}};
+    mult_strided_batched(A, B, C, 2);
+    CHECK(c[0] == 8);
+    CHECK(c[2] == 15);
+    CHECK(c[1] == -1); // the padding is not written
+    CHECK(c[3] == -1);
+    // A const matrix or a read-only view is not a result.
+    using RO = decltype(mat::const_view(std::size_t(1), std::size_t(1), static_cast<const double*>(nullptr)));
+    static_assert(!strided_result<const mat::dense2D<double>>);
+    static_assert(!strided_result<RO>);
+    static_assert(strided_result<mat::dense2D<double>>);
 }
 
 TEST_CASE("mult_strided_batched: the refusals", "[mult_batched][1119]") {

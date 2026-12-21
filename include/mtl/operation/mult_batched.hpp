@@ -27,7 +27,9 @@
 // storage are refused (std::invalid_argument) where their storage can be seen
 // (a type that exposes none is seen only as the same object), as are
 // mismatched shapes and, for the strided form, a row count that batch does
-// not divide.
+// not divide. A result must be writable: a const matrix or a read-only view
+// does not compile. A range of device matrices must yield them as lvalues
+// (a vector or span of them does): the call keeps their handles.
 //
 // Where: operands all in one GPU backend's memory run there in one library
 // call -- cuBLAS's and rocBLAS's strided-batched and batched gemm, and MPS's
@@ -85,13 +87,19 @@ class row_block {
     std::size_t r0_, rows_;
 };
 
+template <typename M>
+struct is_dense2D : std::false_type {};
+template <typename V, typename P>
+struct is_dense2D<mat::dense2D<V, P>> : std::true_type {};
+
 // Whether a block of X's rows is one run of elements that a dense2D view can
 // name: a zero-based, row-major dense2D whose elements the host can address.
-// Its address is first_element_address(X): data() on the host, the host
-// address of a shared space's buffer otherwise (#1017).
+// Only dense2D: its rows are packed with no padding, which an adapter
+// with data() need not be. The address is first_element_address(X): data()
+// on the host, the host address of a shared space's buffer otherwise (#1017).
 template <typename M>
 constexpr bool contiguous_row_blocks_v = [] {
-    if constexpr (requires { typename M::orientation; typename M::memory_space; } && contiguous_storage<M>)
+    if constexpr (is_dense2D<M>::value && contiguous_storage<M>)
         return std::is_same_v<typename M::orientation, tag::row_major> && index_base_of<M>() == 0 &&
                host_accessible_v<typename M::memory_space>;
     else
@@ -281,14 +289,29 @@ void batched_host(const S& alpha, const RA& A, const RB& B, const S& beta, RC& C
 template <typename M>
 concept HostFieldMatrix = FieldMatrix<M>;
 
+/// A result the call may write: not const, and not a read-only view.
+template <typename M>
+concept WritableResult = !std::is_const_v<M> && !requires { requires M::read_only; };
+
+// Whether every range yields its matrices as lvalues: a device call keeps
+// only their handles, which must outlive it, so a range that returns device
+// matrices by value is refused (#1119).
+template <typename RA, typename RB, typename RC>
+inline constexpr bool lvalue_elements_v = std::is_lvalue_reference_v<std::ranges::range_reference_t<const RA>> &&
+                                          std::is_lvalue_reference_v<std::ranges::range_reference_t<const RB>> &&
+                                          std::is_lvalue_reference_v<std::ranges::range_reference_t<RC>>;
+
 } // namespace detail
 
 #ifdef MTL5_HAS_DEVICE_BACKEND
 #define MTL5_STRIDED_DEVICE(MA, MB, MC) || interface::device::gemm_strided_batched_dispatches_v<MA, MB, MC>
-#define MTL5_BATCHED_DEVICE(MA, MB, MC) || interface::device::gemm_batched_dispatches_v<MA, MB, MC>
+#define MTL5_BATCHED_DEVICE(RA, RB, RC)                                                                                \
+    || (detail::lvalue_elements_v<RA, RB, RC> &&                                                                     \
+        interface::device::gemm_batched_dispatches_v<detail::range_matrix_t<RA>, detail::range_matrix_t<RB>,         \
+                                                     detail::range_matrix_t<RC>>)
 #else
 #define MTL5_STRIDED_DEVICE(MA, MB, MC)
-#define MTL5_BATCHED_DEVICE(MA, MB, MC)
+#define MTL5_BATCHED_DEVICE(RA, RB, RC)
 #endif
 
 /// C_i = alpha op(A_i) op(B_i) + beta C_i for i = 0 .. batch-1, with each
@@ -296,8 +319,9 @@ concept HostFieldMatrix = FieldMatrix<M>;
 /// alpha and beta are taken by value, so an element of C passed as either is
 /// read once, before any product is written.
 template <Scalar S, typename MA, typename MB, typename MC>
-    requires ((detail::HostFieldMatrix<MA> && detail::HostFieldMatrix<MB> && detail::HostFieldMatrix<MC>)
-              MTL5_STRIDED_DEVICE(MA, MB, MC))
+    requires (detail::WritableResult<MC> &&
+              ((detail::HostFieldMatrix<MA> && detail::HostFieldMatrix<MB> && detail::HostFieldMatrix<MC>)
+               MTL5_STRIDED_DEVICE(MA, MB, MC)))
 void mult_strided_batched(S alpha, const MA& A, const MB& B, S beta, MC& C, std::size_t batch,
                           gemm_op op_a = gemm_op::none, gemm_op op_b = gemm_op::none) {
     const char* who = "mtl::mult_strided_batched";
@@ -327,8 +351,9 @@ void mult_strided_batched(S alpha, const MA& A, const MB& B, S beta, MC& C, std:
 
 /// C_i = A_i B_i for i = 0 .. batch-1, stacked along the rows.
 template <typename MA, typename MB, typename MC>
-    requires ((detail::HostFieldMatrix<MA> && detail::HostFieldMatrix<MB> && detail::HostFieldMatrix<MC>)
-              MTL5_STRIDED_DEVICE(MA, MB, MC))
+    requires (detail::WritableResult<MC> &&
+              ((detail::HostFieldMatrix<MA> && detail::HostFieldMatrix<MB> && detail::HostFieldMatrix<MC>)
+               MTL5_STRIDED_DEVICE(MA, MB, MC)))
 void mult_strided_batched(const MA& A, const MB& B, MC& C, std::size_t batch) {
     using T = typename MC::value_type;
     mult_strided_batched(T(1), A, B, T(0), C, batch);
@@ -341,7 +366,7 @@ template <Scalar S, std::ranges::forward_range RA, std::ranges::forward_range RB
               std::ranges::forward_range<const RA> && std::ranges::forward_range<const RB> && std::ranges::sized_range<RC> &&
               ((detail::HostFieldMatrix<detail::range_matrix_t<RA>> && detail::HostFieldMatrix<detail::range_matrix_t<RB>> &&
                 detail::HostFieldMatrix<detail::range_matrix_t<RC>>)
-               MTL5_BATCHED_DEVICE(detail::range_matrix_t<RA>, detail::range_matrix_t<RB>, detail::range_matrix_t<RC>)))
+               MTL5_BATCHED_DEVICE(RA, RB, RC)))
 void mult_batched(S alpha, const RA& A, const RB& B, S beta, RC&& C, gemm_op op_a = gemm_op::none,
                   gemm_op op_b = gemm_op::none) {
     const std::size_t batch = detail::check_batched(A, B, C, op_a, op_b, "mtl::mult_batched");
@@ -352,7 +377,7 @@ void mult_batched(S alpha, const RA& A, const RB& B, S beta, RC&& C, gemm_op op_
     using MA = detail::range_matrix_t<RA>;
     using MB = detail::range_matrix_t<RB>;
     using MC = detail::range_matrix_t<RC>;
-    if constexpr (interface::device::gemm_batched_dispatches_v<MA, MB, MC>) {
+    if constexpr (detail::lvalue_elements_v<RA, RB, RC> && interface::device::gemm_batched_dispatches_v<MA, MB, MC>) {
         using T = typename MC::value_type;
         interface::device::gemm_batched(static_cast<T>(alpha), A, B, static_cast<T>(beta), C, op_a, op_b);
         return;
@@ -369,7 +394,7 @@ template <std::ranges::forward_range RA, std::ranges::forward_range RB, std::ran
               std::ranges::forward_range<const RA> && std::ranges::forward_range<const RB> && std::ranges::sized_range<RC> &&
               ((detail::HostFieldMatrix<detail::range_matrix_t<RA>> && detail::HostFieldMatrix<detail::range_matrix_t<RB>> &&
                 detail::HostFieldMatrix<detail::range_matrix_t<RC>>)
-               MTL5_BATCHED_DEVICE(detail::range_matrix_t<RA>, detail::range_matrix_t<RB>, detail::range_matrix_t<RC>)))
+               MTL5_BATCHED_DEVICE(RA, RB, RC)))
 void mult_batched(const RA& A, const RB& B, RC&& C) {
     using T = typename detail::range_matrix_t<RC>::value_type;
     mult_batched(T(1), A, B, T(0), std::forward<RC>(C));

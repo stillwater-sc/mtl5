@@ -35,6 +35,19 @@ template <typename V, typename Space, typename Orientation>
 using mat_in = mat::dense2D<V, mat::parameters<Orientation, ::mtl::detail::c_index, mat::non_fixed::dimensions,
                                                tag::on_heap, std::size_t, Space>>;
 
+// Whether mult_batched takes these ranges. A range that yields device
+// matrices by value is refused: the call keeps their device addresses, and a
+// temporary would free its storage before the library reads it.
+template <typename RA, typename RB, typename RC>
+concept batched_takes = requires(const RA& a, const RB& b, RC& c) { mtl::mult_batched(a, b, c); };
+
+template <typename V>
+struct make_device {
+    mat_in<V, dev, tag::row_major> operator()(int) const { return mat_in<V, dev, tag::row_major>(2, 2); }
+};
+template <typename V>
+using by_value = decltype(std::views::iota(0, 2) | std::views::transform(make_device<V>{}));
+
 template <typename V, typename Orientation>
 mat_in<V, memory_space::host, Orientation> filled(std::size_t rows, std::size_t cols, int seed) {
     mat_in<V, memory_space::host, Orientation> X(rows, cols);
@@ -194,6 +207,11 @@ TEMPLATE_LIST_TEST_CASE("mult_batched on the device: the refusals", "[mult_batch
     mult_batched_backend::require_device();
     using T = TestType;
     using R = tag::row_major;
+    using DV = std::vector<mat_in<T, dev, R>>;
+    static_assert(batched_takes<DV, DV, DV>);
+    static_assert(!batched_takes<by_value<T>, DV, DV>);
+    static_assert(!batched_takes<DV, by_value<T>, DV>);
+    static_assert(!batched_takes<DV, DV, by_value<T>>);
     std::vector<mat_in<T, dev, R>> A, B, one;   // device matrices are moved, not copied
     for (int i = 0; i < 2; ++i) {
         A.emplace_back(3, 3);
