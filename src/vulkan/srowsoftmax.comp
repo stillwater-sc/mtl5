@@ -69,9 +69,22 @@ void main() {
     mx = partial[0];
     barrier();
 
+    // Each invocation sums its exponentials in blocks of 1024, which it then
+    // adds: one running float sum would stop growing at 2^24, and lose terms
+    // far smaller than it, on a long row. The block's end is computed so that
+    // nothing wraps in 32 bits.
     float sum = 0.0;
-    if (valid)
-        for (uint j = t; j < k; j += WG) sum += exp(xv[xb + j * p.x_cs] - mx);
+    if (valid) {
+        const uint span = WG * 1024u;
+        for (uint j0 = t; j0 < k;) {
+            const uint j1 = k - j0 > span ? j0 + span : k;
+            float part = 0.0;
+            for (uint j = j0; j < j1; j += WG) part += exp(xv[xb + j * p.x_cs] - mx);
+            sum += part;
+            if (k - j0 <= span) break;
+            j0 += span;
+        }
+    }
     partial[t] = sum;
     barrier();
     for (uint s = WG / 2; s > 0; s >>= 1) {

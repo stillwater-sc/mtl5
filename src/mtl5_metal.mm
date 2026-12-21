@@ -296,8 +296,19 @@ inline void softmax_row(device const float* x, uint x_off, device float* y, cons
     }
     mx = partial[0];
     threadgroup_barrier(mem_flags::mem_threadgroup);
+    // Each thread sums its exponentials in blocks of 1024, which it then adds:
+    // one running float sum would stop growing at 2^24, and lose terms far
+    // smaller than it, on a long row. Nothing wraps in 32 bits.
     float sum = 0.0f;
-    for (uint j = t; j < k; j += 64u) sum += exp(x[xb + j * p.x_cs] - mx);
+    const uint span = 64u * 1024u;
+    for (uint j0 = t; j0 < k;) {
+        const uint j1 = k - j0 > span ? j0 + span : k;
+        float part = 0.0f;
+        for (uint j = j0; j < j1; j += 64u) part += exp(x[xb + j * p.x_cs] - mx);
+        sum += part;
+        if (k - j0 <= span) break;
+        j0 += span;
+    }
     partial[t] = sum;
     threadgroup_barrier(mem_flags::mem_threadgroup);
     for (uint s = 32u; s > 0u; s >>= 1) {

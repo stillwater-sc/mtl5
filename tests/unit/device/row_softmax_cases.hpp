@@ -166,6 +166,25 @@ TEMPLATE_LIST_TEST_CASE("row softmax on the device: special values", "[row_softm
     CHECK(got(6, 100) == TestType(0));
 }
 
+TEMPLATE_LIST_TEST_CASE("row softmax on the device: a long row of terms far smaller than its first",
+                        "[row_softmax][1120]" ROW_SOFTMAX_TAG, row_softmax_backend::value_types) {
+    using namespace row_softmax_cases;
+    row_softmax_backend::require_device();
+    // 2^24 columns: 64 zeros, then -17s. Every thread's first term is 1, and
+    // the rest are e^-17, about 4e-8, which a float sum of 1 rounds away one
+    // at a time: the denominator would be 64, not 64 + (2^24 - 64) e^-17.
+    const std::size_t n = std::size_t(1) << 24;
+    mat_in<TestType, memory_space::host, tag::row_major> H(1, n);
+    for (std::size_t j = 0; j < n; ++j) H(0, j) = j < 64 ? TestType(0) : TestType(-17);
+    auto X = copy_to<dev>(H);
+    row_softmax(X, X);
+    const auto got = to_host(X);
+    const double sum  = 64.0 + double(n - 64) * std::exp(-17.0);
+    const double want = 1.0 / sum;
+    INFO("got " << got(0, 0) << ", want " << want);
+    CHECK(std::abs(double(got(0, 0)) - want) <= 1e-4 * want);
+}
+
 TEMPLATE_LIST_TEST_CASE("row softmax on the device: empty matrices and wrong shapes",
                         "[row_softmax][1120]" ROW_SOFTMAX_TAG, row_softmax_backend::value_types) {
     using namespace row_softmax_cases;

@@ -85,7 +85,9 @@ __device__ T mtl5_block_reduce(T* partial, unsigned op, T v) {
 // One block of 128 threads takes one row in three passes: its maximum, which
 // keeps a NaN; the sum of exp(x - max); and y = exp(x - max) / sum. y may be
 // x: each element is read and then written by the same thread, after the
-// passes that read the row.
+// passes that read the row. Each thread sums its exponentials in blocks of
+// 1024, which it then adds: one running float sum would stop growing at
+// 2^24, and lose terms far smaller than it, on a long row.
 #define MTL5_ROW_SOFTMAX(NAME, T, EXP)                                                                 \
     extern "C" __global__ void NAME(const T* x, T* y, unsigned long long m, unsigned long long n,      \
                                     unsigned long long xrs, unsigned long long xcs,                    \
@@ -103,7 +105,12 @@ __device__ T mtl5_block_reduce(T* partial, unsigned op, T v) {
         for (unsigned long long j = t; j < k; j += 128) mx = mtl5_combine(0u, mx, xr[j * xcs]);       \
         mx = mtl5_block_reduce(partial, 0u, mx);                                                       \
         T s = T(0);                                                                                    \
-        for (unsigned long long j = t; j < k; j += 128) s += EXP(xr[j * xcs] - mx);                    \
+        for (unsigned long long j0 = t; j0 < k; j0 += 128ull * 1024ull) {                              \
+            const unsigned long long j1 = k - j0 > 128ull * 1024ull ? j0 + 128ull * 1024ull : k;       \
+            T part = T(0);                                                                             \
+            for (unsigned long long j = j0; j < j1; j += 128) part += EXP(xr[j * xcs] - mx);           \
+            s += part;                                                                                 \
+        }                                                                                              \
         s = mtl5_block_reduce(partial, 1u, s);                                                         \
         for (unsigned long long j = t; j < n; j += 128)                                                \
             yr[j * ycs] = j < k ? EXP(xr[j * xcs] - mx) / s : T(0);                                    \
