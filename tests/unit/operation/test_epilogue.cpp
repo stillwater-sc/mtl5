@@ -160,6 +160,29 @@ TEST_CASE("epilogue: a residual or a bias over the result's storage", "[epilogue
     CHECK(buf2[5] == 33);
 }
 
+TEST_CASE("epilogue: a residual expression that reads C elsewhere, and a sparse bias", "[epilogue][1122]") {
+    // trans(C) + Z reads C(1, 0) after C(0, 1) is written, so it is copied
+    // first: C + trans(C) is {{2, 5}, {5, 8}}.
+    mat::dense2D<double> C = {{1, 2}, {3, 4}}, Z = {{0, 0}, {0, 0}};
+    residual_add(C, trans(C) + Z);
+    CHECK(C(0, 0) == 2);
+    CHECK(C(0, 1) == 5);
+    CHECK(C(1, 0) == 5);
+    CHECK(C(1, 1) == 8);
+    // A plain view of C as the residual.
+    mat::dense2D<double> D = {{1, 2}, {3, 4}};
+    residual_add(D, trans(D));
+    CHECK(D(1, 0) == 5);
+    // A bias read through Vector's operator(): a sparse vector.
+    mat::dense2D<double> E = {{1, 2, 3}};
+    vec::sparse_vector<double> s(3);
+    s[1] = 10.0;
+    bias_add(E, s);
+    CHECK(E(0, 0) == 1);
+    CHECK(E(0, 1) == 12);
+    CHECK(E(0, 2) == 3);
+}
+
 TEST_CASE("epilogue: float, column-major and one-based operands", "[epilogue][1122]") {
     const auto X = sample(3, 7), R = sample(3, 7);
     vec::dense_vector<double> b(7);

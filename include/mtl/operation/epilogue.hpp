@@ -41,6 +41,7 @@
 #include <mtl/math/identity.hpp>
 #include <mtl/mat/dense2D.hpp>
 #include <mtl/vec/dense_vector.hpp>
+#include <mtl/operation/fuse.hpp>
 #include <mtl/operation/row_reduce.hpp>
 #include <mtl/interface/device_dispatch.hpp>
 
@@ -106,7 +107,7 @@ void epilogue_host(MC& C, const VB* b, activation act, const MR* R) {
         for (SC j = 0; j < C.num_cols(); ++j) {
             T v = static_cast<T>(C(i + SR(bc), j + SC(bc)));
             if constexpr (!std::is_void_v<VB>)
-                if (b != nullptr) v += static_cast<T>((*b)[j]);
+                if (b != nullptr) v += static_cast<T>((*b)(j));
             if constexpr (Activates) v = activate(v, act);
             if constexpr (!std::is_void_v<MR>)
                 if (R != nullptr) {
@@ -130,10 +131,14 @@ void epilogue(MC& C, const VB* b, activation act, const MR* R, const char* who) 
     {
         if constexpr (FieldMatrix<MC>) {
             // b or R over C's storage is read after C's element is written,
-            // unless it is C itself: copy it first, as mult's results are
-            // (#840).
+            // unless R is C itself (or an element-wise expression of it):
+            // copy it first, as mult's results are (#840). R is walked as
+            // dense2D's operator= walks an expression (#824), so a residual
+            // such as trans(C) + Z is copied too. A bias that is not a
+            // contiguous leaf, such as a vector expression, is copied
+            // regardless: its n elements cost little.
             if constexpr (!std::is_void_v<MR>)
-                if (R != nullptr && !same_object(*R, C) && storage_overlaps(C, *R)) {
+                if (R != nullptr && fused_reads_dest_elsewhere(C, *R)) {
                     using SR = decltype(R->num_rows());
                     using SC = decltype(R->num_cols());
                     constexpr std::size_t br = index_base_of<MR>();
@@ -144,9 +149,10 @@ void epilogue(MC& C, const VB* b, activation act, const MR* R, const char* who) 
                     return;
                 }
             if constexpr (!std::is_void_v<VB>)
-                if (b != nullptr && storage_overlaps(C, *b)) {
+                if (b != nullptr && (!contiguous_storage<VB> || storage_overlaps(C, *b))) {
+                    using SB = decltype(b->size());
                     vec::dense_vector<typename VB::value_type> v(b->size());
-                    for (std::size_t j = 0; j < static_cast<std::size_t>(b->size()); ++j) v[j] = (*b)[j];
+                    for (SB j = 0; j < b->size(); ++j) v(std::size_t(j)) = (*b)(j);
                     epilogue<Activates>(C, static_cast<const decltype(v)*>(&v), act, R, who);
                     return;
                 }

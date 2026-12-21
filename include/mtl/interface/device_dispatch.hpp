@@ -182,8 +182,16 @@ inline constexpr bool row_norm_dispatches_v = false
 /// Whether epilogue(C, b, act, R) and its parts (bias_add, gelu, silu,
 /// residual_add) run on a device backend (#1122). VB and MR are void where
 /// the call has no bias or no residual.
+/// Whether an epilogue's C may be written: a read-only view (tag::read_only)
+/// may not. A device handle carries no constness, so the trait refuses it.
+template <typename M>
+constexpr bool epilogue_writable() {
+    if constexpr (requires { M::read_only; }) return !M::read_only;
+    else return true;
+}
+
 template <typename MC, typename VB, typename MR>
-inline constexpr bool epilogue_dispatches_v = false
+inline constexpr bool epilogue_dispatches_v = epilogue_writable<MC>() && (false
 #if defined(MTL5_HAS_METAL)
     || metal::epilogue_dispatches_v<MC, VB, MR>
 #endif
@@ -196,7 +204,7 @@ inline constexpr bool epilogue_dispatches_v = false
 #if defined(MTL5_HAS_VULKAN)
     || vulkan::epilogue_dispatches_v<MC, VB, MR>
 #endif
-    ;
+    );
 
 template <typename MA, typename MB, typename MC>
 void gemm(const MA& A, const MB& B, MC& C) {

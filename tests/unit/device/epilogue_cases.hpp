@@ -20,6 +20,7 @@
 #include <stdexcept>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 
 namespace epilogue_cases {
 
@@ -92,6 +93,16 @@ void check_sizes(std::size_t m, std::size_t n) {
         check_close<V>(to_host(C), want, m, n);
     }
 }
+
+// A read-only view in device memory is refused: the kernel would write
+// through its handle, which carries no constness.
+template <typename M>
+concept silu_compiles = requires(M& C) { silu(C); };
+using ro_view = mat::dense2D<float, mat::parameters<tag::row_major, ::mtl::detail::c_index, mat::non_fixed::dimensions,
+                                                    tag::read_only, std::size_t, dev>>;
+static_assert(silu_compiles<mat_in<float, dev, tag::row_major>>);
+static_assert(!silu_compiles<ro_view>);
+static_assert(!silu_compiles<decltype(mat::const_view(std::declval<const mat_in<float, dev, tag::row_major>&>()))>);
 
 } // namespace epilogue_cases
 
