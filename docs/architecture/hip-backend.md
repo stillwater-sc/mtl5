@@ -55,6 +55,7 @@ auto C = mtl::to_host(dC);
 | `cholesky_solve(L, x, b)` | the factor and `dense_vector`s, all in HIP memory | `rocsolver_<t>potrs` |
 | `row_max(A, r)`, `row_sum(A, r)`, `row_sum_squares(A, r)` | `dense2D` and `dense_vector`, all in HIP memory | MTL5's kernel, through hipRTC: one block of 128 threads per row |
 | `row_softmax(X, Y)`, `row_softmax(X, Y, causal{offset})` | two `dense2D`, all in HIP memory; `Y` may be `X` | MTL5's kernel, through hipRTC: one block of 128 threads per row, in three passes (#1120) |
+| `row_layer_norm(X, gamma, beta, Y, eps)`, `row_rms_norm(X, gamma, Y, eps)` | two `dense2D` and two `dense_vector`, all in HIP memory; `Y` may be `X` | MTL5's kernel, through hipRTC: one block of 128 threads per row (#1121) |
 
 - **`float` and `double`,** one value type across the operands of a call. Other element types, and custom number types, take the host routines in shared memory and do not compile in device memory. A non-default `Accumulator` (#585) never reaches the GPU either.
 - **Placement follows the operands.** Every operand in HIP device or shared memory, mixed freely, runs on the GPU. A pinned operand keeps the call off the GPU: with shared and pinned operands it runs on the host, and with a device-memory operand it does not compile, since the host cannot read that operand. Copy it to device or shared memory first. The dispatch trace counts `gemm_hip`, `gemv_hip`, `getrf_hip`, `getrs_hip`, `potrf_hip` and `potrs_hip`.

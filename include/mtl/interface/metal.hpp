@@ -32,6 +32,9 @@
 //     compiled at first use (#1123).
 //   - row_softmax(X, Y) for dense2D<float>s in Metal memory, through MTL5's
 //     own MSL kernel (#1120).
+//   - row_layer_norm and row_rms_norm for dense2D<float>s and
+//     dense_vector<float>s in Metal memory, through MTL5's own MSL kernel
+//     (#1121).
 //
 // A factorization runs out of place, from a device copy of A into A. When MPS
 // reports a failure, or the factor has a pivot the host routine would reject
@@ -262,6 +265,41 @@ void row_softmax(const MX& X, MY& Y, bool masked, std::size_t offset) {
     runtime::metal::check(mtl5_metal_srow_softmax(m, n, masked ? 1 : 0, offset, x.col_major, x.object, x.offset,
                                                   x.stored_cols, y_col_major ? 1 : 0, hy.object, hy.offset,
                                                   y_col_major ? m : n));
+}
+
+/// Whether row_layer_norm(X, gamma, beta, Y) and, with VB = VG,
+/// row_rms_norm(X, gamma, Y) run on Metal (#1121): dense2D<float> X and Y,
+/// and dense_vector<float> gamma and beta, in Metal memory.
+template <typename MX, typename VG, typename VB, typename MY>
+inline constexpr bool row_norm_dispatches_v =
+    detail::is_metal_dense2D_float<MX>::value && detail::is_metal_dense2D_float<MY>::value
+    && detail::is_metal_dense_vector_float<VG>::value && detail::is_metal_dense_vector_float<VB>::value;
+
+/// Y = the layer norm (beta not null) or the RMS norm (beta null) of each
+/// row of X, on the GPU, through MTL5's MSL kernel srownorm
+/// (src/mtl5_metal.mm). The caller (mtl::row_layer_norm and
+/// mtl::row_rms_norm) has checked the sizes. Y may be X; any other Y that
+/// shares storage with X, gamma or beta goes through a temporary.
+template <typename MX, typename VG, typename VB, typename MY>
+void row_norm(const MX& X, const VG& gamma, const VB* beta, MY& Y, float eps) {
+    if ((!::mtl::detail::same_object(X, Y) && detail::shares_storage(Y, X)) || detail::shares_storage(Y, gamma) ||
+        (beta != nullptr && detail::shares_storage(Y, *beta))) {
+        MY t(Y.num_rows(), Y.num_cols());
+        row_norm(X, gamma, beta, t, eps);
+        ::mtl::copy(t, Y);
+        return;
+    }
+    const auto m = static_cast<std::size_t>(X.num_rows());
+    const auto n = static_cast<std::size_t>(X.num_cols());
+    if (m == 0 || n == 0) return;
+    const auto x  = detail::operand(X);
+    const auto hg = gamma.data();
+    const auto hb = beta != nullptr ? beta->data() : hg;
+    const auto hy = Y.data();   // a result is contiguous, as gemm's C is
+    constexpr bool y_col_major = std::is_same_v<typename MY::orientation, tag::col_major>;
+    runtime::metal::check(mtl5_metal_srow_norm(beta != nullptr ? 1 : 0, m, n, eps, x.col_major, x.object, x.offset,
+                                               x.stored_cols, hg.object, hg.offset, hb.object, hb.offset,
+                                               y_col_major ? 1 : 0, hy.object, hy.offset, y_col_major ? m : n));
 }
 
 /// Whether lu_factor<Accumulator>(A, pivot) and cholesky_factor<Accumulator>(A)

@@ -168,6 +168,15 @@ struct rowsoftmax_shape {
     std::uint32_t y_off, y_rs, y_cs;
     std::uint32_t masked, offset;
 };
+/// The push constants of srownorm.comp (#1121).
+struct rownorm_shape {
+    std::uint32_t m, n;
+    std::uint32_t x_off, x_rs, x_cs;
+    std::uint32_t y_off, y_rs, y_cs;
+    std::uint32_t g_off, b_off;
+    std::uint32_t op;
+    float         eps;
+};
 /// The push constants of saxpy2d.comp, srowperm.comp and strsm.comp, the
 /// factorizations' helpers.
 struct axpy_shape {
@@ -224,6 +233,10 @@ struct context {
     VkPipeline                       rowsoftmax_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 rowsoftmax_inplace_layout = VK_NULL_HANDLE;
     VkPipeline                       rowsoftmax_inplace_pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout                 rownorm_layout = VK_NULL_HANDLE;
+    VkPipeline                       rownorm_pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout                 rownorm_inplace_layout = VK_NULL_HANDLE;
+    VkPipeline                       rownorm_inplace_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 trsm_layout = VK_NULL_HANDLE;
     VkPipeline                       trsm_pipeline = VK_NULL_HANDLE;
     std::mutex                       mutex;   // the queue, cmd, fence and descriptor pool
@@ -554,6 +567,14 @@ std::string context::init() {
                                       sizeof(rowsoftmax_shape), rowsoftmax_inplace_layout, rowsoftmax_inplace_pipeline);
         !e.empty())
         return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_srownorm_spv, sizeof(mtl5_vulkan_srownorm_spv), sizeof(rownorm_shape),
+                                      rownorm_layout, rownorm_pipeline);
+        !e.empty())
+        return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_srownorm_inplace_spv, sizeof(mtl5_vulkan_srownorm_inplace_spv),
+                                      sizeof(rownorm_shape), rownorm_inplace_layout, rownorm_inplace_pipeline);
+        !e.empty())
+        return e;
     return {};
 }
 
@@ -569,6 +590,8 @@ void context::teardown() {
         vkDestroyPipeline(device, rowreduce_pipeline, nullptr);
         vkDestroyPipeline(device, rowsoftmax_pipeline, nullptr);
         vkDestroyPipeline(device, rowsoftmax_inplace_pipeline, nullptr);
+        vkDestroyPipeline(device, rownorm_pipeline, nullptr);
+        vkDestroyPipeline(device, rownorm_inplace_pipeline, nullptr);
         for (auto& row : gemm_pipeline)
             for (VkPipeline p : row) vkDestroyPipeline(device, p, nullptr);
         vkDestroyPipelineLayout(device, gemv_layout, nullptr);
@@ -578,6 +601,8 @@ void context::teardown() {
         vkDestroyPipelineLayout(device, rowreduce_layout, nullptr);
         vkDestroyPipelineLayout(device, rowsoftmax_layout, nullptr);
         vkDestroyPipelineLayout(device, rowsoftmax_inplace_layout, nullptr);
+        vkDestroyPipelineLayout(device, rownorm_layout, nullptr);
+        vkDestroyPipelineLayout(device, rownorm_inplace_layout, nullptr);
         for (auto& row : gemm_layout)
             for (VkPipelineLayout l : row) vkDestroyPipelineLayout(device, l, nullptr);
         vkDestroyQueryPool(device, call_queries, nullptr);
@@ -600,6 +625,10 @@ void context::teardown() {
     rowsoftmax_layout   = VK_NULL_HANDLE;
     rowsoftmax_inplace_pipeline = VK_NULL_HANDLE;
     rowsoftmax_inplace_layout   = VK_NULL_HANDLE;
+    rownorm_pipeline         = VK_NULL_HANDLE;
+    rownorm_layout           = VK_NULL_HANDLE;
+    rownorm_inplace_pipeline = VK_NULL_HANDLE;
+    rownorm_inplace_layout   = VK_NULL_HANDLE;
     trsm_pipeline  = VK_NULL_HANDLE;
     trsm_layout    = VK_NULL_HANDLE;
     for (int i = 0; i < 2; ++i)
@@ -836,7 +865,7 @@ bool profiling = false;
 /// The part of a factorization being recorded (enum phase below), for the
 /// dispatches' totals: phase_call outside one.
 int current_phase = 0;
-constexpr int profile_kernels = 8, profile_phases = 5, profile_host_timers = 5;
+constexpr int profile_kernels = 9, profile_phases = 5, profile_host_timers = 5;
 double      gpu_ms[profile_phases][profile_kernels]     = {};
 std::size_t dispatch_count[profile_phases][profile_kernels] = {};
 double      host_ms[profile_host_timers]                 = {};
@@ -873,7 +902,7 @@ struct host_scope {
 
 /// The kernel a pipeline runs, the second index of gpu_ms: 0 sgemm.comp,
 /// 1 sgemm_staged.comp, 2 sgemv.comp, 3 saxpy2d.comp, 4 srowperm.comp,
-/// 5 strsm.comp, 6 srowreduce.comp, 7 srowsoftmax.comp.
+/// 5 strsm.comp, 6 srowreduce.comp, 7 srowsoftmax.comp, 8 srownorm.comp.
 int kernel_of(VkPipeline pipeline);
 
 /// Adds the time between two timestamps to the totals of `kernel` in `ph`.
@@ -1308,11 +1337,17 @@ operand operand_of(const strided& s, std::size_t rows, std::size_t cols, std::ui
 /// holds the mutex.
 int dispatch_locked(VkPipeline pipeline, VkPipelineLayout layout, const operand (&ops)[3],
                     const void* push, std::uint32_t push_bytes, std::uint32_t groups_x, std::uint32_t groups_y,
-                    const char* what, double flops = 0) {
+                    const char* what, double flops = 0, const operand* binding3 = nullptr) {
     auto& c = ctx();
-    VkDeviceSize base[3], range[3];
-    for (std::size_t i = 0; i < 3; ++i) {
-        const operand& o = ops[i];
+    // Binding 3 is the result again (see the descriptor set layout in init),
+    // or a fourth operand, binding3, for a shader that reads one more input
+    // (the row norms' beta, #1121).
+    operand all[4] = {ops[0], ops[1], ops[2], ops[2]};
+    all[3].off = nullptr;   // the result's offset word is rebased once, for binding 2
+    if (binding3 != nullptr) all[3] = *binding3;
+    VkDeviceSize base[4], range[4];
+    for (std::size_t i = 0; i < 4; ++i) {
+        const operand& o = all[i];
         if (o.a == nullptr) return fail(unsupported, std::string(what) + ": an operand names no buffer");
         if (o.hi <= o.lo || o.hi > o.a->size / sizeof(float))
             return fail(unsupported, std::string(what) + ": an operand's elements lie outside its buffer");
@@ -1323,15 +1358,13 @@ int dispatch_locked(VkPipeline pipeline, VkPipelineLayout layout, const operand 
                                " bytes) exceeds the device's maxStorageBufferRange (" +
                                std::to_string(c.props.limits.maxStorageBufferRange) + ")");
     }
-    for (std::size_t i = 0; i < 3; ++i)
-        if (ops[i].off != nullptr) *ops[i].off -= static_cast<std::uint32_t>(base[i] / sizeof(float));
-    // Binding 3 is the result again (see the descriptor set layout in init).
+    for (std::size_t i = 0; i < 4; ++i)
+        if (all[i].off != nullptr) *all[i].off -= static_cast<std::uint32_t>(base[i] / sizeof(float));
     auto bind = [&](VkDescriptorSet set) {
         VkDescriptorBufferInfo info[4];
         VkWriteDescriptorSet writes[4];
         for (std::uint32_t i = 0; i < 4; ++i) {
-            const std::uint32_t o = i < 3 ? i : 2;
-            info[i]   = {ops[o].a->buffer, base[o], range[o]};
+            info[i]   = {all[i].a->buffer, base[i], range[i]};
             writes[i] = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
             writes[i].dstSet          = set;
             writes[i].dstBinding      = i;
@@ -1403,6 +1436,7 @@ int kernel_of(VkPipeline pipeline) {
     if (pipeline == c.rowperm_pipeline) return 4;
     if (pipeline == c.rowreduce_pipeline) return 6;
     if (pipeline == c.rowsoftmax_pipeline || pipeline == c.rowsoftmax_inplace_pipeline) return 7;
+    if (pipeline == c.rownorm_pipeline || pipeline == c.rownorm_inplace_pipeline) return 8;
     return 5;   // strsm.comp, the only other
 }
 
@@ -2299,6 +2333,65 @@ int mtl5_vulkan_srow_softmax(std::size_t m, std::size_t n, int masked, std::size
     const operand ops[3] = {x_op, unused, y_op};
     return dispatch_locked(ctx().rowsoftmax_pipeline, ctx().rowsoftmax_layout, ops, &shape, sizeof shape,
                            static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy), "mtl5_vulkan_srow_softmax");
+}
+
+/// y = the layer norm (layer != 0: (x - mean) / sqrt(var + eps) * g + b) or
+/// the RMS norm (x / sqrt(mean(x^2) + eps) * g; b is not read) of each row of
+/// the m x n matrix x (#1121). x and y are stored as in
+/// mtl5_vulkan_srow_softmax; g and b have n elements. Offsets are in bytes.
+/// y may be x, the same elements in the same layout, which runs
+/// srownorm_inplace; any other overlap is the caller's to avoid.
+int mtl5_vulkan_srow_norm(int layer, std::size_t m, std::size_t n, float eps,
+                          int x_col_major, const void* x, std::size_t x_off, std::size_t x_rows, std::size_t x_cols,
+                          const void* g, std::size_t g_off, const void* b, std::size_t b_off,
+                          int y_col_major, void* y, std::size_t y_off, std::size_t y_rows, std::size_t y_cols) {
+    if (!ready()) return not_ready("mtl5_vulkan_srow_norm");
+    if (m == 0 || n == 0) return 0;
+    static_cast<void>(x_rows);
+    static_cast<void>(y_rows);
+    if (layer == 0) {   // RMS norm: b is not read; bind g in its place
+        b     = g;
+        b_off = g_off;
+    }
+    std::size_t x_rs, x_cs, y_rs, y_cs;
+    strides(x_col_major != 0, x_cols, x_rs, x_cs);
+    strides(y_col_major != 0, y_cols, y_rs, y_cs);
+    // n + 64: an invocation's column index, stepping by the workgroup's 64,
+    // must not wrap in the shader's 32 bits (its blocks stop before they
+    // step past the row).
+    if (!fits_u32({m, n + 64, x_off / 4, x_cols, y_off / 4, y_cols, g_off / 4, b_off / 4}))
+        return fail(unsupported, "mtl5_vulkan_srow_norm: a size or offset exceeds 32 bits");
+    std::lock_guard<std::mutex> lock(ctx().mutex);
+    if (ctx().lost.load()) return not_ready("mtl5_vulkan_srow_norm");   // lost while waiting for the lock
+    const std::size_t max_x = ctx().props.limits.maxComputeWorkGroupCount[0];
+    const std::size_t gx = std::min(m, max_x), gy = (m + gx - 1) / gx;
+    if (gy > ctx().props.limits.maxComputeWorkGroupCount[1])
+        return fail(unsupported, "mtl5_vulkan_srow_norm: the matrix has more rows than the device has workgroups");
+    rownorm_shape shape{static_cast<std::uint32_t>(m),       static_cast<std::uint32_t>(n),
+                        static_cast<std::uint32_t>(x_off / 4), static_cast<std::uint32_t>(x_rs),
+                        static_cast<std::uint32_t>(x_cs),    static_cast<std::uint32_t>(y_off / 4),
+                        static_cast<std::uint32_t>(y_rs),    static_cast<std::uint32_t>(y_cs),
+                        static_cast<std::uint32_t>(g_off / 4), static_cast<std::uint32_t>(b_off / 4),
+                        static_cast<std::uint32_t>(layer != 0 ? 0 : 1), eps};
+    const operand g_op = operand_of({alloc_of(g), g_off / 4, 0, 1}, 1, n, &shape.g_off);
+    const operand b_op = operand_of({alloc_of(b), b_off / 4, 0, 1}, 1, n, &shape.b_off);
+    const operand y_op = operand_of({alloc_of(y), y_off / 4, y_rs, y_cs}, m, n, &shape.y_off);
+    const bool    in_place = x == y && x_off == y_off && x_col_major == y_col_major && x_cols == y_cols;
+    if (in_place) {
+        // The shader reads x through binding 2 at y's offset; binding 0 is not
+        // read: y is bound there too, with no offset to rebase.
+        operand unused = y_op;
+        unused.off = nullptr;
+        const operand ops[3] = {unused, g_op, y_op};
+        return dispatch_locked(ctx().rownorm_inplace_pipeline, ctx().rownorm_inplace_layout, ops, &shape, sizeof shape,
+                               static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy), "mtl5_vulkan_srow_norm",
+                               0, &b_op);
+    }
+    const operand x_op = operand_of({alloc_of(x), x_off / 4, x_rs, x_cs}, m, n, &shape.x_off);
+    const operand ops[3] = {x_op, g_op, y_op};
+    return dispatch_locked(ctx().rownorm_pipeline, ctx().rownorm_layout, ops, &shape, sizeof shape,
+                           static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy), "mtl5_vulkan_srow_norm", 0,
+                           &b_op);
 }
 
 /// For tests: the width of the panels of the blocked factorizations

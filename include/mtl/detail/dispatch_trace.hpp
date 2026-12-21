@@ -67,6 +67,10 @@ enum class path : std::size_t {
     row_softmax_cuda,   ///< interface::cuda::row_softmax, MTL5's kernel through NVRTC (#1120)
     row_softmax_hip,    ///< interface::hip::row_softmax, MTL5's kernel through hipRTC (#1120)
     row_softmax_vulkan, ///< interface::vulkan::row_softmax, MTL5's srowsoftmax shader (#1120)
+    row_norm_metal,     ///< interface::metal::row_norm, MTL5's MSL kernel (#1121)
+    row_norm_cuda,      ///< interface::cuda::row_norm, MTL5's kernel through NVRTC (#1121)
+    row_norm_hip,       ///< interface::hip::row_norm, MTL5's kernel through hipRTC (#1121)
+    row_norm_vulkan,    ///< interface::vulkan::row_norm, MTL5's srownorm shader (#1121)
     count_
 };
 

@@ -1,5 +1,5 @@
 #pragma once
-// MTL5 -- the source of MTL5's own CUDA and HIP kernels (#1123, #1120)
+// MTL5 -- the source of MTL5's own CUDA and HIP kernels (#1123, #1120, #1121)
 //
 // The CUDA and HIP backends stay header-only: their kernels are this text,
 // compiled at first use, once per process and GPU architecture, by NVRTC
@@ -118,9 +118,55 @@ __device__ T mtl5_block_reduce(T* partial, unsigned op, T v) {
 
 MTL5_ROW_SOFTMAX(mtl5_srow_softmax, float, expf)
 MTL5_ROW_SOFTMAX(mtl5_drow_softmax, double, exp)
+
+// The sum over a thread's share of row columns [0, n), stepping by 128, in
+// blocks of 1024 terms that are then added (see MTL5_ROW_SOFTMAX).
+#define MTL5_THREAD_SUM(T, ACC, TERM)                                                                  \
+    T ACC = T(0);                                                                                      \
+    for (unsigned long long j0 = t; j0 < n; j0 += 128ull * 1024ull) {                                  \
+        const unsigned long long j1 = n - j0 > 128ull * 1024ull ? j0 + 128ull * 1024ull : n;           \
+        T part = T(0);                                                                                 \
+        for (unsigned long long j = j0; j < j1; j += 128) part += (TERM);                              \
+        ACC += part;                                                                                   \
+    }
+
+// y = the layer norm (op 0) or the RMS norm (op 1) of each row of the m x n
+// matrix x (#1121), addressed as in MTL5_ROW_SOFTMAX:
+//   layer: y = (x - mean) / sqrt(var + eps) * g + b, var the population one;
+//   RMS:   y = x / sqrt(mean(x^2) + eps) * g (b is not read).
+// One block of 128 threads takes one row: the mean (layer norm only), the
+// mean of (x - mean)^2, then y. y may be x: each element is read and then
+// written by the same thread, after the passes that read the row.
+#define MTL5_ROW_NORM(NAME, T, SQRT)                                                                   \
+    extern "C" __global__ void NAME(const T* x, const T* g, const T* b, T* y, unsigned long long m,    \
+                                    unsigned long long n, unsigned long long xrs,                      \
+                                    unsigned long long xcs, unsigned long long yrs,                    \
+                                    unsigned long long ycs, unsigned op, T eps) {                      \
+        __shared__ T partial[128];                                                                     \
+        const unsigned long long row = blockIdx.x;                                                     \
+        const unsigned t = threadIdx.x;                                                                \
+        if (row >= m) return;                                                                          \
+        const T* xr = x + row * xrs;                                                                   \
+        T*       yr = y + row * yrs;                                                                   \
+        T mean = T(0);                                                                                 \
+        if (op == 0u) {                                                                                \
+            MTL5_THREAD_SUM(T, s, xr[j * xcs])                                                         \
+            mean = mtl5_block_reduce(partial, 1u, s) / T(n);                                           \
+        }                                                                                              \
+        MTL5_THREAD_SUM(T, q, (xr[j * xcs] - mean) * (xr[j * xcs] - mean))                             \
+        q = mtl5_block_reduce(partial, 1u, q);                                                         \
+        const T inv = T(1) / SQRT(q / T(n) + eps);                                                     \
+        for (unsigned long long j = t; j < n; j += 128) {                                              \
+            const T v = (xr[j * xcs] - mean) * inv * g[j];                                             \
+            yr[j * ycs] = op == 0u ? v + b[j] : v;                                                     \
+        }                                                                                              \
+    }
+
+MTL5_ROW_NORM(mtl5_srow_norm, float, sqrtf)
+MTL5_ROW_NORM(mtl5_drow_norm, double, sqrt)
 )KERNELS";
 
-/// The threads in one block of the row reductions and the softmax.
+/// The threads in one block of the row reductions, the softmax and the norms.
 inline constexpr unsigned row_reduce_threads = 128;
 
 } // namespace mtl::interface::detail

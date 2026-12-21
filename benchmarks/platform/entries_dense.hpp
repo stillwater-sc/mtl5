@@ -761,6 +761,39 @@ problem row_softmax(size_class c) {
     return p;
 }
 
+/// The layer norm (Layer) or the RMS norm of each row of a square matrix
+/// (#1121), checked against the formula row by row.
+template <typename T, bool Layer>
+problem row_norm(size_class c) {
+    const std::size_t n = n_mv(c);
+    struct S { mat::dense2D<T> X, Y; vec::dense_vector<T> g, b; };
+    auto s = std::make_shared<S>(S{mat_of<T>(n, n, 141), mat::dense2D<T>(n, n), vec_of<T>(n, 142), vec_of<T>(n, 143)});
+    const T eps = T(1) / T(100000);
+    problem p{sq(n), (Layer ? 8.0 : 5.0) * n * n, 2.0 * n * n * sizeof(T), [] {},
+              [s, eps] {
+                  if constexpr (Layer) mtl::row_layer_norm(s->X, s->g, s->b, s->Y, eps);
+                  else mtl::row_rms_norm(s->X, s->g, s->Y, eps);
+              }, {}};
+    p.check = [s, n, eps] {
+        error_tracker e(tol<T>(n), "error vs the formula per element, per |gamma|");
+        for (std::size_t i = 0; i < n; ++i) {
+            long double mean = 0, q = 0;
+            if (Layer) {
+                for (std::size_t j = 0; j < n; ++j) mean += s->X(i, j);
+                mean /= n;
+            }
+            for (std::size_t j = 0; j < n; ++j) q += ((long double)s->X(i, j) - mean) * ((long double)s->X(i, j) - mean);
+            const long double inv = 1.0L / std::sqrt(q / n + (long double)eps);
+            for (std::size_t j = 0; j < n; ++j) {
+                const long double r = ((long double)s->X(i, j) - mean) * inv * s->g(j) + (Layer ? (long double)s->b(j) : 0.0L);
+                e.add(s->Y(i, j), r, std::fabs((long double)s->g(j)) + std::fabs(Layer ? (long double)s->b(j) : 0.0L));
+            }
+        }
+        return e.result();
+    };
+    return p;
+}
+
 inline void register_all(registry& r) {
     r.add("factor", "lu", "f64", lu<double>);
     r.add("factor", "lu", "f32", lu<float>);
@@ -793,6 +826,10 @@ inline void register_all(registry& r) {
     r.add("elementwise", "erf", "f64", elementwise<double, 4>);
     r.add("elementwise", "row_softmax", "f64", row_softmax<double>);
     r.add("elementwise", "row_softmax", "f32", row_softmax<float>);
+    r.add("elementwise", "row_layer_norm", "f64", row_norm<double, true>);
+    r.add("elementwise", "row_layer_norm", "f32", row_norm<float, true>);
+    r.add("elementwise", "row_rms_norm", "f64", row_norm<double, false>);
+    r.add("elementwise", "row_rms_norm", "f32", row_norm<float, false>);
 }
 
 } // namespace mtl::bench::platform::dense

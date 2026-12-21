@@ -1,0 +1,215 @@
+// row_layer_norm and row_rms_norm on the host (#1121): against the formulas,
+// in place and out of place.
+#include <catch2/catch_test_macros.hpp>
+
+#include <cmath>
+#include <cstddef>
+#include <stdexcept>
+#include <vector>
+
+#include <mtl/mtl.hpp>
+
+using namespace mtl;
+
+// Integer matrices are refused at compile time: their norms would truncate.
+template <typename MX, typename V, typename MY>
+concept layer_norm_compiles = requires(const MX& X, const V& g, MY& Y) { row_layer_norm(X, g, g, Y, 1); };
+static_assert(layer_norm_compiles<mat::dense2D<double>, vec::dense_vector<double>, mat::dense2D<double>>);
+static_assert(!layer_norm_compiles<mat::dense2D<int>, vec::dense_vector<int>, mat::dense2D<double>>);
+
+namespace {
+
+mat::dense2D<double> sample(std::size_t m, std::size_t n) {
+    mat::dense2D<double> X(m, n);
+    for (std::size_t i = 0; i < m; ++i)
+        for (std::size_t j = 0; j < n; ++j) X(i, j) = 0.25 * double(int((i * 7 + j * 3) % 11) - 5) + double(i);
+    return X;
+}
+
+vec::dense_vector<double> ramp(std::size_t n, double a, double b) {
+    vec::dense_vector<double> v(n);
+    for (std::size_t j = 0; j < n; ++j) v(j) = a + b * double(j);
+    return v;
+}
+
+// The norm of row x as the formulas give it, in long double.
+std::vector<double> reference(const std::vector<double>& x, const vec::dense_vector<double>& g,
+                              const vec::dense_vector<double>* b, double eps) {
+    const std::size_t n = x.size();
+    long double mean = 0, q = 0;
+    if (b != nullptr) {
+        for (double v : x) mean += v;
+        mean /= n;
+    }
+    for (double v : x) q += (v - mean) * (v - mean);
+    const long double inv = 1.0L / std::sqrt(q / n + eps);
+    std::vector<double> y(n);
+    for (std::size_t j = 0; j < n; ++j)
+        y[j] = static_cast<double>((x[j] - mean) * inv * g(j) + (b != nullptr ? (long double)(*b)(j) : 0.0L));
+    return y;
+}
+
+bool near(double got, double want) { return std::abs(got - want) <= 1e-13 * std::max(1.0, std::abs(want)); }
+
+template <typename MY>
+void check_rows(const mat::dense2D<double>& X, const MY& Y, const vec::dense_vector<double>& g,
+                const vec::dense_vector<double>* b, double eps) {
+    for (std::size_t i = 0; i < X.num_rows(); ++i) {
+        std::vector<double> x(X.num_cols());
+        for (std::size_t j = 0; j < X.num_cols(); ++j) x[j] = X(i, j);
+        const auto want = reference(x, g, b, eps);
+        for (std::size_t j = 0; j < X.num_cols(); ++j) {
+            INFO("(" << i << ", " << j << ")");
+            CHECK(near(Y(i, j), want[j]));
+        }
+    }
+}
+
+} // namespace
+
+TEST_CASE("row norms: each row against the formulas", "[row_norm][1121]") {
+    const auto X = sample(4, 9);
+    const auto g = ramp(9, 0.5, 0.25), b = ramp(9, -1.0, 0.125);
+    mat::dense2D<double> Y(4, 9);
+    row_layer_norm(X, g, b, Y, 1e-5);
+    check_rows(X, Y, g, &b, 1e-5);
+    row_rms_norm(X, g, Y, 1e-6);
+    check_rows(X, Y, g, nullptr, 1e-6);
+}
+
+TEST_CASE("row norms: a layer-normed row has mean beta and, with gamma 1, variance near 1", "[row_norm][1121]") {
+    const auto X = sample(3, 64);
+    vec::dense_vector<double> ones(64), zeros(64);
+    for (std::size_t j = 0; j < 64; ++j) {
+        ones(j)  = 1.0;
+        zeros(j) = 0.0;
+    }
+    mat::dense2D<double> Y(3, 64);
+    row_layer_norm(X, ones, zeros, Y, 0.0);
+    for (std::size_t i = 0; i < 3; ++i) {
+        double mean = 0, var = 0;
+        for (std::size_t j = 0; j < 64; ++j) mean += Y(i, j);
+        mean /= 64;
+        for (std::size_t j = 0; j < 64; ++j) var += (Y(i, j) - mean) * (Y(i, j) - mean);
+        var /= 64;
+        CHECK(std::abs(mean) <= 1e-14);
+        CHECK(std::abs(var - 1.0) <= 1e-13);
+    }
+}
+
+TEST_CASE("row norms: a constant row, and a large offset that a mean of squares would cancel", "[row_norm][1121]") {
+    // A constant row has variance 0: eps keeps it finite, and the result is beta.
+    mat::dense2D<double> C = {{3.0, 3.0, 3.0, 3.0}};
+    const auto g = ramp(4, 1.0, 1.0), b = ramp(4, 0.5, 0.0);
+    mat::dense2D<double> Y(1, 4);
+    row_layer_norm(C, g, b, Y, 1e-5);
+    for (std::size_t j = 0; j < 4; ++j) CHECK(Y(0, j) == 0.5);
+    // 1e8 + {-1, 1}: the variance is 1, which E[x^2] - E[x]^2 loses to
+    // cancellation in double.
+    mat::dense2D<double> O = {{1e8 - 1.0, 1e8 + 1.0}};
+    vec::dense_vector<double> one2(2), zero2(2);
+    one2(0) = one2(1) = 1.0;
+    zero2(0) = zero2(1) = 0.0;
+    mat::dense2D<double> Z(1, 2);
+    row_layer_norm(O, one2, zero2, Z, 0.0);
+    CHECK(Z(0, 0) == -1.0);
+    CHECK(Z(0, 1) == 1.0);
+}
+
+TEST_CASE("row norms: in place equals out of place", "[row_norm][1121]") {
+    const auto X = sample(5, 17);
+    const auto g = ramp(17, 0.5, 0.25), b = ramp(17, -1.0, 0.125);
+    mat::dense2D<double> Y(5, 17);
+    row_layer_norm(X, g, b, Y, 1e-5);
+    auto Z = X;
+    row_layer_norm(Z, g, b, Z, 1e-5);
+    mat::dense2D<double> R(5, 17);
+    row_rms_norm(X, g, R, 1e-5);
+    auto W = X;
+    row_rms_norm(W, g, W, 1e-5);
+    bool same = true;
+    for (std::size_t i = 0; i < 5; ++i)
+        for (std::size_t j = 0; j < 17; ++j) same = same && Z(i, j) == Y(i, j) && W(i, j) == R(i, j);
+    CHECK(same);
+}
+
+TEST_CASE("row norms: a result over part of the input's storage goes through a temporary", "[row_norm][1121]") {
+    std::vector<double> buf = {1, 2, 4, 3, 5, 9, 0, 0, 0};
+    mat::dense2D<double> X(2, 3, buf.data());
+    mat::dense2D<double> Y(2, 3, buf.data() + 3);
+    const auto g = ramp(3, 1.0, 0.5);
+    const auto r0 = reference({1, 2, 4}, g, nullptr, 1e-6), r1 = reference({3, 5, 9}, g, nullptr, 1e-6);
+    row_rms_norm(X, g, Y, 1e-6);
+    for (std::size_t j = 0; j < 3; ++j) {
+        CHECK(near(buf[3 + j], r0[j]));
+        CHECK(near(buf[6 + j], r1[j]));
+    }
+}
+
+TEST_CASE("row norms: a float row longer than 2^24", "[row_norm][1121]") {
+    // 2^25 columns, 1 and 3 in turn: the mean is 2 and the variance 1, so the
+    // layer norm is -1 and 1. A float sum taken one term at a time stops
+    // being exact at 2^24 and gets the mean wrong. The RMS norm of 2^25 ones
+    // is 1; a float sum of their squares stops at 2^24, which would give
+    // sqrt(2).
+    const std::size_t n = std::size_t(1) << 25;
+    mat::dense2D<float> X(1, n), R(1, n);
+    vec::dense_vector<float> g(n), b(n);
+    for (std::size_t j = 0; j < n; ++j) {
+        X(0, j) = j % 2 == 0 ? 1.0f : 3.0f;
+        R(0, j) = 1.0f;
+        g(j)    = 1.0f;
+        b(j)    = 0.0f;
+    }
+    row_layer_norm(X, g, b, X, 0.0f);
+    row_rms_norm(R, g, R, 0.0f);
+    CHECK(X(0, 0) == -1.0f);
+    CHECK(X(0, n - 1) == 1.0f);
+    CHECK(R(0, 0) == 1.0f);
+    CHECK(R(0, n - 1) == 1.0f);
+}
+
+TEST_CASE("row norms: float, column-major and one-based operands", "[row_norm][1121]") {
+    const auto X = sample(3, 7);
+    const auto g = ramp(7, 0.5, 0.25), b = ramp(7, -1.0, 0.125);
+    mat::dense2D<double> want(3, 7);
+    row_layer_norm(X, g, b, want, 1e-5);
+
+    mat::dense2D<double, mat::parameters<tag::col_major>> C(3, 7);
+    row_layer_norm(X, g, b, C, 1e-5);
+
+    using P1 = mat::parameters<tag::row_major, mtl::detail::f_index>;
+    mat::dense2D<double, P1> O(3, 7), Q(3, 7);
+    for (std::size_t i = 0; i < 3; ++i)
+        for (std::size_t j = 0; j < 7; ++j) O(i + 1, j + 1) = X(i, j);
+    row_layer_norm(O, g, b, Q, 1e-5);
+
+    mat::dense2D<float> F(3, 7), G(3, 7);
+    vec::dense_vector<float> gf(7), bf(7);
+    for (std::size_t j = 0; j < 7; ++j) {
+        gf(j) = float(g(j));
+        bf(j) = float(b(j));
+        for (std::size_t i = 0; i < 3; ++i) F(i, j) = float(X(i, j));
+    }
+    row_layer_norm(F, gf, bf, G, 1e-5f);
+
+    for (std::size_t i = 0; i < 3; ++i)
+        for (std::size_t j = 0; j < 7; ++j) {
+            INFO("(" << i << ", " << j << ")");
+            CHECK(C(i, j) == want(i, j));
+            CHECK(Q(i + 1, j + 1) == want(i, j));
+            CHECK(std::abs(G(i, j) - want(i, j)) <= 1e-5);
+        }
+}
+
+TEST_CASE("row norms: empty matrices and wrong sizes", "[row_norm][1121]") {
+    vec::dense_vector<double> g0(0), g4(4), g5(5);
+    mat::dense2D<double> E(0, 4), F(0, 4);
+    row_rms_norm(E, g4, F, 1e-5);
+    mat::dense2D<double> G(3, 0), H(3, 0);
+    row_layer_norm(G, g0, g0, H, 1e-5);
+    mat::dense2D<double> X(3, 4), Y(3, 4), wrong(2, 4);
+    CHECK_THROWS_AS(row_rms_norm(X, g4, wrong, 1e-5), std::invalid_argument);
+    CHECK_THROWS_AS(row_rms_norm(X, g5, Y, 1e-5), std::invalid_argument);
+    CHECK_THROWS_AS(row_layer_norm(X, g4, g5, Y, 1e-5), std::invalid_argument);
+}
