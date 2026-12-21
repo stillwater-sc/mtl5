@@ -40,6 +40,15 @@ int         mtl5_metal_srow_reduce(int op, std::size_t m, std::size_t n, int col
 int         mtl5_metal_srow_softmax(std::size_t m, std::size_t n, int masked, std::size_t offset,
                                     int x_col_major, const void* x, std::size_t x_off, std::size_t x_cols,
                                     int y_col_major, void* y, std::size_t y_off, std::size_t y_cols);
+/// A row-major block of floats for mtl5_metal_sgemm_many (#1119): rows x
+/// cols at a byte offset in a buffer, stride floats from row to row.
+struct mtl5_metal_block {
+    const void* object;
+    std::size_t offset, rows, cols, stride;
+};
+int         mtl5_metal_sgemm_many(std::size_t count, int trans_a, int trans_b, std::size_t m, std::size_t n,
+                                  std::size_t k, float alpha, float beta, const mtl5_metal_block* a,
+                                  const mtl5_metal_block* b, const mtl5_metal_block* c);
 int         mtl5_metal_sepilogue(std::size_t m, std::size_t n, int act, int c_col_major, void* c,
                                  std::size_t c_off, std::size_t c_cols, const void* b, std::size_t b_off,
                                  int r_col_major, const void* r, std::size_t r_off, std::size_t r_cols);

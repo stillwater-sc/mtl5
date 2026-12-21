@@ -37,6 +37,8 @@
 #include <limits>
 #include <cstddef>
 #include <functional>
+#include <iterator>
+#include <ranges>
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -51,6 +53,7 @@
 #include <mtl/detail/pivot_test.hpp>
 #include <mtl/detail/row_reduction.hpp>
 #include <mtl/detail/activation.hpp>
+#include <mtl/detail/gemm_op.hpp>
 #include <mtl/detail/same_object.hpp>
 #include <mtl/interface/hip_rtc.hpp>
 #include <mtl/interface/device_fallback.hpp>
@@ -173,6 +176,30 @@ inline rocblas_status gemm(rocblas_handle h, rocblas_operation ta, rocblas_opera
                            rocblas_int ldb, const double* be, double* C, rocblas_int ldc) {
     return rocblas_dgemm(h, ta, tb, m, n, k, al, A, lda, B, ldb, be, C, ldc);
 }
+inline rocblas_status gemm_strided_batched(rocblas_handle h, rocblas_operation ta, rocblas_operation tb, rocblas_int m, rocblas_int n,
+                                           rocblas_int k, const float* al, const float* A, rocblas_int lda, rocblas_stride sa,
+                                           const float* B, rocblas_int ldb, rocblas_stride sb, const float* be, float* C, rocblas_int ldc,
+                                           rocblas_stride sc, rocblas_int batch) {
+    return rocblas_sgemm_strided_batched(h, ta, tb, m, n, k, al, A, lda, sa, B, ldb, sb, be, C, ldc, sc, batch);
+}
+inline rocblas_status gemm_strided_batched(rocblas_handle h, rocblas_operation ta, rocblas_operation tb, rocblas_int m, rocblas_int n,
+                                           rocblas_int k, const double* al, const double* A, rocblas_int lda, rocblas_stride sa,
+                                           const double* B, rocblas_int ldb, rocblas_stride sb, const double* be, double* C,
+                                           rocblas_int ldc, rocblas_stride sc, rocblas_int batch) {
+    return rocblas_dgemm_strided_batched(h, ta, tb, m, n, k, al, A, lda, sa, B, ldb, sb, be, C, ldc, sc, batch);
+}
+inline rocblas_status gemm_batched(rocblas_handle h, rocblas_operation ta, rocblas_operation tb, rocblas_int m, rocblas_int n, rocblas_int k,
+                                   const float* al, const float* const* A, rocblas_int lda, const float* const* B, rocblas_int ldb,
+                                   const float* be, float* const* C, rocblas_int ldc, rocblas_int batch) {
+    return rocblas_sgemm_batched(h, ta, tb, m, n, k, al, A, lda, B, ldb, be, C, ldc, batch);
+}
+inline rocblas_status gemm_batched(rocblas_handle h, rocblas_operation ta, rocblas_operation tb, rocblas_int m, rocblas_int n, rocblas_int k,
+                                   const double* al, const double* const* A, rocblas_int lda, const double* const* B, rocblas_int ldb,
+                                   const double* be, double* const* C, rocblas_int ldc, rocblas_int batch) {
+    return rocblas_dgemm_batched(h, ta, tb, m, n, k, al, A, lda, B, ldb, be, C, ldc, batch);
+}
+inline rocblas_status scal(rocblas_handle h, rocblas_int n, const float* al, float* x) { return rocblas_sscal(h, n, al, x, 1); }
+inline rocblas_status scal(rocblas_handle h, rocblas_int n, const double* al, double* x) { return rocblas_dscal(h, n, al, x, 1); }
 inline rocblas_status gemv(rocblas_handle h, rocblas_operation t, rocblas_int m, rocblas_int n, const float* al,
                            const float* A, rocblas_int lda, const float* x, const float* be, float* y) {
     return rocblas_sgemv(h, t, m, n, al, A, lda, x, 1, be, y, 1);
@@ -343,6 +370,201 @@ void gemm(const MA& A, const MB& B, MC& C) {
                           "rocblas gemm");
     }
     detail::finish("mult");
+}
+
+namespace detail {
+// One operand of a batched gemm as the column-major library sees it: op(X_i)
+// = op(buffer_i), with buffer_i's leading dimension and the step from
+// buffer_i to buffer_i+1. X holds its batch stacked along its rows, each X_i
+// r x c; t says whether the product uses X_i transposed.
+struct batch_operand {
+    rocblas_operation op;
+    std::size_t       ld, stride;
+};
+template <typename M>
+batch_operand strided_operand(std::size_t r, std::size_t c, std::size_t batch, bool t) {
+    constexpr rocblas_operation N = rocblas_operation_none, Tr = rocblas_operation_transpose;
+    if constexpr (row_major_v<M>)   // X_i is contiguous; read column-major it is X_i^T
+        return {t ? N : Tr, c, r * c};
+    else                            // X_i starts r rows on, in columns of batch * r
+        return {t ? Tr : N, batch * r, r};
+}
+inline rocblas_operation flip(rocblas_operation op) { return op == rocblas_operation_none ? rocblas_operation_transpose : rocblas_operation_none; }
+
+// Device memory for the batched call's pointer arrays, freed on every path.
+struct device_array {
+    void* p = nullptr;
+    explicit device_array(std::size_t bytes) { runtime::hip::check(hipMalloc(&p, bytes), "mult_batched"); }
+    ~device_array() { if (p != nullptr) hipFree(p); }
+    device_array(const device_array&)            = delete;
+    device_array& operator=(const device_array&) = delete;
+};
+} // namespace detail
+
+/// Whether mult_strided_batched(alpha, A, B, beta, C, batch, ...) runs on
+/// CUDA (#1119): three dense2D of one value type in HIP memory, C writable.
+template <typename MA, typename MB, typename MC>
+inline constexpr bool gemm_strided_batched_dispatches_v = [] {
+    if constexpr (detail::is_hip_dense2D<MA>::value && detail::is_hip_dense2D<MB>::value &&
+                  detail::is_hip_dense2D<MC>::value)
+        return detail::same_value_v<MA, MB> && detail::same_value_v<MA, MC> && !MC::read_only;
+    else
+        return false;
+}();
+
+/// Whether mult_batched(alpha, A, B, beta, C, ...) runs on HIP (#1119),
+/// for ranges of these matrix types.
+template <typename MA, typename MB, typename MC>
+inline constexpr bool gemm_batched_dispatches_v = gemm_strided_batched_dispatches_v<MA, MB, MC>;
+
+/// C_i = alpha op(A_i) op(B_i) + beta C_i on the GPU, every i in one
+/// rocblas_?gemmStridedBatched. The caller (mtl::mult_strided_batched) has
+/// checked the shapes, and that C has rows and columns. An A or B over C's
+/// storage is copied first.
+template <typename T, typename MA, typename MB, typename MC>
+void gemm_strided_batched(T alpha, const MA& A, const MB& B, T beta, MC& C, std::size_t batch, ::mtl::gemm_op op_a,
+                          ::mtl::gemm_op op_b) {
+    // alpha == 0 or an empty inner dimension reads neither input: none is
+    // copied.
+    const std::size_t inner = op_a == ::mtl::gemm_op::trans ? static_cast<std::size_t>(A.num_rows()) / batch
+                                                            : static_cast<std::size_t>(A.num_cols());
+    const bool reads = alpha != T(0) && inner != 0;
+    if (reads && detail::shares_storage(C, A)) {
+        detail::temporary_of_t<MA> t(A.num_rows(), A.num_cols());
+        ::mtl::copy(A, t);
+        gemm_strided_batched(alpha, t, B, beta, C, batch, op_a, op_b);
+        return;
+    }
+    if (reads && detail::shares_storage(C, B)) {
+        detail::temporary_of_t<MB> t(B.num_rows(), B.num_cols());
+        ::mtl::copy(B, t);
+        gemm_strided_batched(alpha, A, t, beta, C, batch, op_a, op_b);
+        return;
+    }
+    const char* what = "mult_strided_batched";
+    const bool ta = op_a == ::mtl::gemm_op::trans, tb = op_b == ::mtl::gemm_op::trans;
+    const std::size_t ar = static_cast<std::size_t>(A.num_rows()) / batch, ac = static_cast<std::size_t>(A.num_cols());
+    const std::size_t br = static_cast<std::size_t>(B.num_rows()) / batch, bc = static_cast<std::size_t>(B.num_cols());
+    const std::size_t ms = static_cast<std::size_t>(C.num_rows()) / batch, ns = static_cast<std::size_t>(C.num_cols());
+    const std::size_t ks = ta ? ar : ac;
+    if (ks == 0 || alpha == T(0)) {   // nothing to read from A or B: C = beta C
+        if (beta == T(0)) {
+            runtime::hip::check(hipMemset(C.data(), 0, batch * ms * ns * sizeof(T)), what);
+            detail::finish(what);
+        } else if (beta != T(1)) {
+            const int len = detail::to_int(batch * ms * ns, what);
+            detail::check_lib(detail::scal(detail::handle(), len, &beta, C.data()), "rocblas scal");
+            detail::finish(what);
+        }
+        return;
+    }
+    const rocblas_int m = detail::to_int(ms, what), n = detail::to_int(ns, what), k = detail::to_int(ks, what);
+    const int count = detail::to_int(batch, what);
+    const auto a = detail::strided_operand<MA>(ar, ac, batch, ta);
+    const auto b = detail::strided_operand<MB>(br, bc, batch, tb);
+    const auto ll = [](std::size_t v) { return static_cast<rocblas_stride>(v); };
+    if constexpr (!detail::row_major_v<MC>) {
+        // C_i (m x n) starts m rows on, in columns of batch * m.
+        detail::check_lib(detail::gemm_strided_batched(detail::handle(), a.op, b.op, m, n, k, &alpha, A.data(),
+                                                        detail::to_int(a.ld, what), ll(a.stride), B.data(),
+                                                        detail::to_int(b.ld, what), ll(b.stride), &beta, C.data(),
+                                                        detail::to_int(batch * ms, what), ll(ms), count),
+                           "rocblas gemm strided batched");
+    } else {
+        // A row-major C_i is stored as C_i^T (n x m) = op(B_i)^T op(A_i)^T.
+        detail::check_lib(detail::gemm_strided_batched(detail::handle(), detail::flip(b.op), detail::flip(a.op), n, m,
+                                                        k, &alpha, B.data(), detail::to_int(b.ld, what), ll(b.stride),
+                                                        A.data(), detail::to_int(a.ld, what), ll(a.stride), &beta,
+                                                        C.data(), n, ll(ms * ns), count),
+                           "rocblas gemm strided batched");
+    }
+    detail::finish(what);
+}
+
+/// C_i = alpha op(A_i) op(B_i) + beta C_i on the GPU for ranges of matrices,
+/// every i in one rocblas_?gemmBatched. The caller (mtl::mult_batched) has
+/// checked the shapes, that no two results share storage, and that C's
+/// matrices have rows and columns. When a result shares storage with an
+/// input, every input is copied first.
+template <typename T, typename RA, typename RB, typename RC>
+void gemm_batched(T alpha, const RA& A, const RB& B, T beta, RC& C, ::mtl::gemm_op op_a, ::mtl::gemm_op op_b) {
+    using MA = std::remove_cvref_t<std::ranges::range_value_t<RA>>;
+    using MB = std::remove_cvref_t<std::ranges::range_value_t<RB>>;
+    using MC = std::remove_cvref_t<std::ranges::range_value_t<RC>>;
+    // Two results over one storage would be written twice. The caller sees
+    // only the same object; here the handles show any overlap.
+    for (auto i = std::ranges::begin(C); i != std::ranges::end(C); ++i)
+        for (auto j = std::next(i); j != std::ranges::end(C); ++j)
+            if (detail::shares_storage(*i, *j))
+                throw std::invalid_argument("mtl::mult_batched: two of the results share storage");
+    // alpha == 0 or an empty inner dimension reads no input: none is copied.
+    const auto& first = *std::ranges::begin(A);
+    const bool reads = alpha != T(0) &&
+        (op_a == ::mtl::gemm_op::trans ? first.num_rows() : first.num_cols()) != 0;
+    bool overlap = false;
+    for (const auto& c : C) {
+        if (!reads) break;
+        for (const auto& x : A) overlap = overlap || detail::shares_storage(c, x);
+        for (const auto& x : B) overlap = overlap || detail::shares_storage(c, x);
+        if (overlap) break;
+    }
+    if (overlap) {
+        std::vector<detail::temporary_of_t<MA>> ta;
+        std::vector<detail::temporary_of_t<MB>> tb;
+        for (const auto& x : A) { ta.emplace_back(x.num_rows(), x.num_cols()); ::mtl::copy(x, ta.back()); }
+        for (const auto& x : B) { tb.emplace_back(x.num_rows(), x.num_cols()); ::mtl::copy(x, tb.back()); }
+        gemm_batched(alpha, ta, tb, beta, C, op_a, op_b);
+        return;
+    }
+    const char* what = "mult_batched";
+    const auto batch = static_cast<std::size_t>(std::ranges::size(C));
+    const auto& a0 = *std::ranges::begin(A);
+    const auto& b0 = *std::ranges::begin(B);
+    const auto& c0 = *std::ranges::begin(C);
+    const bool ta = op_a == ::mtl::gemm_op::trans, tb = op_b == ::mtl::gemm_op::trans;
+    const std::size_t ar = static_cast<std::size_t>(a0.num_rows()), ac = static_cast<std::size_t>(a0.num_cols());
+    const std::size_t br = static_cast<std::size_t>(b0.num_rows()), bc = static_cast<std::size_t>(b0.num_cols());
+    const std::size_t ms = static_cast<std::size_t>(c0.num_rows()), ns = static_cast<std::size_t>(c0.num_cols());
+    const std::size_t ks = ta ? ar : ac;
+    if (ks == 0 || alpha == T(0)) {   // C_i = beta C_i, one matrix at a time
+        for (auto&& c : C) {
+            if (beta == T(0)) runtime::hip::check(hipMemset(c.data(), 0, ms * ns * sizeof(T)), what);
+            else if (beta != T(1))
+                detail::check_lib(detail::scal(detail::handle(), detail::to_int(ms * ns, what), &beta, c.data()),
+                                   "rocblas scal");
+        }
+        detail::finish(what);
+        return;
+    }
+    const rocblas_int m = detail::to_int(ms, what), n = detail::to_int(ns, what), k = detail::to_int(ks, what);
+    const int count = detail::to_int(batch, what);
+    // Each matrix stands alone: a batch of one, stacked along its rows.
+    const auto a = detail::strided_operand<MA>(ar, ac, 1, ta);
+    const auto b = detail::strided_operand<MB>(br, bc, 1, tb);
+    std::vector<const T*> pa, pb;
+    std::vector<T*>       pc;
+    for (const auto& x : A) pa.push_back(x.data());
+    for (const auto& x : B) pb.push_back(x.data());
+    for (auto&& x : C) pc.push_back(x.data());
+    detail::device_array da(batch * sizeof(T*)), db(batch * sizeof(T*)), dc(batch * sizeof(T*));
+    runtime::hip::check(hipMemcpy(da.p, pa.data(), batch * sizeof(T*), hipMemcpyHostToDevice), what);
+    runtime::hip::check(hipMemcpy(db.p, pb.data(), batch * sizeof(T*), hipMemcpyHostToDevice), what);
+    runtime::hip::check(hipMemcpy(dc.p, pc.data(), batch * sizeof(T*), hipMemcpyHostToDevice), what);
+    const auto* const* A_ = static_cast<const T* const*>(da.p);
+    const auto* const* B_ = static_cast<const T* const*>(db.p);
+    auto* const*       C_ = static_cast<T* const*>(dc.p);
+    if constexpr (!detail::row_major_v<MC>) {
+        detail::check_lib(detail::gemm_batched(detail::handle(), a.op, b.op, m, n, k, &alpha, A_,
+                                                detail::to_int(a.ld, what), B_, detail::to_int(b.ld, what), &beta, C_,
+                                                m, count),
+                           "rocblas gemm batched");
+    } else {
+        detail::check_lib(detail::gemm_batched(detail::handle(), detail::flip(b.op), detail::flip(a.op), n, m, k,
+                                                &alpha, B_, detail::to_int(b.ld, what), A_,
+                                                detail::to_int(a.ld, what), &beta, C_, n, count),
+                           "rocblas gemm batched");
+    }
+    detail::finish(what);
 }
 
 /// y = A * x on the GPU. A y that shares storage with A or x goes through a

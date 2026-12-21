@@ -597,6 +597,12 @@ MPSVector* vector(const void* buf, std::size_t off, std::size_t n) {
 
 } // namespace
 
+// The same as in include/mtl/interface/metal_runtime.hpp (#1119).
+struct mtl5_metal_block {
+    const void* object;
+    std::size_t offset, rows, cols, stride;
+};
+
 extern "C" {
 
 // Every exported function drains its own autorelease pool: a C++ caller has
@@ -721,6 +727,42 @@ int mtl5_metal_sgemm(int trans_a, int trans_b, std::size_t m, std::size_t n, std
         if (cb == nil) return fail(5, "mtl5_metal_sgemm: no command buffer");
         [gemm encodeToCommandBuffer:cb leftMatrix:left rightMatrix:right resultMatrix:result];
         return run(cb, "mtl5_metal_sgemm");
+    }
+}
+
+/// C_i = alpha op(A_i) op(B_i) + beta C_i for i < count (#1119), every
+/// product encoded into one command buffer and submitted once. Each operand
+/// is a row-major block: rows x cols floats at a byte offset in its buffer,
+/// `stride` floats from one row to the next. op is the transpose of the
+/// stored block when trans_a or trans_b. The caller keeps the results apart
+/// from each other and from the inputs.
+int mtl5_metal_sgemm_many(std::size_t count, int trans_a, int trans_b, std::size_t m, std::size_t n, std::size_t k,
+                          float alpha, float beta, const mtl5_metal_block* a, const mtl5_metal_block* b,
+                          const mtl5_metal_block* c) {
+    @autoreleasepool {
+        const char* what = "mtl5_metal_sgemm_many";
+        if (count == 0 || m == 0 || n == 0) return 0;
+        MPSMatrixMultiplication* gemm =
+            [[MPSMatrixMultiplication alloc] initWithDevice:ctx().device
+                                              transposeLeft:(trans_a != 0)
+                                             transposeRight:(trans_b != 0)
+                                                 resultRows:m
+                                              resultColumns:n
+                                            interiorColumns:k
+                                                      alpha:alpha
+                                                       beta:beta];
+        if (gemm == nil) return fail(4, "mtl5_metal_sgemm_many: MPS could not create the multiplication");
+        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        if (cb == nil) return fail(5, what);
+        for (std::size_t i = 0; i < count; ++i) {
+            MPSMatrix* left   = strided(buffer_of(a[i].object), a[i].offset, a[i].rows, a[i].cols, a[i].stride);
+            MPSMatrix* right  = strided(buffer_of(b[i].object), b[i].offset, b[i].rows, b[i].cols, b[i].stride);
+            MPSMatrix* result = strided(buffer_of(c[i].object), c[i].offset, c[i].rows, c[i].cols, c[i].stride);
+            if (left == nil || right == nil || result == nil)
+                return fail(4, "mtl5_metal_sgemm_many: MPS could not create an operand");
+            [gemm encodeToCommandBuffer:cb leftMatrix:left rightMatrix:right resultMatrix:result];
+        }
+        return run(cb, what);
     }
 }
 

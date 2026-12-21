@@ -181,6 +181,7 @@
 #include <mtl/operation/row_softmax.hpp>
 #include <mtl/operation/row_norm.hpp>
 #include <mtl/operation/epilogue.hpp>
+#include <mtl/operation/mult_batched.hpp>
 #include <mtl/operation/min.hpp>
 #include <mtl/operation/trans.hpp>
 #include <mtl/operation/mult.hpp>

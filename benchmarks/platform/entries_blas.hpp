@@ -47,6 +47,7 @@
 #include <mtl/operation/axpy.hpp>
 #include <mtl/operation/dot.hpp>
 #include <mtl/operation/gemmt.hpp>
+#include <mtl/operation/mult_batched.hpp>
 #include <mtl/operation/ger.hpp>
 #include <mtl/operation/kron.hpp>
 #include <mtl/operation/mult.hpp>
@@ -419,6 +420,36 @@ problem gemm(size_class c) {
     return p;
 }
 
+/// Attention's scores for every head in one call (#1119): S_i = Q_i K_i^T / 8
+/// with d_head = 64, n_mm(c) / 8 heads stacked along the rows. Checked against
+/// the formula on the first, middle and last head.
+template <typename T>
+problem gemm_strided_batched(size_class c) {
+    constexpr std::size_t d = 64;
+    const std::size_t heads = std::max<std::size_t>(1, n_mm(c) / 8);
+    struct S { mat::dense2D<T> Q, K, C; };
+    auto s = std::make_shared<S>(S{mat_of<T>(heads * d, d, 19), mat_of<T>(heads * d, d, 20), mat::dense2D<T>(heads * d, d)});
+    problem p{std::to_string(heads) + "x" + mshape(d), 2.0 * heads * d * d * d, 3.0 * heads * d * d * sizeof(T), [] {},
+              [s, heads] { mtl::mult_strided_batched(T(0.125), s->Q, s->K, T(0), s->C, heads, mtl::gemm_op::none,
+                                                     mtl::gemm_op::trans); }, {}};
+    p.check = [s, heads] {
+        error_tracker e(tol<T>(d), "rel err vs sum|q_il k_jl| / 8 (3 heads)");
+        for (const std::size_t h : {std::size_t(0), heads / 2, heads - 1})
+            for (std::size_t i = 0; i < d; ++i)
+                for (std::size_t j = 0; j < d; ++j) {
+                    long double r = 0, a = 0;
+                    for (std::size_t l = 0; l < d; ++l) {
+                        const long double t = (long double)s->Q(h * d + i, l) * s->K(h * d + j, l);
+                        r += t;
+                        a += t < 0 ? -t : t;
+                    }
+                    e.add(s->C(h * d + i, j), r / 8, a / 8 + 1);
+                }
+        return e.result();
+    };
+    return p;
+}
+
 template <typename T>
 problem gemmt(size_class c) {
     const std::size_t n = n_mm(c);
@@ -638,6 +669,8 @@ inline void register_all(registry& r) {
 
     r.add("blas3", "gemm",  "f64", gemm<double>);
     r.add("blas3", "gemm",  "f32", gemm<float>);
+    r.add("blas3", "gemm_strided_batched", "f64", gemm_strided_batched<double>);
+    r.add("blas3", "gemm_strided_batched", "f32", gemm_strided_batched<float>);
     r.add("blas3", "gemmt", "f64", gemmt<double>);
     r.add("blas3", "symm",  "f64", symm<double>);
     r.add("blas3", "syrk",  "f64", syrk<double>);
