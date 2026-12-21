@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <complex>
 #include <cstddef>
 #include <limits>
 #include <stdexcept>
@@ -125,4 +126,32 @@ TEST_CASE("row reductions: a result over the matrix's own storage", "[row_reduce
     CHECK(A(0, 0) == 11.0);
     CHECK(A(1, 0) == 22.0);
     CHECK(A(2, 0) == 33.0);
+}
+
+TEST_CASE("row reductions: the sums of a complex matrix, which has no ordering", "[row_reduce][1123]") {
+    // row_max needs an ordering; the sums must not instantiate it.
+    using C = std::complex<double>;
+    mat::dense2D<C> A(1, 2);
+    A(0, 0) = C(1, 2);
+    A(0, 1) = C(3, -1);
+    vec::dense_vector<C> r(1);
+    row_sum(A, r);
+    CHECK(r[0] == C(4, 1));
+    row_sum_squares(A, r);   // (1+2i)^2 + (3-i)^2 = (-3+4i) + (8-6i)
+    CHECK(r[0] == C(5, -2));
+}
+
+TEST_CASE("row reductions: a strided result over the matrix's own storage", "[row_reduce][1123]") {
+    // r is A's second column of a row-major 3 x 2 matrix, a stride-2 view:
+    // reduced through an owning temporary, since a view has no size
+    // constructor.
+    mat::dense2D<double> A(3, 2);
+    A(0, 0) = 1; A(0, 1) = 10;
+    A(1, 0) = 2; A(1, 1) = 20;
+    A(2, 0) = 3; A(2, 1) = 30;
+    vec::strided_vector_ref<double> r(A.data() + 1, 3, 2);
+    row_sum(A, r);
+    CHECK(A(0, 1) == 11.0);
+    CHECK(A(1, 1) == 22.0);
+    CHECK(A(2, 1) == 33.0);
 }

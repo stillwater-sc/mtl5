@@ -32,6 +32,7 @@
 #include <mtl/math/accumulator_traits.hpp>
 #include <mtl/math/identity.hpp>
 #include <mtl/operation/norms.hpp>
+#include <mtl/vec/dense_vector.hpp>
 #include <mtl/interface/device_dispatch.hpp>
 
 namespace mtl {
@@ -47,14 +48,16 @@ void check_row_reduce(const M& A, const V& r, row_reduction kind, const char* wh
         throw_or_abort(std::invalid_argument(std::string(who) + ": a row with no columns has no maximum"));
 }
 
-template <typename Accumulator, typename M, typename V>
-void row_reduce_host(const M& A, V& r, row_reduction kind) {
+// The reduction is a template argument, so a sum never instantiates the
+// maximum's ordering: row_sum of a complex matrix compiles.
+template <typename Accumulator, row_reduction Kind, typename M, typename V>
+void row_reduce_host(const M& A, V& r) {
     using T = typename M::value_type;
     using R = typename V::value_type;
     const auto m = A.num_rows();
     const auto n = A.num_cols();
     for (decltype(A.num_rows()) i = 0; i < m; ++i) {
-        if (kind == row_reduction::max) {
+        if constexpr (Kind == row_reduction::max) {
             T best = A(i, 0);
             for (decltype(A.num_cols()) j = 1; j < n; ++j) max_propagating_nan(best, static_cast<T>(A(i, j)));
             r[i] = static_cast<R>(best);
@@ -64,26 +67,32 @@ void row_reduce_host(const M& A, V& r, row_reduction kind) {
             AT::clear(acc);
             for (decltype(A.num_cols()) j = 0; j < n; ++j) {
                 const T a = A(i, j);
-                AT::add_product(acc, a, kind == row_reduction::sum ? math::one<T>() : a);
+                if constexpr (Kind == row_reduction::sum)
+                    AT::add_product(acc, a, math::one<T>());
+                else
+                    AT::add_product(acc, a, a);
             }
             r[i] = static_cast<R>(AT::template value<T>(acc));
         } else {
             T acc = math::zero<T>();
             for (decltype(A.num_cols()) j = 0; j < n; ++j) {
                 const T a = A(i, j);
-                acc += kind == row_reduction::sum ? a : a * a;
+                if constexpr (Kind == row_reduction::sum)
+                    acc += a;
+                else
+                    acc += a * a;
             }
             r[i] = static_cast<R>(acc);
         }
     }
 }
 
-template <typename Accumulator, typename M, typename V>
-void row_reduce(const M& A, V& r, row_reduction kind, const char* who) {
-    check_row_reduce(A, r, kind, who);
+template <typename Accumulator, row_reduction Kind, typename M, typename V>
+void row_reduce(const M& A, V& r, const char* who) {
+    check_row_reduce(A, r, Kind, who);
 #ifdef MTL5_HAS_DEVICE_BACKEND
     if constexpr (interface::device::row_reduce_dispatches_v<Accumulator, M, V>) {
-        interface::device::row_reduce(A, r, kind);
+        interface::device::row_reduce(A, r, Kind);
         return;
     } else
 #endif
@@ -91,14 +100,16 @@ void row_reduce(const M& A, V& r, row_reduction kind, const char* who) {
         if constexpr (Matrix<M> && Vector<V>) {
             if (A.num_rows() == 0) return;
             // r is written while A is read: an r over A's own storage goes through
-            // a temporary, as mult's results do (#840).
+            // a temporary, as mult's results do (#840). The temporary owns its
+            // elements, so r may be a view, such as a strided one, that cannot
+            // be constructed from a size.
             if (storage_overlaps(r, A)) {
-                V t(r.size());
-                row_reduce_host<Accumulator>(A, t, kind);
+                vec::dense_vector<typename V::value_type> t(r.size());
+                row_reduce_host<Accumulator, Kind>(A, t);
                 for (decltype(r.size()) i = 0; i < r.size(); ++i) r[i] = t[i];
                 return;
             }
-            row_reduce_host<Accumulator>(A, r, kind);
+            row_reduce_host<Accumulator, Kind>(A, r);
         }
     }
 }
@@ -113,7 +124,7 @@ template <typename M, typename V>
 #endif
               )
 void row_max(const M& A, V& r) {
-    detail::row_reduce<void>(A, r, row_reduction::max, "mtl::row_max");
+    detail::row_reduce<void, row_reduction::max>(A, r, "mtl::row_max");
 }
 
 /// r[i] = sum_j A(i, j).
@@ -124,7 +135,7 @@ template <typename Accumulator = void, typename M, typename V>
 #endif
               )
 void row_sum(const M& A, V& r) {
-    detail::row_reduce<Accumulator>(A, r, row_reduction::sum, "mtl::row_sum");
+    detail::row_reduce<Accumulator, row_reduction::sum>(A, r, "mtl::row_sum");
 }
 
 /// r[i] = sum_j A(i, j)^2, the squared two-norm of row i.
@@ -135,7 +146,7 @@ template <typename Accumulator = void, typename M, typename V>
 #endif
               )
 void row_sum_squares(const M& A, V& r) {
-    detail::row_reduce<Accumulator>(A, r, row_reduction::sum_squares, "mtl::row_sum_squares");
+    detail::row_reduce<Accumulator, row_reduction::sum_squares>(A, r, "mtl::row_sum_squares");
 }
 
 } // namespace mtl

@@ -14,7 +14,7 @@ The backend is header-only C++ over the C APIs of the HIP runtime, rocBLAS, rocS
 target_link_libraries(my_app PRIVATE MTL5::hip)
 ```
 
-An installed MTL5 built with the option exports `MTL5::hip`, and its package configuration finds `hip`, `rocblas` and `rocsolver` for the consumer.
+An installed MTL5 built with the option exports `MTL5::hip`, and its package configuration finds `hip`, `rocblas`, `rocsolver` and `hiprtc` for the consumer.
 
 ## Memory
 

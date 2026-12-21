@@ -30,7 +30,7 @@ inline void check_hiprtc(hiprtcResult r, const char* what) {
 /// Needs no GPU: the HIP CI lane compiles them this way.
 inline std::vector<char> compile_code(const std::string& arch) {
     hiprtcProgram prog = nullptr;
-    check_hiprtc(hiprtcCreateProgram(&prog, device_kernel_source, "mtl5_kernels.hip", 0, nullptr, nullptr),
+    check_hiprtc(hiprtcCreateProgram(&prog, ::mtl::interface::detail::device_kernel_source, "mtl5_kernels.hip", 0, nullptr, nullptr),
                  "hiprtcCreateProgram");
     const std::string target = "--offload-arch=" + arch;
     const char* options[] = {target.c_str(), "-std=c++17"};
@@ -59,8 +59,10 @@ inline std::vector<char> compile_code(const std::string& arch) {
 }
 
 /// The kernel `name` for the current device, from MTL5's kernels compiled for
-/// its architecture at first use. A failed compilation is tried again at the
-/// next call. Modules stay loaded for the life of the process.
+/// its architecture at first use. A module is loaded for one device, so each
+/// device has its own, while devices of one architecture share the compiled
+/// code. A failed compilation is tried again at the next call. Modules stay
+/// loaded for the life of the process.
 inline hipFunction_t kernel(const char* name) {
     int device = 0;
     runtime::hip::check(hipGetDevice(&device), "hipGetDevice");
@@ -70,13 +72,15 @@ inline hipFunction_t kernel(const char* name) {
         hipModule_t                          handle = nullptr;
         std::map<std::string, hipFunction_t> functions;
     };
-    static std::mutex                    lock;
-    static std::map<std::string, module> modules;   // by architecture
+    static std::mutex                               lock;
+    static std::map<std::string, std::vector<char>> code;      // by architecture
+    static std::map<int, module>                    modules;   // by device
     std::lock_guard<std::mutex> guard(lock);
-    module& mod = modules[props.gcnArchName];
+    module& mod = modules[device];
     if (mod.handle == nullptr) {
-        const std::vector<char> code = compile_code(props.gcnArchName);
-        runtime::hip::check(hipModuleLoadData(&mod.handle, code.data()), "hipModuleLoadData");
+        std::vector<char>& c = code[props.gcnArchName];
+        if (c.empty()) c = compile_code(props.gcnArchName);
+        runtime::hip::check(hipModuleLoadData(&mod.handle, c.data()), "hipModuleLoadData");
     }
     if (const auto it = mod.functions.find(name); it != mod.functions.end()) return it->second;
     hipFunction_t f = nullptr;

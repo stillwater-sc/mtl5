@@ -513,11 +513,8 @@ void row_reduce(const M& A, V& r, row_reduction kind) {
     T*       out = r.data();
     unsigned op = static_cast<unsigned>(kind);
     void* args[] = {&a, &out, &m, &n, &rs, &cs, &op};
-    const cudaKernel_t k =
-        detail::kernel(std::is_same_v<T, float> ? "mtl5_srow_reduce" : "mtl5_drow_reduce");
-    runtime::cuda::check(cudaLaunchKernel(reinterpret_cast<const void*>(k), dim3(static_cast<unsigned>(m)),
-                                          dim3(interface::detail::row_reduce_threads), args, 0, nullptr),
-                         "row reduction");
+    detail::launch(std::is_same_v<T, float> ? "mtl5_srow_reduce" : "mtl5_drow_reduce", static_cast<unsigned>(m),
+                   interface::detail::row_reduce_threads, args);
     detail::finish("row reduction");
 }
 

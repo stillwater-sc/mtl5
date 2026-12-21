@@ -13,7 +13,7 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
     - Vulkan: a new shader, `src/vulkan/srowreduce.comp`;
     - Metal: an MSL kernel compiled at first use;
     - CUDA and HIP: one CUDA C++ source, `interface/device_kernel_source.hpp`, compiled at first use by NVRTC and hipRTC.
-  - **CUDA and HIP stay header-only** (the decision of 2026-12-20, over a compiled `.cu` library). `MTL5::cuda` now also links `CUDA::nvrtc`, and `MTL5::hip` links `hiprtc::hiprtc`. The CUDA kernels need CUDA 12.0, for `cudaLibraryLoadData`. The CI lanes, which have no GPU, compile the kernels through NVRTC and hipRTC.
+  - **CUDA and HIP stay header-only** (the decision of 2026-12-20, over a compiled `.cu` library). `MTL5::cuda` now also links `CUDA::nvrtc`, and `MTL5::hip` links `hiprtc::hiprtc`. CUDA loads the kernels through `cudaGetDriverEntryPoint` (CUDA 12.0 or later), so nothing links the driver library. The CI lanes, which have no GPU, compile the kernels through NVRTC and hipRTC.
   - **`float` on every backend, and `double` on CUDA and HIP.** The issue's f16 input waits for an f16 element type, which MTL5 does not have.
   - **The dispatch trace** counts `row_reduce_metal`, `row_reduce_cuda`, `row_reduce_hip` and `row_reduce_vulkan`. Vulkan's profiler has a seventh kernel, `srowreduce`.
   - **Tests.** `test_row_reduce` checks the host operation. One set of device cases, `tests/unit/device/row_reduce_cases.hpp`, runs on each backend: sizes off the workgroup size, both orientations, device and shared memory, 70,000 rows, NaN and -inf, and rows without columns.
