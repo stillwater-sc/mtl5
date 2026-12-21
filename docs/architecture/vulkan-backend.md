@@ -82,6 +82,7 @@ float c00 = sC(0, 0);                     // read in place
 | `mult(A, B, C)` | `dense2D<float>`, all in Vulkan memory | `src/vulkan/sgemm.comp`, or `src/vulkan/sgemm_staged.comp` when neither B's columns nor A's rows are adjacent in memory (see the kernels below) |
 | `mult(A, x, y)` | `dense2D<float>` and `dense_vector<float>`, all in Vulkan memory | `src/vulkan/sgemv.comp` |
 | `row_max(A, r)`, `row_sum(A, r)`, `row_sum_squares(A, r)` | `dense2D<float>` and `dense_vector<float>`, all in Vulkan memory | `src/vulkan/srowreduce.comp`: one workgroup of 64 invocations per row, as in `sgemv.comp` (#1123) |
+| `row_softmax(X, Y)`, `row_softmax(X, Y, causal{offset})` | two `dense2D<float>`, all in Vulkan memory; `Y` may be `X` | `src/vulkan/srowsoftmax.comp`: one workgroup of 64 invocations per row, in three passes (#1120) |
 | `lu_factor(A, pivot)`, `cholesky_factor(A)` | `dense2D<float>` in Vulkan memory | blocked: the host factors each panel, the GPU does the rest (see the factorizations below). With LAPACK linked, the host factors orders below `lu_gpu_min_order` and `cholesky_gpu_min_order`, by default every order |
 | `lu_solve`, `cholesky_solve` | the factor or a vector in Vulkan device memory | the host routine on host copies, with `x` copied back. In shared memory alone the host solves in place |
 

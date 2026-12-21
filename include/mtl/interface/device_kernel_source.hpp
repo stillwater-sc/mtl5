@@ -1,5 +1,5 @@
 #pragma once
-// MTL5 -- the source of MTL5's own CUDA and HIP kernels (#1123)
+// MTL5 -- the source of MTL5's own CUDA and HIP kernels (#1123, #1120)
 //
 // The CUDA and HIP backends stay header-only: their kernels are this text,
 // compiled at first use, once per process and GPU architecture, by NVRTC
@@ -59,9 +59,68 @@ __device__ T mtl5_combine(unsigned op, T x, T y) {
 
 MTL5_ROW_REDUCE(mtl5_srow_reduce, float)
 MTL5_ROW_REDUCE(mtl5_drow_reduce, double)
+
+// The reduction (op as in mtl5_combine) of one value from each of a block's
+// 128 threads, returned to every thread. partial is the block's 128 elements
+// of shared memory, free again on return.
+template <typename T>
+__device__ T mtl5_block_reduce(T* partial, unsigned op, T v) {
+    const unsigned t = threadIdx.x;
+    partial[t] = v;
+    __syncthreads();
+    for (unsigned s = 64; s > 0; s >>= 1) {
+        if (t < s) partial[t] = mtl5_combine(op, partial[t], partial[t + s]);
+        __syncthreads();
+    }
+    const T r = partial[0];
+    __syncthreads();
+    return r;
+}
+
+// y = the softmax of each row of the m x n matrix x (#1120), whose (i, j)
+// entry is x[i * xrs + j * xcs], into y's entry at y[i * yrs + j * ycs].
+// Under a causal mask (masked != 0) row i spreads over its columns
+// j <= i + offset, and the rest of the row is 0; every row keeps column 0.
+//
+// One block of 128 threads takes one row in three passes: its maximum, which
+// keeps a NaN; the sum of exp(x - max); and y = exp(x - max) / sum. y may be
+// x: each element is read and then written by the same thread, after the
+// passes that read the row. Each thread sums its exponentials in blocks of
+// 1024, which it then adds: one running float sum would stop growing at
+// 2^24, and lose terms far smaller than it, on a long row.
+#define MTL5_ROW_SOFTMAX(NAME, T, EXP)                                                                 \
+    extern "C" __global__ void NAME(const T* x, T* y, unsigned long long m, unsigned long long n,      \
+                                    unsigned long long xrs, unsigned long long xcs,                    \
+                                    unsigned long long yrs, unsigned long long ycs, unsigned masked,   \
+                                    unsigned long long offset) {                                       \
+        __shared__ T partial[128];                                                                     \
+        const unsigned long long row = blockIdx.x;                                                     \
+        const unsigned t = threadIdx.x;                                                                \
+        if (row >= m) return;                                                                          \
+        const unsigned long long k =                                                                   \
+            (masked == 0u || offset >= n || row >= n - 1 - offset) ? n : row + offset + 1;             \
+        const T* xr = x + row * xrs;                                                                   \
+        T*       yr = y + row * yrs;                                                                   \
+        T mx = xr[0];                                                                                  \
+        for (unsigned long long j = t; j < k; j += 128) mx = mtl5_combine(0u, mx, xr[j * xcs]);       \
+        mx = mtl5_block_reduce(partial, 0u, mx);                                                       \
+        T s = T(0);                                                                                    \
+        for (unsigned long long j0 = t; j0 < k; j0 += 128ull * 1024ull) {                              \
+            const unsigned long long j1 = k - j0 > 128ull * 1024ull ? j0 + 128ull * 1024ull : k;       \
+            T part = T(0);                                                                             \
+            for (unsigned long long j = j0; j < j1; j += 128) part += EXP(xr[j * xcs] - mx);           \
+            s += part;                                                                                 \
+        }                                                                                              \
+        s = mtl5_block_reduce(partial, 1u, s);                                                         \
+        for (unsigned long long j = t; j < n; j += 128)                                                \
+            yr[j * ycs] = j < k ? EXP(xr[j * xcs] - mx) / s : T(0);                                    \
+    }
+
+MTL5_ROW_SOFTMAX(mtl5_srow_softmax, float, expf)
+MTL5_ROW_SOFTMAX(mtl5_drow_softmax, double, exp)
 )KERNELS";
 
-/// The threads in one block of the row reductions.
+/// The threads in one block of the row reductions and the softmax.
 inline constexpr unsigned row_reduce_threads = 128;
 
 } // namespace mtl::interface::detail

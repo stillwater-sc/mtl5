@@ -161,6 +161,13 @@ struct rowreduce_shape {
     std::uint32_t r_off;
     std::uint32_t op;
 };
+/// The push constants of srowsoftmax.comp (#1120).
+struct rowsoftmax_shape {
+    std::uint32_t m, n;
+    std::uint32_t x_off, x_rs, x_cs;
+    std::uint32_t y_off, y_rs, y_cs;
+    std::uint32_t masked, offset;
+};
 /// The push constants of saxpy2d.comp, srowperm.comp and strsm.comp, the
 /// factorizations' helpers.
 struct axpy_shape {
@@ -213,6 +220,10 @@ struct context {
     VkPipeline                       rowperm_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 rowreduce_layout = VK_NULL_HANDLE;
     VkPipeline                       rowreduce_pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout                 rowsoftmax_layout = VK_NULL_HANDLE;
+    VkPipeline                       rowsoftmax_pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout                 rowsoftmax_inplace_layout = VK_NULL_HANDLE;
+    VkPipeline                       rowsoftmax_inplace_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 trsm_layout = VK_NULL_HANDLE;
     VkPipeline                       trsm_pipeline = VK_NULL_HANDLE;
     std::mutex                       mutex;   // the queue, cmd, fence and descriptor pool
@@ -536,6 +547,13 @@ std::string context::init() {
     if (std::string e = make_pipeline(mtl5_vulkan_srowreduce_spv, sizeof(mtl5_vulkan_srowreduce_spv),
                                       sizeof(rowreduce_shape), rowreduce_layout, rowreduce_pipeline); !e.empty())
         return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_srowsoftmax_spv, sizeof(mtl5_vulkan_srowsoftmax_spv),
+                                      sizeof(rowsoftmax_shape), rowsoftmax_layout, rowsoftmax_pipeline); !e.empty())
+        return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_srowsoftmax_inplace_spv, sizeof(mtl5_vulkan_srowsoftmax_inplace_spv),
+                                      sizeof(rowsoftmax_shape), rowsoftmax_inplace_layout, rowsoftmax_inplace_pipeline);
+        !e.empty())
+        return e;
     return {};
 }
 
@@ -549,6 +567,8 @@ void context::teardown() {
         vkDestroyPipeline(device, rowperm_pipeline, nullptr);
         vkDestroyPipeline(device, trsm_pipeline, nullptr);
         vkDestroyPipeline(device, rowreduce_pipeline, nullptr);
+        vkDestroyPipeline(device, rowsoftmax_pipeline, nullptr);
+        vkDestroyPipeline(device, rowsoftmax_inplace_pipeline, nullptr);
         for (auto& row : gemm_pipeline)
             for (VkPipeline p : row) vkDestroyPipeline(device, p, nullptr);
         vkDestroyPipelineLayout(device, gemv_layout, nullptr);
@@ -556,6 +576,8 @@ void context::teardown() {
         vkDestroyPipelineLayout(device, rowperm_layout, nullptr);
         vkDestroyPipelineLayout(device, trsm_layout, nullptr);
         vkDestroyPipelineLayout(device, rowreduce_layout, nullptr);
+        vkDestroyPipelineLayout(device, rowsoftmax_layout, nullptr);
+        vkDestroyPipelineLayout(device, rowsoftmax_inplace_layout, nullptr);
         for (auto& row : gemm_layout)
             for (VkPipelineLayout l : row) vkDestroyPipelineLayout(device, l, nullptr);
         vkDestroyQueryPool(device, call_queries, nullptr);
@@ -574,6 +596,10 @@ void context::teardown() {
     rowperm_layout   = VK_NULL_HANDLE;
     rowreduce_pipeline = VK_NULL_HANDLE;
     rowreduce_layout   = VK_NULL_HANDLE;
+    rowsoftmax_pipeline = VK_NULL_HANDLE;
+    rowsoftmax_layout   = VK_NULL_HANDLE;
+    rowsoftmax_inplace_pipeline = VK_NULL_HANDLE;
+    rowsoftmax_inplace_layout   = VK_NULL_HANDLE;
     trsm_pipeline  = VK_NULL_HANDLE;
     trsm_layout    = VK_NULL_HANDLE;
     for (int i = 0; i < 2; ++i)
@@ -810,7 +836,7 @@ bool profiling = false;
 /// The part of a factorization being recorded (enum phase below), for the
 /// dispatches' totals: phase_call outside one.
 int current_phase = 0;
-constexpr int profile_kernels = 7, profile_phases = 5, profile_host_timers = 5;
+constexpr int profile_kernels = 8, profile_phases = 5, profile_host_timers = 5;
 double      gpu_ms[profile_phases][profile_kernels]     = {};
 std::size_t dispatch_count[profile_phases][profile_kernels] = {};
 double      host_ms[profile_host_timers]                 = {};
@@ -847,7 +873,7 @@ struct host_scope {
 
 /// The kernel a pipeline runs, the second index of gpu_ms: 0 sgemm.comp,
 /// 1 sgemm_staged.comp, 2 sgemv.comp, 3 saxpy2d.comp, 4 srowperm.comp,
-/// 5 strsm.comp, 6 srowreduce.comp.
+/// 5 strsm.comp, 6 srowreduce.comp, 7 srowsoftmax.comp.
 int kernel_of(VkPipeline pipeline);
 
 /// Adds the time between two timestamps to the totals of `kernel` in `ph`.
@@ -1376,6 +1402,7 @@ int kernel_of(VkPipeline pipeline) {
     if (pipeline == c.axpy_pipeline) return 3;
     if (pipeline == c.rowperm_pipeline) return 4;
     if (pipeline == c.rowreduce_pipeline) return 6;
+    if (pipeline == c.rowsoftmax_pipeline || pipeline == c.rowsoftmax_inplace_pipeline) return 7;
     return 5;   // strsm.comp, the only other
 }
 
@@ -2214,6 +2241,64 @@ int mtl5_vulkan_srow_reduce(int op, std::size_t m, std::size_t n, int col_major,
     const operand ops[3] = {a_op, unused, {alloc_of(r), r_off / 4, r_off / 4 + m, &shape.r_off}};
     return dispatch_locked(ctx().rowreduce_pipeline, ctx().rowreduce_layout, ops, &shape, sizeof shape,
                            static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy), "mtl5_vulkan_srow_reduce");
+}
+
+/// y = the softmax of each row of the m x n matrix x (#1120); under a causal
+/// mask (masked != 0), over row i's columns j <= i + offset, with the rest
+/// of the row 0. x is stored row-major as x_rows x x_cols (n x m when
+/// x_col_major, else m x n), and y likewise. Offsets are in bytes. y may be
+/// x, the same elements in the same layout, for the softmax in place, which
+/// runs srowsoftmax_inplace on the one buffer; any other overlap is the
+/// caller's to avoid.
+int mtl5_vulkan_srow_softmax(std::size_t m, std::size_t n, int masked, std::size_t offset,
+                             int x_col_major, const void* x, std::size_t x_off, std::size_t x_rows, std::size_t x_cols,
+                             int y_col_major, void* y, std::size_t y_off, std::size_t y_rows, std::size_t y_cols) {
+    if (!ready()) return not_ready("mtl5_vulkan_srow_softmax");
+    if (m == 0 || n == 0) return 0;
+    static_cast<void>(x_rows);
+    static_cast<void>(y_rows);
+    // An offset that keeps every column is no mask, and the shader's offset
+    // then fits in 32 bits.
+    if (offset >= n) masked = 0;
+    std::size_t x_rs, x_cs, y_rs, y_cs;
+    strides(x_col_major != 0, x_cols, x_rs, x_cs);
+    strides(y_col_major != 0, y_cols, y_rs, y_cs);
+    // n + 64: an invocation's column index, stepping by the workgroup's 64,
+    // must not wrap in the shader's 32 bits.
+    if (!fits_u32({m, n + 64, x_off / 4, x_cols, y_off / 4, y_cols}))
+        return fail(unsupported, "mtl5_vulkan_srow_softmax: a size or offset exceeds 32 bits");
+    std::lock_guard<std::mutex> lock(ctx().mutex);
+    if (ctx().lost.load()) return not_ready("mtl5_vulkan_srow_softmax");   // lost while waiting for the lock
+    // One workgroup per row, on a two-dimensional grid, as in srow_reduce.
+    const std::size_t max_x = ctx().props.limits.maxComputeWorkGroupCount[0];
+    const std::size_t gx = std::min(m, max_x), gy = (m + gx - 1) / gx;
+    if (gy > ctx().props.limits.maxComputeWorkGroupCount[1])
+        return fail(unsupported, "mtl5_vulkan_srow_softmax: the matrix has more rows than the device has workgroups");
+    rowsoftmax_shape shape{static_cast<std::uint32_t>(m),      static_cast<std::uint32_t>(n),
+                           static_cast<std::uint32_t>(x_off / 4), static_cast<std::uint32_t>(x_rs),
+                           static_cast<std::uint32_t>(x_cs),   static_cast<std::uint32_t>(y_off / 4),
+                           static_cast<std::uint32_t>(y_rs),   static_cast<std::uint32_t>(y_cs),
+                           static_cast<std::uint32_t>(masked != 0 ? 1 : 0), static_cast<std::uint32_t>(masked != 0 ? offset : 0)};
+    const operand y_op = operand_of({alloc_of(y), y_off / 4, y_rs, y_cs}, m, n, &shape.y_off);
+    const bool    in_place = x == y && x_off == y_off && x_col_major == y_col_major && x_cols == y_cols;
+    if (in_place) {
+        // The shader reads x through binding 2 at y's offset. Bindings 0 and
+        // 1 are not read: y is bound there too, with no offset to rebase.
+        operand unused = y_op;
+        unused.off = nullptr;
+        const operand ops[3] = {unused, unused, y_op};
+        return dispatch_locked(ctx().rowsoftmax_inplace_pipeline, ctx().rowsoftmax_inplace_layout, ops, &shape,
+                               sizeof shape, static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy),
+                               "mtl5_vulkan_srow_softmax");
+    }
+    // Binding 1 is not read by the shader: X is bound there too, with no
+    // offset to rebase (shape.x_off is rebased once, for binding 0).
+    const operand x_op = operand_of({alloc_of(x), x_off / 4, x_rs, x_cs}, m, n, &shape.x_off);
+    operand unused = x_op;
+    unused.off = nullptr;
+    const operand ops[3] = {x_op, unused, y_op};
+    return dispatch_locked(ctx().rowsoftmax_pipeline, ctx().rowsoftmax_layout, ops, &shape, sizeof shape,
+                           static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy), "mtl5_vulkan_srow_softmax");
 }
 
 /// For tests: the width of the panels of the blocked factorizations

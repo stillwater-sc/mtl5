@@ -1,0 +1,100 @@
+#version 450
+// MTL5 -- Y = the softmax of each row of X, in float, for the Vulkan backend
+// (#1120)
+//
+// X and Y are m x n, each addressed by an element offset and a row and a
+// column stride (see sgemm.comp). Under a causal mask (masked != 0) row i
+// spreads over its columns j <= i + offset, and the rest of the row is 0;
+// every row keeps column 0. The host passes masked = 0 for an offset that
+// keeps every column, so offset fits in 32 bits.
+//
+// One workgroup of 64 invocations takes one row, as srowreduce.comp does, in
+// three passes: its maximum, which keeps a NaN (max() of a NaN is undefined
+// in GLSL); the sum of exp(x - max); and y = exp(x - max) / sum. The grid is
+// two-dimensional, so a workgroup past the last row computes nothing but
+// still meets every barrier.
+//
+// Built twice. Out of place, X and Y are two bindings, which SPIR-V assumes
+// do not alias, and the caller passes elements that do not overlap. With
+// INPLACE (srowsoftmax_inplace), for Y the same elements as X, the shader
+// declares the one buffer, Y, and reads X through it at Y's offset: each
+// element is read and then written by the same invocation, after the passes
+// that read the row. Binding 2 is every shader's result (see the descriptor
+// set layout in mtl5_vulkan.cpp); bindings 0 and 1 are unused in place, and
+// binding 1 always.
+layout(local_size_x = 64) in;
+
+#ifdef INPLACE
+layout(std430, set = 0, binding = 2) buffer Y_ { float yv[]; };
+#define xv yv   // not x and y, which would rewrite the swizzle in gl_WorkGroupID.x
+#define X_OFF p.y_off
+#else
+layout(std430, set = 0, binding = 0) readonly buffer X_ { float xv[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer Y_ { float yv[]; };
+#define X_OFF p.x_off
+#endif
+
+layout(push_constant) uniform Shape {
+    uint m, n;
+    uint x_off, x_rs, x_cs;
+    uint y_off, y_rs, y_cs;
+    uint masked, offset;
+} p;
+
+const uint WG = 64;
+shared float partial[WG];
+
+float maxnan(float a, float b) {
+    if (isnan(a)) return a;
+    if (isnan(b)) return b;
+    return max(a, b);
+}
+
+void main() {
+    const uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    const uint t = gl_LocalInvocationID.x;
+    const bool valid = row < p.m;
+    const uint k = (p.masked == 0u || p.offset >= p.n || row >= p.n - 1u - p.offset) ? p.n : row + p.offset + 1u;
+    const uint xb = X_OFF + row * p.x_rs;
+
+    float mx = valid ? xv[xb] : 0.0;
+    if (valid)
+        for (uint j = t; j < k; j += WG) mx = maxnan(mx, xv[xb + j * p.x_cs]);
+    partial[t] = mx;
+    barrier();
+    for (uint s = WG / 2; s > 0; s >>= 1) {
+        if (t < s) partial[t] = maxnan(partial[t], partial[t + s]);
+        barrier();
+    }
+    mx = partial[0];
+    barrier();
+
+    // Each invocation sums its exponentials in blocks of 1024, which it then
+    // adds: one running float sum would stop growing at 2^24, and lose terms
+    // far smaller than it, on a long row. The block's end is computed so that
+    // nothing wraps in 32 bits.
+    float sum = 0.0;
+    if (valid) {
+        const uint span = WG * 1024u;
+        for (uint j0 = t; j0 < k;) {
+            const uint j1 = k - j0 > span ? j0 + span : k;
+            float part = 0.0;
+            for (uint j = j0; j < j1; j += WG) part += exp(xv[xb + j * p.x_cs] - mx);
+            sum += part;
+            if (k - j0 <= span) break;
+            j0 += span;
+        }
+    }
+    partial[t] = sum;
+    barrier();
+    for (uint s = WG / 2; s > 0; s >>= 1) {
+        if (t < s) partial[t] += partial[t + s];
+        barrier();
+    }
+    sum = partial[0];
+
+    if (valid) {
+        const uint yb = p.y_off + row * p.y_rs;
+        for (uint j = t; j < p.n; j += WG) yv[yb + j * p.y_cs] = j < k ? exp(xv[xb + j * p.x_cs] - mx) / sum : 0.0;
+    }
+}

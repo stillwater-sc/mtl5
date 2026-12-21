@@ -97,12 +97,14 @@ compile_all("true" "iface" "Tests/interface" "MTL5::mtl5;Catch2::Catch2WithMain"
 # did not run. It is recognized by Catch2's summary line, in which skipped
 # follows passed directly only when nothing failed. Not by the exit code:
 # Catch2 3.5 exits with the number of failed assertions, so 4 (its
-# all-skipped code) is also four failures (review of #1031).
+# all-skipped code) is also four failures (review of #1031). Catch2 leaves
+# "0 passed" out of the line when every case skipped ("test cases: 10 | 10
+# skipped"), the case of a test file whose every case needs a device (#1120).
 function(mtl5_backend_tests_may_skip prefix)
     foreach(src IN LISTS ARGN)
         get_filename_component(name ${src} NAME_WE)
         set_tests_properties(${prefix}_${name} PROPERTIES
-            SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ \\| +0 passed \\| +[0-9]+ skipped\n")
+            SKIP_REGULAR_EXPRESSION "test cases: +[0-9]+ \\| +(0 passed \\| +)?[0-9]+ skipped\n")
     endforeach()
 endfunction()
 
