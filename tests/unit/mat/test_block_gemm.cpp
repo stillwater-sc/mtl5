@@ -159,9 +159,14 @@ TEST_CASE("block gemm on the host: an expression X that reads Y is evaluated onc
         for (std::size_t j = 0; j < n; ++j) twice(i, j) = Y(i, j) + Y(i, j);
     mult(V, twice, want);
     mult(V, Y + Y, Y);
+    // Counted entry by entry, so a NaN (unequal to everything) is a miss.
+    std::size_t differ = 0;
     double worst = 0;
     for (std::size_t i = 0; i < m; ++i)
-        for (std::size_t j = 0; j < n; ++j) worst = std::max(worst, double(std::fabs(Y(i, j) - want(i, j))) / (1e-30 + std::fabs(want(i, j))));
+        for (std::size_t j = 0; j < n; ++j) {
+            if (!(Y(i, j) == want(i, j))) ++differ;
+            worst = std::max(worst, double(std::fabs(Y(i, j) - want(i, j))) / (1e-30 + std::fabs(want(i, j))));
+        }
     UNSCOPED_INFO("worst relative difference " << worst);
-    CHECK(worst == 0);
+    CHECK(differ == 0);
 }
