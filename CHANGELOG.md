@@ -17,6 +17,7 @@ Also:
 - the symmetric eigensolver and the SVD on CUDA (issue 1087);
 - the Vulkan backend on Qualcomm's own driver, and a faster `strsm.comp` for the Vulkan factorizations (issue 1088);
 - MTL5 on a C++ library without threads, for microcontrollers (issue 1114).
+- `MTL_TREE_DUMP`, which prints an expression-template tree for debugging (#1118).
 
 The fixes: the iterative solvers, the GPU backends and the sweep 1096 follow-ups (issues 1103, 1104, 1105), and `mtl5_bench`'s Vulkan buffer limit.
 
@@ -24,6 +25,7 @@ One source incompatibility (issue 1103): the smoothers `sor`, `backward_sor`, `s
 
 ### Added
 
+- **`MTL_TREE_DUMP(expr, os)` prints an expression-template tree** (#1118, by @avikde). `mtl/debug/expr_tree.hpp` turns each node type of a matrix expression into a readable name and walks the tree through the operand accessors, drawing it with ASCII connectors: `2.0 * A + B - C` prints its `-`, `+` and `*` nodes down to the `dense2D` leaves. Under `NDEBUG` the macro expands to nothing, and neither the expression nor the stream is evaluated. `examples/expression_concepts.cpp` prints its nested tree with it.
 - **Quantized gemv and gemm on the GPU: GGML's Q8_0, Q4_K and Q6_K, and the MX schemes, decoded inside the kernel, on the CUDA, HIP, Metal and Vulkan backends** (issue 1124, for branes-ai/embodied-ai-workloads#6). `mult(W, x, y)` and `mult(W, X, Y)` with a block-quantized `W` read its weights in their encoded form: they are never expanded into floats in memory.
   - **GGML's formats in-tree.** `mtl::ggml::q8_0`, `q4_k` and `q6_k` (`mtl/mat/ggml_schemes.hpp`) are BlockSchemes ported from ggml and pinned to the GGUF byte layout, each with `decode` and `decode_element`. `ggml::fp16_to_float` decodes binary16 exactly, subnormals included. This reverses #629's decision to leave GGML's formats with their consumer: a GPU kernel can only decode a layout it knows. The decoders match synapse's `dequantize` bit for bit over random blocks, NaN and infinite scales included. `THIRD_PARTY_NOTICES.md` carries ggml's MIT license.
   - **`mat::block_matrix<S, Space>`** (`mtl/mat/block_matrix.hpp`) owns a copy of a `block_matrix_view<S>`'s bytes in a memory space: the host's, or a GPU backend's device or shared memory. On the host, `view()` gives the bytes back as a view, and `mult(W, x, y)` (`mtl/operation/block_mult.hpp`) is the view's.
