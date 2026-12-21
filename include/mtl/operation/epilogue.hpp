@@ -107,12 +107,12 @@ void epilogue_host(MC& C, const VB* b, activation act, const MR* R) {
         for (SC j = 0; j < C.num_cols(); ++j) {
             T v = static_cast<T>(C(i + SR(bc), j + SC(bc)));
             if constexpr (!std::is_void_v<VB>)
-                if (b != nullptr) v += static_cast<T>((*b)(j));
+                if (b != nullptr) v = v + static_cast<T>((*b)(j));   // Scalar has +, not +=
             if constexpr (Activates) v = activate(v, act);
             if constexpr (!std::is_void_v<MR>)
                 if (R != nullptr) {
                     constexpr std::size_t br = index_base_of<MR>();
-                    v += static_cast<T>((*R)(i + SR(br), j + SC(br)));
+                    v = v + static_cast<T>((*R)(i + SR(br), j + SC(br)));
                 }
             C(i + SR(bc), j + SC(bc)) = v;
         }

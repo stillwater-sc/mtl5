@@ -23,7 +23,7 @@ static_assert(gelu_compiles<mat::dense2D<double>>);
 static_assert(!gelu_compiles<mat::dense2D<int>>);
 static_assert(!gelu_compiles<mat::dense2D<std::complex<double>>>);
 
-// An ordered field with no exp, erfc or tanh: bias_add and residual_add take
+// An ordered field with no exp, erfc or tanh, and no +=: bias_add and residual_add take
 // it, since they do not instantiate the activations; gelu and silu would not.
 namespace plain {
 struct field {
@@ -36,7 +36,6 @@ struct field {
     friend constexpr field operator*(field a, field b) { return field(a.v * b.v); }
     friend constexpr field operator/(field a, field b) { return field(a.v / b.v); }
     friend constexpr field operator-(field a) { return field(-a.v); }
-    field& operator+=(field o) { v += o.v; return *this; }
     friend constexpr auto operator<=>(field a, field b) = default;
 };
 } // namespace plain
