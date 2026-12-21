@@ -59,6 +59,10 @@ enum class path : std::size_t {
     potrf_vulkan,   ///< interface::vulkan::potrf, cholesky_factor blocked on the GPU (#1022)
     potrf_vulkan_host, ///< interface::vulkan::potrf handing the factorization to host LAPACK (#1022)
     potrs_vulkan,   ///< interface::vulkan::potrs, cholesky_solve for device memory, on the host (#1022)
+    row_reduce_metal,  ///< interface::metal::row_reduce, MTL5's MSL kernel (#1123)
+    row_reduce_cuda,   ///< interface::cuda::row_reduce, MTL5's kernel through NVRTC (#1123)
+    row_reduce_hip,    ///< interface::hip::row_reduce, MTL5's kernel through hipRTC (#1123)
+    row_reduce_vulkan, ///< interface::vulkan::row_reduce, MTL5's srowreduce shader (#1123)
     count_
 };
 

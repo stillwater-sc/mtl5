@@ -8,7 +8,7 @@ MTL5 runs dense `float` and `double` products, LU and Cholesky factorizations, a
 cmake -B build -DMTL5_WITH_HIP=ON -DCMAKE_PREFIX_PATH=/opt/rocm
 ```
 
-The backend is header-only C++ over the C APIs of the HIP runtime, rocBLAS and rocSOLVER, so the host compiler (gcc or clang) builds it: hipcc is not involved, and no MTL5 code is compiled for the GPU. `MTL5::hip` is an interface target that links ROCm's `hip::host` (which defines `__HIP_PLATFORM_AMD__`), `roc::rocblas` and `roc::rocsolver`, and defines `MTL5_HAS_HIP`. Code built without it is unchanged. ROCm's `hip` package configuration looks for `hipcc` and the device libraries (`AMDDeviceLibs`), though the build never runs them. A full ROCm installation has both; a minimal one needs `hip-dev`, `rocblas-dev`, `rocsolver-dev` and `rocm-device-libs`.
+The backend is header-only C++ over the C APIs of the HIP runtime, rocBLAS, rocSOLVER and hipRTC, so the host compiler (gcc or clang) builds it: hipcc is not involved. `MTL5::hip` is an interface target that links ROCm's `hip::host` (which defines `__HIP_PLATFORM_AMD__`), `roc::rocblas`, `roc::rocsolver` and `hiprtc::hiprtc`, and defines `MTL5_HAS_HIP`. MTL5's own kernels (the row reductions, #1123) are the CUDA backend's source (`device_kernel_source.hpp`), compiled by hipRTC at their first use, once per process and architecture (the device's `gcnArchName`), and loaded as a module (`hip_rtc.hpp`); see the CUDA backend for the decision. hipRTC ships in `hip-dev` and `hip-runtime-amd`. Code built without it is unchanged. ROCm's `hip` package configuration looks for `hipcc` and the device libraries (`AMDDeviceLibs`), though the build never runs them. A full ROCm installation has both; a minimal one needs `hip-dev`, `rocblas-dev`, `rocsolver-dev` and `rocm-device-libs`.
 
 ```cmake
 target_link_libraries(my_app PRIVATE MTL5::hip)
@@ -53,6 +53,7 @@ auto C = mtl::to_host(dC);
 | `lu_solve(LU, pivot, x, b)` | the factor and `dense_vector`s, all in HIP memory | `rocsolver_<t>getrs` |
 | `cholesky_factor(A)` | `dense2D` in HIP memory | `rocsolver_<t>potrf` |
 | `cholesky_solve(L, x, b)` | the factor and `dense_vector`s, all in HIP memory | `rocsolver_<t>potrs` |
+| `row_max(A, r)`, `row_sum(A, r)`, `row_sum_squares(A, r)` | `dense2D` and `dense_vector`, all in HIP memory | MTL5's kernel, through hipRTC: one block of 128 threads per row |
 
 - **`float` and `double`,** one value type across the operands of a call. Other element types, and custom number types, take the host routines in shared memory and do not compile in device memory. A non-default `Accumulator` (#585) never reaches the GPU either.
 - **Placement follows the operands.** Every operand in HIP device or shared memory, mixed freely, runs on the GPU. A pinned operand keeps the call off the GPU: with shared and pinned operands it runs on the host, and with a device-memory operand it does not compile, since the host cannot read that operand. Copy it to device or shared memory first. The dispatch trace counts `gemm_hip`, `gemv_hip`, `getrf_hip`, `getrs_hip`, `potrf_hip` and `potrs_hip`.

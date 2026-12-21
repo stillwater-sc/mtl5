@@ -1,0 +1,68 @@
+#version 450
+// MTL5 -- r[i] = the maximum, the sum or the sum of squares of row i of A, in
+// float, for the Vulkan backend (#1123)
+//
+// A is m x n, addressed by an element offset and a row and a column stride
+// (see sgemm.comp); r has m elements. op is the reduction: 0 the maximum, 1
+// the sum, 2 the sum of squares (mtl::row_reduction).
+//
+// One workgroup of 64 invocations reduces one row, as sgemv.comp does: each
+// invocation reduces a strided share of the row, and the 64 partial results
+// are combined in shared memory as a tree. The grid is two-dimensional, so m
+// may exceed the device's limit on workgroups in one dimension.
+//
+// The maximum propagates a NaN, as the host's row_max does: max() of a NaN is
+// undefined in GLSL, so a NaN operand is tested for and kept. Each
+// invocation's maximum starts from the row's first element, which every row
+// has (the host checks n > 0 for the maximum), so an invocation with no
+// share of a short row leaves the result unchanged.
+layout(local_size_x = 64) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer A_ { float a[]; };
+// Binding 2 is every shader's result (see the descriptor set layout in
+// mtl5_vulkan.cpp); binding 1, a second input elsewhere, is not used here.
+layout(std430, set = 0, binding = 2) writeonly buffer R_ { float r[]; };
+
+layout(push_constant) uniform Shape {
+    uint m, n;
+    uint a_off, a_rs, a_cs;
+    uint r_off;
+    uint op;
+} p;
+
+const uint WG = 64;
+shared float partial[WG];
+
+float combine(float x, float y) {
+    if (p.op != 0u) return x + y;
+    if (isnan(x)) return x;
+    if (isnan(y)) return y;
+    return max(x, y);
+}
+
+void main() {
+    const uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    const uint t = gl_LocalInvocationID.x;
+    float acc = 0.0;
+    if (row < p.m) {
+        const uint base = p.a_off + row * p.a_rs;
+        if (p.op == 0u) {
+            acc = a[base];
+            for (uint j = t; j < p.n; j += WG) acc = combine(acc, a[base + j * p.a_cs]);
+        } else if (p.op == 1u) {
+            for (uint j = t; j < p.n; j += WG) acc += a[base + j * p.a_cs];
+        } else {
+            for (uint j = t; j < p.n; j += WG) {
+                const float v = a[base + j * p.a_cs];
+                acc += v * v;
+            }
+        }
+    }
+    partial[t] = acc;
+    barrier();
+    for (uint s = WG / 2; s > 0; s >>= 1) {
+        if (t < s) partial[t] = combine(partial[t], partial[t + s]);
+        barrier();
+    }
+    if (t == 0 && row < p.m) r[p.r_off + row] = partial[0];
+}

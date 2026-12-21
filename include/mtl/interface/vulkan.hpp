@@ -27,6 +27,9 @@
 //     when neither B's columns nor A's rows are adjacent in memory;
 //   - mult(A, x, y) for a dense2D<float> and dense_vector<float>s all in
 //     Vulkan memory, through src/vulkan/sgemv.comp.
+//   - row_max, row_sum and row_sum_squares(A, r) for a dense2D<float> and a
+//     dense_vector<float> in Vulkan memory, through src/vulkan/srowreduce.comp
+//     (#1123).
 //   - lu_factor and cholesky_factor for a dense2D<float> in Vulkan memory,
 //     blocked: the host factors each narrow panel, and the GPU, through
 //     MTL5's shaders, interchanges the rows, solves the panel's block row or
@@ -67,6 +70,7 @@
 
 #include <mtl/detail/dispatch_trace.hpp>
 #include <mtl/detail/pivot_test.hpp>
+#include <mtl/detail/row_reduction.hpp>
 #include <mtl/interface/device_fallback.hpp>
 #include <mtl/mat/dense2D.hpp>
 #include <mtl/memory/copy.hpp>
@@ -243,6 +247,34 @@ void gemv(const M& A, const VIn& x, VOut& y) {
     const auto hx = x.data();
     runtime::vulkan::check(mtl5_vulkan_sgemv(a.col_major, m, n, a.object, a.offset, a.stored_rows, a.stored_cols,
                                              hx.object, hx.offset, hy.object, hy.offset));
+}
+
+/// Whether row_max, row_sum and row_sum_squares<Accumulator>(A, r) run on
+/// Vulkan (#1123): a dense2D<float> and a dense_vector<float> in Vulkan
+/// memory, under the default accumulator.
+template <typename Accumulator, typename M, typename V>
+inline constexpr bool row_reduce_dispatches_v = std::is_void_v<Accumulator> && detail::is_vulkan_dense2D_float<M>::value
+                                                && detail::is_vulkan_dense_vector_float<V>::value;
+
+/// r[i] = the reduction of row i of A, on the GPU, through
+/// src/vulkan/srowreduce.comp. The caller (mtl::row_max and the row sums)
+/// has checked r's size, and that a maximum's rows have columns. An r that
+/// shares storage with A goes through a temporary.
+template <typename M, typename V>
+void row_reduce(const M& A, V& r, row_reduction kind) {
+    if (detail::shares_storage(r, A)) {
+        detail::temporary_of_t<V> t(r.size());   // see gemm
+        row_reduce(A, t, kind);
+        ::mtl::copy(t, r);
+        return;
+    }
+    const auto m = static_cast<std::size_t>(A.num_rows());
+    const auto n = static_cast<std::size_t>(A.num_cols());
+    if (m == 0) return;
+    const auto a  = detail::operand(A);
+    const auto hr = r.data();
+    runtime::vulkan::check(mtl5_vulkan_srow_reduce(static_cast<int>(kind), m, n, a.col_major, a.object, a.offset,
+                                                   a.stored_rows, a.stored_cols, hr.object, hr.offset));
 }
 
 /// Whether lu_factor<Accumulator>(A, pivot) and cholesky_factor<Accumulator>(A)

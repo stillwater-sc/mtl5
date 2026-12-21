@@ -27,6 +27,9 @@
 //     dense2D<float> (and dense_vector<float>s) in Metal memory (part 2).
 //     cholesky_factor factors blocks on the GPU, and with LAPACK linked runs
 //     on the host below cholesky_gpu_min_order (#1036).
+//   - row_max, row_sum and row_sum_squares(A, r) for a dense2D<float> and a
+//     dense_vector<float> in Metal memory, through MTL5's own MSL kernel,
+//     compiled at first use (#1123).
 //
 // A factorization runs out of place, from a device copy of A into A. When MPS
 // reports a failure, or the factor has a pivot the host routine would reject
@@ -51,6 +54,7 @@
 
 #include <mtl/detail/dispatch_trace.hpp>
 #include <mtl/detail/pivot_test.hpp>
+#include <mtl/detail/row_reduction.hpp>
 #include <mtl/interface/device_fallback.hpp>
 #include <mtl/mat/dense2D.hpp>
 #include <mtl/memory/copy.hpp>
@@ -197,6 +201,34 @@ void gemv(const M& A, const VIn& x, VOut& y) {
     const auto hx = x.data();
     runtime::metal::check(mtl5_metal_sgemv(a.col_major, m, n, a.object, a.offset, a.stored_rows, a.stored_cols,
                                            hx.object, hx.offset, hy.object, hy.offset));
+}
+
+/// Whether row_max, row_sum and row_sum_squares<Accumulator>(A, r) run on
+/// Metal (#1123): a dense2D<float> and a dense_vector<float> in Metal memory,
+/// under the default accumulator.
+template <typename Accumulator, typename M, typename V>
+inline constexpr bool row_reduce_dispatches_v = std::is_void_v<Accumulator> && detail::is_metal_dense2D_float<M>::value
+                                                && detail::is_metal_dense_vector_float<V>::value;
+
+/// r[i] = the reduction of row i of A, on the GPU, through MTL5's MSL kernel
+/// srowreduce (src/mtl5_metal.mm). The caller (mtl::row_max and the row sums)
+/// has checked r's size, and that a maximum's rows have columns. An r that
+/// shares storage with A goes through a temporary.
+template <typename M, typename V>
+void row_reduce(const M& A, V& r, row_reduction kind) {
+    if (detail::shares_storage(r, A)) {
+        V t(r.size());
+        row_reduce(A, t, kind);
+        ::mtl::copy(t, r);
+        return;
+    }
+    const auto m = static_cast<std::size_t>(A.num_rows());
+    const auto n = static_cast<std::size_t>(A.num_cols());
+    if (m == 0) return;
+    const auto a  = detail::operand(A);
+    const auto hr = r.data();
+    runtime::metal::check(mtl5_metal_srow_reduce(static_cast<int>(kind), m, n, a.col_major, a.object, a.offset,
+                                                 a.stored_rows, a.stored_cols, hr.object, hr.offset));
 }
 
 /// Whether lu_factor<Accumulator>(A, pivot) and cholesky_factor<Accumulator>(A)

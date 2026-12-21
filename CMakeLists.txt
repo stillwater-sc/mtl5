@@ -749,7 +749,9 @@ if(MTL5_WITH_CUDA)
     find_package(CUDAToolkit REQUIRED)
     add_library(mtl5_cuda INTERFACE)
     add_library(MTL5::cuda ALIAS mtl5_cuda)
-    target_link_libraries(mtl5_cuda INTERFACE mtl5 CUDA::cudart CUDA::cublas CUDA::cusolver)
+    # NVRTC compiles MTL5's own kernels at run time (cuda_rtc.hpp, #1123), so the
+    # backend stays header-only.
+    target_link_libraries(mtl5_cuda INTERFACE mtl5 CUDA::cudart CUDA::cublas CUDA::cusolver CUDA::nvrtc)
     target_compile_definitions(mtl5_cuda INTERFACE MTL5_HAS_CUDA)
     set_target_properties(mtl5_cuda PROPERTIES EXPORT_NAME cuda)
     message(STATUS "CUDA backend: CUDA toolkit ${CUDAToolkit_VERSION} at ${CUDAToolkit_LIBRARY_DIR}")
@@ -766,9 +768,12 @@ if(MTL5_WITH_HIP)
     find_package(hip REQUIRED CONFIG)
     find_package(rocblas REQUIRED CONFIG)
     find_package(rocsolver REQUIRED CONFIG)
+    # hipRTC compiles MTL5's own kernels at run time (hip_rtc.hpp, #1123), so the
+    # backend stays header-only. It ships with hip-dev and hip-runtime-amd.
+    find_package(hiprtc REQUIRED CONFIG)
     add_library(mtl5_hip INTERFACE)
     add_library(MTL5::hip ALIAS mtl5_hip)
-    target_link_libraries(mtl5_hip INTERFACE mtl5 hip::host roc::rocblas roc::rocsolver)
+    target_link_libraries(mtl5_hip INTERFACE mtl5 hip::host roc::rocblas roc::rocsolver hiprtc::hiprtc)
     target_compile_definitions(mtl5_hip INTERFACE MTL5_HAS_HIP)
     set_target_properties(mtl5_hip PROPERTIES EXPORT_NAME hip)
     message(STATUS "HIP backend: HIP ${hip_VERSION}, rocBLAS ${rocblas_VERSION}, rocSOLVER ${rocsolver_VERSION}")
@@ -790,10 +795,12 @@ if(MTL5_WITH_VULKAN)
     # Each entry is <embedded name>:<source>[:<macro>]. The sgemm shaders are
     # also built with ACCUMULATE, for the later parts of a long inner index,
     # and with UPDATE (C += A * B), for the factorizations' trailing updates.
-    # saxpy2d, srowperm and strsm serve the blocked LU and Cholesky.
+    # saxpy2d, srowperm and strsm serve the blocked LU and Cholesky; srowreduce is
+    # the row reductions (#1123).
     foreach(entry sgemm:sgemm sgemm_acc:sgemm:ACCUMULATE sgemm_staged:sgemm_staged
                   sgemm_staged_acc:sgemm_staged:ACCUMULATE sgemm_upd:sgemm:UPDATE
-                  sgemm_staged_upd:sgemm_staged:UPDATE sgemv:sgemv saxpy2d:saxpy2d srowperm:srowperm strsm:strsm)
+                  sgemm_staged_upd:sgemm_staged:UPDATE sgemv:sgemv saxpy2d:saxpy2d srowperm:srowperm strsm:strsm
+                  srowreduce:srowreduce)
         string(REPLACE ":" ";" _parts "${entry}")
         list(GET _parts 0 _name)
         list(GET _parts 1 shader)

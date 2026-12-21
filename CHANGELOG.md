@@ -7,6 +7,17 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Added
 
+- **Row reductions on the host and on every GPU backend** (issue 1123, for branes-ai/embodied-ai-workloads#6). `row_max(A, r)`, `row_sum(A, r)` and `row_sum_squares(A, r)` set `r[i]` to the maximum, the sum or the sum of squares of row `i` of `A` (`mtl/operation/row_reduce.hpp`). Softmax (issue 1120) and the layer and RMS norms (issue 1121) will be built on them.
+  - **On the host,** for any `Matrix` and `Vector`. The row sums take an `Accumulator` (#585), as `sum` does. `row_max` keeps a NaN, as `max` does (#690), and refuses a matrix that has rows but no columns.
+  - **On the GPU,** when `A` and `r` are a `dense2D` and a `dense_vector` in one backend's memory. These are MTL5's first kernels of its own on CUDA, HIP and Metal:
+    - Vulkan: a new shader, `src/vulkan/srowreduce.comp`;
+    - Metal: an MSL kernel compiled at first use;
+    - CUDA and HIP: one CUDA C++ source, `interface/device_kernel_source.hpp`, compiled at first use by NVRTC and hipRTC.
+  - **CUDA and HIP stay header-only** (the decision of 2026-12-20, over a compiled `.cu` library). `MTL5::cuda` now also links `CUDA::nvrtc`, and `MTL5::hip` links `hiprtc::hiprtc`. The CUDA kernels need CUDA 12.0, for `cudaLibraryLoadData`. The CI lanes, which have no GPU, compile the kernels through NVRTC and hipRTC.
+  - **`float` on every backend, and `double` on CUDA and HIP.** The issue's f16 input waits for an f16 element type, which MTL5 does not have.
+  - **The dispatch trace** counts `row_reduce_metal`, `row_reduce_cuda`, `row_reduce_hip` and `row_reduce_vulkan`. Vulkan's profiler has a seventh kernel, `srowreduce`.
+  - **Tests.** `test_row_reduce` checks the host operation. One set of device cases, `tests/unit/device/row_reduce_cases.hpp`, runs on each backend: sizes off the workgroup size, both orientations, device and shared memory, 70,000 rows, NaN and -inf, and rows without columns.
+
 - **MTL5 builds for microcontrollers whose C++ library has no threads** (issue 1114, for branes-ai/embodied-ai-workloads#79). Found on the Arduino Ventuno Q's STM32H5F5 (Cortex-M33), whose Arduino Zephyr core builds sketches with `-fno-exceptions -fno-rtti` against a libstdc++ without gthreads and Zephyr's minimal C++ library. A sketch that includes `<mtl/mtl.hpp>` now builds and runs there (with the board's GCC 14.3), and LU matches the host to six digits. `docs/getting-started/microcontrollers.md` has the details.
   - **`MTL5_HAS_THREADS`** (`mtl/detail/threads.hpp`) is detected like `MTL5_HAS_EXCEPTIONS`: it is 0 for libstdc++ without gthreads, and you can override it.
   - **A serial `thread_pool` when it is 0.** It has the same interface and contract with a size of always 1, so every region runs on the caller and kernels give their one-thread results. `MTL5_SHARED_POOL` and `MTL5_POOL_SPIN` are an error in that mode.

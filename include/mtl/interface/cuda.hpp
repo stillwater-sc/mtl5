@@ -24,6 +24,9 @@
 //   - eigenvalue_symmetric and eigen_symmetric through cusolverDn<t>syevd,
 //     and the three forms of svd through cusolverDn<t>gesvd (#1087). Their
 //     results are host containers, as their signatures fix.
+//   - row_max, row_sum and row_sum_squares for a dense2D and a dense_vector
+//     of float or double in CUDA memory, through MTL5's own kernel, compiled
+//     by NVRTC at first use (cuda_rtc.hpp, #1123).
 //
 // cuBLAS and cuSOLVER read column-major storage, so a row-major matrix is its
 // stored transpose: products pass the transpose flags that give the right
@@ -55,6 +58,8 @@
 #include <cusolverDn.h>
 
 #include <mtl/detail/pivot_test.hpp>
+#include <mtl/detail/row_reduction.hpp>
+#include <mtl/interface/cuda_rtc.hpp>
 #include <mtl/interface/cuda_runtime.hpp>
 #include <mtl/interface/device_fallback.hpp>
 #include <mtl/mat/dense2D.hpp>
@@ -464,6 +469,56 @@ void gemv(const M& A, const VIn& x, VOut& y) {
         detail::check_blas(detail::gemv(detail::blas(), CUBLAS_OP_N, m, n, &one, A.data(), m, x.data(), &zero, y.data()),
                            "cublas gemv");
     detail::finish("mult");
+}
+
+/// Whether row_max, row_sum and row_sum_squares<Accumulator>(A, r) run on
+/// CUDA (#1123): a dense2D and a dense_vector of one value type, float or
+/// double, in CUDA memory the GPU reads, under the default accumulator.
+template <typename Accumulator, typename M, typename V>
+inline constexpr bool row_reduce_dispatches_v = [] {
+    if constexpr (std::is_void_v<Accumulator> && detail::is_cuda_dense2D<M>::value
+                  && detail::is_cuda_dense_vector<V>::value)
+        return detail::same_value_v<M, V>;
+    else
+        return false;
+}();
+
+/// r[i] = the reduction of row i of A, on the GPU, through MTL5's kernel
+/// (device_kernel_source.hpp), compiled by NVRTC at first use. The caller
+/// (mtl::row_max and the row sums) has checked r's size, and that a
+/// maximum's rows have columns. An r that shares storage with A goes through
+/// a temporary.
+template <typename M, typename V>
+void row_reduce(const M& A, V& r, row_reduction kind) {
+    using T = typename V::value_type;
+    if (detail::shares_storage(r, A)) {
+        V t(r.size());
+        row_reduce(A, t, kind);
+        ::mtl::copy(t, r);
+        return;
+    }
+    unsigned long long m = static_cast<std::size_t>(A.num_rows());
+    unsigned long long n = static_cast<std::size_t>(A.num_cols());
+    if (m == 0) return;
+    if (n == 0) {   // no columns: the sums are zero (row_max refused this)
+        runtime::cuda::check(cudaMemset(r.data(), 0, m * sizeof(T)), "row reduction");
+        detail::finish("row reduction");
+        return;
+    }
+    if (m > static_cast<unsigned long long>(INT_MAX))
+        throw std::length_error("row reduction: more rows than a CUDA grid has blocks");
+    // A row-major A has its rows adjacent; a column-major one, its columns.
+    unsigned long long rs = detail::row_major_v<M> ? n : 1, cs = detail::row_major_v<M> ? 1 : m;
+    const T* a = A.data();
+    T*       out = r.data();
+    unsigned op = static_cast<unsigned>(kind);
+    void* args[] = {&a, &out, &m, &n, &rs, &cs, &op};
+    const cudaKernel_t k =
+        detail::kernel(std::is_same_v<T, float> ? "mtl5_srow_reduce" : "mtl5_drow_reduce");
+    runtime::cuda::check(cudaLaunchKernel(reinterpret_cast<const void*>(k), dim3(static_cast<unsigned>(m)),
+                                          dim3(interface::detail::row_reduce_threads), args, 0, nullptr),
+                         "row reduction");
+    detail::finish("row reduction");
 }
 
 /// lu_factor on the GPU: P*A = L*U, with L (unit diagonal) below the diagonal

@@ -8,7 +8,7 @@ MTL5 runs dense `float` products, LU and Cholesky factorizations, and their solv
 cmake -B build -DMTL5_WITH_METAL=ON      # Apple platforms only
 ```
 
-Metal and MPS are Objective-C APIs, and MTL5 is header-only C++. The option builds one Objective-C++ file, `src/mtl5_metal.mm`, into the `MTL5::metal` library. A target that links `MTL5::metal` gets `MTL5_HAS_METAL`, and with it `runtime::metal` and the MPS dispatch in `include/mtl/interface/metal.hpp`. Everything else is unchanged, including code built without the option.
+Metal and MPS are Objective-C APIs, and MTL5 is header-only C++. The option builds one Objective-C++ file, `src/mtl5_metal.mm`, into the `MTL5::metal` library. A target that links `MTL5::metal` gets `MTL5_HAS_METAL`, and with it `runtime::metal` and the MPS dispatch in `include/mtl/interface/metal.hpp`. Everything else is unchanged, including code built without the option. MTL5's own kernels (the row reductions, #1123) are MSL source in `src/mtl5_metal.mm`, compiled with `newLibraryWithSource` at their first use, once per process, with fast math off (the row maximum tests for a NaN).
 
 ```cmake
 target_link_libraries(my_app PRIVATE MTL5::metal)
@@ -50,8 +50,9 @@ auto C = mtl::to_host(dC);               // back
 | `lu_solve(LU, pivot, x, b)` | the factor, and `dense_vector<float>`s, all in Metal memory | `MPSMatrixSolveLU` |
 | `cholesky_factor(A)` | `dense2D<float>` in Metal memory | a blocked factorization: `MPSMatrixDecompositionCholesky` on the diagonal blocks, `MPSMatrixSolveTriangular` and `MPSMatrixMultiplication` for the rest. With LAPACK linked, the host's `spotrf` below `cholesky_gpu_min_order` (see below) |
 | `cholesky_solve(L, x, b)` | the factor, and `dense_vector<float>`s, all in Metal memory | `MPSMatrixSolveCholesky` |
+| `row_max(A, r)`, `row_sum(A, r)`, `row_sum_squares(A, r)` | `dense2D<float>` and `dense_vector<float>`, all in Metal memory | MTL5's MSL kernel `srowreduce`: one threadgroup of 64 threads per row |
 
-- **Placement follows the operands.** A call whose operands are all in Metal memory (device or shared, mixed) runs on the GPU, with two exceptions, both under Factorizations: with LAPACK linked, `cholesky_factor` of a matrix of order below `cholesky_gpu_min_order` runs on the CPU; and a factorization that MPS reports as failed, or whose factor has a pivot the host would reject, is redone by the host routine. The dispatch trace counts these calls as `gemm_metal`, `gemv_metal`, `getrf_metal`, `getrs_metal`, `potrf_metal` and `potrs_metal`, whichever processor finishes them. Only the LAPACK hand-off of `cholesky_factor` also counts as `potrf_metal_host`; a host routine redoing a failed factorization counts nothing extra.
+- **Placement follows the operands.** A call whose operands are all in Metal memory (device or shared, mixed) runs on the GPU, with two exceptions, both under Factorizations: with LAPACK linked, `cholesky_factor` of a matrix of order below `cholesky_gpu_min_order` runs on the CPU; and a factorization that MPS reports as failed, or whose factor has a pivot the host would reject, is redone by the host routine. The dispatch trace counts these calls as `gemm_metal`, `gemv_metal`, `getrf_metal`, `getrs_metal`, `potrf_metal`, `potrs_metal` and `row_reduce_metal`, whichever processor finishes them. Only the LAPACK hand-off of `cholesky_factor` also counts as `potrf_metal_host`; a host routine redoing a failed factorization counts nothing extra.
 - **Orientation is free.** MPS reads row-major matrices; a column-major operand is its stored transpose, and the backend passes MPS the transpose flags that give the right product.
 - **Aliasing.** A result that shares a buffer with an operand is computed through a temporary, as the host kernels do.
 - **Synchronous.** Each call waits for its command buffer, as phase 1 of the design promises. Streams come later.

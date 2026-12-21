@@ -11,6 +11,7 @@
 // It defines MTL5_HAS_DEVICE_BACKEND when a backend is linked. Without one it
 // declares nothing, and the operations compile as before.
 #include <mtl/detail/dispatch_trace.hpp>
+#include <mtl/detail/row_reduction.hpp>
 
 #if defined(MTL5_HAS_METAL)
 #include <mtl/interface/metal.hpp>
@@ -119,6 +120,24 @@ template <typename Accumulator, typename M>
 inline constexpr bool svd_dispatches_v = false
 #if defined(MTL5_HAS_CUDA)
     || cuda::svd_dispatches_v<Accumulator, M>
+#endif
+    ;
+
+/// Whether row_max, row_sum and row_sum_squares<Accumulator> on A into r run
+/// on a device backend (#1123).
+template <typename Accumulator, typename M, typename V>
+inline constexpr bool row_reduce_dispatches_v = false
+#if defined(MTL5_HAS_METAL)
+    || metal::row_reduce_dispatches_v<Accumulator, M, V>
+#endif
+#if defined(MTL5_HAS_CUDA)
+    || cuda::row_reduce_dispatches_v<Accumulator, M, V>
+#endif
+#if defined(MTL5_HAS_HIP)
+    || hip::row_reduce_dispatches_v<Accumulator, M, V>
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    || vulkan::row_reduce_dispatches_v<Accumulator, M, V>
 #endif
     ;
 
@@ -296,6 +315,35 @@ void potrs(const M& F, VX& x, const VB& b, HostSolve&& host_solve) {
     }
 #endif
     static_cast<void>(host_solve);
+}
+
+/// r[i] = the reduction of row i of A, on the device (#1123).
+template <typename M, typename V>
+void row_reduce(const M& A, V& r, row_reduction kind) {
+#if defined(MTL5_HAS_METAL)
+    if constexpr (metal::row_reduce_dispatches_v<void, M, V>) {
+        MTL5_DISPATCH_HIT(row_reduce_metal);
+        return metal::row_reduce(A, r, kind);
+    }
+#endif
+#if defined(MTL5_HAS_CUDA)
+    if constexpr (cuda::row_reduce_dispatches_v<void, M, V>) {
+        MTL5_DISPATCH_HIT(row_reduce_cuda);
+        return cuda::row_reduce(A, r, kind);
+    }
+#endif
+#if defined(MTL5_HAS_HIP)
+    if constexpr (hip::row_reduce_dispatches_v<void, M, V>) {
+        MTL5_DISPATCH_HIT(row_reduce_hip);
+        return hip::row_reduce(A, r, kind);
+    }
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    if constexpr (vulkan::row_reduce_dispatches_v<void, M, V>) {
+        MTL5_DISPATCH_HIT(row_reduce_vulkan);
+        return vulkan::row_reduce(A, r, kind);
+    }
+#endif
 }
 
 /// The eigenvalues of the symmetric matrix in A's lower triangle, ascending,
