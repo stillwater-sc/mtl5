@@ -212,6 +212,7 @@ TEMPLATE_LIST_TEST_CASE("mult_batched on the device: the refusals", "[mult_batch
     static_assert(!batched_takes<by_value<T>, DV, DV>);
     static_assert(!batched_takes<DV, by_value<T>, DV>);
     static_assert(!batched_takes<DV, DV, by_value<T>>);
+    static_assert(!batched_takes<DV, DV, const DV>);   // results that yield const matrices
     std::vector<mat_in<T, dev, R>> A, B, one;   // device matrices are moved, not copied
     for (int i = 0; i < 2; ++i) {
         A.emplace_back(3, 3);

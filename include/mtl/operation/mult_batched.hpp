@@ -301,6 +301,13 @@ inline constexpr bool lvalue_elements_v = std::is_lvalue_reference_v<std::ranges
                                           std::is_lvalue_reference_v<std::ranges::range_reference_t<const RB>> &&
                                           std::is_lvalue_reference_v<std::ranges::range_reference_t<RC>>;
 
+// Whether a range of results yields matrices the call may write: not const,
+// tested on the range's reference before the element type is stripped of
+// it, and not read-only views.
+template <typename RC>
+inline constexpr bool writable_elements_v =
+    WritableResult<std::remove_reference_t<std::ranges::range_reference_t<RC>>>;
+
 } // namespace detail
 
 #ifdef MTL5_HAS_DEVICE_BACKEND
@@ -363,7 +370,7 @@ void mult_strided_batched(const MA& A, const MB& B, MC& C, std::size_t batch) {
 /// B and C.
 template <Scalar S, std::ranges::forward_range RA, std::ranges::forward_range RB, std::ranges::forward_range RC>
     requires (std::ranges::sized_range<const RA> && std::ranges::sized_range<const RB> &&
-              std::ranges::forward_range<const RA> && std::ranges::forward_range<const RB> && std::ranges::sized_range<RC> &&
+              std::ranges::forward_range<const RA> && std::ranges::forward_range<const RB> && std::ranges::sized_range<RC> && detail::writable_elements_v<RC> &&
               ((detail::HostFieldMatrix<detail::range_matrix_t<RA>> && detail::HostFieldMatrix<detail::range_matrix_t<RB>> &&
                 detail::HostFieldMatrix<detail::range_matrix_t<RC>>)
                MTL5_BATCHED_DEVICE(RA, RB, RC)))
@@ -391,7 +398,7 @@ void mult_batched(S alpha, const RA& A, const RB& B, S beta, RC&& C, gemm_op op_
 /// C_i = A_i B_i for every matrix of the ranges A, B and C.
 template <std::ranges::forward_range RA, std::ranges::forward_range RB, std::ranges::forward_range RC>
     requires (std::ranges::sized_range<const RA> && std::ranges::sized_range<const RB> &&
-              std::ranges::forward_range<const RA> && std::ranges::forward_range<const RB> && std::ranges::sized_range<RC> &&
+              std::ranges::forward_range<const RA> && std::ranges::forward_range<const RB> && std::ranges::sized_range<RC> && detail::writable_elements_v<RC> &&
               ((detail::HostFieldMatrix<detail::range_matrix_t<RA>> && detail::HostFieldMatrix<detail::range_matrix_t<RB>> &&
                 detail::HostFieldMatrix<detail::range_matrix_t<RC>>)
                MTL5_BATCHED_DEVICE(RA, RB, RC)))

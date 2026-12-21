@@ -1595,34 +1595,40 @@ enum part : std::uint32_t { whole = 0, on_and_below = 1, above = 2 };
 int axpy_locked(std::size_t m, std::size_t n, strided x, strided y, float alpha, float beta, part which,
                 const char* what) {
     if (m == 0 || n == 0) return 0;
-    const std::size_t gx = (n + 15) / 16;
     const auto& limits = ctx().props.limits;
-    if (gx > limits.maxComputeWorkGroupCount[0])
-        return fail(unsupported, std::string(what) + ": the block needs more workgroups than the device allows");
-    // A tall block goes in blocks of rows, as many as one dispatch's
-    // workgroups down can cover (8 rows each), as sgemm_locked does (#1104):
-    // a batched gemm's products may be as tall as a single one (#1119).
-    // `which` compares an element's row with its column, so each block keeps
-    // its rows' index from r0: the diagonal parts are only taken whole.
-    const std::size_t most_rows = which == whole ? std::size_t{8} * limits.maxComputeWorkGroupCount[1] : m;
+    // A tall or wide block goes in blocks, as many rows and columns as one
+    // dispatch's workgroups can cover (8 rows and 16 columns each), as
+    // sgemm_locked does (#1104): a batched gemm's products may be as tall or
+    // as wide as a single one (#1119). `which` compares an element's row with
+    // its column, which a block counts from its own corner, so the diagonal
+    // parts are only taken whole.
+    const bool split = which == whole;
+    const std::size_t most_rows = split ? std::size_t{8} * limits.maxComputeWorkGroupCount[1] : m;
+    const std::size_t most_cols = split ? std::size_t{16} * limits.maxComputeWorkGroupCount[0] : n;
     const auto u32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
     for (std::size_t r0 = 0; r0 < m; r0 += most_rows) {
-        const std::size_t mb = std::min(most_rows, m - r0), gy = (mb + 7) / 8;
-        if (gy > limits.maxComputeWorkGroupCount[1])
-            return fail(unsupported, std::string(what) + ": the block needs more workgroups than the device allows");
-        const strided xb{x.a, x.off + r0 * x.rs, x.rs, x.cs}, yb{y.a, y.off + r0 * y.rs, y.rs, y.cs};
-        axpy_shape shape{u32(mb), u32(n), u32(xb.off), u32(x.rs), u32(x.cs), u32(yb.off), u32(y.rs), u32(y.cs),
-                         alpha, beta, which};
-        const operand xo = operand_of(xb, mb, n, &shape.x_off);
-        const operand ops[3] = {xo, {xo.a, xo.lo, xo.hi, nullptr}, operand_of(yb, mb, n, &shape.y_off)};
-        // Its work, for the dispatch budget, as sgemm_locked counts it: every
-        // invocation of each 16 x 8 workgroup, 2 FLOPs (a multiply-add) each,
-        // so that a batch of scalings alone is split into submissions too.
-        const double flops = 2.0 * static_cast<double>(gx * 16) * static_cast<double>(gy * 8);
-        if (int rc = dispatch_locked(ctx().axpy_pipeline, ctx().axpy_layout, ops, &shape, sizeof shape, u32(gx),
-                                     u32(gy), what, flops);
-            rc != 0)
-            return rc;
+        for (std::size_t c0 = 0; c0 < n; c0 += most_cols) {
+            const std::size_t mb = std::min(most_rows, m - r0), nb = std::min(most_cols, n - c0);
+            const std::size_t gx = (nb + 15) / 16, gy = (mb + 7) / 8;
+            if (gx > limits.maxComputeWorkGroupCount[0] || gy > limits.maxComputeWorkGroupCount[1])
+                return fail(unsupported,
+                            std::string(what) + ": the block needs more workgroups than the device allows");
+            const strided xb{x.a, x.off + r0 * x.rs + c0 * x.cs, x.rs, x.cs};
+            const strided yb{y.a, y.off + r0 * y.rs + c0 * y.cs, y.rs, y.cs};
+            axpy_shape shape{u32(mb),     u32(nb),   u32(xb.off), u32(x.rs), u32(x.cs),
+                             u32(yb.off), u32(y.rs), u32(y.cs),   alpha,     beta, which};
+            const operand xo = operand_of(xb, mb, nb, &shape.x_off);
+            const operand ops[3] = {xo, {xo.a, xo.lo, xo.hi, nullptr}, operand_of(yb, mb, nb, &shape.y_off)};
+            // Its work, for the dispatch budget, as sgemm_locked counts it:
+            // every invocation of each 16 x 8 workgroup, 2 FLOPs (a
+            // multiply-add) each, so that a batch of scalings alone is split
+            // into submissions too.
+            const double flops = 2.0 * static_cast<double>(gx * 16) * static_cast<double>(gy * 8);
+            if (int rc = dispatch_locked(ctx().axpy_pipeline, ctx().axpy_layout, ops, &shape, sizeof shape, u32(gx),
+                                         u32(gy), what, flops);
+                rc != 0)
+                return rc;
+        }
     }
     return 0;
 }

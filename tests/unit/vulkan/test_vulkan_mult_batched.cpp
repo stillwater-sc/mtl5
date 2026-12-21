@@ -156,3 +156,24 @@ TEST_CASE("mult_strided_batched on Vulkan: scalings alone keep to the dispatch b
         for (std::size_t c = 0; c < n; ++c) want(r, c) = 2.0f * want(r, c);
     CHECK(same(to_host(C), want));
 }
+
+TEST_CASE("mult_strided_batched on Vulkan: a product wider than one dispatch", "[vulkan][mult_batched][1119]") {
+    mult_batched_backend::require_device();
+    // 1,200,000 columns need 75,000 workgroups of 16 columns across, past the
+    // 65,535 Vulkan guarantees, on the scaled path and on alpha == 0.
+    const std::size_t n = 1200000;
+    HM hA(1, 1), hB(1, n), hC(1, n);
+    hA(0, 0) = 3.0f;
+    for (std::size_t c = 0; c < n; ++c) {
+        hB(0, c) = float(c % 7);
+        hC(0, c) = float(c % 5);
+    }
+    const DM A = to_device(hA), B = to_device(hB);
+    for (const auto [alpha, beta] : {std::pair{2.0f, -1.0f}, std::pair{0.0f, 2.0f}}) {
+        DM C = to_device(hC);
+        HM want = hC;
+        mtl::mult_strided_batched(alpha, A, B, beta, C, 1);
+        mtl::mult_strided_batched(alpha, hA, hB, beta, want, 1);
+        CHECK(same(to_host(C), want));
+    }
+}
