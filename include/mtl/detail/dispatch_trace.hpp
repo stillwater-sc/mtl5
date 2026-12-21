@@ -75,6 +75,12 @@ enum class path : std::size_t {
     epilogue_cuda,      ///< interface::cuda::epilogue, MTL5's kernel through NVRTC (#1122)
     epilogue_hip,       ///< interface::hip::epilogue, MTL5's kernel through hipRTC (#1122)
     epilogue_vulkan,    ///< interface::vulkan::epilogue, MTL5's sepilogue shader (#1122)
+    gemm_strided_batched_metal,   ///< interface::metal::gemm_strided_batched, MPS batched (#1119)
+    gemm_strided_batched_cuda,    ///< interface::cuda::gemm_strided_batched, cublas?gemmStridedBatched (#1119)
+    gemm_strided_batched_hip,     ///< interface::hip::gemm_strided_batched, rocblas_?gemm_strided_batched (#1119)
+    gemm_batched_metal,           ///< interface::metal::gemm_batched, MPS, one command buffer (#1119)
+    gemm_batched_cuda,            ///< interface::cuda::gemm_batched, cublas?gemmBatched (#1119)
+    gemm_batched_hip,             ///< interface::hip::gemm_batched, rocblas_?gemm_batched (#1119)
     count_
 };
 

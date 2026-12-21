@@ -12,7 +12,10 @@
 // declares nothing, and the operations compile as before.
 #include <cstddef>
 
+#include <ranges>
+
 #include <mtl/detail/activation.hpp>
+#include <mtl/detail/gemm_op.hpp>
 #include <mtl/detail/dispatch_trace.hpp>
 #include <mtl/detail/row_reduction.hpp>
 
@@ -205,6 +208,37 @@ inline constexpr bool epilogue_dispatches_v = epilogue_writable<MC>() && (false
     || vulkan::epilogue_dispatches_v<MC, VB, MR>
 #endif
     );
+
+
+/// Whether mult_strided_batched runs on a device backend (#1119); Vulkan is not
+/// dispatched yet.
+template <typename MA, typename MB, typename MC>
+inline constexpr bool gemm_strided_batched_dispatches_v = false
+#if defined(MTL5_HAS_METAL)
+    || metal::gemm_strided_batched_dispatches_v<MA, MB, MC>
+#endif
+#if defined(MTL5_HAS_CUDA)
+    || cuda::gemm_strided_batched_dispatches_v<MA, MB, MC>
+#endif
+#if defined(MTL5_HAS_HIP)
+    || hip::gemm_strided_batched_dispatches_v<MA, MB, MC>
+#endif
+    ;
+
+/// Whether mult_batched runs on a device backend (#1119); Vulkan is not
+/// dispatched yet.
+template <typename MA, typename MB, typename MC>
+inline constexpr bool gemm_batched_dispatches_v = false
+#if defined(MTL5_HAS_METAL)
+    || metal::gemm_batched_dispatches_v<MA, MB, MC>
+#endif
+#if defined(MTL5_HAS_CUDA)
+    || cuda::gemm_batched_dispatches_v<MA, MB, MC>
+#endif
+#if defined(MTL5_HAS_HIP)
+    || hip::gemm_batched_dispatches_v<MA, MB, MC>
+#endif
+    ;
 
 template <typename MA, typename MB, typename MC>
 void gemm(const MA& A, const MB& B, MC& C) {
@@ -519,6 +553,55 @@ auto gesvd(const M& A, svd_u want_u, bool thin_v) {
     if constexpr (cuda::svd_dispatches_v<void, M>) {
         MTL5_DISPATCH_HIT(gesvd_cuda);
         return cuda::gesvd(A, want_u, thin_v);
+    }
+#endif
+}
+
+
+template <typename T, typename MA, typename MB, typename MC>
+void gemm_strided_batched(T alpha, const MA& A, const MB& B, T beta, MC& C, std::size_t batch, ::mtl::gemm_op op_a,
+                          ::mtl::gemm_op op_b) {
+#if defined(MTL5_HAS_METAL)
+    if constexpr (metal::gemm_strided_batched_dispatches_v<MA, MB, MC>) {
+        MTL5_DISPATCH_HIT(gemm_strided_batched_metal);
+        return metal::gemm_strided_batched(alpha, A, B, beta, C, batch, op_a, op_b);
+    }
+#endif
+#if defined(MTL5_HAS_CUDA)
+    if constexpr (cuda::gemm_strided_batched_dispatches_v<MA, MB, MC>) {
+        MTL5_DISPATCH_HIT(gemm_strided_batched_cuda);
+        return cuda::gemm_strided_batched(alpha, A, B, beta, C, batch, op_a, op_b);
+    }
+#endif
+#if defined(MTL5_HAS_HIP)
+    if constexpr (hip::gemm_strided_batched_dispatches_v<MA, MB, MC>) {
+        MTL5_DISPATCH_HIT(gemm_strided_batched_hip);
+        return hip::gemm_strided_batched(alpha, A, B, beta, C, batch, op_a, op_b);
+    }
+#endif
+}
+
+template <typename T, typename RA, typename RB, typename RC>
+void gemm_batched(T alpha, const RA& A, const RB& B, T beta, RC& C, ::mtl::gemm_op op_a, ::mtl::gemm_op op_b) {
+    using MA = std::remove_cvref_t<std::ranges::range_value_t<RA>>;
+    using MB = std::remove_cvref_t<std::ranges::range_value_t<RB>>;
+    using MC = std::remove_cvref_t<std::ranges::range_value_t<RC>>;
+#if defined(MTL5_HAS_METAL)
+    if constexpr (metal::gemm_batched_dispatches_v<MA, MB, MC>) {
+        MTL5_DISPATCH_HIT(gemm_batched_metal);
+        return metal::gemm_batched(alpha, A, B, beta, C, op_a, op_b);
+    }
+#endif
+#if defined(MTL5_HAS_CUDA)
+    if constexpr (cuda::gemm_batched_dispatches_v<MA, MB, MC>) {
+        MTL5_DISPATCH_HIT(gemm_batched_cuda);
+        return cuda::gemm_batched(alpha, A, B, beta, C, op_a, op_b);
+    }
+#endif
+#if defined(MTL5_HAS_HIP)
+    if constexpr (hip::gemm_batched_dispatches_v<MA, MB, MC>) {
+        MTL5_DISPATCH_HIT(gemm_batched_hip);
+        return hip::gemm_batched(alpha, A, B, beta, C, op_a, op_b);
     }
 #endif
 }

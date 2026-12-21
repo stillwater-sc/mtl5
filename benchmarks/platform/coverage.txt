@@ -78,6 +78,7 @@ operation/ger.hpp                   bench   blas2/ger/
 # -- BLAS 3 -------------------------------------------------------------------
 operation/mult.hpp                  bench   blas3/gemm/          # also gemv, mixed and integer gemm
 operation/gemmt.hpp                 bench   blas3/gemmt/
+operation/mult_batched.hpp          bench   blas3/gemm_strided_batched/   # the ranges form shares its code
 operation/symm.hpp                  bench   blas3/symm/
 operation/syrk.hpp                  bench   blas3/syrk/
 operation/syr2k.hpp                 bench   blas3/syr2k/

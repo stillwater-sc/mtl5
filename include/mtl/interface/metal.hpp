@@ -53,9 +53,12 @@
 // host (to_host) or convert it to float first.
 #if defined(MTL5_HAS_METAL)
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <limits>
+#include <ranges>
 #include <stdexcept>
 #include <type_traits>
 #include <vector>
@@ -64,6 +67,7 @@
 #include <mtl/detail/pivot_test.hpp>
 #include <mtl/detail/row_reduction.hpp>
 #include <mtl/detail/activation.hpp>
+#include <mtl/detail/gemm_op.hpp>
 #include <mtl/detail/same_object.hpp>
 #include <mtl/interface/device_fallback.hpp>
 #include <mtl/mat/dense2D.hpp>
@@ -393,6 +397,163 @@ void epilogue(MC& C, const VB* b, ::mtl::activation act, const MR* R) {
         }
     runtime::metal::check(mtl5_metal_sepilogue(m, n, static_cast<int>(act), c_col_major ? 1 : 0, hc.object, hc.offset,
                                                c_col_major ? m : n, bo, boff, r_col_major, ro, roff, r_cols));
+}
+
+namespace detail {
+// Matrix i of a stack along X's rows (each r x c, batch of them) as the
+// row-major block MPS reads. A row-major X_i is a block of its own; a
+// column-major one is stored as X_i^T, a c x r block i * r columns on in
+// rows of batch * r floats, so MPS sees it transposed (transposed = true).
+template <typename M>
+mtl5_metal_block stacked_block(const M& X, std::size_t i, std::size_t r, std::size_t c, std::size_t batch) {
+    const auto h = X.data();
+    if constexpr (std::is_same_v<typename M::orientation, tag::col_major>)
+        return {h.object, h.offset + i * r * sizeof(float), c, r, batch * r};
+    else
+        return {h.object, h.offset + i * r * c * sizeof(float), r, c, c};
+}
+template <typename M>
+inline constexpr bool stored_transposed_v = std::is_same_v<typename M::orientation, tag::col_major>;
+
+// Runs C_i = alpha op(A_i) op(B_i) + beta C_i over blocks already laid out,
+// m x n x k per product, with C's blocks as stored (C_i or, col-major,
+// C_i^T). With alpha == 0 or k == 0 neither A nor B is read: C_i = beta C_i,
+// as a product of zero blocks.
+template <typename MA, typename MB, typename MC>
+void run_many(float alpha, float beta, std::size_t m, std::size_t n, std::size_t k, bool ta, bool tb,
+              std::vector<mtl5_metal_block>& a, std::vector<mtl5_metal_block>& b, std::vector<mtl5_metal_block>& c) {
+    constexpr bool c_tr = stored_transposed_v<MC>;
+    const std::size_t count = c.size();
+    if (k == 0 || alpha == 0.0f) {
+        if (beta == 1.0f) return;
+        if (beta == 0.0f) {
+            for (const auto& x : c)
+                if (x.stride == x.cols)   // one run of rows * cols floats
+                    runtime::metal::check(mtl5_metal_fill_zero(const_cast<void*>(x.object), x.offset,
+                                                               x.rows * x.cols * sizeof(float)));
+                else
+                    for (std::size_t r = 0; r < x.rows; ++r)
+                        runtime::metal::check(mtl5_metal_fill_zero(const_cast<void*>(x.object),
+                                                                   x.offset + r * x.stride * sizeof(float),
+                                                                   x.cols * sizeof(float)));
+            return;
+        }
+        const std::size_t rows = c_tr ? n : m, cols = c_tr ? m : n, z = std::max(rows, cols);
+        temporary_of_t<MC> Z(z, 1);
+        const auto hz = Z.data();
+        runtime::metal::check(mtl5_metal_fill_zero(hz.object, hz.offset, z * sizeof(float)));
+        std::vector<mtl5_metal_block> za(count, {hz.object, hz.offset, rows, 1, 1});
+        std::vector<mtl5_metal_block> zb(count, {hz.object, hz.offset, 1, cols, cols});
+        runtime::metal::check(mtl5_metal_sgemm_many(count, 0, 0, rows, cols, 1, 0.0f, beta, za.data(), zb.data(), c.data()));
+        return;
+    }
+    // op(A_i) is MPS's left operand as stored, transposed when the product
+    // wants A_i^T xor the block is stored as A_i^T; likewise B.
+    const bool la = ta != stored_transposed_v<MA>, lb = tb != stored_transposed_v<MB>;
+    int rc = 0;
+    if constexpr (!c_tr) {
+        rc = mtl5_metal_sgemm_many(count, la, lb, m, n, k, alpha, beta, a.data(), b.data(), c.data());
+    } else {
+        // C_i stored as C_i^T = op(B_i)^T op(A_i)^T.
+        rc = mtl5_metal_sgemm_many(count, !lb, !la, n, m, k, alpha, beta, b.data(), a.data(), c.data());
+    }
+    runtime::metal::check(rc);
+}
+} // namespace detail
+
+/// Whether mult_strided_batched(alpha, A, B, beta, C, batch, ...) runs on
+/// Metal (#1119): three dense2D<float> in Metal memory, C writable.
+template <typename MA, typename MB, typename MC>
+inline constexpr bool gemm_strided_batched_dispatches_v = [] {
+    if constexpr (detail::is_metal_dense2D_float<MA>::value && detail::is_metal_dense2D_float<MB>::value &&
+                  detail::is_metal_dense2D_float<MC>::value)
+        return !MC::read_only;
+    else
+        return false;
+}();
+
+/// Whether mult_batched(alpha, A, B, beta, C, ...) runs on Metal (#1119),
+/// for ranges of these matrix types.
+template <typename MA, typename MB, typename MC>
+inline constexpr bool gemm_batched_dispatches_v = gemm_strided_batched_dispatches_v<MA, MB, MC>;
+
+/// C_i = alpha op(A_i) op(B_i) + beta C_i on the GPU: one MPS
+/// multiplication per product, all of them in one command buffer. The caller
+/// (mtl::mult_strided_batched) has checked the shapes, and that C has rows
+/// and columns. An A or B over C's storage is copied first.
+template <typename MA, typename MB, typename MC>
+void gemm_strided_batched(float alpha, const MA& A, const MB& B, float beta, MC& C, std::size_t batch,
+                          ::mtl::gemm_op op_a, ::mtl::gemm_op op_b) {
+    if (detail::shares_storage(C, A)) {
+        detail::temporary_of_t<MA> t(A.num_rows(), A.num_cols());
+        ::mtl::copy(A, t);
+        gemm_strided_batched(alpha, t, B, beta, C, batch, op_a, op_b);
+        return;
+    }
+    if (detail::shares_storage(C, B)) {
+        detail::temporary_of_t<MB> t(B.num_rows(), B.num_cols());
+        ::mtl::copy(B, t);
+        gemm_strided_batched(alpha, A, t, beta, C, batch, op_a, op_b);
+        return;
+    }
+    const bool ta = op_a == ::mtl::gemm_op::trans, tb = op_b == ::mtl::gemm_op::trans;
+    const std::size_t ar = static_cast<std::size_t>(A.num_rows()) / batch, ac = static_cast<std::size_t>(A.num_cols());
+    const std::size_t br = static_cast<std::size_t>(B.num_rows()) / batch, bc = static_cast<std::size_t>(B.num_cols());
+    const std::size_t m = static_cast<std::size_t>(C.num_rows()) / batch, n = static_cast<std::size_t>(C.num_cols());
+    const std::size_t k = ta ? ar : ac;
+    std::vector<mtl5_metal_block> a, b, c;
+    for (std::size_t i = 0; i < batch; ++i) {
+        a.push_back(detail::stacked_block(A, i, ar, ac, batch));
+        b.push_back(detail::stacked_block(B, i, br, bc, batch));
+        c.push_back(detail::stacked_block(C, i, m, n, batch));
+    }
+    detail::run_many<MA, MB, MC>(alpha, beta, m, n, k, ta, tb, a, b, c);
+}
+
+/// C_i = alpha op(A_i) op(B_i) + beta C_i on the GPU for ranges of
+/// matrices, in one command buffer. The caller (mtl::mult_batched) has
+/// checked the shapes, that no two results share storage, and that C's
+/// matrices have rows and columns. When a result shares storage with an
+/// input, every input is copied first.
+template <typename RA, typename RB, typename RC>
+void gemm_batched(float alpha, const RA& A, const RB& B, float beta, RC& C, ::mtl::gemm_op op_a,
+                  ::mtl::gemm_op op_b) {
+    using MA = std::remove_cvref_t<std::ranges::range_value_t<RA>>;
+    using MB = std::remove_cvref_t<std::ranges::range_value_t<RB>>;
+    using MC = std::remove_cvref_t<std::ranges::range_value_t<RC>>;
+    // Two results over one storage would be written twice. The caller sees
+    // only the same object; here the handles show any overlap.
+    for (auto i = std::ranges::begin(C); i != std::ranges::end(C); ++i)
+        for (auto j = std::next(i); j != std::ranges::end(C); ++j)
+            if (detail::shares_storage(*i, *j))
+                throw std::invalid_argument("mtl::mult_batched: two of the results share storage");
+    bool overlap = false;
+    for (const auto& c : C) {
+        for (const auto& x : A) overlap = overlap || detail::shares_storage(c, x);
+        for (const auto& x : B) overlap = overlap || detail::shares_storage(c, x);
+        if (overlap) break;
+    }
+    if (overlap) {
+        std::vector<detail::temporary_of_t<MA>> ta;
+        std::vector<detail::temporary_of_t<MB>> tb;
+        for (const auto& x : A) { ta.emplace_back(x.num_rows(), x.num_cols()); ::mtl::copy(x, ta.back()); }
+        for (const auto& x : B) { tb.emplace_back(x.num_rows(), x.num_cols()); ::mtl::copy(x, tb.back()); }
+        gemm_batched(alpha, ta, tb, beta, C, op_a, op_b);
+        return;
+    }
+    const bool ta = op_a == ::mtl::gemm_op::trans, tb = op_b == ::mtl::gemm_op::trans;
+    const auto& a0 = *std::ranges::begin(A);
+    const auto& c0 = *std::ranges::begin(C);
+    const std::size_t m = static_cast<std::size_t>(c0.num_rows()), n = static_cast<std::size_t>(c0.num_cols());
+    const std::size_t k = ta ? static_cast<std::size_t>(a0.num_rows()) : static_cast<std::size_t>(a0.num_cols());
+    std::vector<mtl5_metal_block> a, b, c;
+    for (const auto& x : A)
+        a.push_back(detail::stacked_block(x, 0, static_cast<std::size_t>(x.num_rows()), static_cast<std::size_t>(x.num_cols()), 1));
+    for (const auto& x : B)
+        b.push_back(detail::stacked_block(x, 0, static_cast<std::size_t>(x.num_rows()), static_cast<std::size_t>(x.num_cols()), 1));
+    for (const auto& x : C)
+        c.push_back(detail::stacked_block(x, 0, m, n, 1));
+    detail::run_many<MA, MB, MC>(alpha, beta, m, n, k, ta, tb, a, b, c);
 }
 
 /// Whether lu_factor<Accumulator>(A, pivot) and cholesky_factor<Accumulator>(A)
