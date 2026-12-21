@@ -5,6 +5,23 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ## [Unreleased]
 
+## [5.30.0] - 2026-12-21
+
+Features since 5.29.0, so it is a minor release. The main one is the device operations a transformer stage needs on a GPU (for branes-ai/embodied-ai-workloads#6), each on the host and on the CUDA, HIP, Metal and Vulkan backends:
+- quantized gemv and gemm with GGML's Q8_0, Q4_K and Q6_K formats in-tree, decoded inside the kernel (issue 1124);
+- batched and strided gemm (issue 1119);
+- row reductions, row-wise softmax with a causal mask, and layer and RMS norm (issues 1123, 1120, 1121);
+- bias add, GELU, SiLU and residual add on a gemm's result (issue 1122).
+
+Also:
+- the symmetric eigensolver and the SVD on CUDA (issue 1087);
+- the Vulkan backend on Qualcomm's own driver, and a faster `strsm.comp` for the Vulkan factorizations (issue 1088);
+- MTL5 on a C++ library without threads, for microcontrollers (issue 1114).
+
+The fixes: the iterative solvers, the GPU backends and the sweep 1096 follow-ups (issues 1103, 1104, 1105), and `mtl5_bench`'s Vulkan buffer limit.
+
+One source incompatibility (issue 1103): the smoothers `sor`, `backward_sor`, `symmetric_sor`, `gauss_seidel`, `backward_gauss_seidel`, `symmetric_gauss_seidel` and `jacobi`, and the `ssor` preconditioner, no longer take a temporary matrix, since they keep a reference to it. A call such as `sor(A + B)` used within one full expression compiled before and no longer does: keep the matrix in a named variable, or use the coordinate2D forms, which keep a copy. By the version policy a breaking change is a MINOR release; MAJOR stays at 5.
+
 ### Added
 
 - **Quantized gemv and gemm on the GPU: GGML's Q8_0, Q4_K and Q6_K, and the MX schemes, decoded inside the kernel, on the CUDA, HIP, Metal and Vulkan backends** (issue 1124, for branes-ai/embodied-ai-workloads#6). `mult(W, x, y)` and `mult(W, X, Y)` with a block-quantized `W` read its weights in their encoded form: they are never expanded into floats in memory.
@@ -79,6 +96,10 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
   - **Turnip's GPU gemm is about 1.4 times faster** (62–71 GFLOP/s against 46–49). The factorizations are within 3% on the two drivers.
   - **The GPU loses to 4 CPU cores everywhere,** by 2.1 times (LU at 4096) to 3.9 times (Cholesky).
 - **The two Adreno boards' sessions in `benchmarks/data`** (issue 1088, #1099, #1100): two large Vulkan sessions each for evk-iq8275 and arduino-ventuno-q, one at `ec3258e` (the driver page's numbers) and one with #1097. The backends page now shows the Ventuno's GPU gemm at 62–72 GFLOP/s, up from about 17 in its earlier medium session.
+
+### Changed
+
+- **BREAKING: the smoothers and `ssor` reject a temporary matrix at compile time** (issue 1103, from sweep #1096; #1108). `sor`, `backward_sor`, `symmetric_sor`, `gauss_seidel`, `backward_gauss_seidel`, `symmetric_gauss_seidel`, `jacobi` and the `ssor` preconditioner keep a reference to their matrix, so a temporary left it dangling once the full expression ended; their rvalue constructors are deleted. A call such as `sor(A + B)` used within one full expression compiled in 5.29.0 and no longer does: keep the matrix in a named variable, or use the coordinate2D forms, which keep a copy.
 
 ### Fixed
 
