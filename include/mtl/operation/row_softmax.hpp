@@ -20,7 +20,9 @@
 // Operands that are all in one device backend's memory run on its GPU (#1017),
 // through interface/device_dispatch.hpp, as row_max does: two dense2D<float>
 // in CUDA, HIP, Metal or Vulkan memory, and on CUDA and HIP also double.
-// Every other operand computes here, on the host, in X's value type.
+// Every other operand computes here, on the host, in X's value type. The
+// operands' elements are a Field, so integer matrices do not compile: their
+// probabilities would truncate to 0.
 #include <cstddef>
 #include <stdexcept>
 #include <string>
@@ -60,6 +62,11 @@ void check_row_softmax(const MX& X, const MY& Y, const char* who) {
 
 // Y may be X itself: each element of a row is read for the maximum, read for
 // its exponential, which is written in its place, and then scaled where it is.
+// The row's sum is taken in blocks of softmax_block exponentials, each summed
+// on its own: a float row of more than 2^24 ones would otherwise stop
+// growing at 2^24, and blocks also shorten the rounding's chain of additions.
+inline constexpr std::size_t softmax_block = 1024;
+
 template <typename MX, typename MY>
 void row_softmax_host(const MX& X, MY& Y, bool masked, std::size_t offset) {
     using T  = typename MX::value_type;
@@ -79,11 +86,16 @@ void row_softmax_host(const MX& X, MY& Y, bool masked, std::size_t offset) {
         T mx = x(i, 0);
         for (SC j = 1; j < k; ++j) max_propagating_nan(mx, x(i, j));
         T s = math::zero<T>();
-        for (SC j = 0; j < k; ++j) {
-            using std::exp;
-            const T e = exp(x(i, j) - mx);
-            s += e;
-            y(i, j) = static_cast<R>(e);
+        for (SC j0 = 0; j0 < k; j0 += SC(softmax_block)) {
+            const SC j1 = k - j0 < SC(softmax_block) ? k : j0 + SC(softmax_block);
+            T part = math::zero<T>();
+            for (SC j = j0; j < j1; ++j) {
+                using std::exp;
+                const T e = exp(x(i, j) - mx);
+                part += e;
+                y(i, j) = static_cast<R>(e);
+            }
+            s += part;
         }
         for (SC j = 0; j < k; ++j) y(i, j) = static_cast<R>(static_cast<T>(y(i, j)) / s);
         for (SC j = k; j < n; ++j) y(i, j) = math::zero<R>();
@@ -100,7 +112,7 @@ void row_softmax(const MX& X, MY& Y, bool masked, std::size_t offset, const char
     } else
 #endif
     {
-        if constexpr (Matrix<MX> && Matrix<MY>) {
+        if constexpr (FieldMatrix<MX> && FieldMatrix<MY>) {
             if (X.num_rows() == 0 || X.num_cols() == 0) return;
             // Y itself is X in place (see row_softmax_host). Any other Y over
             // X's storage, such as a view of it, goes through a temporary, as
@@ -124,7 +136,7 @@ void row_softmax(const MX& X, MY& Y, bool masked, std::size_t offset, const char
 
 /// Y(i, j) = the softmax of row i of X at column j. Y may be X.
 template <typename MX, typename MY>
-    requires ((Matrix<MX> && Matrix<MY>)
+    requires ((FieldMatrix<MX> && FieldMatrix<MY>)
 #ifdef MTL5_HAS_DEVICE_BACKEND
               || interface::device::row_softmax_dispatches_v<MX, MY>
 #endif
@@ -136,7 +148,7 @@ void row_softmax(const MX& X, MY& Y) {
 /// The softmax of each row of X over its columns j <= i + mask.offset; the
 /// columns past them are 0 in Y. Y may be X.
 template <typename MX, typename MY>
-    requires ((Matrix<MX> && Matrix<MY>)
+    requires ((FieldMatrix<MX> && FieldMatrix<MY>)
 #ifdef MTL5_HAS_DEVICE_BACKEND
               || interface::device::row_softmax_dispatches_v<MX, MY>
 #endif

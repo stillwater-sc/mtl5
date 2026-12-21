@@ -12,6 +12,13 @@
 
 using namespace mtl;
 
+// Integer matrices are refused at compile time: their softmax would truncate.
+template <typename MX, typename MY>
+concept softmax_compiles = requires(const MX& X, MY& Y) { row_softmax(X, Y); };
+static_assert(softmax_compiles<mat::dense2D<double>, mat::dense2D<double>>);
+static_assert(!softmax_compiles<mat::dense2D<int>, mat::dense2D<double>>);
+static_assert(!softmax_compiles<mat::dense2D<double>, mat::dense2D<int>>);
+
 namespace {
 
 // The softmax of x[0..k) as the formula gives it, in long double.
@@ -174,6 +181,21 @@ TEST_CASE("row_softmax: float, column-major and one-based operands", "[row_softm
             CHECK(C(i, j) == want(i, j));
             CHECK(Q(i + 1, j + 1) == want(i, j));
         }
+}
+
+TEST_CASE("row_softmax: a float row longer than 2^24", "[row_softmax][1120]") {
+    // 2^25 zeros: each exponential is 1, and a float sum that adds them one
+    // at a time stops at 2^24, which would make each probability 2^-24.
+    const std::size_t n = std::size_t(1) << 25;
+    mat::dense2D<float> X(1, n);
+    for (std::size_t j = 0; j < n; ++j) X(0, j) = 0.0f;
+    row_softmax(X, X);
+    CHECK(X(0, 0) == std::ldexp(1.0f, -25));
+    CHECK(X(0, n - 1) == std::ldexp(1.0f, -25));
+    mat::dense2D<float> Z = {{0.0f, 0.0f}};
+    row_softmax(Z, Z);
+    CHECK(Z(0, 0) == 0.5f);
+    CHECK(Z(0, 1) == 0.5f);
 }
 
 TEST_CASE("row_softmax: empty matrices and wrong shapes", "[row_softmax][1120]") {
