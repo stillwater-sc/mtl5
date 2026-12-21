@@ -618,7 +618,79 @@ kernel void sblockgemv(device const uchar* w [[buffer(0)]], device const float* 
     }
     if (t == 0u && i < p.rows) y[p.y_off + i] = partial[0];
 }
+struct blockgemm_shape { uint scheme, m, n, k, row_bytes, w_off, x_off, x_rs, x_cs, y_off, y_rs, y_cs; };
+
+// Weight j of a row, decoded alone, with the arithmetic of bg_unit_dot.
+inline float bg_weight(uint scheme, device const uchar* row, uint j) {
+    const uint t = j % 32u;
+    if (scheme == 0u) {          // mxint8
+        device const uchar* b = row + (j / 32u) * 33u;
+        if (b[0] == 255u) return as_type<float>(0x7fc00000u);
+        return bg_int8(b[1 + t]) * 0.015625f * bg_e8m0(b[0]);
+    }
+    if (scheme == 1u) {          // mxfp4
+        device const uchar* b = row + (j / 32u) * 17u;
+        if (b[0] == 255u) return as_type<float>(0x7fc00000u);
+        const uint v = b[1 + (t & 15u)];
+        return bg_e2m1(t < 16u ? (v & 15u) : (v >> 4)) * bg_e8m0(b[0]);
+    }
+    if (scheme == 2u) {          // q8_0
+        device const uchar* b = row + (j / 32u) * 34u;
+        return bg_int8(b[2 + t]) * bg_fp16(b);
+    }
+    if (scheme == 3u) {          // q4_k
+        device const uchar* b = row + (j / 256u) * 144u;
+        const uint s = (j % 256u) / 32u;
+        device const uchar* q = b + 4;
+        uint sc, m;
+        if (s < 4u) { sc = q[s] & 63u; m = q[s + 4] & 63u; }
+        else { sc = (q[s + 4] & 15u) | ((q[s - 4] >> 6) << 4); m = (q[s + 4] >> 4) | ((q[s] >> 6) << 4); }
+        const uint v = b[16 + (s / 2u) * 32u + t];
+        return bg_fp16(b) * float(sc) * float((s % 2u == 0u) ? (v & 15u) : (v >> 4)) - bg_fp16(b + 2) * float(m);
+    }
+    device const uchar* b = row + (j / 256u) * 210u;   // q6_k
+    const uint r = (j % 256u) / 32u, h = r / 4u, k = r % 4u;
+    const uint lo = b[64u * h + t + 32u * (k % 2u)], hi = b[128u + 32u * h + t];
+    const int qv = int(((k < 2u) ? (lo & 15u) : (lo >> 4)) | (((hi >> (2u * k)) & 3u) << 4)) - 32;
+    return bg_fp16(b + 208) * bg_int8(b[192u + 8u * h + 2u * k + t / 16u]) * float(qv);
+}
+
+// Y (m x n) = W (m x k) X (k x n) for block-quantized W (#1124), as the
+// CUDA and HIP kernel mtl5_block_gemm computes it: a threadgroup of 256
+// threads a 32 x 32 tile of Y, decoding the tile's weights into threadgroup
+// memory 32 steps of k at a time. X and Y are addressed by an element offset
+// and a row and a column stride; k is a multiple of 32.
+kernel void sblockgemm(device const uchar* w [[buffer(0)]], device const float* x [[buffer(1)]],
+                       device float* y [[buffer(2)]], constant blockgemm_shape& p [[buffer(3)]],
+                       uint2 g [[threadgroup_position_in_grid]], uint2 l2 [[thread_position_in_threadgroup]]) {
+    // Position attributes are all vectors or all scalars in one kernel.
+    threadgroup float ws[32][33];
+    threadgroup float xs[32][33];
+    const uint t = l2.x, tr = t / 32u, tc = t % 32u, i0 = g.y * 32u, j0 = g.x * 32u;
+    float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    for (uint k0 = 0; k0 < p.k; k0 += 32u) {
+        for (uint e = t; e < 1024u; e += 256u) {
+            const uint r = e / 32u, c = e % 32u;
+            ws[r][c] = i0 + r < p.m ? bg_weight(p.scheme, w + p.w_off + (i0 + r) * p.row_bytes, k0 + c) : 0.0f;
+            xs[r][c] = j0 + c < p.n ? x[p.x_off + (k0 + r) * p.x_rs + (j0 + c) * p.x_cs] : 0.0f;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint l = 0; l < 32u; ++l) {
+            const float b = xs[l][tc];
+            for (uint q = 0; q < 4u; ++q) acc[q] += ws[tr + 8u * q][l] * b;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    for (uint q = 0; q < 4u; ++q) {
+        const uint i = i0 + tr + 8u * q, j = j0 + tc;
+        if (i < p.m && j < p.n) y[p.y_off + i * p.y_rs + j * p.y_cs] = acc[q];
+    }
+}
 )MSL";
+
+struct blockgemm_shape {
+    std::uint32_t scheme, m, n, k, row_bytes, w_off, x_off, x_rs, x_cs, y_off, y_rs, y_cs;
+};
 
 struct blockgemv_shape { std::uint32_t scheme, rows, cols, row_bytes, w_off, x_off, y_off; };
 
@@ -959,6 +1031,48 @@ int mtl5_metal_sblock_gemv(int scheme, std::size_t rows, std::size_t cols, std::
         [enc setBuffer:buffer_of(y) offset:0 atIndex:2];
         [enc setBytes:&shape length:sizeof shape atIndex:3];
         [enc dispatchThreadgroups:MTLSizeMake(rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        [enc endEncoding];
+        return run(cb, what);
+    }
+}
+
+/// Y (m x n) = W (m x k) X (k x n) for block-quantized W (#1124), decoded
+/// inside the kernel sblockgemm. X is stored k x n (n x k when x_col_major)
+/// and Y m x n (n x m when y_col_major). Offsets are in bytes; k is a
+/// multiple of 32.
+int mtl5_metal_sblock_gemm(int scheme, std::size_t m, std::size_t n, std::size_t k, std::size_t row_bytes,
+                           const void* w, std::size_t w_off, int x_col_major, const void* x, std::size_t x_off,
+                           int y_col_major, void* y, std::size_t y_off) {
+    @autoreleasepool {
+        const char* what = "mtl5_metal_sblock_gemm";
+        if (scheme < 0 || scheme > 4) return fail(4, "mtl5_metal_sblock_gemm: no kernel decodes the scheme");
+        if (m == 0 || n == 0) return 0;
+        if (k == 0) return mtl5_metal_fill_zero(y, y_off, m * n * sizeof(float));
+        if (k % 32 != 0) return fail(4, "mtl5_metal_sblock_gemm: k is not a multiple of 32");
+        constexpr std::size_t u32 = 0xffffffffu;
+        const std::size_t bytes = m * row_bytes;
+        // The kernel's indices are 32-bit: W's bytes, X's and Y's elements,
+        // and the edges of the last tiles.
+        if (bytes / m != row_bytes || m > u32 - 32 || n > u32 - 32 || k > u32 - 32 || w_off > u32 ||
+            bytes > u32 - w_off || k > u32 / n || m > u32 / n || x_off / 4 > u32 - k * n || y_off / 4 > u32 - m * n)
+            return fail(4, "mtl5_metal_sblock_gemm: a size or offset exceeds 32 bits");
+        id<MTLComputePipelineState> p = pipeline("sblockgemm");
+        if (p == nil) return 4;
+        const auto c32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
+        const blockgemm_shape shape{c32(scheme), c32(m), c32(n), c32(k), c32(row_bytes), c32(w_off),
+                                    c32(x_off / 4), c32(x_col_major ? 1 : n), c32(x_col_major ? k : 1),
+                                    c32(y_off / 4), c32(y_col_major ? 1 : n), c32(y_col_major ? m : 1)};
+        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        if (cb == nil) return fail(5, what);
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        if (enc == nil) return fail(5, what);
+        [enc setComputePipelineState:p];
+        [enc setBuffer:buffer_of(w) offset:0 atIndex:0];
+        [enc setBuffer:buffer_of(x) offset:0 atIndex:1];
+        [enc setBuffer:buffer_of(y) offset:0 atIndex:2];
+        [enc setBytes:&shape length:sizeof shape atIndex:3];
+        [enc dispatchThreadgroups:MTLSizeMake((n + 31) / 32, (m + 31) / 32, 1)
+            threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
         [enc endEncoding];
         return run(cb, what);
     }

@@ -363,6 +363,76 @@ extern "C" __global__ void mtl5_block_gemv(unsigned scheme, const unsigned char*
     }
     if (t == 0 && i < rows) y[i] = partial[0];
 }
+// Weight j of a row of encoded blocks, decoded alone, with the arithmetic of
+// mtl5_unit_dot, for the block gemm (#1124).
+__device__ float mtl5_block_weight(unsigned scheme, const unsigned char* row, unsigned long long j) {
+    const unsigned t = (unsigned)(j % 32u);
+    if (scheme == 0u) {          // mxint8
+        const unsigned char* b = row + (j / 32u) * 33u;
+        if (b[0] == 255u) return __int_as_float(0x7fc00000);
+        return (float)(signed char)b[1 + t] * 0.015625f * mtl5_e8m0(b[0]);
+    }
+    if (scheme == 1u) {          // mxfp4
+        const unsigned char* b = row + (j / 32u) * 17u;
+        if (b[0] == 255u) return __int_as_float(0x7fc00000);
+        const unsigned byte = b[1 + (t & 15u)];
+        return mtl5_e2m1(t < 16u ? (byte & 15u) : (byte >> 4)) * mtl5_e8m0(b[0]);
+    }
+    if (scheme == 2u) {          // q8_0
+        const unsigned char* b = row + (j / 32u) * 34u;
+        return (float)(signed char)b[2 + t] * mtl5_fp16(b);
+    }
+    if (scheme == 3u) {          // q4_k
+        const unsigned char* b = row + (j / 256u) * 144u;
+        const unsigned s = (unsigned)((j % 256u) / 32u);
+        const unsigned char* q = b + 4;
+        unsigned sc, m;
+        if (s < 4u) { sc = q[s] & 63u; m = q[s + 4] & 63u; }
+        else { sc = (q[s + 4] & 15u) | ((q[s - 4] >> 6) << 4); m = (q[s + 4] >> 4) | ((q[s] >> 6) << 4); }
+        const unsigned char v = b[16 + (s / 2u) * 32u + t];
+        return mtl5_fp16(b) * (float)sc * (float)((s % 2u == 0u) ? (v & 15u) : (v >> 4)) - mtl5_fp16(b + 2) * (float)m;
+    }
+    const unsigned char* b = row + (j / 256u) * 210u;   // q6_k
+    const unsigned r = (unsigned)((j % 256u) / 32u), h = r / 4u, k = r % 4u;
+    const unsigned lo = b[64u * h + t + 32u * (k % 2u)], hi = b[128u + 32u * h + t];
+    const int q = (int)(((k < 2u) ? (lo & 15u) : (lo >> 4)) | (((hi >> (2u * k)) & 3u) << 4)) - 32;
+    return mtl5_fp16(b + 208) * (float)(signed char)b[192u + 8u * h + 2u * k + t / 16u] * (float)q;
+}
+// Y (m x n) = W (m x k) X (k x n) for block-quantized W (#1124): k is a
+// multiple of 32, X and Y are addressed by a row and a column stride. A
+// block of 256 threads computes a 32 x 32 tile of Y, four entries a thread.
+// For each 32 steps of k it decodes the tile's 32 x 32 weights into shared
+// memory, and loads the matching 32 x 32 tile of X, so each weight is
+// decoded once per tile of Y's columns and never stored decoded in global
+// memory. The grid is (tiles of n, tiles of m).
+extern "C" __global__ void mtl5_block_gemm(unsigned scheme, const unsigned char* w, const float* x, float* y,
+                                           unsigned long long m, unsigned long long n, unsigned long long k,
+                                           unsigned long long row_bytes, unsigned long long x_rs,
+                                           unsigned long long x_cs, unsigned long long y_rs,
+                                           unsigned long long y_cs) {
+    __shared__ float ws[32][33];
+    __shared__ float xs[32][33];
+    const unsigned t = threadIdx.x, tr = t / 32u, tc = t % 32u;
+    const unsigned long long i0 = (unsigned long long)blockIdx.y * 32u, j0 = (unsigned long long)blockIdx.x * 32u;
+    float acc[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    for (unsigned long long k0 = 0; k0 < k; k0 += 32u) {
+        for (unsigned e = t; e < 1024u; e += 256u) {
+            const unsigned r = e / 32u, c = e % 32u;
+            ws[r][c] = i0 + r < m ? mtl5_block_weight(scheme, w + (i0 + r) * row_bytes, k0 + c) : 0.0f;
+            xs[r][c] = j0 + c < n ? x[(k0 + r) * x_rs + (j0 + c) * x_cs] : 0.0f;
+        }
+        __syncthreads();
+        for (unsigned l = 0; l < 32u; ++l) {
+            const float b = xs[l][tc];
+            for (unsigned q = 0; q < 4u; ++q) acc[q] += ws[tr + 8u * q][l] * b;
+        }
+        __syncthreads();
+    }
+    for (unsigned q = 0; q < 4u; ++q) {
+        const unsigned long long i = i0 + tr + 8u * q, j = j0 + tc;
+        if (i < m && j < n) y[i * y_rs + j * y_cs] = acc[q];
+    }
+}
 )KERNELS";
 
 /// The threads in one block of the row reductions, the softmax and the norms.

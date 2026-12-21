@@ -210,6 +210,20 @@ GPU sums the products in its own order, so its result agrees with the host's
 to rounding, not bit for bit. The dispatch trace counts
 `block_gemv_{metal,cuda,hip,vulkan}`.
 
+`mult(W, X, Y)` is the gemm, `Y = W X`, for a view or a `block_matrix` `W`
+(m x k) and matrices `X` (k x n) and `Y` (m x n) of either orientation. A
+prefill's activations, stored tokens x features row-major, are the same memory
+as a column-major `X`. On the host, `W` is decoded 64 rows at a time into a
+tile, and `mult` multiplies the tile by `X`, so the product runs at the dense
+gemm's rate (BLAS where linked). On a GPU, with `X` and `Y` `dense2D<float>` in
+the backend's memory, a workgroup of 256 threads computes a 32 x 32 tile of
+`Y`. It decodes the tile's weights into shared memory 32 steps of k at a time,
+so each weight is decoded once per 32 columns of `Y` and never stored decoded.
+The kernels are `sblockgemm.comp`, the MSL kernel `sblockgemm`, and
+`mtl5_block_gemm`. Vulkan splits a long product into submissions within its
+dispatch budget, as it does `sgemm.comp`'s. The dispatch trace counts
+`block_gemm_{metal,cuda,hip,vulkan}`.
+
 ## File map
 
 | file | contents |
@@ -219,9 +233,11 @@ to rounding, not bit for bit. The dispatch trace counts
 | `include/mtl/mat/mx_schemes.hpp` | `mx::mxint8`, `mx::mxfp4`, `e8m0_to_float`, `e2m1_to_float` |
 | `include/mtl/mat/ggml_schemes.hpp` | `ggml::q8_0`, `ggml::q4_k`, `ggml::q6_k`, `ggml::fp16_to_float` |
 | `include/mtl/mat/block_matrix.hpp` | `block_matrix<S, Space>`, the owning matrix in a memory space |
-| `include/mtl/operation/block_mult.hpp` | `mult(block_matrix, x, y)`, on the host or a GPU backend |
+| `include/mtl/operation/block_mult.hpp` | `mult(block_matrix, x, y)`, and the gemm `mult(W, X, Y)` for a view or a `block_matrix`, on the host or a GPU backend |
 | `include/mtl/detail/device_block_schemes.hpp` | `device_block_scheme_v`, the schemes the GPU kernels decode |
 | `tests/unit/mat/test_ggml_schemes.cpp` | the GGML decoders on known blocks, `decode_element` against `decode`, `block_matrix` on the host |
 | `tests/unit/device/block_gemv_cases.hpp` | the GPU cases, run by `test_{cuda,hip,metal,vulkan}_block_gemv` |
+| `tests/unit/mat/test_block_gemm.cpp` | the host gemm against the decoded weights |
+| `tests/unit/device/block_gemm_cases.hpp` | the GPU gemm cases, run by `test_{cuda,hip,metal,vulkan}_block_gemm` |
 | `tests/unit/mat/test_block_matrix_view.cpp` | the encodings, the view, convert, mult, the fused-kernel hook and its scratch |
 | `tests/unit/mat/test_block_matrix_view_mt.cpp` | threaded mult: bit-identity and that the rows split |

@@ -279,6 +279,40 @@ void block_gemv(const W& A, const VX& x, VY& y) {
                                                    hy.offset));
 }
 
+/// Whether mult(W, X, Y) for a block_matrix W runs on Vulkan (#1124): W in
+/// Vulkan memory in a scheme sblockgemm.comp decodes, X and Y dense2D<float>
+/// in Vulkan memory of either orientation, Y writable.
+template <typename W, typename MX, typename MY>
+inline constexpr bool block_gemm_dispatches_v = [] {
+    if constexpr (detail::is_vulkan_block_matrix<W>::value && detail::is_vulkan_dense2D_float<MX>::value &&
+                  detail::is_vulkan_dense2D_float<MY>::value)
+        return !MY::read_only;
+    else
+        return false;
+}();
+
+/// Y = W X on the GPU, through sblockgemm.comp, which decodes tiles of W in
+/// shared memory. The caller (mtl::mult) has checked the sizes. A Y over X's
+/// storage goes through a temporary.
+template <typename W, typename MX, typename MY>
+void block_gemm(const W& A, const MX& X, MY& Y) {
+    if (detail::shares_storage(Y, X)) {
+        detail::temporary_of_t<MY> t(Y.num_rows(), Y.num_cols());
+        block_gemm(A, X, t);
+        ::mtl::copy(t, Y);
+        return;
+    }
+    const auto hw = A.bytes().data();
+    const auto x  = detail::operand(X);
+    const auto hy = Y.data();   // a result is contiguous, as gemm's C is
+    constexpr bool y_col_major = std::is_same_v<typename MY::orientation, tag::col_major>;
+    runtime::vulkan::check(mtl5_vulkan_sblock_gemm(::mtl::detail::device_block_scheme_v<typename W::scheme_type>,
+                                                   A.num_rows(), static_cast<std::size_t>(X.num_cols()),
+                                                   A.num_cols(), A.blocks_per_row() * W::block_bytes, hw.object,
+                                                   hw.offset, x.col_major, x.object, x.offset, y_col_major ? 1 : 0,
+                                                   hy.object, hy.offset));
+}
+
 namespace detail {
 // Matrix i of a stack along X's rows (each r x c, batch of them) as the
 // product uses it, transposed when t: a block of a row-major X starts i * r *

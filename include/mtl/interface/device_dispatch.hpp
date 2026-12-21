@@ -210,6 +210,24 @@ inline constexpr bool epilogue_dispatches_v = epilogue_writable<MC>() && (false
     );
 
 
+/// Whether mult(W, X, Y) for a block_matrix W runs on a device backend
+/// (#1124).
+template <typename W, typename MX, typename MY>
+inline constexpr bool block_gemm_dispatches_v = false
+#if defined(MTL5_HAS_METAL)
+    || metal::block_gemm_dispatches_v<W, MX, MY>
+#endif
+#if defined(MTL5_HAS_CUDA)
+    || cuda::block_gemm_dispatches_v<W, MX, MY>
+#endif
+#if defined(MTL5_HAS_HIP)
+    || hip::block_gemm_dispatches_v<W, MX, MY>
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    || vulkan::block_gemm_dispatches_v<W, MX, MY>
+#endif
+    ;
+
 /// Whether mult(W, x, y) for a block_matrix W runs on a device backend
 /// (#1124).
 template <typename W, typename VX, typename VY>
@@ -579,6 +597,34 @@ auto gesvd(const M& A, svd_u want_u, bool thin_v) {
 #endif
 }
 
+
+template <typename W, typename MX, typename MY>
+void block_gemm(const W& A, const MX& X, MY& Y) {
+#if defined(MTL5_HAS_METAL)
+    if constexpr (metal::block_gemm_dispatches_v<W, MX, MY>) {
+        MTL5_DISPATCH_HIT(block_gemm_metal);
+        return metal::block_gemm(A, X, Y);
+    }
+#endif
+#if defined(MTL5_HAS_CUDA)
+    if constexpr (cuda::block_gemm_dispatches_v<W, MX, MY>) {
+        MTL5_DISPATCH_HIT(block_gemm_cuda);
+        return cuda::block_gemm(A, X, Y);
+    }
+#endif
+#if defined(MTL5_HAS_HIP)
+    if constexpr (hip::block_gemm_dispatches_v<W, MX, MY>) {
+        MTL5_DISPATCH_HIT(block_gemm_hip);
+        return hip::block_gemm(A, X, Y);
+    }
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    if constexpr (vulkan::block_gemm_dispatches_v<W, MX, MY>) {
+        MTL5_DISPATCH_HIT(block_gemm_vulkan);
+        return vulkan::block_gemm(A, X, Y);
+    }
+#endif
+}
 
 template <typename W, typename VX, typename VY>
 void block_gemv(const W& A, const VX& x, VY& y) {

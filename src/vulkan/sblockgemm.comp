@@ -1,0 +1,131 @@
+#version 450
+// MTL5 -- Y = W X for block-quantized W, in float, for the Vulkan backend
+// (#1124)
+//
+// W is m x k, each row row_bytes bytes of encoded blocks from byte 4 * w_off
+// on, in the scheme device_block_scheme_v numbers (0 mxint8, 1 mxfp4, 2
+// q8_0, 3 q4_k, 4 q6_k); X (k x n) and Y (m x n) are addressed by an
+// element offset and a row and a column stride. A dispatch computes rows
+// [row0, row0 + 32 * workgroups down) of Y, over the part [k0, k0 + kp) of
+// the inner index (X's offset is the part's first row), and stores the sums
+// or, with accumulate, continues the sums Y holds: mtl5_vulkan.cpp splits a
+// long product so each dispatch stays within the driver's time, and its
+// products are still added in the order of the inner index.
+//
+// A workgroup of 256 invocations computes a 32 x 32 tile of Y, four entries
+// an invocation. For each 32 steps of k it decodes the tile's 32 x 32
+// weights into shared memory, as sblockgemv.comp decodes them (the helpers
+// below are its own), and loads the matching tile of X, so the weights are
+// never stored decoded in memory. k and kp are multiples of 32.
+layout(local_size_x = 256) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer W_ { uint w[]; };
+layout(std430, set = 0, binding = 1) readonly buffer X_ { float x[]; };
+layout(std430, set = 0, binding = 2) buffer Y_ { float y[]; };
+
+layout(push_constant) uniform Shape {
+    uint scheme;
+    uint m, n, kp, row_bytes, w_off;
+    uint x_off, x_rs, x_cs;
+    uint y_off, y_rs, y_cs;
+    uint row0, k0, accumulate;
+} p;
+
+shared float ws[32][33];
+shared float xs[32][33];
+
+uint byte_at(uint i) {   // byte i of W, from its start
+    const uint at = 4u * p.w_off + i;
+    return (w[at >> 2] >> (8u * (at & 3u))) & 0xffu;
+}
+int int8_at(uint i) { return bitfieldExtract(int(byte_at(i)), 0, 8); }
+
+float fp16_at(uint i) {
+    const uint h = byte_at(i) | (byte_at(i + 1u) << 8);
+    const uint sign = (h & 0x8000u) << 16, e = (h >> 10) & 0x1fu;
+    uint f = h & 0x3ffu;
+    if (e == 0x1fu) return uintBitsToFloat(sign | 0x7f800000u | (f << 13));
+    if (e != 0u) return uintBitsToFloat(sign | ((e + 112u) << 23) | (f << 13));
+    if (f == 0u) return uintBitsToFloat(sign);
+    uint b = 113u;
+    while ((f & 0x400u) == 0u) {
+        f <<= 1;
+        --b;
+    }
+    return uintBitsToFloat(sign | (b << 23) | ((f & 0x3ffu) << 13));
+}
+// 2^(e - 127) for an E8M0 byte e < 255: 2^-127 is a float subnormal.
+float e8m0(uint e) { return e == 0u ? uintBitsToFloat(0x00400000u) : uintBitsToFloat(e << 23); }
+float e2m1(uint code) {
+    const float m[8] = float[8](0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0);
+    const float v = m[code & 7u];
+    return (code & 8u) != 0u ? -v : v;
+}
+
+// Weight j of row r, decoded alone, with the arithmetic of sblockgemv.comp.
+float weight(uint r, uint j) {
+    const uint row = r * p.row_bytes, t = j % 32u;
+    if (p.scheme == 0u) {          // mxint8
+        const uint b = row + (j / 32u) * 33u, e = byte_at(b);
+        if (e == 255u) return uintBitsToFloat(0x7fc00000u);
+        return float(int8_at(b + 1u + t)) * 0.015625 * e8m0(e);
+    }
+    if (p.scheme == 1u) {          // mxfp4
+        const uint b = row + (j / 32u) * 17u, e = byte_at(b);
+        if (e == 255u) return uintBitsToFloat(0x7fc00000u);
+        const uint v = byte_at(b + 1u + (t & 15u));
+        return e2m1(t < 16u ? (v & 15u) : (v >> 4)) * e8m0(e);
+    }
+    if (p.scheme == 2u) {          // q8_0
+        const uint b = row + (j / 32u) * 34u;
+        return float(int8_at(b + 2u + t)) * fp16_at(b);
+    }
+    if (p.scheme == 3u) {          // q4_k
+        const uint b = row + (j / 256u) * 144u, s = (j % 256u) / 32u, q = b + 4u;
+        uint sc, mn;
+        if (s < 4u) {
+            sc = byte_at(q + s) & 63u;
+            mn = byte_at(q + s + 4u) & 63u;
+        } else {
+            sc = (byte_at(q + s + 4u) & 15u) | ((byte_at(q + s - 4u) >> 6) << 4);
+            mn = (byte_at(q + s + 4u) >> 4) | ((byte_at(q + s) >> 6) << 4);
+        }
+        const uint v = byte_at(b + 16u + (s / 2u) * 32u + t);
+        return fp16_at(b) * float(sc) * float((s % 2u == 0u) ? (v & 15u) : (v >> 4)) - fp16_at(b + 2u) * float(mn);
+    }
+    const uint b = row + (j / 256u) * 210u;   // q6_k
+    const uint rr = (j % 256u) / 32u, h = rr / 4u, k = rr % 4u;
+    const uint lo = byte_at(b + 64u * h + t + 32u * (k % 2u)), hi = byte_at(b + 128u + 32u * h + t);
+    const int qv = int(((k < 2u) ? (lo & 15u) : (lo >> 4)) | (((hi >> (2u * k)) & 3u) << 4)) - 32;
+    return fp16_at(b + 208u) * float(int8_at(b + 192u + 8u * h + 2u * k + t / 16u)) * float(qv);
+}
+
+void main() {
+    const uint t = gl_LocalInvocationID.x, tr = t / 32u, tc = t % 32u;
+    const uint i0 = p.row0 + gl_WorkGroupID.y * 32u, j0 = gl_WorkGroupID.x * 32u;
+    float acc[4] = float[4](0.0, 0.0, 0.0, 0.0);
+    if (p.accumulate != 0u)
+        for (uint q = 0u; q < 4u; ++q) {
+            const uint i = i0 + tr + 8u * q, j = j0 + tc;
+            if (i < p.m && j < p.n) acc[q] = y[p.y_off + i * p.y_rs + j * p.y_cs];
+        }
+    for (uint kk = 0u; kk < p.kp; kk += 32u) {
+        for (uint e = t; e < 1024u; e += 256u) {
+            const uint r = e / 32u, c = e % 32u;
+            ws[r][c] = i0 + r < p.m ? weight(i0 + r, p.k0 + kk + c) : 0.0;
+            xs[r][c] = j0 + c < p.n ? x[p.x_off + (kk + r) * p.x_rs + (j0 + c) * p.x_cs] : 0.0;
+        }
+        barrier();
+        for (uint l = 0u; l < 32u; ++l) {
+            const float b = xs[l][tc];
+            for (uint q = 0u; q < 4u; ++q) acc[q] += ws[tr + 8u * q][l] * b;
+        }
+        barrier();
+    }
+    for (uint q = 0u; q < 4u; ++q) {
+        const uint i = i0 + tr + 8u * q, j = j0 + tc;
+        if (i < p.m && j < p.n) {
+            y[p.y_off + i * p.y_rs + j * p.y_cs] = acc[q];
+        }
+    }
+}
