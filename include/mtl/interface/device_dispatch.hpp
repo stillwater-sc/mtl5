@@ -12,6 +12,7 @@
 // declares nothing, and the operations compile as before.
 #include <cstddef>
 
+#include <mtl/detail/activation.hpp>
 #include <mtl/detail/dispatch_trace.hpp>
 #include <mtl/detail/row_reduction.hpp>
 
@@ -177,6 +178,33 @@ inline constexpr bool row_norm_dispatches_v = false
     || vulkan::row_norm_dispatches_v<MX, VG, VB, MY>
 #endif
     ;
+
+/// Whether epilogue(C, b, act, R) and its parts (bias_add, gelu, silu,
+/// residual_add) run on a device backend (#1122). VB and MR are void where
+/// the call has no bias or no residual.
+/// Whether an epilogue's C may be written: a read-only view (tag::read_only)
+/// may not. A device handle carries no constness, so the trait refuses it.
+template <typename M>
+constexpr bool epilogue_writable() {
+    if constexpr (requires { M::read_only; }) return !M::read_only;
+    else return true;
+}
+
+template <typename MC, typename VB, typename MR>
+inline constexpr bool epilogue_dispatches_v = epilogue_writable<MC>() && (false
+#if defined(MTL5_HAS_METAL)
+    || metal::epilogue_dispatches_v<MC, VB, MR>
+#endif
+#if defined(MTL5_HAS_CUDA)
+    || cuda::epilogue_dispatches_v<MC, VB, MR>
+#endif
+#if defined(MTL5_HAS_HIP)
+    || hip::epilogue_dispatches_v<MC, VB, MR>
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    || vulkan::epilogue_dispatches_v<MC, VB, MR>
+#endif
+    );
 
 template <typename MA, typename MB, typename MC>
 void gemm(const MA& A, const MB& B, MC& C) {
@@ -439,6 +467,35 @@ void row_norm(const MX& X, const VG& gamma, const VB* beta, MY& Y, typename MX::
     if constexpr (vulkan::row_norm_dispatches_v<MX, VG, VB, MY>) {
         MTL5_DISPATCH_HIT(row_norm_vulkan);
         return vulkan::row_norm(X, gamma, beta, Y, eps);
+    }
+#endif
+}
+
+/// C = act(C + b) + R on the device (#1122); b and R may be null.
+template <typename MC, typename VB, typename MR>
+void epilogue(MC& C, const VB* b, ::mtl::activation act, const MR* R) {
+#if defined(MTL5_HAS_METAL)
+    if constexpr (metal::epilogue_dispatches_v<MC, VB, MR>) {
+        MTL5_DISPATCH_HIT(epilogue_metal);
+        return metal::epilogue(C, b, act, R);
+    }
+#endif
+#if defined(MTL5_HAS_CUDA)
+    if constexpr (cuda::epilogue_dispatches_v<MC, VB, MR>) {
+        MTL5_DISPATCH_HIT(epilogue_cuda);
+        return cuda::epilogue(C, b, act, R);
+    }
+#endif
+#if defined(MTL5_HAS_HIP)
+    if constexpr (hip::epilogue_dispatches_v<MC, VB, MR>) {
+        MTL5_DISPATCH_HIT(epilogue_hip);
+        return hip::epilogue(C, b, act, R);
+    }
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    if constexpr (vulkan::epilogue_dispatches_v<MC, VB, MR>) {
+        MTL5_DISPATCH_HIT(epilogue_vulkan);
+        return vulkan::epilogue(C, b, act, R);
     }
 #endif
 }

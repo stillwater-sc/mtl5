@@ -794,6 +794,28 @@ problem row_norm(size_class c) {
     return p;
 }
 
+/// C = GELU(C + b) + R over a square matrix (#1122), the fused epilogue,
+/// checked against the formula element by element.
+template <typename T>
+problem epilogue(size_class c) {
+    const std::size_t n = n_mv(c);
+    struct S { mat::dense2D<T> C0, C, R; vec::dense_vector<T> b; };
+    auto s = std::make_shared<S>(S{mat_of<T>(n, n, 151), mat::dense2D<T>(n, n), mat_of<T>(n, n, 152), vec_of<T>(n, 153)});
+    problem p{sq(n), 20.0 * n * n, 3.0 * n * n * sizeof(T), [s] { s->C = s->C0; },
+              [s] { mtl::epilogue(s->C, s->b, mtl::activation::gelu, s->R); }, {}};
+    p.check = [s, n] {
+        error_tracker e(tol<T>(n), "error vs the formula per element");
+        for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j < n; ++j) {
+                const long double v = (long double)s->C0(i, j) + s->b(j);
+                const long double r = v * std::erfc(-v / std::sqrt(2.0L)) / 2 + s->R(i, j);
+                e.add(s->C(i, j), r, std::fabs(r) + 1);
+            }
+        return e.result();
+    };
+    return p;
+}
+
 inline void register_all(registry& r) {
     r.add("factor", "lu", "f64", lu<double>);
     r.add("factor", "lu", "f32", lu<float>);
@@ -830,6 +852,8 @@ inline void register_all(registry& r) {
     r.add("elementwise", "row_layer_norm", "f32", row_norm<float, true>);
     r.add("elementwise", "row_rms_norm", "f64", row_norm<double, false>);
     r.add("elementwise", "row_rms_norm", "f32", row_norm<float, false>);
+    r.add("elementwise", "epilogue", "f64", epilogue<double>);
+    r.add("elementwise", "epilogue", "f32", epilogue<float>);
 }
 
 } // namespace mtl::bench::platform::dense

@@ -1,5 +1,5 @@
 #pragma once
-// MTL5 -- the source of MTL5's own CUDA and HIP kernels (#1123, #1120, #1121)
+// MTL5 -- the source of MTL5's own CUDA and HIP kernels (#1123, #1120, #1121, #1122)
 //
 // The CUDA and HIP backends stay header-only: their kernels are this text,
 // compiled at first use, once per process and GPU architecture, by NVRTC
@@ -217,6 +217,49 @@ __device__ void mtl5_norm_moments(const T* xr, unsigned long long n, unsigned lo
             yr[j * ycs] = op == 0u ? v + b[j] : v;                                                     \
         }                                                                                              \
     }
+
+// C = act(C + b) + R, element by element (#1122): C is m x n, its (i, j)
+// entry at c[i * crs + j * ccs]; b has n elements; R is m x n, its entry at
+// r[i * rrs + j * rcs]. has_b and has_r say whether b and R are read. act is
+// mtl::activation's code: 0 none, 1 GELU (erf form), 2 GELU (tanh form),
+// 3 SiLU. Each is x s(x), s computed without cancellation (see
+// operation/epilogue.hpp), and 0 where s is 0. A grid-stride loop over C's
+// elements in its storage order (c_col_major), so that writes coalesce.
+#define MTL5_EPILOGUE(NAME, T, EXP, ERFC)                                                              \
+    extern "C" __global__ void NAME(T* c, const T* b, const T* r, unsigned long long m,                \
+                                    unsigned long long n, unsigned long long crs,                      \
+                                    unsigned long long ccs, unsigned long long rrs,                    \
+                                    unsigned long long rcs, unsigned c_col_major, unsigned act,        \
+                                    unsigned has_b, unsigned has_r) {                                  \
+        const unsigned long long total = m * n;                                                        \
+        const unsigned long long step = (unsigned long long)gridDim.x * blockDim.x;                    \
+        for (unsigned long long k = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;         \
+             k < total; k += step) {                                                                   \
+            const unsigned long long i = c_col_major ? k % m : k / n;                                  \
+            const unsigned long long j = c_col_major ? k / m : k % n;                                  \
+            T v = c[i * crs + j * ccs];                                                                \
+            if (has_b) v += b[j];                                                                      \
+            if (act != 0u) {                                                                           \
+                T z = v;                                                                               \
+                if (act == 2u) z = T(1.5957691216057307117) * (v + T(0.044715) * v * v * v);          \
+                T s;                                                                                   \
+                if (act == 1u) {                                                                       \
+                    s = ERFC(-v * T(0.70710678118654752440)) * T(0.5);                                 \
+                } else if (z < T(0)) {                                                                 \
+                    const T e = EXP(z);                                                                \
+                    s = e / (T(1) + e);                                                                \
+                } else {                                                                               \
+                    s = T(1) / (T(1) + EXP(-z));                                                       \
+                }                                                                                      \
+                v = s == T(0) ? T(0) : v * s;                                                          \
+            }                                                                                          \
+            if (has_r) v += r[i * rrs + j * rcs];                                                      \
+            c[i * crs + j * ccs] = v;                                                                  \
+        }                                                                                              \
+    }
+
+MTL5_EPILOGUE(mtl5_sepilogue, float, expf, erfcf)
+MTL5_EPILOGUE(mtl5_depilogue, double, exp, erfc)
 
 MTL5_ROW_NORM(mtl5_srow_norm, float, sqrtf, fabsf, frexpf, ldexpf, 3.402823466e+38f, 9.86076132e-32f, 126)
 MTL5_ROW_NORM(mtl5_drow_norm, double, sqrt, fabs, frexp, ldexp, 1.7976931348623157e+308, 1.0020841800044864e-292,

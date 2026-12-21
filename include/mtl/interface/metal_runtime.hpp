@@ -40,6 +40,9 @@ int         mtl5_metal_srow_reduce(int op, std::size_t m, std::size_t n, int col
 int         mtl5_metal_srow_softmax(std::size_t m, std::size_t n, int masked, std::size_t offset,
                                     int x_col_major, const void* x, std::size_t x_off, std::size_t x_cols,
                                     int y_col_major, void* y, std::size_t y_off, std::size_t y_cols);
+int         mtl5_metal_sepilogue(std::size_t m, std::size_t n, int act, int c_col_major, void* c,
+                                 std::size_t c_off, std::size_t c_cols, const void* b, std::size_t b_off,
+                                 int r_col_major, const void* r, std::size_t r_off, std::size_t r_cols);
 int         mtl5_metal_srow_norm(int layer, std::size_t m, std::size_t n, float eps,
                                  int x_col_major, const void* x, std::size_t x_off, std::size_t x_cols,
                                  const void* g, std::size_t g_off, const void* b, std::size_t b_off,

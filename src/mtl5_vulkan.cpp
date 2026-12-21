@@ -168,6 +168,14 @@ struct rowsoftmax_shape {
     std::uint32_t y_off, y_rs, y_cs;
     std::uint32_t masked, offset;
 };
+/// The push constants of sepilogue.comp (#1122).
+struct epilogue_shape {
+    std::uint32_t m, n;
+    std::uint32_t c_off, c_rs, c_cs;
+    std::uint32_t r_off, r_rs, r_cs;
+    std::uint32_t b_off;
+    std::uint32_t c_col_major, act, has_b, has_r;
+};
 /// The push constants of srownorm.comp (#1121).
 struct rownorm_shape {
     std::uint32_t m, n;
@@ -237,6 +245,8 @@ struct context {
     VkPipeline                       rownorm_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 rownorm_inplace_layout = VK_NULL_HANDLE;
     VkPipeline                       rownorm_inplace_pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout                 epilogue_layout = VK_NULL_HANDLE;
+    VkPipeline                       epilogue_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 trsm_layout = VK_NULL_HANDLE;
     VkPipeline                       trsm_pipeline = VK_NULL_HANDLE;
     std::mutex                       mutex;   // the queue, cmd, fence and descriptor pool
@@ -575,6 +585,10 @@ std::string context::init() {
                                       sizeof(rownorm_shape), rownorm_inplace_layout, rownorm_inplace_pipeline);
         !e.empty())
         return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_sepilogue_spv, sizeof(mtl5_vulkan_sepilogue_spv),
+                                      sizeof(epilogue_shape), epilogue_layout, epilogue_pipeline);
+        !e.empty())
+        return e;
     return {};
 }
 
@@ -592,6 +606,7 @@ void context::teardown() {
         vkDestroyPipeline(device, rowsoftmax_inplace_pipeline, nullptr);
         vkDestroyPipeline(device, rownorm_pipeline, nullptr);
         vkDestroyPipeline(device, rownorm_inplace_pipeline, nullptr);
+        vkDestroyPipeline(device, epilogue_pipeline, nullptr);
         for (auto& row : gemm_pipeline)
             for (VkPipeline p : row) vkDestroyPipeline(device, p, nullptr);
         vkDestroyPipelineLayout(device, gemv_layout, nullptr);
@@ -603,6 +618,7 @@ void context::teardown() {
         vkDestroyPipelineLayout(device, rowsoftmax_inplace_layout, nullptr);
         vkDestroyPipelineLayout(device, rownorm_layout, nullptr);
         vkDestroyPipelineLayout(device, rownorm_inplace_layout, nullptr);
+        vkDestroyPipelineLayout(device, epilogue_layout, nullptr);
         for (auto& row : gemm_layout)
             for (VkPipelineLayout l : row) vkDestroyPipelineLayout(device, l, nullptr);
         vkDestroyQueryPool(device, call_queries, nullptr);
@@ -629,6 +645,8 @@ void context::teardown() {
     rownorm_layout           = VK_NULL_HANDLE;
     rownorm_inplace_pipeline = VK_NULL_HANDLE;
     rownorm_inplace_layout   = VK_NULL_HANDLE;
+    epilogue_pipeline        = VK_NULL_HANDLE;
+    epilogue_layout          = VK_NULL_HANDLE;
     trsm_pipeline  = VK_NULL_HANDLE;
     trsm_layout    = VK_NULL_HANDLE;
     for (int i = 0; i < 2; ++i)
@@ -865,7 +883,7 @@ bool profiling = false;
 /// The part of a factorization being recorded (enum phase below), for the
 /// dispatches' totals: phase_call outside one.
 int current_phase = 0;
-constexpr int profile_kernels = 9, profile_phases = 5, profile_host_timers = 5;
+constexpr int profile_kernels = 10, profile_phases = 5, profile_host_timers = 5;
 double      gpu_ms[profile_phases][profile_kernels]     = {};
 std::size_t dispatch_count[profile_phases][profile_kernels] = {};
 double      host_ms[profile_host_timers]                 = {};
@@ -902,7 +920,8 @@ struct host_scope {
 
 /// The kernel a pipeline runs, the second index of gpu_ms: 0 sgemm.comp,
 /// 1 sgemm_staged.comp, 2 sgemv.comp, 3 saxpy2d.comp, 4 srowperm.comp,
-/// 5 strsm.comp, 6 srowreduce.comp, 7 srowsoftmax.comp, 8 srownorm.comp.
+/// 5 strsm.comp, 6 srowreduce.comp, 7 srowsoftmax.comp, 8 srownorm.comp,
+/// 9 sepilogue.comp.
 int kernel_of(VkPipeline pipeline);
 
 /// Adds the time between two timestamps to the totals of `kernel` in `ph`.
@@ -1437,6 +1456,7 @@ int kernel_of(VkPipeline pipeline) {
     if (pipeline == c.rowreduce_pipeline) return 6;
     if (pipeline == c.rowsoftmax_pipeline || pipeline == c.rowsoftmax_inplace_pipeline) return 7;
     if (pipeline == c.rownorm_pipeline || pipeline == c.rownorm_inplace_pipeline) return 8;
+    if (pipeline == c.epilogue_pipeline) return 9;
     return 5;   // strsm.comp, the only other
 }
 
@@ -2392,6 +2412,48 @@ int mtl5_vulkan_srow_norm(int layer, std::size_t m, std::size_t n, float eps,
     return dispatch_locked(ctx().rownorm_pipeline, ctx().rownorm_layout, ops, &shape, sizeof shape,
                            static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy), "mtl5_vulkan_srow_norm", 0,
                            &b_op);
+}
+
+/// c = act(c + b) + r, element by element (#1122): c and r are m x n and
+/// stored as in mtl5_vulkan_srow_softmax, b has n elements; act is
+/// mtl::activation's code. b and r may be null (not read). Offsets are in
+/// bytes. b or r over c's storage is the caller's to avoid.
+int mtl5_vulkan_sepilogue(std::size_t m, std::size_t n, int act, int c_col_major, void* c, std::size_t c_off,
+                          std::size_t c_rows, std::size_t c_cols, const void* b, std::size_t b_off, int r_col_major,
+                          const void* r, std::size_t r_off, std::size_t r_rows, std::size_t r_cols) {
+    if (!ready()) return not_ready("mtl5_vulkan_sepilogue");
+    if (m == 0 || n == 0) return 0;
+    static_cast<void>(c_rows);
+    static_cast<void>(r_rows);
+    std::size_t c_rs, c_cs, r_rs = 0, r_cs = 0;
+    strides(c_col_major != 0, c_cols, c_rs, c_cs);
+    if (r != nullptr) strides(r_col_major != 0, r_cols, r_rs, r_cs);
+    std::lock_guard<std::mutex> lock(ctx().mutex);
+    if (ctx().lost.load()) return not_ready("mtl5_vulkan_sepilogue");   // lost while waiting for the lock
+    const std::size_t total = m * n;
+    const std::size_t groups =
+        std::min<std::size_t>((total + 127) / 128, ctx().props.limits.maxComputeWorkGroupCount[0]);
+    // The shader's element index steps by groups * 128 (its workgroup) and
+    // must not wrap in 32 bits.
+    if (total / n != m || !fits_u32({m, n, total + groups * 128, c_off / 4, c_cols, r_off / 4, r_cols, b_off / 4}))
+        return fail(unsupported, "mtl5_vulkan_sepilogue: a size or offset exceeds 32 bits");
+    epilogue_shape shape{static_cast<std::uint32_t>(m),        static_cast<std::uint32_t>(n),
+                         static_cast<std::uint32_t>(c_off / 4), static_cast<std::uint32_t>(c_rs),
+                         static_cast<std::uint32_t>(c_cs),     static_cast<std::uint32_t>(r_off / 4),
+                         static_cast<std::uint32_t>(r_rs),     static_cast<std::uint32_t>(r_cs),
+                         static_cast<std::uint32_t>(b_off / 4), static_cast<std::uint32_t>(c_col_major != 0),
+                         static_cast<std::uint32_t>(act),      static_cast<std::uint32_t>(b != nullptr),
+                         static_cast<std::uint32_t>(r != nullptr)};
+    const operand c_op = operand_of({alloc_of(c), c_off / 4, c_rs, c_cs}, m, n, &shape.c_off);
+    // An absent b or r: c is bound in its place, not read, with no offset to
+    // rebase.
+    operand unused = c_op;
+    unused.off = nullptr;
+    const operand r_op = r != nullptr ? operand_of({alloc_of(r), r_off / 4, r_rs, r_cs}, m, n, &shape.r_off) : unused;
+    const operand b_op = b != nullptr ? operand_of({alloc_of(b), b_off / 4, 0, 1}, 1, n, &shape.b_off) : unused;
+    const operand ops[3] = {r_op, b_op, c_op};
+    return dispatch_locked(ctx().epilogue_pipeline, ctx().epilogue_layout, ops, &shape, sizeof shape,
+                           static_cast<std::uint32_t>(groups), 1, "mtl5_vulkan_sepilogue");
 }
 
 /// For tests: the width of the panels of the blocked factorizations

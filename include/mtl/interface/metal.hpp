@@ -35,6 +35,9 @@
 //   - row_layer_norm and row_rms_norm for dense2D<float>s and
 //     dense_vector<float>s in Metal memory, through MTL5's own MSL kernel
 //     (#1121).
+//   - epilogue, bias_add, gelu, silu and residual_add for dense2D<float>s and
+//     a dense_vector<float> bias in Metal memory, through MTL5's own MSL
+//     kernel (#1122).
 //
 // A factorization runs out of place, from a device copy of A into A. When MPS
 // reports a failure, or the factor has a pivot the host routine would reject
@@ -60,6 +63,7 @@
 #include <mtl/detail/dispatch_trace.hpp>
 #include <mtl/detail/pivot_test.hpp>
 #include <mtl/detail/row_reduction.hpp>
+#include <mtl/detail/activation.hpp>
 #include <mtl/detail/same_object.hpp>
 #include <mtl/interface/device_fallback.hpp>
 #include <mtl/mat/dense2D.hpp>
@@ -315,6 +319,80 @@ void row_norm(const MX& X, const VG& gamma, const VB* beta, MY& Y, float eps) {
     runtime::metal::check(mtl5_metal_srow_norm(beta != nullptr ? 1 : 0, m, n, eps, x.col_major, x.object, x.offset,
                                                x.stored_cols, hg.object, hg.offset, hb.object, hb.offset,
                                                y_col_major ? 1 : 0, hy.object, hy.offset, y_col_major ? m : n));
+}
+
+namespace detail {
+template <typename V>
+constexpr bool epilogue_bias_v() {
+    if constexpr (std::is_void_v<V>) return true;
+    else return is_metal_dense_vector_float<V>::value;
+}
+template <typename R>
+constexpr bool epilogue_residual_v() {
+    if constexpr (std::is_void_v<R>) return true;
+    else return is_metal_dense2D_float<R>::value;
+}
+template <typename V, typename P>
+struct temporary_of<vec::dense_vector<V, P>> {
+    using type = vec::dense_vector<V, vec::parameters<typename P::orientation, vec::non_fixed::dimension,
+                                                      tag::on_heap, typename P::size_type,
+                                                      memory_space::device<runtime::metal>>>;
+};
+} // namespace detail
+
+/// Whether epilogue(C, b, act, R) and its parts run on Metal (#1122): a
+/// dense2D<float> C, and b (when VB is not void) a dense_vector<float> and R
+/// (when MR is not void) a dense2D<float>, in Metal memory.
+template <typename MC, typename VB, typename MR>
+inline constexpr bool epilogue_dispatches_v =
+    detail::is_metal_dense2D_float<MC>::value && detail::epilogue_bias_v<VB>() && detail::epilogue_residual_v<MR>();
+
+/// C = act(C + b) + R on the GPU, through MTL5's MSL kernel sepilogue
+/// (src/mtl5_metal.mm); b and R may be null. The caller (mtl::epilogue and
+/// its parts) has checked the sizes. A b or an R over C's storage, C itself
+/// included, is copied first: the kernel assumes its buffers do not alias.
+template <typename MC, typename VB, typename MR>
+void epilogue(MC& C, const VB* b, ::mtl::activation act, const MR* R) {
+    if constexpr (!std::is_void_v<MR>)
+        if (R != nullptr && detail::shares_storage(C, *R)) {
+            detail::temporary_of_t<MR> t(R->num_rows(), R->num_cols());
+            ::mtl::copy(*R, t);
+            epilogue(C, b, act, static_cast<const decltype(t)*>(&t));
+            return;
+        }
+    if constexpr (!std::is_void_v<VB>)
+        if (b != nullptr && detail::shares_storage(C, *b)) {
+            detail::temporary_of_t<VB> t(b->size());
+            ::mtl::copy(*b, t);
+            epilogue(C, static_cast<const decltype(t)*>(&t), act, R);
+            return;
+        }
+    const auto m = static_cast<std::size_t>(C.num_rows());
+    const auto n = static_cast<std::size_t>(C.num_cols());
+    if (m == 0 || n == 0) return;
+    const auto hc = C.data();   // a result is contiguous, as gemm's C is
+    constexpr bool c_col_major = std::is_same_v<typename MC::orientation, tag::col_major>;
+    const void* bo = nullptr;
+    std::size_t boff = 0;
+    if constexpr (!std::is_void_v<VB>)
+        if (b != nullptr) {
+            const auto hb = b->data();
+            bo   = hb.object;
+            boff = hb.offset;
+        }
+    int r_col_major = 0;
+    const void* ro = nullptr;
+    std::size_t roff = 0, r_cols = 0;
+    if constexpr (!std::is_void_v<MR>)
+        if (R != nullptr) {
+            const auto r = detail::operand(*R);
+            r_col_major = r.col_major;
+            ro          = r.object;
+            roff        = r.offset;
+            r_cols      = r.stored_cols;
+        }
+    runtime::metal::check(mtl5_metal_sepilogue(m, n, static_cast<int>(act), c_col_major ? 1 : 0, hc.object, hc.offset,
+                                               c_col_major ? m : n, bo, boff, r_col_major, ro, roff, r_cols));
 }
 
 /// Whether lu_factor<Accumulator>(A, pivot) and cholesky_factor<Accumulator>(A)

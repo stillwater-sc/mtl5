@@ -71,6 +71,10 @@ enum class path : std::size_t {
     row_norm_cuda,      ///< interface::cuda::row_norm, MTL5's kernel through NVRTC (#1121)
     row_norm_hip,       ///< interface::hip::row_norm, MTL5's kernel through hipRTC (#1121)
     row_norm_vulkan,    ///< interface::vulkan::row_norm, MTL5's srownorm shader (#1121)
+    epilogue_metal,     ///< interface::metal::epilogue, MTL5's MSL kernel (#1122)
+    epilogue_cuda,      ///< interface::cuda::epilogue, MTL5's kernel through NVRTC (#1122)
+    epilogue_hip,       ///< interface::hip::epilogue, MTL5's kernel through hipRTC (#1122)
+    epilogue_vulkan,    ///< interface::vulkan::epilogue, MTL5's sepilogue shader (#1122)
     count_
 };
 
