@@ -2191,7 +2191,9 @@ int mtl5_vulkan_srow_reduce(int op, std::size_t m, std::size_t n, int col_major,
     static_cast<void>(a_rows);
     std::size_t a_rs, a_cs;
     strides(col_major != 0, a_cols, a_rs, a_cs);
-    if (!fits_u32({m, n, a_off / 4, a_cols, r_off / 4}))
+    // n + 64: a lane's column index, stepping by the workgroup's 64, must not
+    // wrap in the shader's 32 bits.
+    if (!fits_u32({m, n + 64, a_off / 4, a_cols, r_off / 4}))
         return fail(unsupported, "mtl5_vulkan_srow_reduce: a size or offset exceeds 32 bits");
     std::lock_guard<std::mutex> lock(ctx().mutex);
     if (ctx().lost.load()) return not_ready("mtl5_vulkan_srow_reduce");   // lost while waiting for the lock

@@ -496,7 +496,9 @@ int mtl5_metal_srow_reduce(int op, std::size_t m, std::size_t n, int col_major,
         if (m == 0) return 0;
         if (n == 0) return mtl5_metal_fill_zero(r, r_off, m * sizeof(float));
         constexpr std::size_t u32 = 0xffffffffu;
-        if (m > u32 || n > u32 || a_cols > u32 || a_off / 4 > u32 || r_off / 4 > u32 ||
+        // The kernel's indices are 32-bit: the last element of A and of r must
+        // fit, and a lane's column index, stepping by 64, must not wrap.
+        if (m > u32 || n > u32 - 64 || a_cols > u32 || a_off / 4 > u32 || r_off / 4 > u32 - (m - 1) ||
             (m - 1) * (col_major ? 1 : a_cols) + (n - 1) * (col_major ? a_cols : 1) > u32 - a_off / 4)
             return fail(4, "mtl5_metal_srow_reduce: a size or offset exceeds 32 bits");
         id<MTLComputePipelineState> p = pipeline("srowreduce");

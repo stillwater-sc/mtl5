@@ -173,3 +173,23 @@ TEST_CASE("row reductions: a one-based matrix (f_index)", "[row_reduce][1123]") 
     CHECK(r[0] == 30.0);
     CHECK(r[1] == 14.0);
 }
+
+TEST_CASE("row reductions: the transpose of a one-based matrix", "[row_reduce][1123]") {
+    // trans(A) has no index type of its own: it passes its indices to A,
+    // which counts from 1.
+    using P = mat::parameters<tag::row_major, mtl::detail::f_index>;
+    mat::dense2D<double, P> A(3, 2);
+    A(1, 1) = 1; A(1, 2) = -1;
+    A(2, 1) = 5; A(2, 2) = -3;
+    A(3, 1) = 2; A(3, 2) = -2;
+    vec::dense_vector<double> r(2);
+    row_max(trans(A), r);
+    CHECK(r[0] == 5.0);
+    CHECK(r[1] == -1.0);
+    row_sum(trans(A), r);
+    CHECK(r[0] == 8.0);
+    CHECK(r[1] == -6.0);
+    row_sum_squares(trans(A), r);
+    CHECK(r[0] == 30.0);
+    CHECK(r[1] == 14.0);
+}
