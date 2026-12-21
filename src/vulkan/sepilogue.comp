@@ -55,7 +55,9 @@ void main() {
         const uint ci = p.c_off + i * p.c_rs + j * p.c_cs;
         float v = cv[ci];
         if (p.has_b != 0u) v += bv[p.b_off + j];
-        if (p.act != 0u) {
+        // A NaN passes through as it is: the arithmetic below need not
+        // carry it on every device, as the GLSL and MSL specs allow.
+        if (p.act != 0u && !isnan(v)) {
             float z = v;
             if (p.act == 2u) z = 1.5957691216057307 * (v + 0.044715 * v * v * v);
             float s;

@@ -493,7 +493,9 @@ kernel void sepilogue(device float* c [[buffer(0)]], device const float* b [[buf
         const uint ci = p.c_off + i * p.c_rs + j * p.c_cs;
         float v = c[ci];
         if (p.has_b != 0u) v += b[p.b_off + j];
-        if (p.act != 0u) {
+        // A NaN passes through as it is: the arithmetic below need not
+        // carry it on every device, as the GLSL and MSL specs allow.
+        if (p.act != 0u && !isnan(v)) {
             float z = v;
             if (p.act == 2u) z = 1.5957691216057307f * (v + 0.044715f * v * v * v);
             float s;
