@@ -5,6 +5,21 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ## [Unreleased]
 
+## [5.30.0] - 2026-12-21
+
+Features since 5.29.0, so it is a minor release. The main one is the device operations a transformer stage needs on a GPU (for branes-ai/embodied-ai-workloads#6), each on the host and on the CUDA, HIP, Metal and Vulkan backends:
+- quantized gemv and gemm with GGML's Q8_0, Q4_K and Q6_K formats in-tree, decoded inside the kernel (issue 1124);
+- batched and strided gemm (issue 1119);
+- row reductions, row-wise softmax with a causal mask, and layer and RMS norm (issues 1123, 1120, 1121);
+- bias add, GELU, SiLU and residual add on a gemm's result (issue 1122).
+
+Also:
+- the symmetric eigensolver and the SVD on CUDA (issue 1087);
+- the Vulkan backend on Qualcomm's own driver, and a faster `strsm.comp` for the Vulkan factorizations (issue 1088);
+- MTL5 on a C++ library without threads, for microcontrollers (issue 1114).
+
+The fixes: the iterative solvers, the GPU backends and the sweep 1096 follow-ups (issues 1103, 1104, 1105), and `mtl5_bench`'s Vulkan buffer limit. No breaking changes. MAJOR stays at 5.
+
 ### Added
 
 - **Quantized gemv and gemm on the GPU: GGML's Q8_0, Q4_K and Q6_K, and the MX schemes, decoded inside the kernel, on the CUDA, HIP, Metal and Vulkan backends** (issue 1124, for branes-ai/embodied-ai-workloads#6). `mult(W, x, y)` and `mult(W, X, Y)` with a block-quantized `W` read its weights in their encoded form: they are never expanded into floats in memory.
