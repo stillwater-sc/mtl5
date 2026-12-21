@@ -116,3 +116,25 @@ TEST_CASE("mult_strided_batched on Vulkan: alpha == 0 keeps C's infinities", "[v
         for (std::size_t c = 0; c < 2; ++c) all_zero = all_zero && zeros(r, c) == 0.0f;
     CHECK(all_zero);
 }
+
+TEST_CASE("mult_strided_batched on Vulkan: a product taller than one dispatch", "[vulkan][mult_batched][1119]") {
+    mult_batched_backend::require_device();
+    // 600,000 rows need 75,000 workgroups of 8 rows down, past the 65,535
+    // Vulkan guarantees, on the scaled path (scratch, then saxpy2d) and on
+    // alpha == 0 (saxpy2d alone): each goes in blocks of rows, as sgemm does.
+    const std::size_t m = 600000;
+    HM hA(m, 1), hB(1, 1), hC(m, 1);
+    for (std::size_t r = 0; r < m; ++r) {
+        hA(r, 0) = float(r % 7);
+        hC(r, 0) = float(r % 5);
+    }
+    hB(0, 0) = 3.0f;
+    const DM A = to_device(hA), B = to_device(hB);
+    for (const auto [alpha, beta] : {std::pair{2.0f, -1.0f}, std::pair{0.0f, 2.0f}}) {
+        DM C = to_device(hC);
+        HM want = hC;
+        mtl::mult_strided_batched(alpha, A, B, beta, C, 1);
+        mtl::mult_strided_batched(alpha, hA, hB, beta, want, 1);
+        CHECK(same(to_host(C), want));
+    }
+}

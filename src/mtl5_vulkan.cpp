@@ -1595,17 +1595,32 @@ enum part : std::uint32_t { whole = 0, on_and_below = 1, above = 2 };
 int axpy_locked(std::size_t m, std::size_t n, strided x, strided y, float alpha, float beta, part which,
                 const char* what) {
     if (m == 0 || n == 0) return 0;
-    const std::size_t gx = (n + 15) / 16, gy = (m + 7) / 8;
+    const std::size_t gx = (n + 15) / 16;
     const auto& limits = ctx().props.limits;
-    if (gx > limits.maxComputeWorkGroupCount[0] || gy > limits.maxComputeWorkGroupCount[1])
+    if (gx > limits.maxComputeWorkGroupCount[0])
         return fail(unsupported, std::string(what) + ": the block needs more workgroups than the device allows");
+    // A tall block goes in blocks of rows, as many as one dispatch's
+    // workgroups down can cover (8 rows each), as sgemm_locked does (#1104):
+    // a batched gemm's products may be as tall as a single one (#1119).
+    // `which` compares an element's row with its column, so each block keeps
+    // its rows' index from r0: the diagonal parts are only taken whole.
+    const std::size_t most_rows = which == whole ? std::size_t{8} * limits.maxComputeWorkGroupCount[1] : m;
     const auto u32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
-    axpy_shape shape{u32(m), u32(n), u32(x.off), u32(x.rs), u32(x.cs), u32(y.off), u32(y.rs), u32(y.cs),
-                     alpha, beta, which};
-    const operand xo = operand_of(x, m, n, &shape.x_off);
-    const operand ops[3] = {xo, {xo.a, xo.lo, xo.hi, nullptr}, operand_of(y, m, n, &shape.y_off)};
-    return dispatch_locked(ctx().axpy_pipeline, ctx().axpy_layout, ops, &shape, sizeof shape, u32(gx), u32(gy),
-                           what);
+    for (std::size_t r0 = 0; r0 < m; r0 += most_rows) {
+        const std::size_t mb = std::min(most_rows, m - r0), gy = (mb + 7) / 8;
+        if (gy > limits.maxComputeWorkGroupCount[1])
+            return fail(unsupported, std::string(what) + ": the block needs more workgroups than the device allows");
+        const strided xb{x.a, x.off + r0 * x.rs, x.rs, x.cs}, yb{y.a, y.off + r0 * y.rs, y.rs, y.cs};
+        axpy_shape shape{u32(mb), u32(n), u32(xb.off), u32(x.rs), u32(x.cs), u32(yb.off), u32(y.rs), u32(y.cs),
+                         alpha, beta, which};
+        const operand xo = operand_of(xb, mb, n, &shape.x_off);
+        const operand ops[3] = {xo, {xo.a, xo.lo, xo.hi, nullptr}, operand_of(yb, mb, n, &shape.y_off)};
+        if (int rc = dispatch_locked(ctx().axpy_pipeline, ctx().axpy_layout, ops, &shape, sizeof shape, u32(gx),
+                                     u32(gy), what);
+            rc != 0)
+            return rc;
+    }
+    return 0;
 }
 
 /// The rows srowperm.comp moves at most: two panels of the widest allowed.
