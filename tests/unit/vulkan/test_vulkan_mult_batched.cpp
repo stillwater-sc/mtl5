@@ -1,62 +1,118 @@
-// mult_strided_batched and mult_batched over Vulkan shared memory (#1119):
-// Vulkan is not dispatched yet, so they run on the host, through the host
-// address of each shared buffer (its data() is a handle, not a pointer).
-// Each test skips itself without a Vulkan device, unless MTL5_REQUIRE_VULKAN
-// is set.
+// The Vulkan batched and strided gemm (#1119), through sgemm.comp and
+// saxpy2d.comp, every product recorded into as few submissions as the
+// dispatch budget allows: the shared cases in
+// tests/unit/device/mult_batched_cases.hpp, in float, and the cases that are
+// Vulkan's own (a split inner index, infinities with alpha == 0). Each test
+// skips itself without a Vulkan device, unless MTL5_REQUIRE_VULKAN is set.
+#define MTL5_DISPATCH_TRACE 1
+#include <cmath>
 #include <cstddef>
 #include <cstdlib>
-#include <vector>
+#include <limits>
+#include <tuple>
+#include <utility>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <mtl/mtl.hpp>
 #include <mtl/interface/vulkan.hpp>
 
-namespace {
-using rt   = mtl::runtime::vulkan;
-using shrd = mtl::memory_space::shared<rt>;
-using SM   = mtl::mat::dense2D<float, mtl::mat::parameters<mtl::tag::row_major, mtl::detail::c_index,
-                                                           mtl::mat::non_fixed::dimensions, mtl::tag::on_heap,
-                                                           std::size_t, shrd>>;
-void require_device() {
+namespace mult_batched_backend {
+using rt = mtl::runtime::vulkan;
+inline void require_device() {
     if (rt::available()) return;
     if (std::getenv("MTL5_REQUIRE_VULKAN") != nullptr)
         FAIL("MTL5_REQUIRE_VULKAN is set, but Vulkan is not available: " << rt::init_error());
     SKIP("no Vulkan device: " << rt::init_error());
 }
-void fill(SM& X, int seed) {
-    for (std::size_t r = 0; r < X.num_rows(); ++r)
-        for (std::size_t c = 0; c < X.num_cols(); ++c) X(r, c) = float(int((r * 7 + c * 3 + std::size_t(seed)) % 11) - 5);
+constexpr auto strided_path = mtl::detail::dispatch_trace::path::gemm_strided_batched_vulkan;
+constexpr auto batched_path = mtl::detail::dispatch_trace::path::gemm_batched_vulkan;
+using value_types = std::tuple<float>;   // the shaders are float only
+} // namespace mult_batched_backend
+
+#define MULT_BATCHED_TAG "[vulkan]"
+#include "../device/mult_batched_cases.hpp"
+
+namespace {
+using mult_batched_cases::dev;
+using mult_batched_cases::filled;
+using DM = mult_batched_cases::mat_in<float, dev, mtl::tag::row_major>;
+using HM = mult_batched_cases::mat_in<float, mtl::memory_space::host, mtl::tag::row_major>;
+
+DM to_device(const HM& h) {
+    DM d(h.num_rows(), h.num_cols());
+    mtl::copy(h, d);
+    return d;
 }
+HM to_host(const DM& d) {
+    HM h(d.num_rows(), d.num_cols());
+    mtl::copy(d, h);
+    return h;
+}
+bool same(const HM& x, const HM& y) {
+    for (std::size_t r = 0; r < x.num_rows(); ++r)
+        for (std::size_t c = 0; c < x.num_cols(); ++c)
+            if (!(x(r, c) == y(r, c))) return false;
+    return true;
+}
+// Restores the dispatch budget on every path.
+struct budget_scope {
+    double old;
+    explicit budget_scope(double flops) : old(mtl5_vulkan_set_dispatch_budget(flops)) {}
+    ~budget_scope() { mtl5_vulkan_set_dispatch_budget(old); }
+};
 } // namespace
 
-TEST_CASE("mult_strided_batched over Vulkan shared memory runs on the host", "[vulkan][mult_batched][1119]") {
-    require_device();
-    const std::size_t batch = 3, m = 4, n = 5, k = 6;
-    SM A(batch * m, k), B(batch * n, k), C(batch * m, n);
-    fill(A, 1);
-    fill(B, 2);
-    mtl::mat::dense2D<float> HA(batch * m, k), HB(batch * n, k), HC(batch * m, n);
-    for (std::size_t r = 0; r < batch * m; ++r) for (std::size_t c = 0; c < k; ++c) HA(r, c) = A(r, c);
-    for (std::size_t r = 0; r < batch * n; ++r) for (std::size_t c = 0; c < k; ++c) HB(r, c) = B(r, c);
-    mtl::mult_strided_batched(0.5f, A, B, 0.0f, C, batch, mtl::gemm_op::none, mtl::gemm_op::trans);
-    mtl::mult_strided_batched(0.5f, HA, HB, 0.0f, HC, batch, mtl::gemm_op::none, mtl::gemm_op::trans);
-    bool same = true;
-    for (std::size_t r = 0; r < batch * m; ++r)
-        for (std::size_t c = 0; c < n; ++c) same = same && C(r, c) == HC(r, c);
-    CHECK(same);
-    std::vector<SM> As, Bs, Cs;
-    for (int i = 0; i < 2; ++i) {
-        As.emplace_back(m, k);
-        Bs.emplace_back(k, n);
-        Cs.emplace_back(m, n);
-        fill(As.back(), i);
-        fill(Bs.back(), i + 1);
+TEST_CASE("mult_strided_batched on Vulkan: a split inner index, on every path", "[vulkan][mult_batched][1119]") {
+    mult_batched_backend::require_device();
+    // Small integers keep every sum exact, so the split along k must give
+    // the host's bits on each path: alpha 1 and beta 0 (into C), alpha 1 and
+    // beta 1 (the UPDATE build), and a scaled product (scratch, then saxpy2d).
+    const std::size_t batch = 3, m = 5, n = 6, k = 40;
+    const HM hA = filled<float, mtl::tag::row_major>(batch * m, k, 1);
+    const HM hB = filled<float, mtl::tag::row_major>(batch * k, n, 2);
+    const HM hC = filled<float, mtl::tag::row_major>(batch * m, n, 3);
+    const DM A = to_device(hA), B = to_device(hB);
+    const budget_scope tiny(1.0);   // one step of k per submission
+    for (const auto [alpha, beta] : {std::pair{1.0f, 0.0f}, std::pair{1.0f, 1.0f}, std::pair{0.5f, -2.0f}}) {
+        DM C = to_device(hC);
+        HM want = hC;
+        const std::size_t before = mtl5_vulkan_sgemm_submissions();
+        mtl::mult_strided_batched(alpha, A, B, beta, C, batch);
+        mtl::mult_strided_batched(alpha, hA, hB, beta, want, batch);
+        CHECK(mtl5_vulkan_sgemm_submissions() - before >= batch * k);
+        CHECK(same(to_host(C), want));
     }
-    mtl::mult_batched(As, Bs, Cs);
-    mtl::mat::dense2D<float> P(m, k), Q(k, n), R(m, n);
-    for (std::size_t r = 0; r < m; ++r) for (std::size_t c = 0; c < k; ++c) P(r, c) = As[1](r, c);
-    for (std::size_t r = 0; r < k; ++r) for (std::size_t c = 0; c < n; ++c) Q(r, c) = Bs[1](r, c);
-    mtl::mult(P, Q, R);
-    CHECK(Cs[1](3, 4) == R(3, 4));
+}
+
+TEST_CASE("mult_strided_batched on Vulkan: alpha == 0 keeps C's infinities", "[vulkan][mult_batched][1119]") {
+    mult_batched_backend::require_device();
+    // C_i = beta * C_i reads neither A nor B, which hold infinities here: 0
+    // times one would be NaN. 2 * inf in C stays inf. With beta == 0 a NaN in
+    // C does not reach the result either. Batch 2 of (2 x 3)(3 x 2).
+    const float inf = std::numeric_limits<float>::infinity();
+    HM hA(4, 3), hB(6, 2), hC(4, 2);
+    for (std::size_t r = 0; r < 4; ++r)
+        for (std::size_t c = 0; c < 3; ++c) hA(r, c) = inf;
+    for (std::size_t r = 0; r < 6; ++r)
+        for (std::size_t c = 0; c < 2; ++c) hB(r, c) = -inf;
+    for (std::size_t r = 0; r < 4; ++r)
+        for (std::size_t c = 0; c < 2; ++c) hC(r, c) = float(r + c);
+    hC(1, 1) = inf;
+    hC(2, 0) = -inf;
+    const DM A = to_device(hA), B = to_device(hB);
+    DM C = to_device(hC);
+    mtl::mult_strided_batched(0.0f, A, B, 2.0f, C, 2);
+    const HM got = to_host(C);
+    CHECK(got(1, 1) == inf);
+    CHECK(got(2, 0) == -inf);
+    CHECK(got(3, 1) == 8.0f);
+    hC(0, 0) = std::numeric_limits<float>::quiet_NaN();
+    DM Z = to_device(hC);
+    mtl::mult_strided_batched(0.0f, A, B, 0.0f, Z, 2);
+    const HM zeros = to_host(Z);
+    bool all_zero = true;
+    for (std::size_t r = 0; r < 4; ++r)
+        for (std::size_t c = 0; c < 2; ++c) all_zero = all_zero && zeros(r, c) == 0.0f;
+    CHECK(all_zero);
 }

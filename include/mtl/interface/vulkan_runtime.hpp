@@ -59,6 +59,15 @@ int         mtl5_vulkan_srow_norm(int layer, std::size_t m, std::size_t n, float
                                   const void* g, std::size_t g_off, const void* b, std::size_t b_off,
                                   int y_col_major, void* y, std::size_t y_off, std::size_t y_rows,
                                   std::size_t y_cols);
+/// A matrix for mtl5_vulkan_sgemm_many (#1119), as the product uses it:
+/// element (i, j) at the byte offset plus 4 * (i * rs + j * cs) in a buffer.
+struct mtl5_vulkan_block {
+    const void* object;
+    std::size_t offset, rs, cs;
+};
+int         mtl5_vulkan_sgemm_many(std::size_t count, std::size_t m, std::size_t n, std::size_t k, float alpha,
+                                   float beta, const mtl5_vulkan_block* a, const mtl5_vulkan_block* b,
+                                   const mtl5_vulkan_block* c);
 int         mtl5_vulkan_sepilogue(std::size_t m, std::size_t n, int act, int c_col_major, void* c,
                                   std::size_t c_off, std::size_t c_rows, std::size_t c_cols, const void* b,
                                   std::size_t b_off, int r_col_major, const void* r, std::size_t r_off,

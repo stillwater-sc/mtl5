@@ -51,6 +51,14 @@
 
 #include "mtl5_vulkan_spirv.h"
 
+/// A matrix for mtl5_vulkan_sgemm_many (#1119), as the product uses it:
+/// element (i, j) at the byte offset plus 4 * (i * rs + j * cs) in a buffer.
+/// The same as in vulkan_runtime.hpp, which this file does not include.
+struct mtl5_vulkan_block {
+    const void* object;
+    std::size_t offset, rs, cs;
+};
+
 namespace {
 
 thread_local std::string last_error;
@@ -2454,6 +2462,69 @@ int mtl5_vulkan_sepilogue(std::size_t m, std::size_t n, int act, int c_col_major
     const operand ops[3] = {r_op, b_op, c_op};
     return dispatch_locked(ctx().epilogue_pipeline, ctx().epilogue_layout, ops, &shape, sizeof shape,
                            static_cast<std::uint32_t>(groups), 1, "mtl5_vulkan_sepilogue");
+}
+
+/// C_i (m x n) = alpha * A_i (m x k) * B_i (k x n) + beta * C_i for i < count
+/// (#1119), each operand a block as the product uses it. All the products are
+/// recorded into as few submissions as the dispatch budget allows, and waited
+/// for once. Each runs through sgemm_locked, so a long inner index is split
+/// as for one product:
+///   - alpha == 1, beta == 0: into C_i;
+///   - alpha == 1, beta == 1: added to C_i (the UPDATE build);
+///   - otherwise into one scratch block, reused for every product, and then
+///     C_i = beta * C_i + alpha * P through saxpy2d.comp.
+/// With alpha == 0 or k == 0 neither A nor B is read (their blocks may name
+/// no storage): C_i = beta * C_i. beta == 0 does not read C. The caller has
+/// checked that no two C_i overlap, and that no C_i overlaps an A_j or B_j.
+int mtl5_vulkan_sgemm_many(std::size_t count, std::size_t m, std::size_t n, std::size_t k, float alpha, float beta,
+                           const mtl5_vulkan_block* a, const mtl5_vulkan_block* b, const mtl5_vulkan_block* c) {
+    const char* what = "mtl5_vulkan_sgemm_many";
+    if (!ready()) return not_ready(what);
+    if (count == 0 || m == 0 || n == 0) return 0;   // nothing to write
+    const bool reads = k != 0 && alpha != 0.0f;
+    if (!reads && beta == 1.0f) return 0;         // C_i = C_i
+    // Every offset, stride and last element the shaders address fits 32 bits.
+    const auto fits = [&](const mtl5_vulkan_block& x, std::size_t rows, std::size_t cols) {
+        return x.offset % sizeof(float) == 0 && fits_u32({x.offset / 4, x.rs, x.cs}) &&
+               fits_u32({x.offset / 4 + (rows - 1) * x.rs + (cols - 1) * x.cs});
+    };
+    for (std::size_t i = 0; i < count; ++i)
+        if (!fits(c[i], m, n) || (reads && (!fits(a[i], m, k) || !fits(b[i], k, n))))
+            return fail(unsupported, std::string(what) + ": a size, stride or offset exceeds 32 bits");
+    if (!fits_u32({m, n, k}))
+        return fail(unsupported, std::string(what) + ": a size exceeds 32 bits");
+    const auto block = [](const mtl5_vulkan_block& x) { return strided{alloc_of(x.object), x.offset / 4, x.rs, x.cs}; };
+    std::lock_guard<std::mutex> lock(ctx().mutex);
+    if (ctx().lost.load()) return not_ready(what);   // lost while waiting for the lock
+    // The scratch block P (m x n, row-major), when a product is scaled.
+    const bool direct = alpha == 1.0f && (beta == 0.0f || beta == 1.0f);
+    allocation* scratch = nullptr;
+    if (reads && !direct) {
+        scratch = new_allocation(m * n * sizeof(float), role::device, what);
+        if (scratch == nullptr) return last_code;
+    }
+    const allocation_owner scratch_owner{scratch};
+    // After the scratch block, so that it waits for the GPU before the block
+    // is freed.
+    recorder rec(what);
+    const recording_scope scope(rec);
+    for (std::size_t i = 0; i < count; ++i) {
+        const strided ci = block(c[i]);
+        int rc = 0;
+        if (!reads) {
+            // alpha * P is 0 without reading P (saxpy2d.comp), so C_i is bound
+            // in its place.
+            rc = axpy_locked(m, n, ci, ci, 0.0f, beta, whole, what);
+        } else if (direct) {
+            rc = sgemm_locked(m, n, k, block(a[i]), block(b[i]), ci, beta == 1.0f, what);
+        } else {
+            const strided p{scratch, 0, n, 1};
+            rc = sgemm_locked(m, n, k, block(a[i]), block(b[i]), p, false, what);
+            if (rc == 0) rc = axpy_locked(m, n, p, ci, alpha, beta, whole, what);
+        }
+        if (rc != 0) return rc;
+    }
+    return rec.wait();
 }
 
 /// For tests: the width of the panels of the blocked factorizations
