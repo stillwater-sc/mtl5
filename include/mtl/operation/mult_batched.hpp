@@ -24,8 +24,10 @@
 // not propagate) and alpha == 0 (or an empty inner dimension) does not read A
 // or B. Every input is read as it was before the call, even where a result
 // shares its storage: such an input is copied first. Two results that share
-// storage are refused (std::invalid_argument), as are mismatched shapes and,
-// for the strided form, a row count that batch does not divide.
+// storage are refused (std::invalid_argument) where their storage can be seen
+// (a type that exposes none is seen only as the same object), as are
+// mismatched shapes and, for the strided form, a row count that batch does
+// not divide.
 //
 // Where: operands all in one GPU backend's memory run there in one library
 // call -- cuBLAS's and rocBLAS's strided-batched and batched gemm, and MPS's
@@ -234,8 +236,11 @@ std::size_t check_batched(const RA& A, const RB& B, RC& C, gemm_op op_a, gemm_op
     check_product(op_shape(static_cast<std::size_t>(a0.num_rows()), static_cast<std::size_t>(a0.num_cols()), op_a),
                   op_shape(static_cast<std::size_t>(b0.num_rows()), static_cast<std::size_t>(b0.num_cols()), op_b),
                   static_cast<std::size_t>(c0.num_rows()), static_cast<std::size_t>(c0.num_cols()), who);
-    // Two results over one storage would be written twice: refused. Checked
-    // pairwise, so a batch of b costs b^2 / 2 address comparisons.
+    // Two results over one storage would be written twice: refused, where
+    // the storage can be seen (storage_overlaps, as mult checks its result,
+    // #840). A result type that exposes no storage is seen only as the same
+    // object: refusing every such pair would refuse distinct results too.
+    // Checked pairwise, so a batch of b costs b^2 / 2 address comparisons.
     if (static_cast<std::size_t>(c0.num_rows()) != 0 && static_cast<std::size_t>(c0.num_cols()) != 0)
         for (auto i = std::ranges::begin(C); i != std::ranges::end(C); ++i)
             for (auto j = std::next(i); j != std::ranges::end(C); ++j)
