@@ -45,6 +45,20 @@ struct std::numeric_limits<plain::field> : std::numeric_limits<double> {
     static constexpr bool is_specialized = true;
 };
 
+// A writable matrix whose rows are stored apart: no contiguous storage, so
+// every alias check on it answers "may overlap".
+struct row_lists {
+    using value_type = double;
+    using size_type  = std::size_t;
+    std::vector<std::vector<double>> rows;
+    row_lists(std::size_t m, std::size_t n) : rows(m, std::vector<double>(n)) {}
+    size_type num_rows() const { return rows.size(); }
+    size_type num_cols() const { return rows.empty() ? 0 : rows[0].size(); }
+    size_type size() const { return num_rows() * num_cols(); }
+    double  operator()(std::size_t i, std::size_t j) const { return rows[i][j]; }
+    double& operator()(std::size_t i, std::size_t j) { return rows[i][j]; }
+};
+
 namespace {
 
 long double gelu_ref(long double x) { return x * std::erfc(-x / std::sqrt(2.0L)) / 2; }
@@ -181,6 +195,24 @@ TEST_CASE("epilogue: a residual expression that reads C elsewhere, and a sparse 
     CHECK(E(0, 0) == 1);
     CHECK(E(0, 1) == 12);
     CHECK(E(0, 2) == 3);
+}
+
+TEST_CASE("epilogue: a C without contiguous storage takes one copy of R and b", "[epilogue][1122]") {
+    row_lists C(2, 3);
+    mat::dense2D<double> R(2, 3);
+    vec::dense_vector<double> b(3);
+    for (std::size_t j = 0; j < 3; ++j) {
+        b(j) = double(j);
+        for (std::size_t i = 0; i < 2; ++i) {
+            C(i, j) = double(i * 3 + j);
+            R(i, j) = 100.0;
+        }
+    }
+    epilogue(C, b, activation::identity, R);
+    CHECK(C(0, 0) == 100);
+    CHECK(C(1, 2) == 5 + 2 + 100);
+    residual_add(C, R);
+    CHECK(C(1, 2) == 207);
 }
 
 TEST_CASE("epilogue: float, column-major and one-based operands", "[epilogue][1122]") {
