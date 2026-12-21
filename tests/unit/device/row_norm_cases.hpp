@@ -242,6 +242,43 @@ TEMPLATE_LIST_TEST_CASE("row norms on the device: rows whose sums overflow, thou
     }
 }
 
+TEMPLATE_LIST_TEST_CASE("row norms on the device: squares that underflow, and a constant row with a large mean",
+                        "[row_norm][1121]" ROW_NORM_TAG, row_norm_backend::value_types) {
+    using namespace row_norm_cases;
+    row_norm_backend::require_device();
+    using T = TestType;
+    // 200 columns, eps 0. Row 0: +-2^(m/2 - 8) in turn (2^-70 in float), whose
+    // squares underflow: its norms are +-1. Row 1: a constant 25165828, whose
+    // float mean rounds off it: its layer norm is beta, 0.
+    const std::size_t n = 200;
+    const T tiny = std::ldexp(T(1), std::numeric_limits<T>::min_exponent / 2 - 8);
+    mat_in<T, memory_space::host, tag::row_major> H(2, n);
+    vec_in<T, memory_space::host> hg(n), hb(n);
+    for (std::size_t j = 0; j < n; ++j) {
+        H(0, j) = j % 2 == 0 ? -tiny : tiny;
+        H(1, j) = T(25165828);
+        hg(j)   = T(1);
+        hb(j)   = T(0);
+    }
+    const auto X = copy_to<dev>(H);
+    const auto g = copy_to<dev>(hg);
+    const auto b = copy_to<dev>(hb);
+    mat_in<T, dev, tag::row_major> Y(2, n);
+    for (const bool layer : {true, false}) {
+        INFO("layer " << layer);
+        if (layer) row_layer_norm(X, g, b, Y, T(0));
+        else row_rms_norm(X, g, Y, T(0));
+        const auto y = to_host(Y);
+        INFO("row 0: " << y(0, 0) << " " << y(0, 1) << ", row 1: " << y(1, 0));
+        bool ok = true;
+        for (std::size_t j = 0; j < n; ++j) {
+            ok = ok && std::abs(y(0, j) - (j % 2 == 0 ? T(-1) : T(1))) <= tolerance<T>;
+            if (layer) ok = ok && y(1, j) == T(0);
+        }
+        CHECK(ok);
+    }
+}
+
 TEMPLATE_LIST_TEST_CASE("row norms on the device: empty matrices and wrong sizes", "[row_norm][1121]" ROW_NORM_TAG,
                         row_norm_backend::value_types) {
     using namespace row_norm_cases;

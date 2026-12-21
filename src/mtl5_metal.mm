@@ -362,19 +362,22 @@ inline float group_max(float v, uint t, threadgroup float* partial) {
     return r;
 }
 
-// The row's mean (op 0; 0 for the RMS norm) and its sum of squared
-// deviations, of the row scaled by sc, to every thread. Each thread sums its
-// share in blocks of 1024 terms, as softmax_row does.
+// The row's moments, of the row scaled by sc, to every thread: under the
+// layer norm (op 0) shift, its first element, and mean, the mean of
+// x - shift; under the RMS norm both 0. q is the sum of the squared
+// deviations (x - shift) - mean, so a constant row's are exactly 0. Each
+// thread sums its share in blocks of 1024 terms, as softmax_row does.
 inline void norm_moments(device const float* x, uint xb, constant rownorm_shape& p, float sc, uint t,
-                         threadgroup float* partial, thread float& mean, thread float& q) {
+                         threadgroup float* partial, thread float& shift, thread float& mean, thread float& q) {
     const uint span = 64u * 1024u;
+    shift = p.op == 0u ? x[xb] * sc : 0.0f;
     mean = 0.0f;
     if (p.op == 0u) {
         float s = 0.0f;
         for (uint j0 = t; j0 < p.n;) {
             const uint j1 = p.n - j0 > span ? j0 + span : p.n;
             float part = 0.0f;
-            for (uint j = j0; j < j1; j += 64u) part += x[xb + j * p.x_cs] * sc;
+            for (uint j = j0; j < j1; j += 64u) part += x[xb + j * p.x_cs] * sc - shift;
             s += part;
             if (p.n - j0 <= span) break;
             j0 += span;
@@ -386,7 +389,7 @@ inline void norm_moments(device const float* x, uint xb, constant rownorm_shape&
         const uint j1 = p.n - j0 > span ? j0 + span : p.n;
         float part = 0.0f;
         for (uint j = j0; j < j1; j += 64u) {
-            const float d = x[xb + j * p.x_cs] * sc - mean;
+            const float d = (x[xb + j * p.x_cs] * sc - shift) - mean;
             part += d * d;
         }
         s += part;
@@ -397,22 +400,23 @@ inline void norm_moments(device const float* x, uint xb, constant rownorm_shape&
 }
 
 // y = the layer norm (op 0) or the RMS norm (op 1) of each row of x (#1121),
-// one threadgroup of 64 threads a row: the mean (layer norm only), the mean
-// of (x - mean)^2, then y = (x - mean) / sqrt(that + eps) * g (+ b). As for
-// the softmax, the norm in place has its own kernel over the one buffer.
+// one threadgroup of 64 threads a row: the moments, then
+// y = ((x - shift) - mean) / sqrt(q/n + eps) * g (+ b). As for the softmax,
+// the norm in place has its own kernel over the one buffer.
 //
-// A row whose sum or sum of squares overflows, though its norm does not, is
-// summed again scaled by sc, a power of two near its largest magnitude (as
-// mtl::row_layer_norm does on the host), with the exponent held at 126 so
-// that sc stays a normal float. A row with no overflow keeps sc = 1.
+// As mtl::row_layer_norm does on the host: a row whose mean, sum of squares
+// or q/n + eps overflows, or whose squares underflow, is summed again scaled
+// by sc, a power of two near its largest magnitude, with the exponent held in
+// [-126, 126] so that sc stays a normal float, and not where eps scaled would
+// overflow. A row not rescanned keeps sc = 1. A zero denominator gives b.
 inline void norm_row(device const float* x, uint x_off, device float* y, device const float* g,
                      device const float* b, constant rownorm_shape& p, uint row, uint t, threadgroup float* partial) {
     const uint xb = x_off + row * p.x_rs;
-    const float big = 3.402823466e+38f;
-    float sc = 1.0f, eps_s = p.eps, mean, q;
-    bool scaled = false;
-    norm_moments(x, xb, p, sc, t, partial, mean, q);
-    if (!(fabs(mean) <= big) || !(q <= big)) {
+    const float big  = 3.402823466e+38f;
+    const float tiny = 9.86076132e-32f;   // FLT_MIN / FLT_EPSILON, as two_norm's rescan (#690)
+    float sc = 1.0f, eps_s = p.eps, shift, mean, q;
+    norm_moments(x, xb, p, sc, t, partial, shift, mean, q);
+    if (!(fabs(mean) <= big) || !(q <= big) || !(q / float(p.n) + p.eps <= big) || q < tiny) {
         float a = 0.0f, bad = 0.0f;
         for (uint j = t; j < p.n; j += 64u) {
             const float v = fabs(x[xb + j * p.x_cs]);
@@ -421,21 +425,24 @@ inline void norm_row(device const float* x, uint x_off, device float* y, device 
         }
         a   = group_max(a, t, partial);
         bad = group_sum(bad, t, partial);
-        if (bad == 0.0f && a > 0.0f) {
+        if (bad == 0.0f && a > 0.0f) {   // a row of zeros keeps them too
             int e = 0;
             frexp(a, e);
-            e      = min(e, 126);
-            sc     = ldexp(1.0f, -e);
-            eps_s  = p.eps * sc * sc;
-            scaled = true;
-            norm_moments(x, xb, p, sc, t, partial, mean, q);
+            e = clamp(e, -126, 126);
+            const float s1 = ldexp(1.0f, -e);
+            const float es = p.eps * s1 * s1;
+            if (es <= big) {
+                sc    = s1;
+                eps_s = es;
+                norm_moments(x, xb, p, sc, t, partial, shift, mean, q);
+            }
         }
     }
     const float r   = sqrt(q / float(p.n) + eps_s);
-    const float inv = scaled && !(r > 0.0f) ? 0.0f : 1.0f / r;
+    const float inv = r == 0.0f ? 0.0f : 1.0f / r;
     const uint yb = p.y_off + row * p.y_rs;
     for (uint j = t; j < p.n; j += 64u) {
-        const float v = (x[xb + j * p.x_cs] * sc - mean) * inv * g[p.g_off + j];
+        const float v = ((x[xb + j * p.x_cs] * sc - shift) - mean) * inv * g[p.g_off + j];
         y[yb + j * p.y_cs] = p.op == 0u ? v + b[p.b_off + j] : v;
     }
 }

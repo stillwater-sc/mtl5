@@ -3,6 +3,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <complex>
 #include <cstddef>
 #include <cstdint>
 #include <initializer_list>
@@ -19,6 +20,10 @@ template <typename MX, typename V, typename MY>
 concept layer_norm_compiles = requires(const MX& X, const V& g, MY& Y) { row_layer_norm(X, g, g, Y, 1); };
 static_assert(layer_norm_compiles<mat::dense2D<double>, vec::dense_vector<double>, mat::dense2D<double>>);
 static_assert(!layer_norm_compiles<mat::dense2D<int>, vec::dense_vector<int>, mat::dense2D<double>>);
+// So are complex ones: a norm compares magnitudes, and complex values have no
+// order.
+static_assert(!layer_norm_compiles<mat::dense2D<std::complex<double>>, vec::dense_vector<std::complex<double>>,
+                                   mat::dense2D<std::complex<double>>>);
 
 namespace {
 
@@ -215,6 +220,54 @@ TEST_CASE("row norms: rows whose sums overflow, though their norms do not", "[ro
     // An infinity or a NaN in the row still gives NaN.
     CHECK(std::isnan(run({1.0f, std::numeric_limits<float>::infinity(), 1.0f, 1.0f}, true, 1.0f)(0, 0)));
     CHECK(std::isnan(run({1.0f, std::numeric_limits<float>::quiet_NaN(), 1.0f, 1.0f}, false, 1.0f)(0, 0)));
+}
+
+TEST_CASE("row norms: squares that underflow, a large eps, and a constant row with a large mean",
+          "[row_norm][1121]") {
+    vec::dense_vector<float> g1(1), b1(1), g3(3), b3(3);
+    g1(0) = 1.0f;
+    b1(0) = 0.0f;
+    for (std::size_t j = 0; j < 3; ++j) {
+        g3(j) = 1.0f;
+        b3(j) = 0.0f;
+    }
+    // 1e-30 squared underflows: its RMS norm is 1, not infinity.
+    {
+        mat::dense2D<float> X = {{1e-30f}}, Y(1, 1);
+        row_rms_norm(X, g1, Y, 0.0f);
+        CHECK(std::abs(Y(0, 0) - 1.0f) <= 1e-6f);
+    }
+    // A double square below the smallest subnormal: x = 2^-538, eps =
+    // 2^-1074, so x / sqrt(x^2 + eps) = 1/sqrt(1 + 4) (not 0.5).
+    {
+        mat::dense2D<double> X = {{std::ldexp(1.0, -538)}}, Y(1, 1);
+        vec::dense_vector<double> g(1);
+        g(0) = 1.0;
+        row_rms_norm(X, g, Y, std::ldexp(1.0, -1074));
+        CHECK(std::abs(Y(0, 0) - 1.0 / std::sqrt(5.0)) <= 1e-15);
+    }
+    // q/n + eps overflows, though both are finite: x = 1.5 2^63, eps = 2^127,
+    // so x / sqrt(x^2 + eps) = 1.5 / sqrt(2.25 + 2).
+    {
+        mat::dense2D<float> X = {{1.5f * std::ldexp(1.0f, 63)}}, Y(1, 1);
+        row_rms_norm(X, g1, Y, std::ldexp(1.0f, 127));
+        CHECK(std::abs(Y(0, 0) - float(1.5 / std::sqrt(4.25))) <= 1e-6f);
+    }
+    // A constant row whose float mean rounds off its value: deviations from
+    // the first element are exactly 0, so its layer norm is beta.
+    {
+        mat::dense2D<float> X = {{25165828.0f, 25165828.0f, 25165828.0f}}, Y(1, 3);
+        row_layer_norm(X, g3, b3, Y, 1e-5f);
+        for (std::size_t j = 0; j < 3; ++j) CHECK(Y(0, j) == 0.0f);
+    }
+    // A row of zeros, and a constant row with eps 0, are beta too.
+    {
+        mat::dense2D<float> Z = {{0.0f, 0.0f, 0.0f}}, C = {{2.0f, 2.0f, 2.0f}}, Y(1, 3);
+        row_rms_norm(Z, g3, Y, 0.0f);
+        CHECK(Y(0, 1) == 0.0f);
+        row_layer_norm(C, g3, b3, Y, 0.0f);
+        CHECK(Y(0, 1) == 0.0f);
+    }
 }
 
 TEST_CASE("row norms: a 16-bit size type wider than 64,512 columns", "[row_norm][1121]") {

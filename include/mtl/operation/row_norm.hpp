@@ -11,20 +11,23 @@
 // is the mean of (X(i, j) - mean_i)^2, a second pass over the row, which
 // does not cancel as the mean of squares minus the squared mean does. Y may
 // be X, for the norm in place. gamma and beta have one element a column.
-// eps, which keeps a constant row finite, is the caller's: it has X's value
-// type, so it is exact in whatever number type X holds.
+// eps >= 0 is the caller's: it has X's value type, so it is exact in
+// whatever number type X holds. A constant row under the layer norm, and a
+// row of zeros under the RMS norm, normalize to beta (0), whatever eps.
 //
 // The sums are taken in blocks of detail::softmax_block terms, each summed
 // on its own (see row_softmax.hpp), on the host and on each GPU thread. A row
-// whose sums overflow, though its norm does not, is summed again scaled by a
-// power of two (see row_norm_host).
+// whose sums overflow or underflow, though its norm does not, is summed again
+// scaled by a power of two (see row_norm_host).
 //
 // Operands that are all in one device backend's memory run on its GPU (#1017),
 // through interface/device_dispatch.hpp, as row_softmax does: dense2D<float>
 // matrices and dense_vector<float> gamma and beta in CUDA, HIP, Metal or
 // Vulkan memory, and on CUDA and HIP also double. Every other operand
-// computes here, on the host, in X's value type. The elements are a Field.
+// computes here, on the host, in X's value type. The elements are an ordered
+// Field: a complex matrix has no layer norm here.
 #include <cmath>
+#include <concepts>
 #include <cstddef>
 #include <limits>
 #include <stdexcept>
@@ -79,13 +82,21 @@ T blocked_sum(SC n, F f) {
 // layer: layer norm with beta, else RMS norm (beta is null). Y may be X:
 // each element of a row is read for the sums, then read and written in place.
 //
-// A row's sum, or its sum of squares, can overflow when its mean and its
-// variance do not (#1121, as two_norm's can, #690). Then the row is summed
-// again, scaled by a power of two near its largest magnitude, which is exact:
-// the norm is the same function of the scaled row, with eps scaled by the
-// square. An ordinary row is never rescanned: its scale is 1, and its result
-// is the unscaled formula's. A type without frexp and ldexp (see
-// rescalable_sum_squares_v) keeps the unscaled sums.
+// The layer norm's deviations are taken from the row's first element, shift,
+// and then from their mean: d = (x - shift) - mean(x - shift). A constant
+// row's deviations are then exactly 0, where a mean that rounds off the
+// row's value would make them all one rounding error (#1121).
+//
+// A row's sums can leave the range of T when its norm does not: the sum, or
+// the sum of squares, or q/n + eps, overflows, or the squares underflow (as
+// two_norm's can, #690). Then the row is summed again, scaled by a power of
+// two near its largest magnitude, which is exact: the norm is the same
+// function of the scaled row, with eps scaled by the square. The scale is
+// held where it and eps scaled stay finite: where eps scaled would overflow,
+// eps outweighs the squares that underflowed, and the unscaled sums stand.
+// An ordinary row is never rescanned, and its result is the formula's. A type
+// without frexp and ldexp (see rescalable_sum_squares_v) keeps the unscaled
+// sums. Where the denominator is 0 (no deviations, and eps 0) the row is beta.
 template <typename MX, typename VG, typename VB, typename MY>
 void row_norm_host(const MX& X, const VG& gamma, const VB* beta, MY& Y, typename MX::value_type eps) {
     using T  = typename MX::value_type;
@@ -99,45 +110,49 @@ void row_norm_host(const MX& X, const VG& gamma, const VB* beta, MY& Y, typename
     auto x = [&](SR i, SC j) -> T { return static_cast<T>(X(i + SR(bx), j + SC(bx))); };
     const T count = static_cast<T>(static_cast<std::size_t>(n));
     for (SR i = 0; i < m; ++i) {
-        T    sc     = math::one<T>();   // the row's scale: 1, or 2^-e after an overflow
-        T    eps_s  = eps;
-        bool scaled = false;
-        auto moments = [&](T& mean, T& q) {
-            mean = math::zero<T>();
-            if (beta != nullptr) mean = blocked_sum<T>(n, [&](SC j) { return x(i, j) * sc; }) / count;
+        T sc    = math::one<T>();   // the row's scale: 1, or 2^-e after a rescan
+        T eps_s = eps;
+        T shift = math::zero<T>(), mean = math::zero<T>(), q = math::zero<T>();
+        auto moments = [&] {
+            shift = beta != nullptr ? x(i, SC(0)) * sc : math::zero<T>();
+            mean  = beta != nullptr ? blocked_sum<T>(n, [&](SC j) { return x(i, j) * sc - shift; }) / count
+                                    : math::zero<T>();
             q = blocked_sum<T>(n, [&](SC j) {
-                const T d = x(i, j) * sc - mean;
+                const T d = (x(i, j) * sc - shift) - mean;
                 return d * d;
             });
         };
-        T mean, q;
-        moments(mean, q);
+        moments();
         if constexpr (rescalable_sum_squares_v<T>) {
             using std::abs;
-            const T big = std::numeric_limits<T>::max();
-            if (!(abs(mean) <= big) || !(q <= big)) {
+            const T big  = std::numeric_limits<T>::max();
+            const T tiny = std::numeric_limits<T>::min() / std::numeric_limits<T>::epsilon();
+            if (!(abs(mean) <= big) || !(q <= big) || !(q / count + eps <= big) || q < tiny) {
                 T amax = math::zero<T>();
                 for (SC j = 0; j < n; ++j) max_propagating_nan(amax, T(abs(x(i, j))));
-                // A NaN or an infinity in the row keeps the unscaled sums.
+                // A NaN or an infinity in the row, or a row of zeros, keeps
+                // the unscaled sums.
                 if (amax <= big && amax > math::zero<T>()) {
                     using std::frexp;
                     using std::ldexp;
+                    constexpr int emax = std::numeric_limits<T>::max_exponent - 2;
                     int e = 0;
                     frexp(amax, &e);   // amax = f 2^e, f in [0.5, 1)
-                    sc     = ldexp(math::one<T>(), -e);
-                    eps_s  = ldexp(eps, -2 * e);
-                    scaled = true;
-                    moments(mean, q);
+                    e = e > emax ? emax : (e < -emax ? -emax : e);
+                    const T scaled_eps = ldexp(eps, -2 * e);
+                    if (scaled_eps <= big) {
+                        sc    = ldexp(math::one<T>(), -e);
+                        eps_s = scaled_eps;
+                        moments();
+                    }
                 }
             }
         }
         using std::sqrt;
-        const T r = sqrt(q / count + eps_s);
-        // Scaled, a zero r is a constant row whose scaled eps underflowed:
-        // its deviations are all 0, and so is its norm.
-        const T inv = scaled && !(r > math::zero<T>()) ? math::zero<T>() : math::one<T>() / r;
+        const T r   = sqrt(q / count + eps_s);
+        const T inv = r == math::zero<T>() ? math::zero<T>() : math::one<T>() / r;
         for (SC j = 0; j < n; ++j) {
-            T v = (x(i, j) * sc - mean) * inv * static_cast<T>(gamma[j]);
+            T v = ((x(i, j) * sc - shift) - mean) * inv * static_cast<T>(gamma[j]);
             if (beta != nullptr) v += static_cast<T>((*beta)[j]);
             Y(i + SR(by), j + SC(by)) = static_cast<R>(v);
         }
@@ -181,7 +196,8 @@ void row_norm(const MX& X, const VG& gamma, const VB* beta, MY& Y, typename MX::
 /// Y = the layer norm of each row of X, scaled by gamma and shifted by beta.
 /// Y may be X.
 template <typename MX, typename VG, typename VB, typename MY>
-    requires ((FieldMatrix<MX> && FieldMatrix<MY> && Vector<VG> && Vector<VB>)
+    requires ((FieldMatrix<MX> && FieldMatrix<MY> && std::totally_ordered<typename MX::value_type> && Vector<VG> &&
+               Vector<VB>)
 #ifdef MTL5_HAS_DEVICE_BACKEND
               || interface::device::row_norm_dispatches_v<MX, VG, VB, MY>
 #endif
@@ -192,7 +208,7 @@ void row_layer_norm(const MX& X, const VG& gamma, const VB& beta, MY& Y, typenam
 
 /// Y = the RMS norm of each row of X, scaled by gamma. Y may be X.
 template <typename MX, typename VG, typename MY>
-    requires ((FieldMatrix<MX> && FieldMatrix<MY> && Vector<VG>)
+    requires ((FieldMatrix<MX> && FieldMatrix<MY> && std::totally_ordered<typename MX::value_type> && Vector<VG>)
 #ifdef MTL5_HAS_DEVICE_BACKEND
               || interface::device::row_norm_dispatches_v<MX, VG, VG, MY>
 #endif

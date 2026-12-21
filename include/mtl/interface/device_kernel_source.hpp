@@ -119,22 +119,25 @@ __device__ T mtl5_block_reduce(T* partial, unsigned op, T v) {
 MTL5_ROW_SOFTMAX(mtl5_srow_softmax, float, expf)
 MTL5_ROW_SOFTMAX(mtl5_drow_softmax, double, exp)
 
-// A row's mean (op 0, the layer norm; 0 for op 1, the RMS norm) and its sum
-// of squared deviations, of the row scaled by sc, to every thread of the
-// block (#1121). Each thread sums its share in blocks of 1024 terms, which it
-// then adds (see MTL5_ROW_SOFTMAX).
+// A row's moments, of the row scaled by sc, to every thread of the block
+// (#1121): under the layer norm (op 0) shift, its first element, and mean,
+// the mean of x - shift; under the RMS norm both 0. q is the sum of the
+// squared deviations (x - shift) - mean, so a constant row's are exactly 0.
+// Each thread sums its share in blocks of 1024 terms, which it then adds (see
+// MTL5_ROW_SOFTMAX).
 template <typename T>
 __device__ void mtl5_norm_moments(const T* xr, unsigned long long n, unsigned long long xcs, unsigned op, T sc,
-                                  T* partial, T& mean, T& q) {
+                                  T* partial, T& shift, T& mean, T& q) {
     const unsigned long long t = threadIdx.x;
     const unsigned long long span = 128ull * 1024ull;
-    mean = T(0);
+    shift = op == 0u ? xr[0] * sc : T(0);
+    mean  = T(0);
     if (op == 0u) {
         T s = T(0);
         for (unsigned long long j0 = t; j0 < n; j0 += span) {
             const unsigned long long j1 = n - j0 > span ? j0 + span : n;
             T part = T(0);
-            for (unsigned long long j = j0; j < j1; j += 128) part += xr[j * xcs] * sc;
+            for (unsigned long long j = j0; j < j1; j += 128) part += xr[j * xcs] * sc - shift;
             s += part;
         }
         mean = mtl5_block_reduce(partial, 1u, s) / T(n);
@@ -144,7 +147,7 @@ __device__ void mtl5_norm_moments(const T* xr, unsigned long long n, unsigned lo
         const unsigned long long j1 = n - j0 > span ? j0 + span : n;
         T part = T(0);
         for (unsigned long long j = j0; j < j1; j += 128) {
-            const T d = xr[j * xcs] * sc - mean;
+            const T d = (xr[j * xcs] * sc - shift) - mean;
             part += d * d;
         }
         s += part;
@@ -157,15 +160,17 @@ __device__ void mtl5_norm_moments(const T* xr, unsigned long long n, unsigned lo
 //   layer: y = (x - mean) / sqrt(var + eps) * g + b, var the population one;
 //   RMS:   y = x / sqrt(mean(x^2) + eps) * g (b is not read).
 // One block of 128 threads takes one row: the mean (layer norm only), the
-// mean of (x - mean)^2, then y. y may be x: each element is read and then
-// written by the same thread, after the passes that read the row.
+// mean of the squared deviations, then y. y may be x: each element is read
+// and then written by the same thread, after the passes that read the row.
 //
-// A row whose sum or sum of squares overflows, though its norm does not, is
-// summed again scaled by sc, a power of two near its largest magnitude (as
-// mtl::row_layer_norm does on the host; the exponent is held at EMAX so that
-// sc stays a normal number). The decision is the block's: every thread has
-// the reduced sums. A row with no overflow keeps sc = 1, an exact product.
-#define MTL5_ROW_NORM(NAME, T, SQRT, FABS, FREXP, LDEXP, BIG, EMAX)                                    \
+// As mtl::row_layer_norm does on the host: a row whose mean, sum of squares
+// or q/n + eps overflows, or whose squares underflow (q below TINY), is
+// summed again scaled by sc, a power of two near its largest magnitude, with
+// the exponent held in [-EMAX, EMAX] so that sc stays a normal number, and
+// not where eps scaled would overflow. The decision is the block's: every
+// thread has the reduced sums. A row not rescanned keeps sc = 1, an exact
+// product. A zero denominator gives b.
+#define MTL5_ROW_NORM(NAME, T, SQRT, FABS, FREXP, LDEXP, BIG, TINY, EMAX)                              \
     extern "C" __global__ void NAME(const T* x, const T* g, const T* b, T* y, unsigned long long m,    \
                                     unsigned long long n, unsigned long long xrs,                      \
                                     unsigned long long xcs, unsigned long long yrs,                    \
@@ -176,33 +181,36 @@ __device__ void mtl5_norm_moments(const T* xr, unsigned long long n, unsigned lo
         if (row >= m) return;                                                                          \
         const T* xr = x + row * xrs;                                                                   \
         T*       yr = y + row * yrs;                                                                   \
-        T sc = T(1), eps_s = eps, mean, q;                                                             \
-        bool scaled = false;                                                                           \
-        mtl5_norm_moments(xr, n, xcs, op, sc, partial, mean, q);                                       \
-        if (!(FABS(mean) <= BIG) || !(q <= BIG)) {                                                     \
+        T sc = T(1), eps_s = eps, shift, mean, q;                                                      \
+        mtl5_norm_moments(xr, n, xcs, op, sc, partial, shift, mean, q);                                \
+        if (!(FABS(mean) <= BIG) || !(q <= BIG) || !(q / T(n) + eps <= BIG) || q < TINY) {             \
             T a = T(0);                                                                                \
             for (unsigned long long j = t; j < n; j += 128) a = mtl5_combine(0u, a, FABS(xr[j * xcs])); \
             a = mtl5_block_reduce(partial, 0u, a);                                                     \
-            if (a <= BIG && a > T(0)) {   /* a NaN or an infinity keeps the unscaled sums */           \
+            if (a <= BIG && a > T(0)) {   /* a NaN, an infinity or a row of zeros: unscaled */         \
                 int e = 0;                                                                             \
                 FREXP(a, &e);                                                                          \
-                if (e > EMAX) e = EMAX;                                                                \
-                sc     = LDEXP(T(1), -e);                                                              \
-                eps_s  = eps * sc * sc;                                                                \
-                scaled = true;                                                                         \
-                mtl5_norm_moments(xr, n, xcs, op, sc, partial, mean, q);                               \
+                e = e > EMAX ? EMAX : (e < -EMAX ? -EMAX : e);                                         \
+                const T s1 = LDEXP(T(1), -e);                                                          \
+                const T es = eps * s1 * s1;                                                            \
+                if (es <= BIG) {                                                                       \
+                    sc    = s1;                                                                        \
+                    eps_s = es;                                                                        \
+                    mtl5_norm_moments(xr, n, xcs, op, sc, partial, shift, mean, q);                    \
+                }                                                                                      \
             }                                                                                          \
         }                                                                                              \
         const T r = SQRT(q / T(n) + eps_s);                                                            \
-        const T inv = scaled && !(r > T(0)) ? T(0) : T(1) / r;                                         \
+        const T inv = r == T(0) ? T(0) : T(1) / r;                                                     \
         for (unsigned long long j = t; j < n; j += 128) {                                              \
-            const T v = (xr[j * xcs] * sc - mean) * inv * g[j];                                        \
+            const T v = ((xr[j * xcs] * sc - shift) - mean) * inv * g[j];                              \
             yr[j * ycs] = op == 0u ? v + b[j] : v;                                                     \
         }                                                                                              \
     }
 
-MTL5_ROW_NORM(mtl5_srow_norm, float, sqrtf, fabsf, frexpf, ldexpf, 3.402823466e+38f, 126)
-MTL5_ROW_NORM(mtl5_drow_norm, double, sqrt, fabs, frexp, ldexp, 1.7976931348623157e+308, 1022)
+MTL5_ROW_NORM(mtl5_srow_norm, float, sqrtf, fabsf, frexpf, ldexpf, 3.402823466e+38f, 9.86076132e-32f, 126)
+MTL5_ROW_NORM(mtl5_drow_norm, double, sqrt, fabs, frexp, ldexp, 1.7976931348623157e+308, 1.0020841800044864e-292,
+              1022)
 )KERNELS";
 
 /// The threads in one block of the row reductions, the softmax and the norms.

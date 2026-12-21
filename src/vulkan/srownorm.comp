@@ -74,11 +74,14 @@ float workgroup_max(float v) {
     return r;
 }
 
-// The row's mean (the layer norm; 0 for the RMS norm) and its sum of squared
-// deviations, of the row scaled by sc, to every invocation. Called in uniform
+// The row's moments, of the row scaled by sc, to every invocation: under
+// the layer norm shift, its first element, and mean, the mean of x - shift;
+// under the RMS norm both 0. q is the sum of the squared deviations
+// (x - shift) - mean, so a constant row's are exactly 0. Called in uniform
 // control flow: the workgroup's row decides everything.
-void moments(bool valid, uint xb, float sc, out float mean, out float q) {
+void moments(bool valid, uint xb, float sc, out float shift, out float mean, out float q) {
     const uint t = gl_LocalInvocationID.x;
+    shift = p.op == 0u && valid ? xv[xb] * sc : 0.0;
     mean = 0.0;
     if (p.op == 0u) {
         float s = 0.0;
@@ -86,7 +89,7 @@ void moments(bool valid, uint xb, float sc, out float mean, out float q) {
             for (uint j0 = t; j0 < p.n;) {
                 const uint j1 = p.n - j0 > SPAN ? j0 + SPAN : p.n;
                 float part = 0.0;
-                for (uint j = j0; j < j1; j += WG) part += xv[xb + j * p.x_cs] * sc;
+                for (uint j = j0; j < j1; j += WG) part += xv[xb + j * p.x_cs] * sc - shift;
                 s += part;
                 if (p.n - j0 <= SPAN) break;
                 j0 += SPAN;
@@ -99,7 +102,7 @@ void moments(bool valid, uint xb, float sc, out float mean, out float q) {
             const uint j1 = p.n - j0 > SPAN ? j0 + SPAN : p.n;
             float part = 0.0;
             for (uint j = j0; j < j1; j += WG) {
-                const float d = xv[xb + j * p.x_cs] * sc - mean;
+                const float d = (xv[xb + j * p.x_cs] * sc - shift) - mean;
                 part += d * d;
             }
             s += part;
@@ -110,6 +113,7 @@ void moments(bool valid, uint xb, float sc, out float mean, out float q) {
 }
 
 const float BIG = 3.402823466e+38;
+const float TINY = 9.86076132e-32;   // FLT_MIN / FLT_EPSILON, as two_norm's rescan (#690)
 
 void main() {
     const uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
@@ -117,15 +121,15 @@ void main() {
     const bool valid = row < p.m;
     const uint xb = X_OFF + row * p.x_rs;
 
-    // A row whose sum or sum of squares overflows, though its norm does not,
-    // is summed again scaled by sc, a power of two near its largest
-    // magnitude (as mtl::row_layer_norm does on the host). The exponent is
-    // held at 126, so that sc stays a normal float. A row with no overflow
-    // keeps sc = 1, an exact product.
-    float sc = 1.0, eps_s = p.eps, mean, q;
-    bool scaled = false;
-    moments(valid, xb, sc, mean, q);
-    if (!(abs(mean) <= BIG) || !(q <= BIG)) {
+    // As mtl::row_layer_norm does on the host: a row whose mean, sum of
+    // squares or q/n + eps overflows, or whose squares underflow, is summed
+    // again scaled by sc, a power of two near its largest magnitude, with the
+    // exponent held in [-126, 126] so that sc stays a normal float, and not
+    // where eps scaled would overflow. A row not rescanned keeps sc = 1, an
+    // exact product. A zero denominator gives beta.
+    float sc = 1.0, eps_s = p.eps, shift, mean, q;
+    moments(valid, xb, sc, shift, mean, q);
+    if (!(abs(mean) <= BIG) || !(q <= BIG) || !(q / float(p.n) + p.eps <= BIG) || q < TINY) {
         float a = 0.0, bad = 0.0;
         if (valid)
             for (uint j = t; j < p.n; j += WG) {
@@ -135,23 +139,26 @@ void main() {
             }
         a = workgroup_max(a);
         bad = workgroup_sum(bad);
-        if (bad == 0.0 && a > 0.0) {
+        if (bad == 0.0 && a > 0.0) {   // a row of zeros keeps them too
             int e;
             frexp(a, e);
-            e = min(e, 126);
-            sc = ldexp(1.0, -e);
-            eps_s = p.eps * sc * sc;
-            scaled = true;
-            moments(valid, xb, sc, mean, q);
+            e = clamp(e, -126, 126);
+            const float s1 = ldexp(1.0, -e);
+            const float es = p.eps * s1 * s1;
+            if (es <= BIG) {
+                sc = s1;
+                eps_s = es;
+                moments(valid, xb, sc, shift, mean, q);
+            }
         }
     }
     const float r = sqrt(q / float(p.n) + eps_s);
-    const float inv = scaled && !(r > 0.0) ? 0.0 : 1.0 / r;
+    const float inv = r == 0.0 ? 0.0 : 1.0 / r;
 
     if (valid) {
         const uint yb = p.y_off + row * p.y_rs;
         for (uint j = t; j < p.n; j += WG) {
-            const float v = (xv[xb + j * p.x_cs] * sc - mean) * inv * gv[p.g_off + j];
+            const float v = ((xv[xb + j * p.x_cs] * sc - shift) - mean) * inv * gv[p.g_off + j];
             yv[yb + j * p.y_cs] = p.op == 0u ? v + bv[p.b_off + j] : v;
         }
     }
