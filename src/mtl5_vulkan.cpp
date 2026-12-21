@@ -1496,6 +1496,24 @@ void strides(bool trans, std::size_t cols, std::size_t& rs, std::size_t& cs) {
 ///     C before the inner loop, ran at 24.
 enum gemm_build : int { store = 0, accumulate = 1, update = 2 };
 
+/// The parts sgemm_locked splits the inner index of a product into, for a
+/// product of `cols` columns of X (see sgemm_locked) and inner index k > 0.
+std::size_t gemm_k_parts(std::size_t cols, std::size_t k) {
+    const std::size_t gx = (cols + gemm_tile_cols - 1) / gemm_tile_cols;
+    const double budget    = dispatch_budget_flops.load();
+    const double step_cost = 2.0 * static_cast<double>(gemm_tile_rows) * static_cast<double>(gx * gemm_tile_cols);
+    const double steps_fit = budget / step_cost;   // steps of k that one row of tiles may take
+    return steps_fit >= static_cast<double>(k) ? std::size_t{1}
+         : !(steps_fit >= 1.0)                 ? k
+                                               : (k - 1) / static_cast<std::size_t>(steps_fit) + 1;
+}
+
+/// The columns of X that sgemm_locked computes for C (m x n) = A * B: n, or m
+/// when it computes C^T = B^T * A^T.
+std::size_t gemm_x_cols(std::size_t m, std::size_t n, const strided& a, const strided& b) {
+    return b.cs != 1 && a.rs == 1 ? m : n;
+}
+
 /// C (m x n) = A (m x k) * B (k x n), or C += A * B when `add`, on strided
 /// operands. k is not 0. The caller holds the mutex and has checked that
 /// every offset and stride fits 32 bits.
@@ -1545,10 +1563,7 @@ int sgemm_locked(std::size_t m, std::size_t n, std::size_t k, strided a, strided
     // is converted, since a huge budget would not fit std::size_t.
     const double budget    = dispatch_budget_flops.load();
     const double step_cost = 2.0 * static_cast<double>(gemm_tile_rows) * static_cast<double>(gx * gemm_tile_cols);
-    const double steps_fit = budget / step_cost;   // steps of k that one row of tiles may take
-    const std::size_t parts = steps_fit >= static_cast<double>(k) ? std::size_t{1}
-                            : !(steps_fit >= 1.0)                 ? k
-                                                                  : (k - 1) / static_cast<std::size_t>(steps_fit) + 1;
+    const std::size_t parts = gemm_k_parts(cols, k);
     const std::size_t part      = (k - 1) / parts + 1;   // steps of k per submission
     const double      tiles_fit = budget / (step_cost * static_cast<double>(part));
     const std::size_t most_tiles = std::min<std::size_t>(
@@ -2521,8 +2536,18 @@ int mtl5_vulkan_sgemm_many(std::size_t count, std::size_t m, std::size_t n, std:
     const auto block = [](const mtl5_vulkan_block& x) { return strided{alloc_of(x.object), x.offset / 4, x.rs, x.cs}; };
     std::lock_guard<std::mutex> lock(ctx().mutex);
     if (ctx().lost.load()) return not_ready(what);   // lost while waiting for the lock
-    // The scratch block P (m x n, row-major), when a product is scaled.
-    const bool direct = alpha == 1.0f && (beta == 0.0f || beta == 1.0f);
+    // Into C_i directly with alpha == 1 and beta == 0; with beta == 1 too, as
+    // an update, unless the inner index is split: the update adds each part
+    // to C_i, as (C + P1) + P2, where the product's own parts sum first, as
+    // C + (P1 + P2), which an unsplit update and the host give. Otherwise
+    // through the scratch block P (m x n, row-major), where the parts sum.
+    const auto direct_for = [&](std::size_t i) {
+        if (alpha != 1.0f) return false;
+        if (beta == 0.0f) return true;
+        return beta == 1.0f && gemm_k_parts(gemm_x_cols(m, n, block(a[i]), block(b[i])), k) == 1;
+    };
+    bool direct = true;   // every product: no scratch block is needed
+    for (std::size_t i = 0; reads && i < count && direct; ++i) direct = direct_for(i);
     allocation* scratch = nullptr;
     if (reads && !direct) {
         scratch = new_allocation(m * n * sizeof(float), role::device, what);
@@ -2540,7 +2565,7 @@ int mtl5_vulkan_sgemm_many(std::size_t count, std::size_t m, std::size_t n, std:
             // alpha * P is 0 without reading P (saxpy2d.comp), so C_i is bound
             // in its place.
             rc = axpy_locked(m, n, ci, ci, 0.0f, beta, whole, what);
-        } else if (direct) {
+        } else if (direct_for(i)) {
             rc = sgemm_locked(m, n, k, block(a[i]), block(b[i]), ci, beta == 1.0f, what);
         } else {
             const strided p{scratch, 0, n, 1};

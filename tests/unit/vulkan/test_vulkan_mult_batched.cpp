@@ -177,3 +177,27 @@ TEST_CASE("mult_strided_batched on Vulkan: a product wider than one dispatch", "
         CHECK(same(to_host(C), want));
     }
 }
+
+TEST_CASE("mult_strided_batched on Vulkan: beta == 1 sums a split product before adding it", "[vulkan][mult_batched][1119]") {
+    mult_batched_backend::require_device();
+    // C + (3e38 - 3e38) is 3e38, as the host gives and an unsplit update
+    // does. Added to C one part at a time, (C + 3e38) - 3e38, it overflows to
+    // infinity. A split product goes through scratch, where its parts sum
+    // first, so its bits do not depend on the dispatch budget.
+    HM hA(1, 2), hB(2, 1), hC(1, 1);
+    hA(0, 0) = 3e38f;
+    hA(0, 1) = -3e38f;
+    hB(0, 0) = 1.0f;
+    hB(1, 0) = 1.0f;
+    hC(0, 0) = 3e38f;
+    const DM A = to_device(hA), B = to_device(hB);
+    HM want = hC;
+    mtl::mult_strided_batched(1.0f, hA, hB, 1.0f, want, 1);
+    REQUIRE(want(0, 0) == 3e38f);
+    for (const double budget : {1.0, 1e12}) {   // split along k, and not
+        const budget_scope scope(budget);
+        DM C = to_device(hC);
+        mtl::mult_strided_batched(1.0f, A, B, 1.0f, C, 1);
+        CHECK(to_host(C)(0, 0) == 3e38f);
+    }
+}
