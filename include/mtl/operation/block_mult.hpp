@@ -38,13 +38,14 @@ void mult(const mat::block_matrix<S, Space>& W, const VX& x, VY& y) {
         throw std::invalid_argument("mult: a " + std::to_string(W.num_rows()) + " x " +
                                     std::to_string(W.num_cols()) + " block matrix times a vector of " +
                                     std::to_string(x.size()) + " into one of " + std::to_string(y.size()));
+    // The host product is an else branch, so a call that runs on the GPU
+    // never instantiates it: a shared W with device vectors has no host one.
 #ifdef MTL5_HAS_DEVICE_BACKEND
-    if constexpr (interface::device::block_gemv_dispatches_v<mat::block_matrix<S, Space>, VX, VY>) {
+    if constexpr (interface::device::block_gemv_dispatches_v<mat::block_matrix<S, Space>, VX, VY>)
         interface::device::block_gemv(W, x, y);
-        return;
-    }
+    else
 #endif
-    if constexpr (host_accessible_v<Space>) mult(W.view(), x, y);
+        mult(W.view(), x, y);
 }
 
 } // namespace mtl

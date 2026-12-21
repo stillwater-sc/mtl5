@@ -176,6 +176,12 @@ TEMPLATE_LIST_TEST_CASE("block gemv on the device: shared memory, y over x, and 
     CHECK(mismatches(V, hx, back(x)) == 0);
     fvec<shrd> wrong(n + 1);
     CHECK_THROWS_AS(mtl::mult(W, x, wrong), std::invalid_argument);
+    // W in shared memory, x and y in device memory: the GPU's product, and
+    // no host product of device vectors to compile.
+    const auto dx = on<dev>(hx);
+    fvec<dev> dy(n);
+    mtl::mult(W, dx, dy);
+    CHECK(mismatches(V, hx, back(dy)) == 0);
     // An empty W: nothing to write.
     const std::vector<std::byte> none;
     const mat::block_matrix<S, dev> E(mat::block_matrix_view<S>(0, n, none));
