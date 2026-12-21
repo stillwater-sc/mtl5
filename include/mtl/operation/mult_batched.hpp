@@ -201,7 +201,12 @@ void strided_host(const S& alpha, const MA& A, const MB& B, const S& beta, MC& C
         if (may_overlap(C, B)) run(a, host_copy(B));
         else run(a, B);
     };
-    if (may_overlap(C, A)) with_b(host_copy(A));
+    // alpha == 0 or an empty inner dimension reads neither input, so neither
+    // is copied.
+    using T = typename MC::value_type;
+    const std::size_t k = op_a == gemm_op::trans ? ra : static_cast<std::size_t>(A.num_cols());
+    if (static_cast<T>(alpha) == T(0) || k == 0) run(A, B);
+    else if (may_overlap(C, A)) with_b(host_copy(A));
     else with_b(A);
 }
 
@@ -240,9 +245,15 @@ std::size_t check_batched(const RA& A, const RB& B, RC& C, gemm_op op_a, gemm_op
 
 template <typename S, typename RA, typename RB, typename RC>
 void batched_host(const S& alpha, const RA& A, const RB& B, const S& beta, RC& C, gemm_op op_a, gemm_op op_b) {
-    // An input any result may share storage with is copied first.
+    // An input any result may share storage with is copied first, unless
+    // alpha == 0 or an empty inner dimension reads no input.
+    using T = typename range_matrix_t<RC>::value_type;
+    const auto& a0 = *std::ranges::begin(A);
+    const std::size_t k = static_cast<std::size_t>(op_a == gemm_op::trans ? a0.num_rows() : a0.num_cols());
+    const bool reads = !(static_cast<T>(alpha) == T(0)) && k != 0;
     bool overlap = false;
     for (const auto& c : C) {
+        if (!reads) break;
         for (const auto& a : A) overlap = overlap || may_overlap(c, a);
         for (const auto& b : B) overlap = overlap || may_overlap(c, b);
         if (overlap) break;
@@ -254,12 +265,12 @@ void batched_host(const S& alpha, const RA& A, const RB& B, const S& beta, RC& C
         for (const auto& x : B) b.push_back(host_copy(x));
         auto ia = a.begin();
         auto ib = b.begin();
-        for (auto& c : C) gemm_one(alpha, *ia++, op_a, *ib++, op_b, beta, c);
+        for (auto&& c : C) gemm_one(alpha, *ia++, op_a, *ib++, op_b, beta, c);
         return;
     }
     auto ia = std::ranges::begin(A);
     auto ib = std::ranges::begin(B);
-    for (auto& c : C) gemm_one(alpha, *ia++, op_a, *ib++, op_b, beta, c);
+    for (auto&& c : C) gemm_one(alpha, *ia++, op_a, *ib++, op_b, beta, c);
 }
 
 template <typename M>

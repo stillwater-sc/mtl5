@@ -31,6 +31,21 @@ struct row_lists {
     double& operator()(std::size_t i, std::size_t j) { return rows[i][j]; }
 };
 
+// A read-only matrix that counts its element reads, with no storage the
+// alias checks can see.
+struct counted {
+    using value_type      = double;
+    using size_type       = std::size_t;
+    using const_reference = double;
+    using reference       = double;
+    std::size_t rows, cols;
+    static inline std::size_t reads = 0;
+    size_type num_rows() const { return rows; }
+    size_type num_cols() const { return cols; }
+    size_type size() const { return rows * cols; }
+    double operator()(std::size_t, std::size_t) const { ++reads; return 1.0; }
+};
+
 namespace {
 
 // Small integers, so every product and sum below is exact in double.
@@ -207,6 +222,31 @@ TEST_CASE("mult_batched: results through a view with a mutable callable", "[mult
                          }));
     CHECK(X(0, 0) == 8);
     CHECK(Y(0, 0) == 15);
+}
+
+TEST_CASE("mult_batched: alpha == 0 copies no input, and results returned by value", "[mult_batched][1119]") {
+    // alpha == 0: neither form reads A, not even to copy it, though C's
+    // storage cannot be told apart from A's.
+    counted A{batch * m, k};
+    mat::dense2D<double> B(batch * k, n), C(batch * m, n);
+    fill(B, 2);
+    counted::reads = 0;
+    mult_strided_batched(0.0, A, B, 0.0, C, batch);
+    CHECK(counted::reads == 0);
+    CHECK(C(2, 3) == 0.0);
+    std::vector<counted> As(2, counted{m, k});
+    std::vector<mat::dense2D<double>> Bs(2, mat::dense2D<double>(k, n)), Cs(2, mat::dense2D<double>(m, n));
+    mult_batched(0.0, As, Bs, 0.0, Cs);
+    CHECK(counted::reads == 0);
+    // Results that a view returns by value: dense2D views over a buffer.
+    std::vector<mat::dense2D<double>> P = {mat::dense2D<double>{{2}}, mat::dense2D<double>{{3}}};
+    std::vector<mat::dense2D<double>> Q = {mat::dense2D<double>{{4}}, mat::dense2D<double>{{5}}};
+    std::vector<double> buf(2, 0.0);
+    mult_batched(P, Q, std::views::iota(0, 2) | std::views::transform([&buf](int i) {
+                           return mat::dense2D<double>(1, 1, buf.data() + i);
+                       }));
+    CHECK(buf[0] == 8);
+    CHECK(buf[1] == 15);
 }
 
 TEST_CASE("mult_strided_batched: the refusals", "[mult_batched][1119]") {

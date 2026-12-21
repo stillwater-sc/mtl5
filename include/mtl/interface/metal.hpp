@@ -484,13 +484,18 @@ inline constexpr bool gemm_batched_dispatches_v = gemm_strided_batched_dispatche
 template <typename MA, typename MB, typename MC>
 void gemm_strided_batched(float alpha, const MA& A, const MB& B, float beta, MC& C, std::size_t batch,
                           ::mtl::gemm_op op_a, ::mtl::gemm_op op_b) {
-    if (detail::shares_storage(C, A)) {
+    // alpha == 0 or an empty inner dimension reads neither input: none is
+    // copied.
+    const std::size_t inner = op_a == ::mtl::gemm_op::trans ? static_cast<std::size_t>(A.num_rows()) / batch
+                                                            : static_cast<std::size_t>(A.num_cols());
+    const bool reads = alpha != 0.0f && inner != 0;
+    if (reads && detail::shares_storage(C, A)) {
         detail::temporary_of_t<MA> t(A.num_rows(), A.num_cols());
         ::mtl::copy(A, t);
         gemm_strided_batched(alpha, t, B, beta, C, batch, op_a, op_b);
         return;
     }
-    if (detail::shares_storage(C, B)) {
+    if (reads && detail::shares_storage(C, B)) {
         detail::temporary_of_t<MB> t(B.num_rows(), B.num_cols());
         ::mtl::copy(B, t);
         gemm_strided_batched(alpha, A, t, beta, C, batch, op_a, op_b);
@@ -527,8 +532,13 @@ void gemm_batched(float alpha, const RA& A, const RB& B, float beta, RC& C, ::mt
         for (auto j = std::next(i); j != std::ranges::end(C); ++j)
             if (detail::shares_storage(*i, *j))
                 throw std::invalid_argument("mtl::mult_batched: two of the results share storage");
+    // alpha == 0 or an empty inner dimension reads no input: none is copied.
+    const auto& first = *std::ranges::begin(A);
+    const bool reads = alpha != 0.0f &&
+        (op_a == ::mtl::gemm_op::trans ? first.num_rows() : first.num_cols()) != 0;
     bool overlap = false;
     for (const auto& c : C) {
+        if (!reads) break;
         for (const auto& x : A) overlap = overlap || detail::shares_storage(c, x);
         for (const auto& x : B) overlap = overlap || detail::shares_storage(c, x);
         if (overlap) break;
