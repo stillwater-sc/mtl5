@@ -270,6 +270,25 @@ TEST_CASE("row norms: squares that underflow, a large eps, and a constant row wi
     }
 }
 
+TEST_CASE("row norms: a mean far below the rounding of the shifted sum", "[row_norm][1121]") {
+    // One 1 among 2^25 - 1 float zeros: the deviations from the first
+    // element sum to 1 - 2^25, which rounds to -2^25, a mean of -1 for
+    // 2^-25 - 1. The deviations' sum corrects it: the zeros normalize to
+    // -2^-25 / sqrt(2^-25 (1 - 2^-25)), about -1.7263e-4, not 0.
+    const std::size_t n = std::size_t(1) << 25;
+    mat::dense2D<float> X(1, n);
+    vec::dense_vector<float> g(n), b(n);
+    for (std::size_t j = 0; j < n; ++j) {
+        X(0, j) = j == 0 ? 1.0f : 0.0f;
+        g(j)    = 1.0f;
+        b(j)    = 0.0f;
+    }
+    row_layer_norm(X, g, b, X, 1e-12f);
+    const double mu = 1.0 / double(n), want = -mu / std::sqrt(mu * (1.0 - mu) + 1e-12);
+    INFO("got " << X(0, 1) << ", want " << want);
+    CHECK(std::abs(double(X(0, 1)) - want) <= 1e-4 * std::abs(want));
+}
+
 TEST_CASE("row norms: a 16-bit size type wider than 64,512 columns", "[row_norm][1121]") {
     // The block loop's next start, 64512 + 1024, would wrap a 16-bit counter.
     using P16 = mat::parameters<tag::row_major, mtl::detail::c_index, mat::non_fixed::dimensions, tag::on_heap,

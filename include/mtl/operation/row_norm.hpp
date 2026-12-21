@@ -85,7 +85,10 @@ T blocked_sum(SC n, F f) {
 // The layer norm's deviations are taken from the row's first element, shift,
 // and then from their mean: d = (x - shift) - mean(x - shift). A constant
 // row's deviations are then exactly 0, where a mean that rounds off the
-// row's value would make them all one rounding error (#1121).
+// row's value would make them all one rounding error (#1121). The deviation
+// pass also sums d, s1, which corrects the deviations (by s1/n, kept apart
+// from the mean) and the sum of squares for what the rounded mean lost (the corrected two-pass algorithm): one 1 among
+// 2^25 float zeros keeps its mean, 2^-25, though 1 - n*1 rounds.
 //
 // A row's sums can leave the range of T when its norm does not: the sum, or
 // the sum of squares, or q/n + eps, overflows, or the squares underflow (as
@@ -112,15 +115,32 @@ void row_norm_host(const MX& X, const VG& gamma, const VB* beta, MY& Y, typename
     for (SR i = 0; i < m; ++i) {
         T sc    = math::one<T>();   // the row's scale: 1, or 2^-e after a rescan
         T eps_s = eps;
-        T shift = math::zero<T>(), mean = math::zero<T>(), q = math::zero<T>();
+        T shift = math::zero<T>(), mean = math::zero<T>(), corr = math::zero<T>(), q = math::zero<T>();
         auto moments = [&] {
             shift = beta != nullptr ? x(i, SC(0)) * sc : math::zero<T>();
+            corr  = math::zero<T>();
             mean  = beta != nullptr ? blocked_sum<T>(n, [&](SC j) { return x(i, j) * sc - shift; }) / count
                                     : math::zero<T>();
+            if (beta == nullptr) {
+                q = blocked_sum<T>(n, [&](SC j) {
+                    const T d = x(i, j) * sc;
+                    return d * d;
+                });
+                return;
+            }
+            // The corrected two-pass algorithm: s1, the sum of the deviations,
+            // is what the rounded mean of x - shift lost; it corrects the sum
+            // of squares, and each deviation by corr, kept apart from mean,
+            // whose rounding would lose it again.
+            T s1 = math::zero<T>();
             q = blocked_sum<T>(n, [&](SC j) {
                 const T d = (x(i, j) * sc - shift) - mean;
+                s1 += d;
                 return d * d;
             });
+            corr = s1 / count;
+            q -= s1 * (s1 / count);
+            if (q < math::zero<T>()) q = math::zero<T>();
         };
         moments();
         if constexpr (rescalable_sum_squares_v<T>) {
@@ -152,7 +172,7 @@ void row_norm_host(const MX& X, const VG& gamma, const VB* beta, MY& Y, typename
         const T r   = sqrt(q / count + eps_s);
         const T inv = r == math::zero<T>() ? math::zero<T>() : math::one<T>() / r;
         for (SC j = 0; j < n; ++j) {
-            T v = ((x(i, j) * sc - shift) - mean) * inv * static_cast<T>(gamma[j]);
+            T v = (((x(i, j) * sc - shift) - mean) - corr) * inv * static_cast<T>(gamma[j]);
             if (beta != nullptr) v += static_cast<T>((*beta)[j]);
             Y(i + SR(by), j + SC(by)) = static_cast<R>(v);
         }

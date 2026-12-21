@@ -279,6 +279,33 @@ TEMPLATE_LIST_TEST_CASE("row norms on the device: squares that underflow, and a 
     }
 }
 
+TEMPLATE_LIST_TEST_CASE("row norms on the device: a mean far below the rounding of the shifted sum",
+                        "[row_norm][1121]" ROW_NORM_TAG, row_norm_backend::value_types) {
+    using namespace row_norm_cases;
+    row_norm_backend::require_device();
+    // One 1 among 2^25 - 1 float zeros (see test_row_norm.cpp): the zeros
+    // normalize to about -1.7263e-4, which a rounded shifted mean makes 0.
+    // Float only: the double sum is exact.
+    if constexpr (std::is_same_v<TestType, float>) {
+        const std::size_t n = std::size_t(1) << 25;
+        mat_in<float, memory_space::host, tag::row_major> H(1, n);
+        vec_in<float, memory_space::host> hg(n), hb(n);
+        for (std::size_t j = 0; j < n; ++j) {
+            H(0, j) = j == 0 ? 1.0f : 0.0f;
+            hg(j)   = 1.0f;
+            hb(j)   = 0.0f;
+        }
+        auto X = copy_to<dev>(H);
+        const auto g = copy_to<dev>(hg);
+        const auto b = copy_to<dev>(hb);
+        row_layer_norm(X, g, b, X, 1e-12f);
+        const auto x = to_host(X);
+        const double mu = 1.0 / double(n), want = -mu / std::sqrt(mu * (1.0 - mu) + 1e-12);
+        INFO("got " << x(0, 1) << ", want " << want);
+        CHECK(std::abs(double(x(0, 1)) - want) <= 1e-3 * std::abs(want));
+    }
+}
+
 TEMPLATE_LIST_TEST_CASE("row norms on the device: empty matrices and wrong sizes", "[row_norm][1121]" ROW_NORM_TAG,
                         row_norm_backend::value_types) {
     using namespace row_norm_cases;

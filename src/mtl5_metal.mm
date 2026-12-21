@@ -365,13 +365,16 @@ inline float group_max(float v, uint t, threadgroup float* partial) {
 // The row's moments, of the row scaled by sc, to every thread: under the
 // layer norm (op 0) shift, its first element, and mean, the mean of
 // x - shift; under the RMS norm both 0. q is the sum of the squared
-// deviations (x - shift) - mean, so a constant row's are exactly 0. Each
+// deviations (x - shift) - mean, so a constant row's are exactly 0; the
+// layer norm's mean and q are then corrected by the deviations' sum. Each
 // thread sums its share in blocks of 1024 terms, as softmax_row does.
 inline void norm_moments(device const float* x, uint xb, constant rownorm_shape& p, float sc, uint t,
-                         threadgroup float* partial, thread float& shift, thread float& mean, thread float& q) {
+                         threadgroup float* partial, thread float& shift, thread float& mean, thread float& corr,
+                         thread float& q) {
     const uint span = 64u * 1024u;
     shift = p.op == 0u ? x[xb] * sc : 0.0f;
     mean = 0.0f;
+    corr = 0.0f;
     if (p.op == 0u) {
         float s = 0.0f;
         for (uint j0 = t; j0 < p.n;) {
@@ -384,19 +387,26 @@ inline void norm_moments(device const float* x, uint xb, constant rownorm_shape&
         }
         mean = group_sum(s, t, partial) / float(p.n);
     }
-    float s = 0.0f;
+    float s = 0.0f, s1 = 0.0f;
     for (uint j0 = t; j0 < p.n;) {
         const uint j1 = p.n - j0 > span ? j0 + span : p.n;
-        float part = 0.0f;
+        float part = 0.0f, part1 = 0.0f;
         for (uint j = j0; j < j1; j += 64u) {
             const float d = (x[xb + j * p.x_cs] * sc - shift) - mean;
             part += d * d;
+            part1 += d;
         }
         s += part;
+        s1 += part1;
         if (p.n - j0 <= span) break;
         j0 += span;
     }
     q = group_sum(s, t, partial);
+    if (p.op == 0u) {   // the corrected two-pass algorithm (see mtl::row_layer_norm)
+        s1   = group_sum(s1, t, partial);
+        corr = s1 / float(p.n);   // apart from mean, whose rounding would lose it
+        q    = max(q - s1 * (s1 / float(p.n)), 0.0f);
+    }
 }
 
 // y = the layer norm (op 0) or the RMS norm (op 1) of each row of x (#1121),
@@ -414,8 +424,8 @@ inline void norm_row(device const float* x, uint x_off, device float* y, device 
     const uint xb = x_off + row * p.x_rs;
     const float big  = 3.402823466e+38f;
     const float tiny = 9.86076132e-32f;   // FLT_MIN / FLT_EPSILON, as two_norm's rescan (#690)
-    float sc = 1.0f, eps_s = p.eps, shift, mean, q;
-    norm_moments(x, xb, p, sc, t, partial, shift, mean, q);
+    float sc = 1.0f, eps_s = p.eps, shift, mean, corr, q;
+    norm_moments(x, xb, p, sc, t, partial, shift, mean, corr, q);
     if (!(fabs(mean) <= big) || !(q <= big) || !(q / float(p.n) + p.eps <= big) || q < tiny) {
         float a = 0.0f, bad = 0.0f;
         for (uint j = t; j < p.n; j += 64u) {
@@ -434,7 +444,7 @@ inline void norm_row(device const float* x, uint x_off, device float* y, device 
             if (es <= big) {
                 sc    = s1;
                 eps_s = es;
-                norm_moments(x, xb, p, sc, t, partial, shift, mean, q);
+                norm_moments(x, xb, p, sc, t, partial, shift, mean, corr, q);
             }
         }
     }
@@ -442,7 +452,7 @@ inline void norm_row(device const float* x, uint x_off, device float* y, device 
     const float inv = r == 0.0f ? 0.0f : 1.0f / r;
     const uint yb = p.y_off + row * p.y_rs;
     for (uint j = t; j < p.n; j += 64u) {
-        const float v = ((x[xb + j * p.x_cs] * sc - shift) - mean) * inv * g[p.g_off + j];
+        const float v = (((x[xb + j * p.x_cs] * sc - shift) - mean) - corr) * inv * g[p.g_off + j];
         y[yb + j * p.y_cs] = p.op == 0u ? v + b[p.b_off + j] : v;
     }
 }

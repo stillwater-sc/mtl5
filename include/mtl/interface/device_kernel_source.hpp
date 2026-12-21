@@ -122,16 +122,18 @@ MTL5_ROW_SOFTMAX(mtl5_drow_softmax, double, exp)
 // A row's moments, of the row scaled by sc, to every thread of the block
 // (#1121): under the layer norm (op 0) shift, its first element, and mean,
 // the mean of x - shift; under the RMS norm both 0. q is the sum of the
-// squared deviations (x - shift) - mean, so a constant row's are exactly 0.
+// squared deviations (x - shift) - mean, so a constant row's are exactly 0;
+// the layer norm's mean and q are then corrected by the deviations' sum.
 // Each thread sums its share in blocks of 1024 terms, which it then adds (see
 // MTL5_ROW_SOFTMAX).
 template <typename T>
 __device__ void mtl5_norm_moments(const T* xr, unsigned long long n, unsigned long long xcs, unsigned op, T sc,
-                                  T* partial, T& shift, T& mean, T& q) {
+                                  T* partial, T& shift, T& mean, T& corr, T& q) {
     const unsigned long long t = threadIdx.x;
     const unsigned long long span = 128ull * 1024ull;
     shift = op == 0u ? xr[0] * sc : T(0);
     mean  = T(0);
+    corr  = T(0);
     if (op == 0u) {
         T s = T(0);
         for (unsigned long long j0 = t; j0 < n; j0 += span) {
@@ -142,17 +144,25 @@ __device__ void mtl5_norm_moments(const T* xr, unsigned long long n, unsigned lo
         }
         mean = mtl5_block_reduce(partial, 1u, s) / T(n);
     }
-    T s = T(0);
+    T s = T(0), s1 = T(0);
     for (unsigned long long j0 = t; j0 < n; j0 += span) {
         const unsigned long long j1 = n - j0 > span ? j0 + span : n;
-        T part = T(0);
+        T part = T(0), part1 = T(0);
         for (unsigned long long j = j0; j < j1; j += 128) {
             const T d = (xr[j * xcs] * sc - shift) - mean;
             part += d * d;
+            part1 += d;
         }
         s += part;
+        s1 += part1;
     }
     q = mtl5_block_reduce(partial, 1u, s);
+    if (op == 0u) {   // the corrected two-pass algorithm (see mtl::row_layer_norm)
+        s1 = mtl5_block_reduce(partial, 1u, s1);
+        corr = s1 / T(n);   // apart from mean, whose rounding would lose it
+        q -= s1 * (s1 / T(n));
+        if (q < T(0)) q = T(0);
+    }
 }
 
 // y = the layer norm (op 0) or the RMS norm (op 1) of each row of the m x n
@@ -181,8 +191,8 @@ __device__ void mtl5_norm_moments(const T* xr, unsigned long long n, unsigned lo
         if (row >= m) return;                                                                          \
         const T* xr = x + row * xrs;                                                                   \
         T*       yr = y + row * yrs;                                                                   \
-        T sc = T(1), eps_s = eps, shift, mean, q;                                                      \
-        mtl5_norm_moments(xr, n, xcs, op, sc, partial, shift, mean, q);                                \
+        T sc = T(1), eps_s = eps, shift, mean, corr, q;                                                      \
+        mtl5_norm_moments(xr, n, xcs, op, sc, partial, shift, mean, corr, q);                          \
         if (!(FABS(mean) <= BIG) || !(q <= BIG) || !(q / T(n) + eps <= BIG) || q < TINY) {             \
             T a = T(0);                                                                                \
             for (unsigned long long j = t; j < n; j += 128) a = mtl5_combine(0u, a, FABS(xr[j * xcs])); \
@@ -196,14 +206,14 @@ __device__ void mtl5_norm_moments(const T* xr, unsigned long long n, unsigned lo
                 if (es <= BIG) {                                                                       \
                     sc    = s1;                                                                        \
                     eps_s = es;                                                                        \
-                    mtl5_norm_moments(xr, n, xcs, op, sc, partial, shift, mean, q);                    \
+                    mtl5_norm_moments(xr, n, xcs, op, sc, partial, shift, mean, corr, q);              \
                 }                                                                                      \
             }                                                                                          \
         }                                                                                              \
         const T r = SQRT(q / T(n) + eps_s);                                                            \
         const T inv = r == T(0) ? T(0) : T(1) / r;                                                     \
         for (unsigned long long j = t; j < n; j += 128) {                                              \
-            const T v = ((xr[j * xcs] * sc - shift) - mean) * inv * g[j];                              \
+            const T v = (((xr[j * xcs] * sc - shift) - mean) - corr) * inv * g[j];                     \
             yr[j * ycs] = op == 0u ? v + b[j] : v;                                                     \
         }                                                                                              \
     }
