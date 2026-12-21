@@ -289,7 +289,7 @@ inline constexpr bool block_gemv_dispatches_v = [] {
 template <typename W, typename VX, typename VY>
 void block_gemv(const W& A, const VX& x, VY& y) {
     if (detail::shares_storage(y, x)) {
-        VY t(y.size());
+        detail::temporary_of_t<VY> t(y.size());
         block_gemv(A, x, t);
         ::mtl::copy(t, y);
         return;

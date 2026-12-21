@@ -685,7 +685,7 @@ inline constexpr bool block_gemv_dispatches_v = [] {
 template <typename W, typename VX, typename VY>
 void block_gemv(const W& A, const VX& x, VY& y) {
     if (detail::shares_storage(y, x)) {
-        VY t(y.size());
+        detail::temporary_of_t<VY> t(y.size());
         block_gemv(A, x, t);
         ::mtl::copy(t, y);
         return;
@@ -697,15 +697,19 @@ void block_gemv(const W& A, const VX& x, VY& y) {
         detail::finish("block gemv");
         return;
     }
-    if (rows > static_cast<unsigned long long>(INT_MAX))
-        throw std::length_error("block gemv: more rows than a HIP grid has blocks");
+    // One block per row: HIP needs the grid's work items, blocks times
+    // threads, below 2^32.
+    if (rows * interface::detail::row_reduce_threads >= (1ull << 32))
+        throw std::length_error("block gemv: more rows than one HIP launch can take (2^25 - 1 at most)");
     unsigned scheme = static_cast<unsigned>(::mtl::detail::device_block_scheme_v<typename W::scheme_type>);
     unsigned long long row_bytes = A.blocks_per_row() * W::block_bytes;
     const unsigned char* w = A.bytes().data();
     const float* px = x.data();
     float* py = y.data();
     void* args[] = {&scheme, &w, &px, &py, &rows, &cols, &row_bytes};
-    detail::launch("mtl5_block_gemv", static_cast<unsigned>(rows), interface::detail::row_reduce_threads, args);
+    runtime::hip::check(hipModuleLaunchKernel(detail::kernel("mtl5_block_gemv"), static_cast<unsigned>(rows), 1, 1,
+                                              interface::detail::row_reduce_threads, 1, 1, 0, nullptr, args, nullptr),
+                        "block gemv");
     detail::finish("block gemv");
 }
 

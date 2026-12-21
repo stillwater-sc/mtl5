@@ -39,6 +39,22 @@ using fvec = vec::dense_vector<float, vec::parameters<tag::col_major, vec::non_f
                                                       std::size_t, Space>>;
 using schemes = std::tuple<mx::mxint8, mx::mxfp4, ggml::q8_0, ggml::q4_k, ggml::q6_k>;
 
+// Device memory the caller owns: the backend's runtime, with no allocator,
+// as a vector over memory another library allocated has. The backend must
+// take its scratch for y over x from its own device memory, not as y's type,
+// which cannot be constructed with a size.
+struct borrowed {
+    using runtime = rt;
+    static constexpr bool host_accessible   = false;
+    static constexpr bool device_accessible = true;
+    static constexpr const char* name = "borrowed";
+    template <typename T>
+    using handle_type = typename dev::template handle_type<T>;
+    template <typename H>
+        requires requires(H h, std::size_t i) { dev::offset(h, i); }
+    [[nodiscard]] static H offset(H h, std::size_t i) { return dev::offset(h, i); }
+};
+
 inline void put16(std::vector<std::byte>& b, std::size_t at, std::uint16_t v) {
     b[at]     = std::byte(v & 0xff);
     b[at + 1] = std::byte(v >> 8);
@@ -130,6 +146,17 @@ TEMPLATE_LIST_TEST_CASE("block gemv on the device equals the host's decode", "[b
         CHECK(dt::count(block_gemv_backend::path) == 1);
         CHECK(mismatches(V, hx, back(y)) == 0);
     }
+}
+
+TEST_CASE("block gemv on the device compiles for vectors in memory the caller owns", "[block_gemv][1124]" BLOCK_GEMV_TAG) {
+    using namespace block_gemv_cases;
+    using W = mat::block_matrix<ggml::q4_k, dev>;
+    using V = fvec<borrowed>;
+    static_assert(!AllocatingMemorySpace<borrowed, float>);
+    static_assert(interface::device::block_gemv_dispatches_v<W, V, V>);
+    // Taking its address instantiates the backend's block_gemv for V.
+    void (*f)(const W&, const V&, V&) = &interface::device::block_gemv<W, V, V>;
+    CHECK(f != nullptr);
 }
 
 TEMPLATE_LIST_TEST_CASE("block gemv on the device: shared memory, y over x, and the refusals",
