@@ -23,6 +23,28 @@ static_assert(gelu_compiles<mat::dense2D<double>>);
 static_assert(!gelu_compiles<mat::dense2D<int>>);
 static_assert(!gelu_compiles<mat::dense2D<std::complex<double>>>);
 
+// An ordered field with no exp, erfc or tanh: bias_add and residual_add take
+// it, since they do not instantiate the activations; gelu and silu would not.
+namespace plain {
+struct field {
+    double v = 0;
+    constexpr field() = default;
+    constexpr field(int x) : v(x) {}
+    constexpr explicit field(double x) : v(x) {}
+    friend constexpr field operator+(field a, field b) { return field(a.v + b.v); }
+    friend constexpr field operator-(field a, field b) { return field(a.v - b.v); }
+    friend constexpr field operator*(field a, field b) { return field(a.v * b.v); }
+    friend constexpr field operator/(field a, field b) { return field(a.v / b.v); }
+    friend constexpr field operator-(field a) { return field(-a.v); }
+    field& operator+=(field o) { v += o.v; return *this; }
+    friend constexpr auto operator<=>(field a, field b) = default;
+};
+} // namespace plain
+template <>
+struct std::numeric_limits<plain::field> : std::numeric_limits<double> {
+    static constexpr bool is_specialized = true;
+};
+
 namespace {
 
 long double gelu_ref(long double x) { return x * std::erfc(-x / std::sqrt(2.0L)) / 2; }
@@ -168,6 +190,21 @@ TEST_CASE("epilogue: float, column-major and one-based operands", "[epilogue][11
             CHECK(O(i + 1, j + 1) == want(i, j));
             CHECK(std::abs(F(i, j) - want(i, j)) <= 1e-5 * std::max(1.0, std::abs(want(i, j))));
         }
+}
+
+TEST_CASE("epilogue: bias_add and residual_add on a type with no exp or erfc", "[epilogue][1122]") {
+    mat::dense2D<plain::field> C(2, 3), R(2, 3);
+    vec::dense_vector<plain::field> b(3);
+    for (std::size_t j = 0; j < 3; ++j) {
+        b(j) = plain::field(double(j));
+        for (std::size_t i = 0; i < 2; ++i) {
+            C(i, j) = plain::field(double(i + j));
+            R(i, j) = plain::field(10.0);
+        }
+    }
+    bias_add(C, b);
+    residual_add(C, R);
+    CHECK(C(1, 2).v == 1 + 2 + 2 + 10);
 }
 
 TEST_CASE("epilogue: empty matrices and wrong sizes", "[epilogue][1122]") {

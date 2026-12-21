@@ -2432,10 +2432,10 @@ int mtl5_vulkan_sepilogue(std::size_t m, std::size_t n, int act, int c_col_major
     if (ctx().lost.load()) return not_ready("mtl5_vulkan_sepilogue");   // lost while waiting for the lock
     const std::size_t total = m * n;
     const std::size_t groups =
-        std::min<std::size_t>((total + 255) / 256, ctx().props.limits.maxComputeWorkGroupCount[0]);
-    // The shader's element index steps by groups * 256 and must not wrap in
-    // 32 bits.
-    if (total / n != m || !fits_u32({m, n, total + groups * 256, c_off / 4, c_cols, r_off / 4, r_cols, b_off / 4}))
+        std::min<std::size_t>((total + 127) / 128, ctx().props.limits.maxComputeWorkGroupCount[0]);
+    // The shader's element index steps by groups * 128 (its workgroup) and
+    // must not wrap in 32 bits.
+    if (total / n != m || !fits_u32({m, n, total + groups * 128, c_off / 4, c_cols, r_off / 4, r_cols, b_off / 4}))
         return fail(unsupported, "mtl5_vulkan_sepilogue: a size or offset exceeds 32 bits");
     epilogue_shape shape{static_cast<std::uint32_t>(m),        static_cast<std::uint32_t>(n),
                          static_cast<std::uint32_t>(c_off / 4), static_cast<std::uint32_t>(c_rs),

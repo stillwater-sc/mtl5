@@ -93,8 +93,10 @@ void check_epilogue(const MC& C, const VB* b, const MR* R, const char* who) {
 
 // C = act(C + b) + R, element by element; b and R may be absent (null). Each
 // element of C is read and then written once, so C in place is safe; b or R
-// over C's storage goes through a copy first (see epilogue).
-template <typename MC, typename VB, typename MR>
+// over C's storage goes through a copy first (see epilogue). Without
+// Activates, act is identity and the activations are not instantiated, so
+// bias_add and residual_add take a type with no exp or erfc.
+template <bool Activates, typename MC, typename VB, typename MR>
 void epilogue_host(MC& C, const VB* b, activation act, const MR* R) {
     using T  = typename MC::value_type;
     using SR = decltype(C.num_rows());
@@ -105,7 +107,7 @@ void epilogue_host(MC& C, const VB* b, activation act, const MR* R) {
             T v = static_cast<T>(C(i + SR(bc), j + SC(bc)));
             if constexpr (!std::is_void_v<VB>)
                 if (b != nullptr) v += static_cast<T>((*b)[j]);
-            v = activate(v, act);
+            if constexpr (Activates) v = activate(v, act);
             if constexpr (!std::is_void_v<MR>)
                 if (R != nullptr) {
                     constexpr std::size_t br = index_base_of<MR>();
@@ -115,7 +117,7 @@ void epilogue_host(MC& C, const VB* b, activation act, const MR* R) {
         }
 }
 
-template <typename MC, typename VB, typename MR>
+template <bool Activates, typename MC, typename VB, typename MR>
 void epilogue(MC& C, const VB* b, activation act, const MR* R, const char* who) {
     check_epilogue(C, b, R, who);
     if (C.num_rows() == 0 || C.num_cols() == 0) return;
@@ -138,17 +140,17 @@ void epilogue(MC& C, const VB* b, activation act, const MR* R, const char* who) 
                     mat::dense2D<typename MR::value_type> r(R->num_rows(), R->num_cols());
                     for (SR i = 0; i < R->num_rows(); ++i)
                         for (SC j = 0; j < R->num_cols(); ++j) r(i, j) = (*R)(i + SR(br), j + SC(br));
-                    epilogue(C, b, act, static_cast<const decltype(r)*>(&r), who);
+                    epilogue<Activates>(C, b, act, static_cast<const decltype(r)*>(&r), who);
                     return;
                 }
             if constexpr (!std::is_void_v<VB>)
                 if (b != nullptr && storage_overlaps(C, *b)) {
                     vec::dense_vector<typename VB::value_type> v(b->size());
                     for (std::size_t j = 0; j < static_cast<std::size_t>(b->size()); ++j) v[j] = (*b)[j];
-                    epilogue(C, static_cast<const decltype(v)*>(&v), act, R, who);
+                    epilogue<Activates>(C, static_cast<const decltype(v)*>(&v), act, R, who);
                     return;
                 }
-            epilogue_host(C, b, act, R);
+            epilogue_host<Activates>(C, b, act, R);
         }
     }
 }
@@ -168,28 +170,28 @@ concept OrderedFieldMatrix = FieldMatrix<M> && std::totally_ordered<typename M::
 template <typename MC, typename VB, typename MR>
     requires ((detail::OrderedFieldMatrix<MC> && Vector<VB> && Matrix<MR>) MTL5_EPILOGUE_DEVICE(MC, VB, MR))
 void epilogue(MC& C, const VB& b, activation act, const MR& R) {
-    detail::epilogue(C, &b, act, &R, "mtl::epilogue");
+    detail::epilogue<true>(C, &b, act, &R, "mtl::epilogue");
 }
 
 /// C = act(C + b), in one pass.
 template <typename MC, typename VB>
     requires ((detail::OrderedFieldMatrix<MC> && Vector<VB>) MTL5_EPILOGUE_DEVICE(MC, VB, void))
 void epilogue(MC& C, const VB& b, activation act) {
-    detail::epilogue(C, &b, act, static_cast<const void*>(nullptr), "mtl::epilogue");
+    detail::epilogue<true>(C, &b, act, static_cast<const void*>(nullptr), "mtl::epilogue");
 }
 
 /// C(i, j) += b[j].
 template <typename MC, typename VB>
     requires ((detail::OrderedFieldMatrix<MC> && Vector<VB>) MTL5_EPILOGUE_DEVICE(MC, VB, void))
 void bias_add(MC& C, const VB& b) {
-    detail::epilogue(C, &b, activation::identity, static_cast<const void*>(nullptr), "mtl::bias_add");
+    detail::epilogue<false>(C, &b, activation::identity, static_cast<const void*>(nullptr), "mtl::bias_add");
 }
 
 /// C += R.
 template <typename MC, typename MR>
     requires ((detail::OrderedFieldMatrix<MC> && Matrix<MR>) MTL5_EPILOGUE_DEVICE(MC, void, MR))
 void residual_add(MC& C, const MR& R) {
-    detail::epilogue(C, static_cast<const void*>(nullptr), activation::identity, &R, "mtl::residual_add");
+    detail::epilogue<false>(C, static_cast<const void*>(nullptr), activation::identity, &R, "mtl::residual_add");
 }
 
 /// C = GELU(C), the erf form, or with gelu_approximation::tanh its tanh
@@ -197,7 +199,7 @@ void residual_add(MC& C, const MR& R) {
 template <typename MC>
     requires (detail::OrderedFieldMatrix<MC> MTL5_EPILOGUE_DEVICE(MC, void, void))
 void gelu(MC& C, gelu_approximation form = gelu_approximation::none) {
-    detail::epilogue(C, static_cast<const void*>(nullptr),
+    detail::epilogue<true>(C, static_cast<const void*>(nullptr),
                      form == gelu_approximation::tanh ? activation::gelu_tanh : activation::gelu,
                      static_cast<const void*>(nullptr), "mtl::gelu");
 }
@@ -206,7 +208,7 @@ void gelu(MC& C, gelu_approximation form = gelu_approximation::none) {
 template <typename MC>
     requires (detail::OrderedFieldMatrix<MC> MTL5_EPILOGUE_DEVICE(MC, void, void))
 void silu(MC& C) {
-    detail::epilogue(C, static_cast<const void*>(nullptr), activation::silu, static_cast<const void*>(nullptr),
+    detail::epilogue<true>(C, static_cast<const void*>(nullptr), activation::silu, static_cast<const void*>(nullptr),
                      "mtl::silu");
 }
 

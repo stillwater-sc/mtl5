@@ -12,7 +12,9 @@
 // Where a call has no R or no b, C is bound there and not read. A grid-stride
 // loop over C's elements in its storage order (c_col_major), so that each
 // invocation reads and writes its own elements only.
-layout(local_size_x = 256) in;
+// 128 invocations: the most every Vulkan device must take (1.0's minimum
+// maxComputeWorkGroupInvocations).
+layout(local_size_x = 128) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer R_ { float rv[]; };
 layout(std430, set = 0, binding = 1) readonly buffer B_ { float bv[]; };
@@ -46,7 +48,7 @@ float erfc_f(float x) {
 
 void main() {
     const uint total = p.m * p.n;
-    const uint step = gl_NumWorkGroups.x * 256u;
+    const uint step = gl_NumWorkGroups.x * 128u;
     for (uint k = gl_GlobalInvocationID.x; k < total; k += step) {
         const uint i = p.c_col_major != 0u ? k % p.m : k / p.n;
         const uint j = p.c_col_major != 0u ? k / p.m : k % p.n;
