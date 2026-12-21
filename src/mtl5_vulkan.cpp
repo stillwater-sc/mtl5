@@ -154,6 +154,13 @@ struct gemv_shape {
     std::uint32_t a_off, a_rs, a_cs;
     std::uint32_t x_off, y_off;
 };
+/// The push constants of srowreduce.comp (#1123).
+struct rowreduce_shape {
+    std::uint32_t m, n;
+    std::uint32_t a_off, a_rs, a_cs;
+    std::uint32_t r_off;
+    std::uint32_t op;
+};
 /// The push constants of saxpy2d.comp, srowperm.comp and strsm.comp, the
 /// factorizations' helpers.
 struct axpy_shape {
@@ -204,6 +211,8 @@ struct context {
     VkPipeline                       axpy_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 rowperm_layout = VK_NULL_HANDLE;
     VkPipeline                       rowperm_pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout                 rowreduce_layout = VK_NULL_HANDLE;
+    VkPipeline                       rowreduce_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 trsm_layout = VK_NULL_HANDLE;
     VkPipeline                       trsm_pipeline = VK_NULL_HANDLE;
     std::mutex                       mutex;   // the queue, cmd, fence and descriptor pool
@@ -524,6 +533,9 @@ std::string context::init() {
     if (std::string e = make_pipeline(mtl5_vulkan_strsm_spv, sizeof(mtl5_vulkan_strsm_spv), sizeof(trsm_shape),
                                       trsm_layout, trsm_pipeline); !e.empty())
         return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_srowreduce_spv, sizeof(mtl5_vulkan_srowreduce_spv),
+                                      sizeof(rowreduce_shape), rowreduce_layout, rowreduce_pipeline); !e.empty())
+        return e;
     return {};
 }
 
@@ -536,12 +548,14 @@ void context::teardown() {
         vkDestroyPipeline(device, axpy_pipeline, nullptr);
         vkDestroyPipeline(device, rowperm_pipeline, nullptr);
         vkDestroyPipeline(device, trsm_pipeline, nullptr);
+        vkDestroyPipeline(device, rowreduce_pipeline, nullptr);
         for (auto& row : gemm_pipeline)
             for (VkPipeline p : row) vkDestroyPipeline(device, p, nullptr);
         vkDestroyPipelineLayout(device, gemv_layout, nullptr);
         vkDestroyPipelineLayout(device, axpy_layout, nullptr);
         vkDestroyPipelineLayout(device, rowperm_layout, nullptr);
         vkDestroyPipelineLayout(device, trsm_layout, nullptr);
+        vkDestroyPipelineLayout(device, rowreduce_layout, nullptr);
         for (auto& row : gemm_layout)
             for (VkPipelineLayout l : row) vkDestroyPipelineLayout(device, l, nullptr);
         vkDestroyQueryPool(device, call_queries, nullptr);
@@ -558,6 +572,8 @@ void context::teardown() {
     axpy_layout    = VK_NULL_HANDLE;
     rowperm_pipeline = VK_NULL_HANDLE;
     rowperm_layout   = VK_NULL_HANDLE;
+    rowreduce_pipeline = VK_NULL_HANDLE;
+    rowreduce_layout   = VK_NULL_HANDLE;
     trsm_pipeline  = VK_NULL_HANDLE;
     trsm_layout    = VK_NULL_HANDLE;
     for (int i = 0; i < 2; ++i)
@@ -794,7 +810,7 @@ bool profiling = false;
 /// The part of a factorization being recorded (enum phase below), for the
 /// dispatches' totals: phase_call outside one.
 int current_phase = 0;
-constexpr int profile_kernels = 6, profile_phases = 5, profile_host_timers = 5;
+constexpr int profile_kernels = 7, profile_phases = 5, profile_host_timers = 5;
 double      gpu_ms[profile_phases][profile_kernels]     = {};
 std::size_t dispatch_count[profile_phases][profile_kernels] = {};
 double      host_ms[profile_host_timers]                 = {};
@@ -831,7 +847,7 @@ struct host_scope {
 
 /// The kernel a pipeline runs, the second index of gpu_ms: 0 sgemm.comp,
 /// 1 sgemm_staged.comp, 2 sgemv.comp, 3 saxpy2d.comp, 4 srowperm.comp,
-/// 5 strsm.comp.
+/// 5 strsm.comp, 6 srowreduce.comp.
 int kernel_of(VkPipeline pipeline);
 
 /// Adds the time between two timestamps to the totals of `kernel` in `ph`.
@@ -1359,6 +1375,7 @@ int kernel_of(VkPipeline pipeline) {
     if (pipeline == c.gemv_pipeline) return 2;
     if (pipeline == c.axpy_pipeline) return 3;
     if (pipeline == c.rowperm_pipeline) return 4;
+    if (pipeline == c.rowreduce_pipeline) return 6;
     return 5;   // strsm.comp, the only other
 }
 
@@ -1980,7 +1997,7 @@ int mtl5_vulkan_profile(int on) {
 int mtl5_vulkan_profile_supported() { return ready() && ctx().timestamp_bits != 0 ? 1 : 0; }
 
 /// The totals since profiling was last turned on, in milliseconds:
-/// gpu_ms[phase * 6 + kernel] and dispatches[phase * 6 + kernel], 30 each,
+/// gpu_ms[phase * 7 + kernel] and dispatches[phase * 7 + kernel], 35 each,
 /// and host_ms[timer], 5. Any pointer may be null. See vulkan_runtime.hpp
 /// for the phases, kernels and timers.
 void mtl5_vulkan_profile_read(double* gpu, std::size_t* dispatches, double* host) {
@@ -2157,6 +2174,46 @@ int mtl5_vulkan_sgemv(int trans_a, std::size_t m, std::size_t n,
                             {alloc_of(y), y_off / 4, y_off / 4 + m, &shape.y_off}};
     return dispatch_locked(ctx().gemv_pipeline, ctx().gemv_layout, ops, &shape, sizeof shape,
                            static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy), "mtl5_vulkan_sgemv");
+}
+
+/// r (m) = the reduction of each row of the m x n matrix A (#1123): op 0 the
+/// maximum, 1 the sum, 2 the sum of squares. A is stored row-major as
+/// a_rows x a_cols (n x m when col_major, else m x n). Offsets are in bytes.
+/// The maximum of a row with no columns is the caller's to refuse: here n = 0
+/// gives r = 0 for every op.
+int mtl5_vulkan_srow_reduce(int op, std::size_t m, std::size_t n, int col_major,
+                            const void* a, std::size_t a_off, std::size_t a_rows, std::size_t a_cols,
+                            void* r, std::size_t r_off) {
+    if (!ready()) return not_ready("mtl5_vulkan_srow_reduce");
+    if (op < 0 || op > 2) return fail(unsupported, "mtl5_vulkan_srow_reduce: op is not 0, 1 or 2");
+    if (m == 0) return 0;   // nothing to write (and no grid to divide by)
+    if (n == 0) return mtl5_vulkan_fill_zero(r, r_off, m * sizeof(float));
+    static_cast<void>(a_rows);
+    std::size_t a_rs, a_cs;
+    strides(col_major != 0, a_cols, a_rs, a_cs);
+    // n + 64: a lane's column index, stepping by the workgroup's 64, must not
+    // wrap in the shader's 32 bits.
+    if (!fits_u32({m, n + 64, a_off / 4, a_cols, r_off / 4}))
+        return fail(unsupported, "mtl5_vulkan_srow_reduce: a size or offset exceeds 32 bits");
+    std::lock_guard<std::mutex> lock(ctx().mutex);
+    if (ctx().lost.load()) return not_ready("mtl5_vulkan_srow_reduce");   // lost while waiting for the lock
+    // One workgroup per row, on a two-dimensional grid, as in sgemv.
+    const std::size_t max_x = ctx().props.limits.maxComputeWorkGroupCount[0];
+    const std::size_t gx = std::min(m, max_x), gy = (m + gx - 1) / gx;
+    if (gy > ctx().props.limits.maxComputeWorkGroupCount[1])
+        return fail(unsupported, "mtl5_vulkan_srow_reduce: the matrix has more rows than the device has workgroups");
+    rowreduce_shape shape{static_cast<std::uint32_t>(m), static_cast<std::uint32_t>(n),
+                          static_cast<std::uint32_t>(a_off / 4), static_cast<std::uint32_t>(a_rs),
+                          static_cast<std::uint32_t>(a_cs), static_cast<std::uint32_t>(r_off / 4),
+                          static_cast<std::uint32_t>(op)};
+    // Binding 1 is not read by the shader: A is bound there too, with no
+    // offset to rebase (shape.a_off is rebased once, for binding 0).
+    const operand a_op = operand_of({alloc_of(a), a_off / 4, a_rs, a_cs}, m, n, &shape.a_off);
+    operand unused = a_op;
+    unused.off = nullptr;
+    const operand ops[3] = {a_op, unused, {alloc_of(r), r_off / 4, r_off / 4 + m, &shape.r_off}};
+    return dispatch_locked(ctx().rowreduce_pipeline, ctx().rowreduce_layout, ops, &shape, sizeof shape,
+                           static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy), "mtl5_vulkan_srow_reduce");
 }
 
 /// For tests: the width of the panels of the blocked factorizations

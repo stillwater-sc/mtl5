@@ -221,6 +221,107 @@ bool encode_other_triangle(id<MTLCommandBuffer> cb, id<MTLBuffer> a, std::size_t
     return true;
 }
 
+// ---- MTL5's own kernels (#1123) -----------------------------------------
+//
+// MSL compiled at first use, once per process, as the CUDA and HIP backends
+// compile theirs with NVRTC and hipRTC. Fast math is off: the row maximum
+// tests for a NaN, which fast math may assume away.
+
+constexpr const char* kernels_msl = R"MSL(
+#include <metal_stdlib>
+using namespace metal;
+
+struct rowreduce_shape { uint m, n, a_off, a_rs, a_cs, r_off, op; };
+
+// op 0 the maximum, which keeps a NaN; 1 the sum; 2 the sum of squares.
+inline float combine(uint op, float x, float y) {
+    if (op != 0u) return x + y;
+    if (isnan(x)) return x;
+    if (isnan(y)) return y;
+    return max(x, y);
+}
+
+// One threadgroup of 64 threads reduces one row: each thread a strided share,
+// then a tree in threadgroup memory. A maximum starts from the row's first
+// element, which a row has (the caller checks n > 0 for the maximum).
+kernel void srowreduce(device const float* a [[buffer(0)]], device float* r [[buffer(1)]],
+                       constant rowreduce_shape& p [[buffer(2)]],
+                       uint row [[threadgroup_position_in_grid]], uint t [[thread_position_in_threadgroup]]) {
+    threadgroup float partial[64];
+    float acc = 0.0f;
+    if (row < p.m) {
+        const uint base = p.a_off + row * p.a_rs;
+        if (p.op == 0u) {
+            acc = a[base];
+            for (uint j = t; j < p.n; j += 64u) acc = combine(0u, acc, a[base + j * p.a_cs]);
+        } else if (p.op == 1u) {
+            for (uint j = t; j < p.n; j += 64u) acc += a[base + j * p.a_cs];
+        } else {
+            for (uint j = t; j < p.n; j += 64u) { const float v = a[base + j * p.a_cs]; acc += v * v; }
+        }
+    }
+    partial[t] = acc;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 32u; s > 0u; s >>= 1) {
+        if (t < s) partial[t] = combine(p.op, partial[t], partial[t + s]);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (t == 0u && row < p.m) r[p.r_off + row] = partial[0];
+}
+)MSL";
+
+struct rowreduce_shape { std::uint32_t m, n, a_off, a_rs, a_cs, r_off, op; };
+
+/// The pipeline of a kernel in kernels_msl, compiled at its first use; nil,
+/// with the error in last_error, if it does not compile.
+id<MTLComputePipelineState> pipeline(const char* name) {
+    static std::mutex                                          lock;
+    static id<MTLLibrary>                                      library = nil;
+    static std::string                                         library_error;
+    static NSMutableDictionary<NSString*, id<MTLComputePipelineState>>* pipelines = nil;
+    std::lock_guard<std::mutex> guard(lock);
+    if (library == nil && library_error.empty()) {
+        MTLCompileOptions* o = [MTLCompileOptions new];
+        // mathMode is in the macOS 15 and iOS 18 SDKs: an older SDK compiles
+        // only the fallback.
+#if (defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000) || \
+    (defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 180000)
+        if (@available(macOS 15.0, iOS 18.0, *)) {
+            o.mathMode = MTLMathModeSafe;
+        } else
+#endif
+        {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            o.fastMathEnabled = NO;
+#pragma clang diagnostic pop
+        }
+        NSError* e = nil;
+        library = [ctx().device newLibraryWithSource:[NSString stringWithUTF8String:kernels_msl] options:o error:&e];
+        if (library == nil)
+            library_error = std::string("MTL5's Metal kernels do not compile: ") +
+                            (e != nil ? e.localizedDescription.UTF8String : "no error given");
+        pipelines = [NSMutableDictionary dictionary];
+    }
+    if (library == nil) {
+        last_error = library_error;
+        return nil;
+    }
+    NSString* key = [NSString stringWithUTF8String:name];
+    id<MTLComputePipelineState> p = pipelines[key];
+    if (p != nil) return p;
+    id<MTLFunction> f = [library newFunctionWithName:key];
+    NSError* e = nil;
+    if (f != nil) p = [ctx().device newComputePipelineStateWithFunction:f error:&e];
+    if (p == nil) {
+        last_error = std::string("MTL5's Metal kernel ") + name + " has no pipeline" +
+                     (e != nil ? std::string(": ") + e.localizedDescription.UTF8String : std::string());
+        return nil;
+    }
+    pipelines[key] = p;
+    return p;
+}
+
 MPSVector* vector(const void* buf, std::size_t off, std::size_t n) {
     MPSVectorDescriptor* d = [MPSVectorDescriptor vectorDescriptorWithLength:n dataType:MPSDataTypeFloat32];
     return [[MPSVector alloc] initWithBuffer:buffer_of(buf) offset:off descriptor:d];
@@ -377,6 +478,47 @@ int mtl5_metal_sgemv(int trans_a, std::size_t m, std::size_t n,
         if (cb == nil) return fail(5, "mtl5_metal_sgemv: no command buffer");
         [gemv encodeToCommandBuffer:cb inputMatrix:mat inputVector:in resultVector:out];
         return run(cb, "mtl5_metal_sgemv");
+    }
+}
+
+/// r (m) = the reduction of each row of the m x n matrix A (#1123): op 0 the
+/// maximum, 1 the sum, 2 the sum of squares. A is stored row-major as
+/// a_rows x a_cols (n x m when col_major, else m x n). Offsets are in bytes.
+/// The maximum of a row with no columns is the caller's to refuse: here n = 0
+/// gives r = 0 for every op.
+int mtl5_metal_srow_reduce(int op, std::size_t m, std::size_t n, int col_major,
+                           const void* a, std::size_t a_off, std::size_t a_rows, std::size_t a_cols,
+                           void* r, std::size_t r_off) {
+    @autoreleasepool {
+        const char* what = "mtl5_metal_srow_reduce";
+        static_cast<void>(a_rows);
+        if (op < 0 || op > 2) return fail(4, "mtl5_metal_srow_reduce: op is not 0, 1 or 2");
+        if (m == 0) return 0;
+        if (n == 0) return mtl5_metal_fill_zero(r, r_off, m * sizeof(float));
+        constexpr std::size_t u32 = 0xffffffffu;
+        // The kernel's indices are 32-bit: the last element of A and of r must
+        // fit, and a lane's column index, stepping by 64, must not wrap.
+        if (m > u32 || n > u32 - 64 || a_cols > u32 || a_off / 4 > u32 || r_off / 4 > u32 - (m - 1) ||
+            (m - 1) * (col_major ? 1 : a_cols) + (n - 1) * (col_major ? a_cols : 1) > u32 - a_off / 4)
+            return fail(4, "mtl5_metal_srow_reduce: a size or offset exceeds 32 bits");
+        id<MTLComputePipelineState> p = pipeline("srowreduce");
+        if (p == nil) return 4;
+        const rowreduce_shape shape{static_cast<std::uint32_t>(m), static_cast<std::uint32_t>(n),
+                                    static_cast<std::uint32_t>(a_off / 4),
+                                    static_cast<std::uint32_t>(col_major ? 1 : a_cols),
+                                    static_cast<std::uint32_t>(col_major ? a_cols : 1),
+                                    static_cast<std::uint32_t>(r_off / 4), static_cast<std::uint32_t>(op)};
+        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        if (cb == nil) return fail(5, what);
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        if (enc == nil) return fail(5, what);
+        [enc setComputePipelineState:p];
+        [enc setBuffer:buffer_of(a) offset:0 atIndex:0];
+        [enc setBuffer:buffer_of(r) offset:0 atIndex:1];
+        [enc setBytes:&shape length:sizeof shape atIndex:2];
+        [enc dispatchThreadgroups:MTLSizeMake(m, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        [enc endEncoding];
+        return run(cb, what);
     }
 }
 

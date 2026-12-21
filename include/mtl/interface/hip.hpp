@@ -20,7 +20,9 @@
 //     rocblas_<t>gemv;
 //   - lu_factor and lu_solve through rocsolver_<t>getrf and <t>getrs;
 //   - cholesky_factor and cholesky_solve through rocsolver_<t>potrf and
-//     <t>potrs.
+//     <t>potrs;
+//   - row_max, row_sum and row_sum_squares, through MTL5's own kernel,
+//     compiled by hipRTC at first use (hip_rtc.hpp, #1123).
 //
 // rocBLAS and rocSOLVER read column-major storage, as cuBLAS and cuSOLVER do,
 // and the backend maps orientations as the CUDA backend does (cuda.hpp): a
@@ -47,6 +49,8 @@
 #include <rocsolver/rocsolver.h>
 
 #include <mtl/detail/pivot_test.hpp>
+#include <mtl/detail/row_reduction.hpp>
+#include <mtl/interface/hip_rtc.hpp>
 #include <mtl/interface/device_fallback.hpp>
 #include <mtl/mat/dense2D.hpp>
 #include <mtl/memory/copy.hpp>
@@ -350,6 +354,57 @@ void gemv(const M& A, const VIn& x, VOut& y) {
                                        &zero, y.data()),
                           "rocblas gemv");
     detail::finish("mult");
+}
+
+/// Whether row_max, row_sum and row_sum_squares<Accumulator>(A, r) run on
+/// HIP (#1123): a dense2D and a dense_vector of one value type, float or
+/// double, in HIP memory the GPU reads, under the default accumulator.
+template <typename Accumulator, typename M, typename V>
+inline constexpr bool row_reduce_dispatches_v = [] {
+    if constexpr (std::is_void_v<Accumulator> && detail::is_hip_dense2D<M>::value
+                  && detail::is_hip_dense_vector<V>::value)
+        return detail::same_value_v<M, V>;
+    else
+        return false;
+}();
+
+/// r[i] = the reduction of row i of A, on the GPU, through MTL5's kernel
+/// (device_kernel_source.hpp), compiled by hipRTC at first use. The caller
+/// (mtl::row_max and the row sums) has checked r's size, and that a
+/// maximum's rows have columns. An r that shares storage with A goes through
+/// a temporary.
+template <typename M, typename V>
+void row_reduce(const M& A, V& r, row_reduction kind) {
+    using T = typename V::value_type;
+    if (detail::shares_storage(r, A)) {
+        V t(r.size());
+        row_reduce(A, t, kind);
+        ::mtl::copy(t, r);
+        return;
+    }
+    unsigned long long m = static_cast<std::size_t>(A.num_rows());
+    unsigned long long n = static_cast<std::size_t>(A.num_cols());
+    if (m == 0) return;
+    if (n == 0) {   // no columns: the sums are zero (row_max refused this)
+        runtime::hip::check(hipMemset(r.data(), 0, m * sizeof(T)), "row reduction");
+        detail::finish("row reduction");
+        return;
+    }
+    // One block per row: HIP needs the grid's work items, blocks times
+    // threads, below 2^32.
+    if (m * interface::detail::row_reduce_threads >= (1ull << 32))
+        throw std::length_error("row reduction: more rows than one HIP launch can reduce (2^25 - 1 at most)");
+    // A row-major A has its rows adjacent; a column-major one, its columns.
+    unsigned long long rs = detail::row_major_v<M> ? n : 1, cs = detail::row_major_v<M> ? 1 : m;
+    const T* a = A.data();
+    T*       out = r.data();
+    unsigned op = static_cast<unsigned>(kind);
+    void* args[] = {&a, &out, &m, &n, &rs, &cs, &op};
+    const hipFunction_t f = detail::kernel(std::is_same_v<T, float> ? "mtl5_srow_reduce" : "mtl5_drow_reduce");
+    runtime::hip::check(hipModuleLaunchKernel(f, static_cast<unsigned>(m), 1, 1, interface::detail::row_reduce_threads,
+                                              1, 1, 0, nullptr, args, nullptr),
+                        "row reduction");
+    detail::finish("row reduction");
 }
 
 /// lu_factor on the GPU: P*A = L*U, with L (unit diagonal) below the diagonal
