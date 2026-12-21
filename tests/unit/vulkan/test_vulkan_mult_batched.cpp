@@ -138,3 +138,21 @@ TEST_CASE("mult_strided_batched on Vulkan: a product taller than one dispatch", 
         CHECK(same(to_host(C), want));
     }
 }
+
+TEST_CASE("mult_strided_batched on Vulkan: scalings alone keep to the dispatch budget", "[vulkan][mult_batched][1119]") {
+    mult_batched_backend::require_device();
+    // alpha == 0: C_i = beta * C_i through saxpy2d alone. Each dispatch counts
+    // against the budget, so at 1 FLOP every product is its own submission,
+    // as each part of a product is for sgemm.
+    const std::size_t batch = 4, m = 3, n = 5;
+    const HM hC = filled<float, mtl::tag::row_major>(batch * m, n, 3);
+    DM A(batch * m, 2), B(batch * 2, n), C = to_device(hC);
+    HM want = hC;
+    const budget_scope tiny(1.0);
+    const std::size_t before = mtl5_vulkan_submissions();
+    mtl::mult_strided_batched(0.0f, A, B, 2.0f, C, batch);
+    CHECK(mtl5_vulkan_submissions() - before >= batch);
+    for (std::size_t r = 0; r < batch * m; ++r)
+        for (std::size_t c = 0; c < n; ++c) want(r, c) = 2.0f * want(r, c);
+    CHECK(same(to_host(C), want));
+}

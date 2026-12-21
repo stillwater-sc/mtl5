@@ -1615,8 +1615,12 @@ int axpy_locked(std::size_t m, std::size_t n, strided x, strided y, float alpha,
                          alpha, beta, which};
         const operand xo = operand_of(xb, mb, n, &shape.x_off);
         const operand ops[3] = {xo, {xo.a, xo.lo, xo.hi, nullptr}, operand_of(yb, mb, n, &shape.y_off)};
+        // Its work, for the dispatch budget, as sgemm_locked counts it: every
+        // invocation of each 16 x 8 workgroup, 2 FLOPs (a multiply-add) each,
+        // so that a batch of scalings alone is split into submissions too.
+        const double flops = 2.0 * static_cast<double>(gx * 16) * static_cast<double>(gy * 8);
         if (int rc = dispatch_locked(ctx().axpy_pipeline, ctx().axpy_layout, ops, &shape, sizeof shape, u32(gx),
-                                     u32(gy), what);
+                                     u32(gy), what, flops);
             rc != 0)
             return rc;
     }
