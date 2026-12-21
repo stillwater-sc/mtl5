@@ -17,6 +17,7 @@
 
 #include <cstddef>
 #include <span>
+#include <utility>
 #include <type_traits>
 
 #include <mtl/concepts/block_scheme.hpp>
@@ -53,6 +54,21 @@ public:
         vec::dense_vector<unsigned char> host(b.size());
         for (std::size_t i = 0; i < b.size(); ++i) host[i] = static_cast<unsigned char>(b[i]);
         ::mtl::copy(host, bytes_);
+    }
+
+    block_matrix(const block_matrix&) = default;
+    block_matrix(block_matrix&&) = default;
+    block_matrix& operator=(block_matrix&&) = default;
+    /// Copies the bytes before the shape, so an assignment whose allocation
+    /// throws leaves the target as it was.
+    block_matrix& operator=(const block_matrix& other) {
+        if (this != &other) {
+            bytes_type bytes(other.bytes_);
+            bytes_ = std::move(bytes);
+            rows_  = other.rows_;
+            cols_  = other.cols_;
+        }
+        return *this;
     }
 
     size_type num_rows() const noexcept { return rows_; }

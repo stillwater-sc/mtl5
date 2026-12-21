@@ -5,6 +5,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <new>
+#include <stdexcept>
 #include <random>
 #include <vector>
 
@@ -149,4 +151,40 @@ TEMPLATE_LIST_TEST_CASE("block_matrix on the host: mult equals the view's", "[bl
     CHECK(W.view()(3, cols - 1) == V(3, cols - 1));
     vec::dense_vector<float> wrong(rows + 1);
     CHECK_THROWS_AS(mult(W, x, wrong), std::invalid_argument);
+}
+
+namespace {
+// Host memory whose allocator throws while `fail` is set.
+struct flaky_space {
+    static inline bool fail = false;
+    static constexpr bool host_accessible   = true;
+    static constexpr bool device_accessible = false;
+    static constexpr const char* name = "flaky";
+    template <typename T>
+    using handle_type = T*;
+    template <typename T>
+    [[nodiscard]] static T* allocate(std::size_t n) {
+        if (fail) throw std::bad_alloc();
+        return mtl::memory_space::host::allocate<T>(n);
+    }
+    template <typename T>
+    static void deallocate(T* p, std::size_t n) noexcept { mtl::memory_space::host::deallocate<T>(p, n); }
+};
+} // namespace
+
+TEST_CASE("block_matrix: a failed copy assignment leaves the target as it was", "[block_matrix][1124]") {
+    using S = ggml::q8_0;
+    const auto big = random_blocks<S>(2, 3), small = random_blocks<S>(1, 4);
+    const mat::block_matrix_view<S> VB(2, 32, big), VS(1, 32, small);
+    const mat::block_matrix<S, flaky_space> B(VB);
+    mat::block_matrix<S, flaky_space> T(VS);
+    flaky_space::fail = true;
+    CHECK_THROWS_AS(T = B, std::bad_alloc);
+    flaky_space::fail = false;
+    CHECK(T.num_rows() == 1);
+    CHECK(T.bytes().size() == S::block_bytes);
+    CHECK(T.view()(0, 5) == VS(0, 5));
+    T = B;   // and a copy that succeeds takes the source's shape and bytes
+    CHECK(T.num_rows() == 2);
+    CHECK(T.view()(1, 31) == VB(1, 31));
 }
