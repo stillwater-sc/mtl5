@@ -4,6 +4,9 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
+#include <initializer_list>
+#include <limits>
 #include <stdexcept>
 #include <vector>
 
@@ -167,6 +170,69 @@ TEST_CASE("row norms: a float row longer than 2^24", "[row_norm][1121]") {
     CHECK(X(0, n - 1) == 1.0f);
     CHECK(R(0, 0) == 1.0f);
     CHECK(R(0, n - 1) == 1.0f);
+}
+
+TEST_CASE("row norms: rows whose sums overflow, though their norms do not", "[row_norm][1121]") {
+    // The sums of these float rows overflow; their means, variances and
+    // norms do not. Each row is summed again, scaled by a power of two.
+    vec::dense_vector<float> g(4), b(4);
+    for (std::size_t j = 0; j < 4; ++j) {
+        g(j) = 1.0f;
+        b(j) = 0.0f;
+    }
+    auto run = [&](std::initializer_list<float> row, bool layer, float eps) {
+        mat::dense2D<float> X(1, 4), Y(1, 4);
+        std::size_t j = 0;
+        for (float v : row) X(0, j++) = v;
+        if (layer) row_layer_norm(X, g, b, Y, eps);
+        else row_rms_norm(X, g, Y, eps);
+        return Y;
+    };
+    const float big = 1e38f, mid = 1e19f, p126 = std::ldexp(1.0f, 126), p63 = std::ldexp(1.0f, 63);
+    // A constant row: its sum overflows, and its layer norm is beta.
+    for (const float c : {big, p126}) {
+        const auto Y = run({c, c, c, c}, true, 1.0f);
+        for (std::size_t j = 0; j < 4; ++j) CHECK(Y(0, j) == 0.0f);
+    }
+    // Squares that overflow when summed: the RMS norm of a constant row is 1,
+    // and of +-c in turn, +-1, for the layer norm as for the RMS norm.
+    {
+        const auto Y = run({mid, mid, mid, mid}, false, 1e-5f);
+        for (std::size_t j = 0; j < 4; ++j) CHECK(std::abs(Y(0, j) - 1.0f) <= 1e-6f);
+    }
+    for (const float c : {mid, p63})
+        for (const bool layer : {true, false}) {
+            INFO("c = " << c << ", layer " << layer);
+            const auto Y = run({-c, c, -c, c}, layer, 1.0f);
+            for (std::size_t j = 0; j < 4; ++j) CHECK(std::abs(Y(0, j) - (j % 2 == 0 ? -1.0f : 1.0f)) <= 1e-6f);
+        }
+    // A row whose sum is fine is not rescanned: bit-identical to the formula.
+    {
+        const auto Y = run({1.0f, 2.0f, 3.0f, 6.0f}, true, 0.0f);
+        const float inv = 1.0f / std::sqrt(14.0f / 4.0f);
+        CHECK(Y(0, 0) == (1.0f - 3.0f) * inv);
+    }
+    // An infinity or a NaN in the row still gives NaN.
+    CHECK(std::isnan(run({1.0f, std::numeric_limits<float>::infinity(), 1.0f, 1.0f}, true, 1.0f)(0, 0)));
+    CHECK(std::isnan(run({1.0f, std::numeric_limits<float>::quiet_NaN(), 1.0f, 1.0f}, false, 1.0f)(0, 0)));
+}
+
+TEST_CASE("row norms: a 16-bit size type wider than 64,512 columns", "[row_norm][1121]") {
+    // The block loop's next start, 64512 + 1024, would wrap a 16-bit counter.
+    using P16 = mat::parameters<tag::row_major, mtl::detail::c_index, mat::non_fixed::dimensions, tag::on_heap,
+                                std::uint16_t>;
+    const std::size_t n = 65000;
+    mat::dense2D<double, P16> X(1, n), Y(1, n);
+    vec::dense_vector<double> g(n), b(n);
+    for (std::size_t j = 0; j < n; ++j) {
+        X(0, j) = j % 2 == 0 ? 1.0 : 3.0;
+        g(j)    = 1.0;
+        b(j)    = 0.0;
+    }
+    row_layer_norm(X, g, b, Y, 0.0);
+    CHECK(Y(0, 0) == -1.0);
+    row_rms_norm(X, g, Y, 0.0);
+    CHECK(std::abs(Y(0, 0) - 1.0 / std::sqrt(5.0)) <= 1e-14);
 }
 
 TEST_CASE("row norms: float, column-major and one-based operands", "[row_norm][1121]") {

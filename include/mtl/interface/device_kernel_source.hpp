@@ -119,16 +119,38 @@ __device__ T mtl5_block_reduce(T* partial, unsigned op, T v) {
 MTL5_ROW_SOFTMAX(mtl5_srow_softmax, float, expf)
 MTL5_ROW_SOFTMAX(mtl5_drow_softmax, double, exp)
 
-// The sum over a thread's share of row columns [0, n), stepping by 128, in
-// blocks of 1024 terms that are then added (see MTL5_ROW_SOFTMAX).
-#define MTL5_THREAD_SUM(T, ACC, TERM)                                                                  \
-    T ACC = T(0);                                                                                      \
-    for (unsigned long long j0 = t; j0 < n; j0 += 128ull * 1024ull) {                                  \
-        const unsigned long long j1 = n - j0 > 128ull * 1024ull ? j0 + 128ull * 1024ull : n;           \
-        T part = T(0);                                                                                 \
-        for (unsigned long long j = j0; j < j1; j += 128) part += (TERM);                              \
-        ACC += part;                                                                                   \
+// A row's mean (op 0, the layer norm; 0 for op 1, the RMS norm) and its sum
+// of squared deviations, of the row scaled by sc, to every thread of the
+// block (#1121). Each thread sums its share in blocks of 1024 terms, which it
+// then adds (see MTL5_ROW_SOFTMAX).
+template <typename T>
+__device__ void mtl5_norm_moments(const T* xr, unsigned long long n, unsigned long long xcs, unsigned op, T sc,
+                                  T* partial, T& mean, T& q) {
+    const unsigned long long t = threadIdx.x;
+    const unsigned long long span = 128ull * 1024ull;
+    mean = T(0);
+    if (op == 0u) {
+        T s = T(0);
+        for (unsigned long long j0 = t; j0 < n; j0 += span) {
+            const unsigned long long j1 = n - j0 > span ? j0 + span : n;
+            T part = T(0);
+            for (unsigned long long j = j0; j < j1; j += 128) part += xr[j * xcs] * sc;
+            s += part;
+        }
+        mean = mtl5_block_reduce(partial, 1u, s) / T(n);
     }
+    T s = T(0);
+    for (unsigned long long j0 = t; j0 < n; j0 += span) {
+        const unsigned long long j1 = n - j0 > span ? j0 + span : n;
+        T part = T(0);
+        for (unsigned long long j = j0; j < j1; j += 128) {
+            const T d = xr[j * xcs] * sc - mean;
+            part += d * d;
+        }
+        s += part;
+    }
+    q = mtl5_block_reduce(partial, 1u, s);
+}
 
 // y = the layer norm (op 0) or the RMS norm (op 1) of each row of the m x n
 // matrix x (#1121), addressed as in MTL5_ROW_SOFTMAX:
@@ -137,7 +159,13 @@ MTL5_ROW_SOFTMAX(mtl5_drow_softmax, double, exp)
 // One block of 128 threads takes one row: the mean (layer norm only), the
 // mean of (x - mean)^2, then y. y may be x: each element is read and then
 // written by the same thread, after the passes that read the row.
-#define MTL5_ROW_NORM(NAME, T, SQRT)                                                                   \
+//
+// A row whose sum or sum of squares overflows, though its norm does not, is
+// summed again scaled by sc, a power of two near its largest magnitude (as
+// mtl::row_layer_norm does on the host; the exponent is held at EMAX so that
+// sc stays a normal number). The decision is the block's: every thread has
+// the reduced sums. A row with no overflow keeps sc = 1, an exact product.
+#define MTL5_ROW_NORM(NAME, T, SQRT, FABS, FREXP, LDEXP, BIG, EMAX)                                    \
     extern "C" __global__ void NAME(const T* x, const T* g, const T* b, T* y, unsigned long long m,    \
                                     unsigned long long n, unsigned long long xrs,                      \
                                     unsigned long long xcs, unsigned long long yrs,                    \
@@ -148,22 +176,33 @@ MTL5_ROW_SOFTMAX(mtl5_drow_softmax, double, exp)
         if (row >= m) return;                                                                          \
         const T* xr = x + row * xrs;                                                                   \
         T*       yr = y + row * yrs;                                                                   \
-        T mean = T(0);                                                                                 \
-        if (op == 0u) {                                                                                \
-            MTL5_THREAD_SUM(T, s, xr[j * xcs])                                                         \
-            mean = mtl5_block_reduce(partial, 1u, s) / T(n);                                           \
+        T sc = T(1), eps_s = eps, mean, q;                                                             \
+        bool scaled = false;                                                                           \
+        mtl5_norm_moments(xr, n, xcs, op, sc, partial, mean, q);                                       \
+        if (!(FABS(mean) <= BIG) || !(q <= BIG)) {                                                     \
+            T a = T(0);                                                                                \
+            for (unsigned long long j = t; j < n; j += 128) a = mtl5_combine(0u, a, FABS(xr[j * xcs])); \
+            a = mtl5_block_reduce(partial, 0u, a);                                                     \
+            if (a <= BIG && a > T(0)) {   /* a NaN or an infinity keeps the unscaled sums */           \
+                int e = 0;                                                                             \
+                FREXP(a, &e);                                                                          \
+                if (e > EMAX) e = EMAX;                                                                \
+                sc     = LDEXP(T(1), -e);                                                              \
+                eps_s  = eps * sc * sc;                                                                \
+                scaled = true;                                                                         \
+                mtl5_norm_moments(xr, n, xcs, op, sc, partial, mean, q);                               \
+            }                                                                                          \
         }                                                                                              \
-        MTL5_THREAD_SUM(T, q, (xr[j * xcs] - mean) * (xr[j * xcs] - mean))                             \
-        q = mtl5_block_reduce(partial, 1u, q);                                                         \
-        const T inv = T(1) / SQRT(q / T(n) + eps);                                                     \
+        const T r = SQRT(q / T(n) + eps_s);                                                            \
+        const T inv = scaled && !(r > T(0)) ? T(0) : T(1) / r;                                         \
         for (unsigned long long j = t; j < n; j += 128) {                                              \
-            const T v = (xr[j * xcs] - mean) * inv * g[j];                                             \
+            const T v = (xr[j * xcs] * sc - mean) * inv * g[j];                                        \
             yr[j * ycs] = op == 0u ? v + b[j] : v;                                                     \
         }                                                                                              \
     }
 
-MTL5_ROW_NORM(mtl5_srow_norm, float, sqrtf)
-MTL5_ROW_NORM(mtl5_drow_norm, double, sqrt)
+MTL5_ROW_NORM(mtl5_srow_norm, float, sqrtf, fabsf, frexpf, ldexpf, 3.402823466e+38f, 126)
+MTL5_ROW_NORM(mtl5_drow_norm, double, sqrt, fabs, frexp, ldexp, 1.7976931348623157e+308, 1022)
 )KERNELS";
 
 /// The threads in one block of the row reductions, the softmax and the norms.

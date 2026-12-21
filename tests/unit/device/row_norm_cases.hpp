@@ -16,6 +16,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <tuple>
 #include <type_traits>
@@ -177,6 +178,67 @@ TEMPLATE_LIST_TEST_CASE("row norms on the device: a long row of squares far smal
         y = to_host(Y);
         INFO("RMS norm: got " << y(0, 0) << ", want " << want);
         CHECK(std::abs(double(y(0, 0)) - want) <= 1e-4 * want);
+    }
+}
+
+TEMPLATE_LIST_TEST_CASE("row norms on the device: rows whose sums overflow, though their norms do not",
+                        "[row_norm][1121]" ROW_NORM_TAG, row_norm_backend::value_types) {
+    using namespace row_norm_cases;
+    row_norm_backend::require_device();
+    using T = TestType;
+    // 200 columns, so the row spans many threads. Row 0: a constant
+    // 2^(E - 1) (2^127 in float), whose sum overflows: its layer norm is beta.
+    // A power of two, so that its scaled sum, 200 twos, is exact in any
+    // order: a constant row's norm is the sign of its mean's rounding error
+    // once that error outgrows sqrt(eps), here as unscaled. Row 1: +-2^(E/2 - 1) in
+    // turn (2^63 in float), whose squares sum past max: its norms are +-1.
+    // Row 2: an ordinary row, which is not rescanned. Row 3: an infinity,
+    // which keeps the unscaled sums.
+    const std::size_t n = 200;
+    const T big = std::ldexp(T(1), std::numeric_limits<T>::max_exponent - 1);
+    const T mid = std::ldexp(T(1), std::numeric_limits<T>::max_exponent / 2 - 1);
+    mat_in<T, memory_space::host, tag::row_major> H(4, n);
+    vec_in<T, memory_space::host> hg(n), hb(n);
+    for (std::size_t j = 0; j < n; ++j) {
+        H(0, j) = big;
+        H(1, j) = j % 2 == 0 ? -mid : mid;
+        H(2, j) = T(int(j % 7)) - T(3);
+        H(3, j) = j == 150 ? std::numeric_limits<T>::infinity() : T(1);
+        hg(j)   = T(1);
+        hb(j)   = T(0);
+    }
+    const auto X = copy_to<dev>(H);
+    const auto g = copy_to<dev>(hg);
+    const auto b = copy_to<dev>(hb);
+    mat_in<T, dev, tag::row_major> Y(4, n);
+    mat_in<T, memory_space::host, tag::row_major> want(4, n);
+    for (const bool layer : {true, false}) {
+        INFO("layer " << layer);
+        if (layer) {
+            row_layer_norm(X, g, b, Y, T(1));
+            row_layer_norm(H, hg, hb, want, T(1));
+        } else {
+            row_rms_norm(X, g, Y, T(1));
+            row_rms_norm(H, hg, want, T(1));
+        }
+        const auto y = to_host(Y);
+        bool ok = true;
+        for (std::size_t j = 0; j < n; ++j) {
+            if (layer) ok = ok && y(0, j) == T(0);
+            ok = ok && std::abs(y(1, j) - (j % 2 == 0 ? T(-1) : T(1))) <= tolerance<T>;
+            ok = ok && std::abs(y(2, j) - want(2, j)) <= tolerance<T> * T(4);
+        }
+        INFO("row 0: " << y(0, 0) << ", row 1: " << y(1, 0) << " " << y(1, 1) << ", row 2: " << y(2, 0)
+                       << " against " << want(2, 0));
+        CHECK(ok);
+        if (!layer) CHECK(std::abs(y(0, 0) - T(1)) <= tolerance<T>);
+        // Row 3 as unscaled, as on the host: the infinity's own entry is NaN;
+        // the others are NaN under the layer norm (an infinite mean), and 0
+        // under the RMS norm (an infinite denominator).
+        CHECK(std::isnan(y(3, 150)));
+        if (layer) CHECK(std::isnan(y(3, 0)));
+        else CHECK(y(3, 0) == T(0));
+        CHECK((std::isnan(want(3, 0)) == std::isnan(y(3, 0))));
     }
 }
 

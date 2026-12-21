@@ -9,7 +9,8 @@
 //      population variance, the mean of (x - mean)^2;
 //   1, RMS:   y = x / sqrt(mean(x^2) + eps) * gamma (beta is not read).
 //
-// One workgroup of 64 invocations takes one row, as srowsoftmax.comp does:
+// One workgroup of 64 invocations takes one row, as srowsoftmax.comp does
+// (a row whose sums overflow is summed again, scaled: see main):
 // the mean (layer norm only), the mean of (x - mean)^2, then y. Each
 // invocation sums its share in blocks of 1024 terms, which it then adds, so
 // a long row's float sums neither stop at 2^24 nor lose terms far smaller
@@ -60,46 +61,97 @@ float workgroup_sum(float v) {
     return r;
 }
 
-void main() {
-    const uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+float workgroup_max(float v) {
     const uint t = gl_LocalInvocationID.x;
-    const bool valid = row < p.m;
-    const uint xb = X_OFF + row * p.x_rs;
+    partial[t] = v;
+    barrier();
+    for (uint s = WG / 2; s > 0; s >>= 1) {
+        if (t < s) partial[t] = max(partial[t], partial[t + s]);
+        barrier();
+    }
+    const float r = partial[0];
+    barrier();
+    return r;
+}
 
-    float mean = 0.0;
+// The row's mean (the layer norm; 0 for the RMS norm) and its sum of squared
+// deviations, of the row scaled by sc, to every invocation. Called in uniform
+// control flow: the workgroup's row decides everything.
+void moments(bool valid, uint xb, float sc, out float mean, out float q) {
+    const uint t = gl_LocalInvocationID.x;
+    mean = 0.0;
     if (p.op == 0u) {
         float s = 0.0;
         if (valid)
             for (uint j0 = t; j0 < p.n;) {
                 const uint j1 = p.n - j0 > SPAN ? j0 + SPAN : p.n;
                 float part = 0.0;
-                for (uint j = j0; j < j1; j += WG) part += xv[xb + j * p.x_cs];
+                for (uint j = j0; j < j1; j += WG) part += xv[xb + j * p.x_cs] * sc;
                 s += part;
                 if (p.n - j0 <= SPAN) break;
                 j0 += SPAN;
             }
         mean = workgroup_sum(s) / float(p.n);
     }
-    float q = 0.0;
+    float s = 0.0;
     if (valid)
         for (uint j0 = t; j0 < p.n;) {
             const uint j1 = p.n - j0 > SPAN ? j0 + SPAN : p.n;
             float part = 0.0;
             for (uint j = j0; j < j1; j += WG) {
-                const float d = xv[xb + j * p.x_cs] - mean;
+                const float d = xv[xb + j * p.x_cs] * sc - mean;
                 part += d * d;
             }
-            q += part;
+            s += part;
             if (p.n - j0 <= SPAN) break;
             j0 += SPAN;
         }
-    q = workgroup_sum(q);
-    const float inv = 1.0 / sqrt(q / float(p.n) + p.eps);
+    q = workgroup_sum(s);
+}
+
+const float BIG = 3.402823466e+38;
+
+void main() {
+    const uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    const uint t = gl_LocalInvocationID.x;
+    const bool valid = row < p.m;
+    const uint xb = X_OFF + row * p.x_rs;
+
+    // A row whose sum or sum of squares overflows, though its norm does not,
+    // is summed again scaled by sc, a power of two near its largest
+    // magnitude (as mtl::row_layer_norm does on the host). The exponent is
+    // held at 126, so that sc stays a normal float. A row with no overflow
+    // keeps sc = 1, an exact product.
+    float sc = 1.0, eps_s = p.eps, mean, q;
+    bool scaled = false;
+    moments(valid, xb, sc, mean, q);
+    if (!(abs(mean) <= BIG) || !(q <= BIG)) {
+        float a = 0.0, bad = 0.0;
+        if (valid)
+            for (uint j = t; j < p.n; j += WG) {
+                const float v = abs(xv[xb + j * p.x_cs]);
+                if (v <= BIG) a = max(a, v);
+                else bad = 1.0;   // a NaN or an infinity keeps the unscaled sums
+            }
+        a = workgroup_max(a);
+        bad = workgroup_sum(bad);
+        if (bad == 0.0 && a > 0.0) {
+            int e;
+            frexp(a, e);
+            e = min(e, 126);
+            sc = ldexp(1.0, -e);
+            eps_s = p.eps * sc * sc;
+            scaled = true;
+            moments(valid, xb, sc, mean, q);
+        }
+    }
+    const float r = sqrt(q / float(p.n) + eps_s);
+    const float inv = scaled && !(r > 0.0) ? 0.0 : 1.0 / r;
 
     if (valid) {
         const uint yb = p.y_off + row * p.y_rs;
         for (uint j = t; j < p.n; j += WG) {
-            const float v = (xv[xb + j * p.x_cs] - mean) * inv * gv[p.g_off + j];
+            const float v = (xv[xb + j * p.x_cs] * sc - mean) * inv * gv[p.g_off + j];
             yv[yb + j * p.y_cs] = p.op == 0u ? v + bv[p.b_off + j] : v;
         }
     }

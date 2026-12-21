@@ -349,45 +349,93 @@ inline float group_sum(float v, uint t, threadgroup float* partial) {
     return r;
 }
 
-// y = the layer norm (op 0) or the RMS norm (op 1) of each row of x (#1121),
-// one threadgroup of 64 threads a row: the mean (layer norm only), the mean
-// of (x - mean)^2, then y = (x - mean) / sqrt(that + eps) * g (+ b). Each
-// thread sums its share in blocks of 1024 terms, as softmax_row does. As for
-// the softmax, the norm in place has its own kernel over the one buffer.
-inline void norm_row(device const float* x, uint x_off, device float* y, device const float* g,
-                     device const float* b, constant rownorm_shape& p, uint row, uint t, threadgroup float* partial) {
-    const uint xb = x_off + row * p.x_rs;
+// The largest of a threadgroup's 64 values, to every thread.
+inline float group_max(float v, uint t, threadgroup float* partial) {
+    partial[t] = v;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 32u; s > 0u; s >>= 1) {
+        if (t < s) partial[t] = max(partial[t], partial[t + s]);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    const float r = partial[0];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    return r;
+}
+
+// The row's mean (op 0; 0 for the RMS norm) and its sum of squared
+// deviations, of the row scaled by sc, to every thread. Each thread sums its
+// share in blocks of 1024 terms, as softmax_row does.
+inline void norm_moments(device const float* x, uint xb, constant rownorm_shape& p, float sc, uint t,
+                         threadgroup float* partial, thread float& mean, thread float& q) {
     const uint span = 64u * 1024u;
-    float mean = 0.0f;
+    mean = 0.0f;
     if (p.op == 0u) {
         float s = 0.0f;
         for (uint j0 = t; j0 < p.n;) {
             const uint j1 = p.n - j0 > span ? j0 + span : p.n;
             float part = 0.0f;
-            for (uint j = j0; j < j1; j += 64u) part += x[xb + j * p.x_cs];
+            for (uint j = j0; j < j1; j += 64u) part += x[xb + j * p.x_cs] * sc;
             s += part;
             if (p.n - j0 <= span) break;
             j0 += span;
         }
         mean = group_sum(s, t, partial) / float(p.n);
     }
-    float q = 0.0f;
+    float s = 0.0f;
     for (uint j0 = t; j0 < p.n;) {
         const uint j1 = p.n - j0 > span ? j0 + span : p.n;
         float part = 0.0f;
         for (uint j = j0; j < j1; j += 64u) {
-            const float d = x[xb + j * p.x_cs] - mean;
+            const float d = x[xb + j * p.x_cs] * sc - mean;
             part += d * d;
         }
-        q += part;
+        s += part;
         if (p.n - j0 <= span) break;
         j0 += span;
     }
-    q = group_sum(q, t, partial);
-    const float inv = 1.0f / sqrt(q / float(p.n) + p.eps);
+    q = group_sum(s, t, partial);
+}
+
+// y = the layer norm (op 0) or the RMS norm (op 1) of each row of x (#1121),
+// one threadgroup of 64 threads a row: the mean (layer norm only), the mean
+// of (x - mean)^2, then y = (x - mean) / sqrt(that + eps) * g (+ b). As for
+// the softmax, the norm in place has its own kernel over the one buffer.
+//
+// A row whose sum or sum of squares overflows, though its norm does not, is
+// summed again scaled by sc, a power of two near its largest magnitude (as
+// mtl::row_layer_norm does on the host), with the exponent held at 126 so
+// that sc stays a normal float. A row with no overflow keeps sc = 1.
+inline void norm_row(device const float* x, uint x_off, device float* y, device const float* g,
+                     device const float* b, constant rownorm_shape& p, uint row, uint t, threadgroup float* partial) {
+    const uint xb = x_off + row * p.x_rs;
+    const float big = 3.402823466e+38f;
+    float sc = 1.0f, eps_s = p.eps, mean, q;
+    bool scaled = false;
+    norm_moments(x, xb, p, sc, t, partial, mean, q);
+    if (!(fabs(mean) <= big) || !(q <= big)) {
+        float a = 0.0f, bad = 0.0f;
+        for (uint j = t; j < p.n; j += 64u) {
+            const float v = fabs(x[xb + j * p.x_cs]);
+            if (v <= big) a = max(a, v);
+            else bad = 1.0f;   // a NaN or an infinity keeps the unscaled sums
+        }
+        a   = group_max(a, t, partial);
+        bad = group_sum(bad, t, partial);
+        if (bad == 0.0f && a > 0.0f) {
+            int e = 0;
+            frexp(a, e);
+            e      = min(e, 126);
+            sc     = ldexp(1.0f, -e);
+            eps_s  = p.eps * sc * sc;
+            scaled = true;
+            norm_moments(x, xb, p, sc, t, partial, mean, q);
+        }
+    }
+    const float r   = sqrt(q / float(p.n) + eps_s);
+    const float inv = scaled && !(r > 0.0f) ? 0.0f : 1.0f / r;
     const uint yb = p.y_off + row * p.y_rs;
     for (uint j = t; j < p.n; j += 64u) {
-        const float v = (x[xb + j * p.x_cs] - mean) * inv * g[p.g_off + j];
+        const float v = (x[xb + j * p.x_cs] * sc - mean) * inv * g[p.g_off + j];
         y[yb + j * p.y_cs] = p.op == 0u ? v + b[p.b_off + j] : v;
     }
 }
