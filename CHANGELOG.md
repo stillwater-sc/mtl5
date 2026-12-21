@@ -20,7 +20,7 @@ Also:
 
 The fixes: the iterative solvers, the GPU backends and the sweep 1096 follow-ups (issues 1103, 1104, 1105), and `mtl5_bench`'s Vulkan buffer limit.
 
-One source incompatibility (issue 1103): `sor`, `gauss_seidel`, `jacobi` and `ssor` no longer take a temporary matrix, since they keep a reference to it. A call such as `sor(A + B)` used within one full expression compiled before and no longer does: keep the matrix in a named variable, or use the coordinate2D forms, which keep a copy. By the version policy a breaking change is a MINOR release; MAJOR stays at 5.
+One source incompatibility (issue 1103): the smoothers `sor`, `backward_sor`, `symmetric_sor`, `gauss_seidel`, `backward_gauss_seidel`, `symmetric_gauss_seidel` and `jacobi`, and the `ssor` preconditioner, no longer take a temporary matrix, since they keep a reference to it. A call such as `sor(A + B)` used within one full expression compiled before and no longer does: keep the matrix in a named variable, or use the coordinate2D forms, which keep a copy. By the version policy a breaking change is a MINOR release; MAJOR stays at 5.
 
 ### Added
 
