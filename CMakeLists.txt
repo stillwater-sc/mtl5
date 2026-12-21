@@ -798,13 +798,14 @@ if(MTL5_WITH_VULKAN)
     # saxpy2d, srowperm and strsm serve the blocked LU and Cholesky; srowreduce is
     # the row reductions (#1123), srowsoftmax the row softmax (#1120), and
     # srownorm the layer and RMS norms (#1121), and sepilogue the bias,
-    # activation and residual on a gemm's result (#1122).
+    # activation and residual on a gemm's result (#1122), and sblockgemv the
+    # quantized gemv over block_matrix weights (#1124).
     foreach(entry sgemm:sgemm sgemm_acc:sgemm:ACCUMULATE sgemm_staged:sgemm_staged
                   sgemm_staged_acc:sgemm_staged:ACCUMULATE sgemm_upd:sgemm:UPDATE
                   sgemm_staged_upd:sgemm_staged:UPDATE sgemv:sgemv saxpy2d:saxpy2d srowperm:srowperm strsm:strsm
                   srowreduce:srowreduce srowsoftmax:srowsoftmax
                   srowsoftmax_inplace:srowsoftmax:INPLACE srownorm:srownorm srownorm_inplace:srownorm:INPLACE
-                  sepilogue:sepilogue)
+                  sepilogue:sepilogue sblockgemv:sblockgemv)
         string(REPLACE ":" ";" _parts "${entry}")
         list(GET _parts 0 _name)
         list(GET _parts 1 shader)

@@ -528,7 +528,99 @@ kernel void srownorm_inplace(device float* y [[buffer(1)]], constant rownorm_sha
     threadgroup float partial[64];
     norm_row(y, p.y_off, y, g, b, p, row, t, partial);
 }
+struct blockgemv_shape { uint scheme, rows, cols, row_bytes, w_off, x_off, y_off; };
+
+// y = W x for block-quantized W (#1124): W is rows rows of row_bytes bytes of
+// encoded blocks from byte w_off on, in the scheme device_block_scheme_v
+// numbers (0 mxint8, 1 mxfp4, 2 q8_0, 3 q4_k, 4 q6_k). Each weight is decoded
+// as the host decodes it, inside the kernel, as the CUDA and HIP kernel does
+// (device_kernel_source.hpp): one threadgroup of 128 threads a row, a unit
+// of 32 consecutive weights at a time, and a tree in threadgroup memory. The
+// binary16 and E8M0 scales are built from their bits.
+inline float bg_fp16(device const uchar* p) {
+    const uint h = uint(p[0]) | (uint(p[1]) << 8);
+    const uint sign = (h & 0x8000u) << 16, e = (h >> 10) & 0x1fu;
+    uint f = h & 0x3ffu;
+    if (e == 0x1fu) return as_type<float>(sign | 0x7f800000u | (f << 13));
+    if (e != 0u) return as_type<float>(sign | ((e + 112u) << 23) | (f << 13));
+    if (f == 0u) return as_type<float>(sign);
+    uint b = 113u;
+    while ((f & 0x400u) == 0u) { f <<= 1; --b; }
+    return as_type<float>(sign | (b << 23) | ((f & 0x3ffu) << 13));
+}
+inline float bg_e8m0(uint e) { return e == 0u ? as_type<float>(0x00400000u) : as_type<float>(e << 23); }
+inline float bg_e2m1(uint code) {
+    const float m[8] = {0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f};
+    const float v = m[code & 7u];
+    return (code & 8u) != 0u ? -v : v;
+}
+inline float bg_int8(uchar b) { return float(int(b) - (int(b & 0x80u) << 1)); }
+// The dot of unit u of a row (its weights 32 u to 32 u + 31) with x[0, 32).
+inline float bg_unit_dot(uint scheme, device const uchar* row, uint u, device const float* x) {
+    float acc = 0.0f;
+    if (scheme == 0u) {          // mxint8: 33-byte blocks of 32
+        device const uchar* b = row + u * 33u;
+        if (b[0] == 255u) return as_type<float>(0x7fc00000u);
+        const float scale = bg_e8m0(b[0]);
+        for (uint t = 0; t < 32u; ++t) acc += (bg_int8(b[1 + t]) * 0.015625f * scale) * x[t];
+    } else if (scheme == 1u) {   // mxfp4: 17-byte blocks of 32
+        device const uchar* b = row + u * 17u;
+        if (b[0] == 255u) return as_type<float>(0x7fc00000u);
+        const float scale = bg_e8m0(b[0]);
+        for (uint t = 0; t < 32u; ++t) {
+            const uint v = b[1 + (t & 15u)];
+            acc += (bg_e2m1(t < 16u ? (v & 15u) : (v >> 4)) * scale) * x[t];
+        }
+    } else if (scheme == 2u) {   // q8_0: 34-byte blocks of 32
+        device const uchar* b = row + u * 34u;
+        const float d = bg_fp16(b);
+        for (uint t = 0; t < 32u; ++t) acc += (bg_int8(b[2 + t]) * d) * x[t];
+    } else if (scheme == 3u) {   // q4_k: 144-byte blocks of 256, unit = sub-block s
+        device const uchar* b = row + (u / 8u) * 144u;
+        const uint s = u % 8u;
+        device const uchar* q = b + 4;
+        uint sc, m;
+        if (s < 4u) { sc = q[s] & 63u; m = q[s + 4] & 63u; }
+        else { sc = (q[s + 4] & 15u) | ((q[s - 4] >> 6) << 4); m = (q[s + 4] >> 4) | ((q[s] >> 6) << 4); }
+        const float d1 = bg_fp16(b) * float(sc), m1 = bg_fp16(b + 2) * float(m);
+        device const uchar* qs = b + 16 + (s / 2u) * 32u;
+        for (uint t = 0; t < 32u; ++t) {
+            const uint v = (s % 2u == 0u) ? (qs[t] & 15u) : (qs[t] >> 4);
+            acc += (d1 * float(v) - m1) * x[t];
+        }
+    } else {                     // q6_k: 210-byte blocks of 256, unit = (half h, k)
+        device const uchar* b = row + (u / 8u) * 210u;
+        const uint r = u % 8u, h = r / 4u, k = r % 4u;
+        const float d = bg_fp16(b + 208);
+        device const uchar* sc = b + 192 + 8u * h + 2u * k;
+        for (uint t = 0; t < 32u; ++t) {
+            const uint lo = b[64u * h + t + 32u * (k % 2u)], hi = b[128u + 32u * h + t];
+            const int qv = int(((k < 2u) ? (lo & 15u) : (lo >> 4)) | (((hi >> (2u * k)) & 3u) << 4)) - 32;
+            acc += (d * bg_int8(sc[t / 16u]) * float(qv)) * x[t];
+        }
+    }
+    return acc;
+}
+kernel void sblockgemv(device const uchar* w [[buffer(0)]], device const float* x [[buffer(1)]],
+                       device float* y [[buffer(2)]], constant blockgemv_shape& p [[buffer(3)]],
+                       uint i [[threadgroup_position_in_grid]], uint t [[thread_position_in_threadgroup]]) {
+    threadgroup float partial[128];
+    float acc = 0.0f;
+    if (i < p.rows) {
+        device const uchar* row = w + p.w_off + i * p.row_bytes;
+        for (uint u = t; u < p.cols / 32u; u += 128u) acc += bg_unit_dot(p.scheme, row, u, x + p.x_off + 32u * u);
+    }
+    partial[t] = acc;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 64u; s > 0u; s >>= 1) {
+        if (t < s) partial[t] += partial[t + s];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    if (t == 0u && i < p.rows) y[p.y_off + i] = partial[0];
+}
 )MSL";
+
+struct blockgemv_shape { std::uint32_t scheme, rows, cols, row_bytes, w_off, x_off, y_off; };
 
 struct rowreduce_shape { std::uint32_t m, n, a_off, a_rs, a_cs, r_off, op; };
 struct rowsoftmax_shape { std::uint32_t m, n, x_off, x_rs, x_cs, y_off, y_rs, y_cs, masked, offset; };
@@ -827,6 +919,46 @@ int mtl5_metal_srow_reduce(int op, std::size_t m, std::size_t n, int col_major,
         [enc setBuffer:buffer_of(r) offset:0 atIndex:1];
         [enc setBytes:&shape length:sizeof shape atIndex:2];
         [enc dispatchThreadgroups:MTLSizeMake(m, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        [enc endEncoding];
+        return run(cb, what);
+    }
+}
+
+/// y (rows) = W x (cols) for block-quantized W (#1124): `rows` rows of
+/// `row_bytes` bytes of encoded blocks of `scheme` (device_block_scheme_v),
+/// decoded inside the kernel sblockgemv. Offsets are in bytes; cols is a
+/// multiple of 32.
+int mtl5_metal_sblock_gemv(int scheme, std::size_t rows, std::size_t cols, std::size_t row_bytes, const void* w,
+                           std::size_t w_off, const void* x, std::size_t x_off, void* y, std::size_t y_off) {
+    @autoreleasepool {
+        const char* what = "mtl5_metal_sblock_gemv";
+        if (scheme < 0 || scheme > 4) return fail(4, "mtl5_metal_sblock_gemv: no kernel decodes the scheme");
+        if (rows == 0) return 0;
+        if (cols == 0) return mtl5_metal_fill_zero(y, y_off, rows * sizeof(float));
+        if (cols % 32 != 0) return fail(4, "mtl5_metal_sblock_gemv: cols is not a multiple of 32");
+        constexpr std::size_t u32 = 0xffffffffu;
+        // The kernel's indices are 32-bit: W's bytes from w_off on, x's and
+        // y's elements, and a thread's unit index, stepping by 128.
+        const std::size_t bytes = rows * row_bytes;
+        if (bytes / rows != row_bytes || rows > u32 || cols > u32 - 128 * 32 || w_off > u32 || bytes > u32 - w_off ||
+            x_off / 4 > u32 - cols || y_off / 4 > u32 - rows)
+            return fail(4, "mtl5_metal_sblock_gemv: a size or offset exceeds 32 bits");
+        id<MTLComputePipelineState> p = pipeline("sblockgemv");
+        if (p == nil) return 4;
+        const blockgemv_shape shape{static_cast<std::uint32_t>(scheme), static_cast<std::uint32_t>(rows),
+                                    static_cast<std::uint32_t>(cols), static_cast<std::uint32_t>(row_bytes),
+                                    static_cast<std::uint32_t>(w_off), static_cast<std::uint32_t>(x_off / 4),
+                                    static_cast<std::uint32_t>(y_off / 4)};
+        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        if (cb == nil) return fail(5, what);
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        if (enc == nil) return fail(5, what);
+        [enc setComputePipelineState:p];
+        [enc setBuffer:buffer_of(w) offset:0 atIndex:0];
+        [enc setBuffer:buffer_of(x) offset:0 atIndex:1];
+        [enc setBuffer:buffer_of(y) offset:0 atIndex:2];
+        [enc setBytes:&shape length:sizeof shape atIndex:3];
+        [enc dispatchThreadgroups:MTLSizeMake(rows, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
         [enc endEncoding];
         return run(cb, what);
     }

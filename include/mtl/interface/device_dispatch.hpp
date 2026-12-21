@@ -210,6 +210,24 @@ inline constexpr bool epilogue_dispatches_v = epilogue_writable<MC>() && (false
     );
 
 
+/// Whether mult(W, x, y) for a block_matrix W runs on a device backend
+/// (#1124).
+template <typename W, typename VX, typename VY>
+inline constexpr bool block_gemv_dispatches_v = false
+#if defined(MTL5_HAS_METAL)
+    || metal::block_gemv_dispatches_v<W, VX, VY>
+#endif
+#if defined(MTL5_HAS_CUDA)
+    || cuda::block_gemv_dispatches_v<W, VX, VY>
+#endif
+#if defined(MTL5_HAS_HIP)
+    || hip::block_gemv_dispatches_v<W, VX, VY>
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    || vulkan::block_gemv_dispatches_v<W, VX, VY>
+#endif
+    ;
+
 /// Whether mult_strided_batched runs on a device backend (#1119).
 template <typename MA, typename MB, typename MC>
 inline constexpr bool gemm_strided_batched_dispatches_v = false
@@ -561,6 +579,34 @@ auto gesvd(const M& A, svd_u want_u, bool thin_v) {
 #endif
 }
 
+
+template <typename W, typename VX, typename VY>
+void block_gemv(const W& A, const VX& x, VY& y) {
+#if defined(MTL5_HAS_METAL)
+    if constexpr (metal::block_gemv_dispatches_v<W, VX, VY>) {
+        MTL5_DISPATCH_HIT(block_gemv_metal);
+        return metal::block_gemv(A, x, y);
+    }
+#endif
+#if defined(MTL5_HAS_CUDA)
+    if constexpr (cuda::block_gemv_dispatches_v<W, VX, VY>) {
+        MTL5_DISPATCH_HIT(block_gemv_cuda);
+        return cuda::block_gemv(A, x, y);
+    }
+#endif
+#if defined(MTL5_HAS_HIP)
+    if constexpr (hip::block_gemv_dispatches_v<W, VX, VY>) {
+        MTL5_DISPATCH_HIT(block_gemv_hip);
+        return hip::block_gemv(A, x, y);
+    }
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    if constexpr (vulkan::block_gemv_dispatches_v<W, VX, VY>) {
+        MTL5_DISPATCH_HIT(block_gemv_vulkan);
+        return vulkan::block_gemv(A, x, y);
+    }
+#endif
+}
 
 template <typename T, typename MA, typename MB, typename MC>
 void gemm_strided_batched(T alpha, const MA& A, const MB& B, T beta, MC& C, std::size_t batch, ::mtl::gemm_op op_a,

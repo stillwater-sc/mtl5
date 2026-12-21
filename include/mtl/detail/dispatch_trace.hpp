@@ -83,6 +83,10 @@ enum class path : std::size_t {
     gemm_batched_hip,             ///< interface::hip::gemm_batched, rocblas_?gemm_batched (#1119)
     gemm_strided_batched_vulkan,  ///< interface::vulkan::gemm_strided_batched, MTL5's sgemm shader (#1119)
     gemm_batched_vulkan,          ///< interface::vulkan::gemm_batched, MTL5's sgemm shader (#1119)
+    block_gemv_metal,             ///< interface::metal::block_gemv, MTL5's quantized gemv kernel (#1124)
+    block_gemv_cuda,              ///< interface::cuda::block_gemv, MTL5's quantized gemv kernel, NVRTC (#1124)
+    block_gemv_hip,               ///< interface::hip::block_gemv, MTL5's quantized gemv kernel, hipRTC (#1124)
+    block_gemv_vulkan,            ///< interface::vulkan::block_gemv, MTL5's quantized gemv shader (#1124)
     count_
 };
 

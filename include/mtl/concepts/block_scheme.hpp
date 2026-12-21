@@ -5,10 +5,11 @@
 // Block-quantized data stores groups of `block_size` values in `block_bytes`
 // bytes, typically a shared scale plus narrow integers or minifloats: GGML's
 // Q4_0/Q8_0/Q4_K, the OCP microscaling formats, NVIDIA-style 16-wide blocks.
-// MTL5 defines the concept; a library supplies the schemes. The OCP MX formats
-// ship in-tree (mat/mx_schemes.hpp) because they are a vendor-neutral standard.
-// GGML's stay with their consumer, because their correctness is defined by a
-// llama.cpp version, not by a specification.
+// MTL5 defines the concept, and any library may supply schemes. The OCP MX
+// formats ship in-tree (mat/mx_schemes.hpp) because they are a vendor-neutral
+// standard. GGML's Q8_0, Q4_K and Q6_K ship in-tree too (mat/ggml_schemes.hpp,
+// #1124), pinned to the GGUF byte layout, so that the GPU backends can decode
+// them inside their kernels; #629 had left them with their consumer.
 //
 // A scheme works on RAW BYTES. Block storage typically comes from a file or a
 // memory map and carries no C++ objects, so a scheme reads it the way the

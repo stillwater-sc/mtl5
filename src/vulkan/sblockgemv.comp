@@ -1,0 +1,136 @@
+#version 450
+// MTL5 -- y = W x for block-quantized W, in float, for the Vulkan backend
+// (#1124)
+//
+// W is rows x cols, each row row_bytes bytes of encoded blocks from byte
+// 4 * w_off on, as block_matrix stores them; x has cols elements and y rows.
+// scheme is device_block_scheme_v (detail/device_block_schemes.hpp):
+//   0 mxint8, 1 mxfp4 (mat/mx_schemes.hpp), 2 q8_0, 3 q4_k, 4 q6_k
+//   (mat/ggml_schemes.hpp).
+// Each weight is decoded as the scheme's host decoder decodes it, inside the
+// shader; the weights are never expanded in memory. W is read as 32-bit
+// words, and a byte taken from its word: the blocks (33, 17, 34, 144 and 210
+// bytes) do not start on words. The allocation is whole words (new_allocation
+// rounds it up), so the last word is in the buffer.
+//
+// One workgroup of 64 invocations takes one row, as srowreduce.comp does, a
+// unit of 32 consecutive weights at a time: every scheme's blocks split into
+// such units, which keeps the invocations busy on a row of few large blocks.
+// A tree in shared memory sums their shares. The grid is two-dimensional, so
+// rows may exceed the device's limit on workgroups in one dimension. The
+// power-of-two scales and the binary16 ones are built from their bits, as
+// exact as the host's decode: unpackHalf2x16 may flush a subnormal.
+layout(local_size_x = 64) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer W_ { uint w[]; };
+layout(std430, set = 0, binding = 1) readonly buffer X_ { float x[]; };
+// Binding 2 is every shader's result (see the descriptor set layout in
+// mtl5_vulkan.cpp).
+layout(std430, set = 0, binding = 2) writeonly buffer Y_ { float y[]; };
+
+layout(push_constant) uniform Shape {
+    uint scheme;
+    uint rows, cols, row_bytes;
+    uint w_off, x_off, y_off;
+} p;
+
+const uint WG = 64;
+shared float partial[WG];
+
+uint byte_at(uint i) {   // byte i of W, from its start
+    const uint at = 4u * p.w_off + i;
+    return (w[at >> 2] >> (8u * (at & 3u))) & 0xffu;
+}
+int int8_at(uint i) { return bitfieldExtract(int(byte_at(i)), 0, 8); }
+
+float fp16_at(uint i) {
+    const uint h = byte_at(i) | (byte_at(i + 1u) << 8);
+    const uint sign = (h & 0x8000u) << 16, e = (h >> 10) & 0x1fu;
+    uint f = h & 0x3ffu;
+    if (e == 0x1fu) return uintBitsToFloat(sign | 0x7f800000u | (f << 13));
+    if (e != 0u) return uintBitsToFloat(sign | ((e + 112u) << 23) | (f << 13));
+    if (f == 0u) return uintBitsToFloat(sign);
+    uint b = 113u;
+    while ((f & 0x400u) == 0u) {
+        f <<= 1;
+        --b;
+    }
+    return uintBitsToFloat(sign | (b << 23) | ((f & 0x3ffu) << 13));
+}
+// 2^(e - 127) for an E8M0 byte e < 255: 2^-127 is a float subnormal.
+float e8m0(uint e) { return e == 0u ? uintBitsToFloat(0x00400000u) : uintBitsToFloat(e << 23); }
+float e2m1(uint code) {
+    const float m[8] = float[8](0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0);
+    const float v = m[code & 7u];
+    return (code & 8u) != 0u ? -v : v;
+}
+
+// The dot of unit u of row r (its weights 32 u to 32 u + 31) with x.
+float unit_dot(uint r, uint u) {
+    const uint row = r * p.row_bytes;
+    const uint xs = p.x_off + 32u * u;
+    float acc = 0.0;
+    if (p.scheme == 0u) {          // mxint8: 33-byte blocks of 32
+        const uint b = row + u * 33u;
+        const uint e = byte_at(b);
+        if (e == 255u) return uintBitsToFloat(0x7fc00000u);
+        const float scale = e8m0(e);
+        for (uint t = 0u; t < 32u; ++t) acc += (float(int8_at(b + 1u + t)) * 0.015625 * scale) * x[xs + t];
+    } else if (p.scheme == 1u) {   // mxfp4: 17-byte blocks of 32
+        const uint b = row + u * 17u;
+        const uint e = byte_at(b);
+        if (e == 255u) return uintBitsToFloat(0x7fc00000u);
+        const float scale = e8m0(e);
+        for (uint t = 0u; t < 32u; ++t) {
+            const uint v = byte_at(b + 1u + (t & 15u));
+            acc += (e2m1(t < 16u ? (v & 15u) : (v >> 4)) * scale) * x[xs + t];
+        }
+    } else if (p.scheme == 2u) {   // q8_0: 34-byte blocks of 32
+        const uint b = row + u * 34u;
+        const float d = fp16_at(b);
+        for (uint t = 0u; t < 32u; ++t) acc += (float(int8_at(b + 2u + t)) * d) * x[xs + t];
+    } else if (p.scheme == 3u) {   // q4_k: 144-byte blocks of 256, unit = sub-block s
+        const uint b = row + (u / 8u) * 144u;
+        const uint s = u % 8u, q = b + 4u;
+        uint sc, m;
+        if (s < 4u) {
+            sc = byte_at(q + s) & 63u;
+            m = byte_at(q + s + 4u) & 63u;
+        } else {
+            sc = (byte_at(q + s + 4u) & 15u) | ((byte_at(q + s - 4u) >> 6) << 4);
+            m = (byte_at(q + s + 4u) >> 4) | ((byte_at(q + s) >> 6) << 4);
+        }
+        const float d1 = fp16_at(b) * float(sc), m1 = fp16_at(b + 2u) * float(m);
+        const uint qs = b + 16u + (s / 2u) * 32u;
+        for (uint t = 0u; t < 32u; ++t) {
+            const uint v = (s % 2u == 0u) ? (byte_at(qs + t) & 15u) : (byte_at(qs + t) >> 4);
+            acc += (d1 * float(v) - m1) * x[xs + t];
+        }
+    } else {                       // q6_k: 210-byte blocks of 256, unit = (half h, k)
+        const uint b = row + (u / 8u) * 210u;
+        const uint rr = u % 8u, h = rr / 4u, k = rr % 4u;
+        const float d = fp16_at(b + 208u);
+        const uint sc = b + 192u + 8u * h + 2u * k;
+        for (uint t = 0u; t < 32u; ++t) {
+            const uint lo = byte_at(b + 64u * h + t + 32u * (k % 2u)), hi = byte_at(b + 128u + 32u * h + t);
+            const int qv = int(((k < 2u) ? (lo & 15u) : (lo >> 4)) | (((hi >> (2u * k)) & 3u) << 4)) - 32;
+            acc += (d * float(int8_at(sc + t / 16u)) * float(qv)) * x[xs + t];
+        }
+    }
+    return acc;
+}
+
+void main() {
+    const uint r = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    const uint t = gl_LocalInvocationID.x;
+    float acc = 0.0;
+    if (r < p.rows)
+        for (uint u = t; u < p.cols / 32u; u += WG) acc += unit_dot(r, u);
+    partial[t] = acc;
+    barrier();
+    for (uint s = WG / 2u; s > 0u; s >>= 1) {
+        if (t < s) partial[t] += partial[t + s];
+        barrier();
+    }
+    if (t == 0u && r < p.rows) y[p.y_off + r] = partial[0];
+}

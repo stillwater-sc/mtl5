@@ -63,6 +63,7 @@
 #include <type_traits>
 #include <vector>
 
+#include <mtl/detail/device_block_schemes.hpp>
 #include <mtl/detail/dispatch_trace.hpp>
 #include <mtl/detail/pivot_test.hpp>
 #include <mtl/detail/row_reduction.hpp>
@@ -70,6 +71,7 @@
 #include <mtl/detail/gemm_op.hpp>
 #include <mtl/detail/same_object.hpp>
 #include <mtl/interface/device_fallback.hpp>
+#include <mtl/mat/block_matrix.hpp>
 #include <mtl/mat/dense2D.hpp>
 #include <mtl/memory/copy.hpp>
 #include <mtl/memory/memory_space.hpp>
@@ -258,6 +260,46 @@ void row_reduce(const M& A, V& r, row_reduction kind) {
     const auto hr = r.data();
     runtime::metal::check(mtl5_metal_srow_reduce(static_cast<int>(kind), m, n, a.col_major, a.object, a.offset,
                                                  a.stored_rows, a.stored_cols, hr.object, hr.offset));
+}
+
+namespace detail {
+template <typename W>
+struct is_metal_block_matrix : std::false_type {};
+template <typename S, typename Space>
+struct is_metal_block_matrix<mat::block_matrix<S, Space>>
+    : std::bool_constant<metal_space_v<Space> && ::mtl::detail::device_block_scheme_v<S> >= 0> {};
+} // namespace detail
+
+/// Whether mult(W, x, y) for a block_matrix W runs on Metal (#1124): W in
+/// Metal memory in a scheme the kernel sblockgemv decodes, x and y
+/// dense_vector<float> in Metal memory, y writable.
+template <typename W, typename VX, typename VY>
+inline constexpr bool block_gemv_dispatches_v = [] {
+    if constexpr (detail::is_metal_block_matrix<W>::value && detail::is_metal_dense_vector_float<VX>::value &&
+                  detail::is_metal_dense_vector_float<VY>::value)
+        return !VY::read_only;
+    else
+        return false;
+}();
+
+/// y = W x on the GPU, through MTL5's MSL kernel sblockgemv
+/// (src/mtl5_metal.mm), which decodes each weight inside the product. The
+/// caller (mtl::mult) has checked the sizes. A y over x's storage goes
+/// through a temporary.
+template <typename W, typename VX, typename VY>
+void block_gemv(const W& A, const VX& x, VY& y) {
+    if (detail::shares_storage(y, x)) {
+        detail::temporary_of_t<VY> t(y.size());
+        block_gemv(A, x, t);
+        ::mtl::copy(t, y);
+        return;
+    }
+    const auto hw = A.bytes().data();
+    const auto hx = x.data();
+    const auto hy = y.data();
+    runtime::metal::check(mtl5_metal_sblock_gemv(::mtl::detail::device_block_scheme_v<typename W::scheme_type>,
+                                                 A.num_rows(), A.num_cols(), A.blocks_per_row() * W::block_bytes,
+                                                 hw.object, hw.offset, hx.object, hx.offset, hy.object, hy.offset));
 }
 
 /// Whether row_softmax(X, Y) runs on Metal (#1120): two dense2D<float> in

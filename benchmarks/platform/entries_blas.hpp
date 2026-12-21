@@ -44,7 +44,10 @@
 #include <mtl/mat/parameter.hpp>
 #include <mtl/tag/orientation.hpp>
 #include <mtl/vec/dense_vector.hpp>
+#include <mtl/mat/block_matrix.hpp>
+#include <mtl/mat/ggml_schemes.hpp>
 #include <mtl/operation/axpy.hpp>
+#include <mtl/operation/block_mult.hpp>
 #include <mtl/operation/dot.hpp>
 #include <mtl/operation/gemmt.hpp>
 #include <mtl/operation/mult_batched.hpp>
@@ -240,6 +243,56 @@ problem gemv(size_class c) {
             long double ref = 0, abs = 0;
             for (std::size_t j = 0; j < n; ++j) {
                 const long double t = (long double)s->A(i, j) * s->x(j);
+                ref += t; abs += std::fabs(t);
+            }
+            e.add(s->y(i), ref, abs);
+        }
+        return e.result();
+    };
+    return p;
+}
+
+/// y = W x for a block-quantized n x n W (#1124): GGML's Q4_K or Q8_0
+/// blocks, decoded as the product reads them. The weights are random bytes
+/// with scales near 1 (no NaN, infinity or subnormal). Bytes are W's encoded
+/// size, about a quarter (Q4_K) or a half (Q8_0) of an f32 gemv's, so the rate
+/// shows what the decode costs against the bandwidth it saves. The result is
+/// checked against the decoded weights in long double, as gemv's is.
+template <typename S>
+problem block_gemv(size_class c) {
+    const std::size_t n = n_mv(c);   // a multiple of 256, so of every block size
+    struct D { std::vector<std::byte> bytes; };
+    auto d = std::make_shared<D>();
+    d->bytes.resize(n * (n / S::block_size) * S::block_bytes);
+    std::uint64_t state = 0x9e3779b97f4a7c15ull;
+    for (auto& b : d->bytes) {
+        state = state * 6364136223846793005ull + 1442695040888963407ull;
+        b = std::byte(state >> 56);
+    }
+    // binary16 scales in [0.25, 2): exponent 13..15 and any mantissa.
+    const auto put_scale = [&](std::size_t at, std::size_t k) {
+        const auto h = static_cast<std::uint16_t>(((13 + k % 3) << 10) | (k * 37 % 1024));
+        d->bytes[at] = std::byte(h & 0xff);
+        d->bytes[at + 1] = std::byte(h >> 8);
+    };
+    for (std::size_t k = 0; k * S::block_bytes < d->bytes.size(); ++k) {
+        const std::size_t o = k * S::block_bytes;
+        if constexpr (std::is_same_v<S, ggml::q4_k>) { put_scale(o, k); put_scale(o + 2, k + 1); }
+        else put_scale(o, k);
+    }
+    struct St { mat::block_matrix_view<S> V; mat::block_matrix<S> W; vec::dense_vector<float> x, y; };
+    const mat::block_matrix_view<S> V(n, n, d->bytes);
+    auto s = std::make_shared<St>(St{V, mat::block_matrix<S>(V), vec_of<float>(n, 5), vec::dense_vector<float>(n)});
+    problem p{vshape(n), 2.0 * n * n, double(d->bytes.size()) + 2.0 * n * sizeof(float), [] {},
+              [s] { mtl::mult(s->W, s->x, s->y); }, {}};
+    p.check = [s, d, n] {
+        error_tracker e(tol<float>(n), "componentwise rel err vs |W||x|");
+        std::vector<float> row(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            s->V.decode_row(i, row.data());
+            long double ref = 0, abs = 0;
+            for (std::size_t j = 0; j < n; ++j) {
+                const long double t = (long double)row[j] * s->x(j);
                 ref += t; abs += std::fabs(t);
             }
             e.add(s->y(i), ref, abs);
@@ -660,6 +713,8 @@ inline void register_all(registry& r) {
     r.add("blas2", "gemv", "f32", gemv<float>);
     r.add("blas2", "gemv_colmajor", "f64", gemv_colmajor<double>);
     r.add("blas2", "gemv_colmajor", "f32", gemv_colmajor<float>);
+    r.add("blas2", "block_gemv", "q4_k", block_gemv<ggml::q4_k>);   // #1124
+    r.add("blas2", "block_gemv", "q8_0", block_gemv<ggml::q8_0>);
     r.add("blas2", "symv", "f64", symv<double>, 2);   // v2: one triangle of A in bytes (#745)
     r.add("blas2", "trmv", "f64", trmv<double>);
     r.add("blas2", "trmv", "f32", trmv<float>);

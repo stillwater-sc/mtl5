@@ -1,5 +1,5 @@
 #pragma once
-// MTL5 -- the source of MTL5's own CUDA and HIP kernels (#1123, #1120, #1121, #1122)
+// MTL5 -- the source of MTL5's own CUDA and HIP kernels (#1123, #1120, #1121, #1122, #1124)
 //
 // The CUDA and HIP backends stay header-only: their kernels are this text,
 // compiled at first use, once per process and GPU architecture, by NVRTC
@@ -264,6 +264,105 @@ MTL5_EPILOGUE(mtl5_depilogue, double, exp, erfc)
 MTL5_ROW_NORM(mtl5_srow_norm, float, sqrtf, fabsf, frexpf, ldexpf, 3.402823466e+38f, 9.86076132e-32f, 126)
 MTL5_ROW_NORM(mtl5_drow_norm, double, sqrt, fabs, frexp, ldexp, 1.7976931348623157e+308, 1.0020841800044864e-292,
               1022)
+
+// y = W x for block-quantized W (#1124), rows x cols, each row row_bytes
+// bytes of encoded blocks at w, as block_matrix stores them. scheme is
+// device_block_scheme_v (detail/device_block_schemes.hpp):
+//   0 mxint8, 1 mxfp4 (mat/mx_schemes.hpp), 2 q8_0, 3 q4_k, 4 q6_k
+//   (mat/ggml_schemes.hpp).
+// Each weight is decoded as the scheme's host decoder decodes it, inside the
+// kernel; the weights are never expanded in memory. One block of 128
+// threads takes one row, a unit of 32 consecutive weights at a time (every
+// scheme's blocks split into such units, which keeps the threads busy on a
+// row of few large blocks), and a tree in shared memory sums the threads'
+// shares. The power-of-two scales of the MX schemes are built from their
+// bits, as exact as the host's ldexp.
+__device__ float mtl5_fp16(const unsigned char* p) {
+    const unsigned h = (unsigned)p[0] | ((unsigned)p[1] << 8);
+    const unsigned sign = (h & 0x8000u) << 16, e = (h >> 10) & 0x1fu;
+    unsigned f = h & 0x3ffu;
+    if (e == 0x1fu) return __int_as_float((int)(sign | 0x7f800000u | (f << 13)));
+    if (e != 0u) return __int_as_float((int)(sign | ((e + 112u) << 23) | (f << 13)));
+    if (f == 0u) return __int_as_float((int)sign);
+    unsigned b = 113u;
+    while ((f & 0x400u) == 0u) { f <<= 1; --b; }
+    return __int_as_float((int)(sign | (b << 23) | ((f & 0x3ffu) << 13)));
+}
+// 2^(e - 127) for an E8M0 byte e < 255: 2^-127 is a float subnormal.
+__device__ float mtl5_e8m0(unsigned e) {
+    return e == 0u ? __int_as_float(0x00400000) : __int_as_float((int)(e << 23));
+}
+__device__ float mtl5_e2m1(unsigned code) {
+    const float m[8] = {0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f};
+    const float v = m[code & 7u];
+    return (code & 8u) ? -v : v;
+}
+// The dot of unit u of a row (its weights 32 u to 32 u + 31) with x[0, 32).
+__device__ float mtl5_unit_dot(unsigned scheme, const unsigned char* row, unsigned long long u, const float* x) {
+    const float nan = __int_as_float(0x7fc00000);
+    float acc = 0.0f;
+    if (scheme == 0u) {          // mxint8: 33-byte blocks of 32
+        const unsigned char* b = row + u * 33u;
+        if (b[0] == 255u) return nan;
+        const float scale = mtl5_e8m0(b[0]);
+        for (int t = 0; t < 32; ++t) acc += ((float)(signed char)b[1 + t] * 0.015625f * scale) * x[t];
+    } else if (scheme == 1u) {   // mxfp4: 17-byte blocks of 32
+        const unsigned char* b = row + u * 17u;
+        if (b[0] == 255u) return nan;
+        const float scale = mtl5_e8m0(b[0]);
+        for (int t = 0; t < 32; ++t) {
+            const unsigned byte = b[1 + (t & 15)];
+            acc += (mtl5_e2m1(t < 16 ? (byte & 15u) : (byte >> 4)) * scale) * x[t];
+        }
+    } else if (scheme == 2u) {   // q8_0: 34-byte blocks of 32
+        const unsigned char* b = row + u * 34u;
+        const float d = mtl5_fp16(b);
+        for (int t = 0; t < 32; ++t) acc += ((float)(signed char)b[2 + t] * d) * x[t];
+    } else if (scheme == 3u) {   // q4_k: 144-byte blocks of 256, unit = sub-block s
+        const unsigned char* b = row + (u / 8u) * 144u;
+        const unsigned s = (unsigned)(u % 8u);
+        const unsigned char* q = b + 4;
+        unsigned sc, m;
+        if (s < 4u) { sc = q[s] & 63u; m = q[s + 4] & 63u; }
+        else { sc = (q[s + 4] & 15u) | ((q[s - 4] >> 6) << 4); m = (q[s + 4] >> 4) | ((q[s] >> 6) << 4); }
+        const float d1 = mtl5_fp16(b) * (float)sc, m1 = mtl5_fp16(b + 2) * (float)m;
+        const unsigned char* qs = b + 16 + (s / 2u) * 32u;
+        for (int t = 0; t < 32; ++t) {
+            const unsigned v = (s % 2u == 0u) ? (qs[t] & 15u) : (qs[t] >> 4);
+            acc += (d1 * (float)v - m1) * x[t];
+        }
+    } else {                     // q6_k: 210-byte blocks of 256, unit = (half h, k)
+        const unsigned char* b = row + (u / 8u) * 210u;
+        const unsigned r = (unsigned)(u % 8u), h = r / 4u, k = r % 4u;
+        const float d = mtl5_fp16(b + 208);
+        const signed char* sc = (const signed char*)(b + 192 + 8u * h + 2u * k);
+        for (int t = 0; t < 32; ++t) {
+            const unsigned lo = b[64u * h + t + 32u * (k % 2u)], hi = b[128u + 32u * h + t];
+            const int q = (int)(((k < 2u) ? (lo & 15u) : (lo >> 4)) | (((hi >> (2u * k)) & 3u) << 4)) - 32;
+            acc += (d * (float)sc[t / 16] * (float)q) * x[t];
+        }
+    }
+    return acc;
+}
+extern "C" __global__ void mtl5_block_gemv(unsigned scheme, const unsigned char* w, const float* x, float* y,
+                                           unsigned long long rows, unsigned long long cols,
+                                           unsigned long long row_bytes) {
+    __shared__ float partial[128];
+    const unsigned long long i = blockIdx.x;
+    const unsigned t = threadIdx.x;
+    float acc = 0.0f;
+    if (i < rows) {
+        const unsigned char* row = w + i * row_bytes;
+        for (unsigned long long u = t; u < cols / 32u; u += 128u) acc += mtl5_unit_dot(scheme, row, u, x + 32u * u);
+    }
+    partial[t] = acc;
+    __syncthreads();
+    for (unsigned s = 64; s > 0; s >>= 1) {
+        if (t < s) partial[t] += partial[t + s];
+        __syncthreads();
+    }
+    if (t == 0 && i < rows) y[i] = partial[0];
+}
 )KERNELS";
 
 /// The threads in one block of the row reductions, the softmax and the norms.
