@@ -64,6 +64,10 @@ struct padded {
     double& operator()(std::size_t r, std::size_t c) const { return p[r * pitch + c]; }
 };
 
+// Whether mult_batched takes results in a range of type RC.
+template <typename RC>
+concept batched_result = requires(const std::vector<mat::dense2D<double>>& w, RC& c) { mult_batched(w, w, c); };
+
 // Whether mult_strided_batched takes a C of type MC.
 template <typename MC>
 concept strided_result = requires(const mat::dense2D<double>& w, MC& c) { mult_strided_batched(w, w, c, std::size_t(1)); };
@@ -287,6 +291,11 @@ TEST_CASE("mult_strided_batched: padded rows, and read-only results", "[mult_bat
     static_assert(!strided_result<const mat::dense2D<double>>);
     static_assert(!strided_result<RO>);
     static_assert(strided_result<mat::dense2D<double>>);
+    // Likewise a range of results that yields const matrices.
+    static_assert(!batched_result<const std::vector<mat::dense2D<double>>>);
+    static_assert(!batched_result<std::span<const mat::dense2D<double>>>);
+    static_assert(batched_result<std::vector<mat::dense2D<double>>>);
+    static_assert(batched_result<std::span<mat::dense2D<double>>>);
 }
 
 TEST_CASE("mult_strided_batched: the refusals", "[mult_batched][1119]") {

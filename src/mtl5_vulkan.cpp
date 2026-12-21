@@ -51,6 +51,14 @@
 
 #include "mtl5_vulkan_spirv.h"
 
+/// A matrix for mtl5_vulkan_sgemm_many (#1119), as the product uses it:
+/// element (i, j) at the byte offset plus 4 * (i * rs + j * cs) in a buffer.
+/// The same as in vulkan_runtime.hpp, which this file does not include.
+struct mtl5_vulkan_block {
+    const void* object;
+    std::size_t offset, rs, cs;
+};
+
 namespace {
 
 thread_local std::string last_error;
@@ -1488,6 +1496,24 @@ void strides(bool trans, std::size_t cols, std::size_t& rs, std::size_t& cs) {
 ///     C before the inner loop, ran at 24.
 enum gemm_build : int { store = 0, accumulate = 1, update = 2 };
 
+/// The parts sgemm_locked splits the inner index of a product into, for a
+/// product of `cols` columns of X (see sgemm_locked) and inner index k > 0.
+std::size_t gemm_k_parts(std::size_t cols, std::size_t k) {
+    const std::size_t gx = (cols + gemm_tile_cols - 1) / gemm_tile_cols;
+    const double budget    = dispatch_budget_flops.load();
+    const double step_cost = 2.0 * static_cast<double>(gemm_tile_rows) * static_cast<double>(gx * gemm_tile_cols);
+    const double steps_fit = budget / step_cost;   // steps of k that one row of tiles may take
+    return steps_fit >= static_cast<double>(k) ? std::size_t{1}
+         : !(steps_fit >= 1.0)                 ? k
+                                               : (k - 1) / static_cast<std::size_t>(steps_fit) + 1;
+}
+
+/// The columns of X that sgemm_locked computes for C (m x n) = A * B: n, or m
+/// when it computes C^T = B^T * A^T.
+std::size_t gemm_x_cols(std::size_t m, std::size_t n, const strided& a, const strided& b) {
+    return b.cs != 1 && a.rs == 1 ? m : n;
+}
+
 /// C (m x n) = A (m x k) * B (k x n), or C += A * B when `add`, on strided
 /// operands. k is not 0. The caller holds the mutex and has checked that
 /// every offset and stride fits 32 bits.
@@ -1537,10 +1563,7 @@ int sgemm_locked(std::size_t m, std::size_t n, std::size_t k, strided a, strided
     // is converted, since a huge budget would not fit std::size_t.
     const double budget    = dispatch_budget_flops.load();
     const double step_cost = 2.0 * static_cast<double>(gemm_tile_rows) * static_cast<double>(gx * gemm_tile_cols);
-    const double steps_fit = budget / step_cost;   // steps of k that one row of tiles may take
-    const std::size_t parts = steps_fit >= static_cast<double>(k) ? std::size_t{1}
-                            : !(steps_fit >= 1.0)                 ? k
-                                                                  : (k - 1) / static_cast<std::size_t>(steps_fit) + 1;
+    const std::size_t parts = gemm_k_parts(cols, k);
     const std::size_t part      = (k - 1) / parts + 1;   // steps of k per submission
     const double      tiles_fit = budget / (step_cost * static_cast<double>(part));
     const std::size_t most_tiles = std::min<std::size_t>(
@@ -1587,17 +1610,42 @@ enum part : std::uint32_t { whole = 0, on_and_below = 1, above = 2 };
 int axpy_locked(std::size_t m, std::size_t n, strided x, strided y, float alpha, float beta, part which,
                 const char* what) {
     if (m == 0 || n == 0) return 0;
-    const std::size_t gx = (n + 15) / 16, gy = (m + 7) / 8;
     const auto& limits = ctx().props.limits;
-    if (gx > limits.maxComputeWorkGroupCount[0] || gy > limits.maxComputeWorkGroupCount[1])
-        return fail(unsupported, std::string(what) + ": the block needs more workgroups than the device allows");
+    // A tall or wide block goes in blocks, as many rows and columns as one
+    // dispatch's workgroups can cover (8 rows and 16 columns each), as
+    // sgemm_locked does (#1104): a batched gemm's products may be as tall or
+    // as wide as a single one (#1119). `which` compares an element's row with
+    // its column, which a block counts from its own corner, so the diagonal
+    // parts are only taken whole.
+    const bool split = which == whole;
+    const std::size_t most_rows = split ? std::size_t{8} * limits.maxComputeWorkGroupCount[1] : m;
+    const std::size_t most_cols = split ? std::size_t{16} * limits.maxComputeWorkGroupCount[0] : n;
     const auto u32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
-    axpy_shape shape{u32(m), u32(n), u32(x.off), u32(x.rs), u32(x.cs), u32(y.off), u32(y.rs), u32(y.cs),
-                     alpha, beta, which};
-    const operand xo = operand_of(x, m, n, &shape.x_off);
-    const operand ops[3] = {xo, {xo.a, xo.lo, xo.hi, nullptr}, operand_of(y, m, n, &shape.y_off)};
-    return dispatch_locked(ctx().axpy_pipeline, ctx().axpy_layout, ops, &shape, sizeof shape, u32(gx), u32(gy),
-                           what);
+    for (std::size_t r0 = 0; r0 < m; r0 += most_rows) {
+        for (std::size_t c0 = 0; c0 < n; c0 += most_cols) {
+            const std::size_t mb = std::min(most_rows, m - r0), nb = std::min(most_cols, n - c0);
+            const std::size_t gx = (nb + 15) / 16, gy = (mb + 7) / 8;
+            if (gx > limits.maxComputeWorkGroupCount[0] || gy > limits.maxComputeWorkGroupCount[1])
+                return fail(unsupported,
+                            std::string(what) + ": the block needs more workgroups than the device allows");
+            const strided xb{x.a, x.off + r0 * x.rs + c0 * x.cs, x.rs, x.cs};
+            const strided yb{y.a, y.off + r0 * y.rs + c0 * y.cs, y.rs, y.cs};
+            axpy_shape shape{u32(mb),     u32(nb),   u32(xb.off), u32(x.rs), u32(x.cs),
+                             u32(yb.off), u32(y.rs), u32(y.cs),   alpha,     beta, which};
+            const operand xo = operand_of(xb, mb, nb, &shape.x_off);
+            const operand ops[3] = {xo, {xo.a, xo.lo, xo.hi, nullptr}, operand_of(yb, mb, nb, &shape.y_off)};
+            // Its work, for the dispatch budget, as sgemm_locked counts it:
+            // every invocation of each 16 x 8 workgroup, 2 FLOPs (a
+            // multiply-add) each, so that a batch of scalings alone is split
+            // into submissions too.
+            const double flops = 2.0 * static_cast<double>(gx * 16) * static_cast<double>(gy * 8);
+            if (int rc = dispatch_locked(ctx().axpy_pipeline, ctx().axpy_layout, ops, &shape, sizeof shape, u32(gx),
+                                         u32(gy), what, flops);
+                rc != 0)
+                return rc;
+        }
+    }
+    return 0;
 }
 
 /// The rows srowperm.comp moves at most: two panels of the widest allowed.
@@ -2454,6 +2502,79 @@ int mtl5_vulkan_sepilogue(std::size_t m, std::size_t n, int act, int c_col_major
     const operand ops[3] = {r_op, b_op, c_op};
     return dispatch_locked(ctx().epilogue_pipeline, ctx().epilogue_layout, ops, &shape, sizeof shape,
                            static_cast<std::uint32_t>(groups), 1, "mtl5_vulkan_sepilogue");
+}
+
+/// C_i (m x n) = alpha * A_i (m x k) * B_i (k x n) + beta * C_i for i < count
+/// (#1119), each operand a block as the product uses it. All the products are
+/// recorded into as few submissions as the dispatch budget allows, and waited
+/// for once. Each runs through sgemm_locked, so a long inner index is split
+/// as for one product:
+///   - alpha == 1, beta == 0: into C_i;
+///   - alpha == 1, beta == 1: added to C_i (the UPDATE build);
+///   - otherwise into one scratch block, reused for every product, and then
+///     C_i = beta * C_i + alpha * P through saxpy2d.comp.
+/// With alpha == 0 or k == 0 neither A nor B is read (their blocks may name
+/// no storage): C_i = beta * C_i. beta == 0 does not read C. The caller has
+/// checked that no two C_i overlap, and that no C_i overlaps an A_j or B_j.
+int mtl5_vulkan_sgemm_many(std::size_t count, std::size_t m, std::size_t n, std::size_t k, float alpha, float beta,
+                           const mtl5_vulkan_block* a, const mtl5_vulkan_block* b, const mtl5_vulkan_block* c) {
+    const char* what = "mtl5_vulkan_sgemm_many";
+    if (!ready()) return not_ready(what);
+    if (count == 0 || m == 0 || n == 0) return 0;   // nothing to write
+    const bool reads = k != 0 && alpha != 0.0f;
+    if (!reads && beta == 1.0f) return 0;         // C_i = C_i
+    // Every offset, stride and last element the shaders address fits 32 bits.
+    const auto fits = [&](const mtl5_vulkan_block& x, std::size_t rows, std::size_t cols) {
+        return x.offset % sizeof(float) == 0 && fits_u32({x.offset / 4, x.rs, x.cs}) &&
+               fits_u32({x.offset / 4 + (rows - 1) * x.rs + (cols - 1) * x.cs});
+    };
+    for (std::size_t i = 0; i < count; ++i)
+        if (!fits(c[i], m, n) || (reads && (!fits(a[i], m, k) || !fits(b[i], k, n))))
+            return fail(unsupported, std::string(what) + ": a size, stride or offset exceeds 32 bits");
+    if (!fits_u32({m, n, k}))
+        return fail(unsupported, std::string(what) + ": a size exceeds 32 bits");
+    const auto block = [](const mtl5_vulkan_block& x) { return strided{alloc_of(x.object), x.offset / 4, x.rs, x.cs}; };
+    std::lock_guard<std::mutex> lock(ctx().mutex);
+    if (ctx().lost.load()) return not_ready(what);   // lost while waiting for the lock
+    // Into C_i directly with alpha == 1 and beta == 0; with beta == 1 too, as
+    // an update, unless the inner index is split: the update adds each part
+    // to C_i, as (C + P1) + P2, where the product's own parts sum first, as
+    // C + (P1 + P2), which an unsplit update and the host give. Otherwise
+    // through the scratch block P (m x n, row-major), where the parts sum.
+    const auto direct_for = [&](std::size_t i) {
+        if (alpha != 1.0f) return false;
+        if (beta == 0.0f) return true;
+        return beta == 1.0f && gemm_k_parts(gemm_x_cols(m, n, block(a[i]), block(b[i])), k) == 1;
+    };
+    bool direct = true;   // every product: no scratch block is needed
+    for (std::size_t i = 0; reads && i < count && direct; ++i) direct = direct_for(i);
+    allocation* scratch = nullptr;
+    if (reads && !direct) {
+        scratch = new_allocation(m * n * sizeof(float), role::device, what);
+        if (scratch == nullptr) return last_code;
+    }
+    const allocation_owner scratch_owner{scratch};
+    // After the scratch block, so that it waits for the GPU before the block
+    // is freed.
+    recorder rec(what);
+    const recording_scope scope(rec);
+    for (std::size_t i = 0; i < count; ++i) {
+        const strided ci = block(c[i]);
+        int rc = 0;
+        if (!reads) {
+            // alpha * P is 0 without reading P (saxpy2d.comp), so C_i is bound
+            // in its place.
+            rc = axpy_locked(m, n, ci, ci, 0.0f, beta, whole, what);
+        } else if (direct_for(i)) {
+            rc = sgemm_locked(m, n, k, block(a[i]), block(b[i]), ci, beta == 1.0f, what);
+        } else {
+            const strided p{scratch, 0, n, 1};
+            rc = sgemm_locked(m, n, k, block(a[i]), block(b[i]), p, false, what);
+            if (rc == 0) rc = axpy_locked(m, n, p, ci, alpha, beta, whole, what);
+        }
+        if (rc != 0) return rc;
+    }
+    return rec.wait();
 }
 
 /// For tests: the width of the panels of the blocked factorizations

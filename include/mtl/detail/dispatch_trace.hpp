@@ -81,6 +81,8 @@ enum class path : std::size_t {
     gemm_batched_metal,           ///< interface::metal::gemm_batched, MPS, one command buffer (#1119)
     gemm_batched_cuda,            ///< interface::cuda::gemm_batched, cublas?gemmBatched (#1119)
     gemm_batched_hip,             ///< interface::hip::gemm_batched, rocblas_?gemm_batched (#1119)
+    gemm_strided_batched_vulkan,  ///< interface::vulkan::gemm_strided_batched, MTL5's sgemm shader (#1119)
+    gemm_batched_vulkan,          ///< interface::vulkan::gemm_batched, MTL5's sgemm shader (#1119)
     count_
 };
 

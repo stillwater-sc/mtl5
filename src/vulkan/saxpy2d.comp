@@ -14,6 +14,9 @@
 //     update, in scratch where their elements are adjacent;
 //   - alpha = 1, part = 2: Y = X above the diagonal, to put back the upper
 //     triangle that Cholesky's trailing updates overwrote, exactly.
+// Batched gemm (mtl5_vulkan_sgemm_many, #1119) uses it as C = beta * C +
+// alpha * P, for a product P in scratch, and with alpha = 0, which reads no X,
+// as C = beta * C.
 // One invocation per element, in 16 x 8 workgroups (128 invocations, the
 // most Vulkan guarantees).
 layout(local_size_x = 16, local_size_y = 8) in;
@@ -34,8 +37,12 @@ void main() {
     const uint j = gl_GlobalInvocationID.x;
     if (i >= p.m || j >= p.n) return;
     if ((p.part == 1u && j > i) || (p.part == 2u && j <= i)) return;
-    const float xv = x[p.x_off + i * p.x_rs + j * p.x_cs];
-    const float v = p.alpha == 1.0 ? xv : p.alpha == -1.0 ? -xv : p.alpha * xv;
+    // alpha == 0 does not read X: 0 * X would turn an infinity or a NaN in X
+    // into a NaN (#1119).
+    const float v = p.alpha == 0.0 ? 0.0
+                  : p.alpha == 1.0 ? x[p.x_off + i * p.x_rs + j * p.x_cs]
+                  : p.alpha == -1.0 ? -x[p.x_off + i * p.x_rs + j * p.x_cs]
+                                    : p.alpha * x[p.x_off + i * p.x_rs + j * p.x_cs];
     const uint at = p.y_off + i * p.y_rs + j * p.y_cs;
     y[at] = p.beta == 0.0 ? v : p.beta * y[at] + v;
 }

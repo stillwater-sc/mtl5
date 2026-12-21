@@ -210,8 +210,7 @@ inline constexpr bool epilogue_dispatches_v = epilogue_writable<MC>() && (false
     );
 
 
-/// Whether mult_strided_batched runs on a device backend (#1119); Vulkan is not
-/// dispatched yet.
+/// Whether mult_strided_batched runs on a device backend (#1119).
 template <typename MA, typename MB, typename MC>
 inline constexpr bool gemm_strided_batched_dispatches_v = false
 #if defined(MTL5_HAS_METAL)
@@ -223,10 +222,12 @@ inline constexpr bool gemm_strided_batched_dispatches_v = false
 #if defined(MTL5_HAS_HIP)
     || hip::gemm_strided_batched_dispatches_v<MA, MB, MC>
 #endif
+#if defined(MTL5_HAS_VULKAN)
+    || vulkan::gemm_strided_batched_dispatches_v<MA, MB, MC>
+#endif
     ;
 
-/// Whether mult_batched runs on a device backend (#1119); Vulkan is not
-/// dispatched yet.
+/// Whether mult_batched runs on a device backend (#1119).
 template <typename MA, typename MB, typename MC>
 inline constexpr bool gemm_batched_dispatches_v = false
 #if defined(MTL5_HAS_METAL)
@@ -237,6 +238,9 @@ inline constexpr bool gemm_batched_dispatches_v = false
 #endif
 #if defined(MTL5_HAS_HIP)
     || hip::gemm_batched_dispatches_v<MA, MB, MC>
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    || vulkan::gemm_batched_dispatches_v<MA, MB, MC>
 #endif
     ;
 
@@ -579,6 +583,12 @@ void gemm_strided_batched(T alpha, const MA& A, const MB& B, T beta, MC& C, std:
         return hip::gemm_strided_batched(alpha, A, B, beta, C, batch, op_a, op_b);
     }
 #endif
+#if defined(MTL5_HAS_VULKAN)
+    if constexpr (vulkan::gemm_strided_batched_dispatches_v<MA, MB, MC>) {
+        MTL5_DISPATCH_HIT(gemm_strided_batched_vulkan);
+        return vulkan::gemm_strided_batched(alpha, A, B, beta, C, batch, op_a, op_b);
+    }
+#endif
 }
 
 template <typename T, typename RA, typename RB, typename RC>
@@ -602,6 +612,12 @@ void gemm_batched(T alpha, const RA& A, const RB& B, T beta, RC& C, ::mtl::gemm_
     if constexpr (hip::gemm_batched_dispatches_v<MA, MB, MC>) {
         MTL5_DISPATCH_HIT(gemm_batched_hip);
         return hip::gemm_batched(alpha, A, B, beta, C, op_a, op_b);
+    }
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    if constexpr (vulkan::gemm_batched_dispatches_v<MA, MB, MC>) {
+        MTL5_DISPATCH_HIT(gemm_batched_vulkan);
+        return vulkan::gemm_batched(alpha, A, B, beta, C, op_a, op_b);
     }
 #endif
 }

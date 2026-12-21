@@ -71,12 +71,16 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <iterator>
 #include <limits>
+#include <ranges>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <mtl/detail/dispatch_trace.hpp>
+#include <mtl/detail/gemm_op.hpp>
 #include <mtl/detail/pivot_test.hpp>
 #include <mtl/detail/row_reduction.hpp>
 #include <mtl/detail/activation.hpp>
@@ -231,6 +235,128 @@ void gemm(const MA& A, const MB& B, MC& C) {
                                hc.object, hc.offset);
     }
     runtime::vulkan::check(rc);
+}
+
+namespace detail {
+// Matrix i of a stack along X's rows (each r x c, batch of them) as the
+// product uses it, transposed when t: a block of a row-major X starts i * r *
+// c floats on, in rows of c; of a column-major one i * r floats on, in
+// columns of batch * r.
+template <typename M>
+mtl5_vulkan_block stacked_block(const M& X, std::size_t i, std::size_t r, std::size_t c, std::size_t batch,
+                                bool t) {
+    const auto h = X.data();
+    mtl5_vulkan_block x{};
+    if constexpr (std::is_same_v<typename M::orientation, tag::col_major>)
+        x = {h.object, h.offset + i * r * sizeof(float), 1, batch * r};
+    else
+        x = {h.object, h.offset + i * r * c * sizeof(float), c, 1};
+    if (t) std::swap(x.rs, x.cs);
+    return x;
+}
+} // namespace detail
+
+/// Whether mult_strided_batched(alpha, A, B, beta, C, batch, ...) runs on
+/// Vulkan (#1119): three dense2D<float> in Vulkan memory, C writable.
+template <typename MA, typename MB, typename MC>
+inline constexpr bool gemm_strided_batched_dispatches_v = [] {
+    if constexpr (detail::is_vulkan_dense2D_float<MA>::value && detail::is_vulkan_dense2D_float<MB>::value &&
+                  detail::is_vulkan_dense2D_float<MC>::value)
+        return !MC::read_only;
+    else
+        return false;
+}();
+
+/// Whether mult_batched(alpha, A, B, beta, C, ...) runs on Vulkan (#1119),
+/// for ranges of these matrix types.
+template <typename MA, typename MB, typename MC>
+inline constexpr bool gemm_batched_dispatches_v = gemm_strided_batched_dispatches_v<MA, MB, MC>;
+
+/// C_i = alpha op(A_i) op(B_i) + beta C_i on the GPU, through sgemm.comp,
+/// in as few submissions as the dispatch budget allows (see
+/// mtl5_vulkan_sgemm_many). The caller (mtl::mult_strided_batched) has
+/// checked the shapes, and that C has rows and columns. An A or B over C's
+/// storage is copied first.
+template <typename MA, typename MB, typename MC>
+void gemm_strided_batched(float alpha, const MA& A, const MB& B, float beta, MC& C, std::size_t batch,
+                          ::mtl::gemm_op op_a, ::mtl::gemm_op op_b) {
+    // alpha == 0 or an empty inner dimension reads neither input: none is
+    // copied.
+    const std::size_t inner = op_a == ::mtl::gemm_op::trans ? static_cast<std::size_t>(A.num_rows()) / batch
+                                                            : static_cast<std::size_t>(A.num_cols());
+    const bool reads = alpha != 0.0f && inner != 0;
+    if (reads && detail::shares_storage(C, A)) {
+        detail::temporary_of_t<MA> t(A.num_rows(), A.num_cols());
+        ::mtl::copy(A, t);
+        gemm_strided_batched(alpha, t, B, beta, C, batch, op_a, op_b);
+        return;
+    }
+    if (reads && detail::shares_storage(C, B)) {
+        detail::temporary_of_t<MB> t(B.num_rows(), B.num_cols());
+        ::mtl::copy(B, t);
+        gemm_strided_batched(alpha, A, t, beta, C, batch, op_a, op_b);
+        return;
+    }
+    const bool ta = op_a == ::mtl::gemm_op::trans, tb = op_b == ::mtl::gemm_op::trans;
+    const std::size_t ar = static_cast<std::size_t>(A.num_rows()) / batch, ac = static_cast<std::size_t>(A.num_cols());
+    const std::size_t br = static_cast<std::size_t>(B.num_rows()) / batch, bc = static_cast<std::size_t>(B.num_cols());
+    const std::size_t m = static_cast<std::size_t>(C.num_rows()) / batch, n = static_cast<std::size_t>(C.num_cols());
+    const std::size_t k = ta ? ar : ac;
+    std::vector<mtl5_vulkan_block> a, b, c;
+    for (std::size_t i = 0; i < batch; ++i) {
+        // Not read with alpha == 0 or k == 0, when A or B may hold no storage.
+        a.push_back(reads ? detail::stacked_block(A, i, ar, ac, batch, ta) : mtl5_vulkan_block{});
+        b.push_back(reads ? detail::stacked_block(B, i, br, bc, batch, tb) : mtl5_vulkan_block{});
+        c.push_back(detail::stacked_block(C, i, m, n, batch, false));
+    }
+    runtime::vulkan::check(mtl5_vulkan_sgemm_many(batch, m, n, k, alpha, beta, a.data(), b.data(), c.data()));
+}
+
+/// C_i = alpha op(A_i) op(B_i) + beta C_i on the GPU for ranges of
+/// matrices (see gemm_strided_batched). The caller (mtl::mult_batched) has
+/// checked the shapes, that no two results share storage, and that C's
+/// matrices have rows and columns. When a result shares storage with an
+/// input, every input is copied first.
+template <typename RA, typename RB, typename RC>
+void gemm_batched(float alpha, const RA& A, const RB& B, float beta, RC& C, ::mtl::gemm_op op_a,
+                  ::mtl::gemm_op op_b) {
+    using MA = std::remove_cvref_t<std::ranges::range_value_t<RA>>;
+    using MB = std::remove_cvref_t<std::ranges::range_value_t<RB>>;
+    // Two results over one storage would be written twice. The caller sees
+    // only the same object; here the handles show any overlap.
+    for (auto i = std::ranges::begin(C); i != std::ranges::end(C); ++i)
+        for (auto j = std::next(i); j != std::ranges::end(C); ++j)
+            if (detail::shares_storage(*i, *j))
+                throw std::invalid_argument("mtl::mult_batched: two of the results share storage");
+    // alpha == 0 or an empty inner dimension reads no input: none is copied.
+    const bool ta = op_a == ::mtl::gemm_op::trans, tb = op_b == ::mtl::gemm_op::trans;
+    const auto& a0 = *std::ranges::begin(A);
+    const std::size_t k = ta ? static_cast<std::size_t>(a0.num_rows()) : static_cast<std::size_t>(a0.num_cols());
+    const bool reads = alpha != 0.0f && k != 0;
+    bool overlap = false;
+    for (const auto& c : C) {
+        if (!reads) break;
+        for (const auto& x : A) overlap = overlap || detail::shares_storage(c, x);
+        for (const auto& x : B) overlap = overlap || detail::shares_storage(c, x);
+        if (overlap) break;
+    }
+    if (overlap) {
+        std::vector<detail::temporary_of_t<MA>> tA;
+        std::vector<detail::temporary_of_t<MB>> tB;
+        for (const auto& x : A) { tA.emplace_back(x.num_rows(), x.num_cols()); ::mtl::copy(x, tA.back()); }
+        for (const auto& x : B) { tB.emplace_back(x.num_rows(), x.num_cols()); ::mtl::copy(x, tB.back()); }
+        gemm_batched(alpha, tA, tB, beta, C, op_a, op_b);
+        return;
+    }
+    const auto& c0 = *std::ranges::begin(C);
+    const std::size_t m = static_cast<std::size_t>(c0.num_rows()), n = static_cast<std::size_t>(c0.num_cols());
+    const auto rows = [](const auto& x) { return static_cast<std::size_t>(x.num_rows()); };
+    const auto cols = [](const auto& x) { return static_cast<std::size_t>(x.num_cols()); };
+    std::vector<mtl5_vulkan_block> a, b, c;
+    for (const auto& x : A) a.push_back(reads ? detail::stacked_block(x, 0, rows(x), cols(x), 1, ta) : mtl5_vulkan_block{});
+    for (const auto& x : B) b.push_back(reads ? detail::stacked_block(x, 0, rows(x), cols(x), 1, tb) : mtl5_vulkan_block{});
+    for (const auto& x : C) c.push_back(detail::stacked_block(x, 0, m, n, 1, false));
+    runtime::vulkan::check(mtl5_vulkan_sgemm_many(c.size(), m, n, k, alpha, beta, a.data(), b.data(), c.data()));
 }
 
 /// y = A * x on the GPU. A y that shares storage with A or x goes through a
