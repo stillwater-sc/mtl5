@@ -97,6 +97,10 @@ One source incompatibility (issue 1103): the smoothers `sor`, `backward_sor`, `s
   - **The GPU loses to 4 CPU cores everywhere,** by 2.1 times (LU at 4096) to 3.9 times (Cholesky).
 - **The two Adreno boards' sessions in `benchmarks/data`** (issue 1088, #1099, #1100): two large Vulkan sessions each for evk-iq8275 and arduino-ventuno-q, one at `ec3258e` (the driver page's numbers) and one with #1097. The backends page now shows the Ventuno's GPU gemm at 62–72 GFLOP/s, up from about 17 in its earlier medium session.
 
+### Changed
+
+- **BREAKING: the smoothers and `ssor` reject a temporary matrix at compile time** (issue 1103, from sweep #1096; #1108). `sor`, `backward_sor`, `symmetric_sor`, `gauss_seidel`, `backward_gauss_seidel`, `symmetric_gauss_seidel`, `jacobi` and the `ssor` preconditioner keep a reference to their matrix, so a temporary left it dangling once the full expression ended; their rvalue constructors are deleted. A call such as `sor(A + B)` used within one full expression compiled in 5.29.0 and no longer does: keep the matrix in a named variable, or use the coordinate2D forms, which keep a copy.
+
 ### Fixed
 
 - **Iterative solvers and preconditioners** (issue 1103, from sweep #1096; #1108).
