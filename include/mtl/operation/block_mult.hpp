@@ -33,6 +33,7 @@
 #include <mtl/concepts/block_scheme.hpp>
 #include <mtl/concepts/matrix.hpp>
 #include <mtl/concepts/vector.hpp>
+#include <mtl/detail/exceptions.hpp>
 #include <mtl/detail/same_object.hpp>
 #include <mtl/interface/device_dispatch.hpp>
 #include <mtl/mat/block_matrix.hpp>
@@ -57,9 +58,9 @@ template <BlockScheme S, typename Space, typename VX, typename VY>
               MTL5_BLOCK_GEMV_DEVICE(mat::block_matrix<S, Space>, VX, VY))
 void mult(const mat::block_matrix<S, Space>& W, const VX& x, VY& y) {
     if (x.size() != W.num_cols() || y.size() != W.num_rows())
-        throw std::invalid_argument("mult: a " + std::to_string(W.num_rows()) + " x " +
+        ::mtl::detail::throw_or_abort(std::invalid_argument("mult: a " + std::to_string(W.num_rows()) + " x " +
                                     std::to_string(W.num_cols()) + " block matrix times a vector of " +
-                                    std::to_string(x.size()) + " into one of " + std::to_string(y.size()));
+                                    std::to_string(x.size()) + " into one of " + std::to_string(y.size())));
     // The host product is an else branch, so a call that runs on the GPU
     // never instantiates it: a shared W with device vectors has no host one.
 #ifdef MTL5_HAS_DEVICE_BACKEND
@@ -81,9 +82,9 @@ struct block_gemm_index_base<M> : std::integral_constant<std::size_t, M::index_t
 inline void check_block_gemm_sizes(std::size_t m, std::size_t k, std::size_t xr, std::size_t xc, std::size_t yr,
                                    std::size_t yc) {
     if (xr != k || yr != m || yc != xc)
-        throw std::invalid_argument("mult: a " + std::to_string(m) + " x " + std::to_string(k) +
+        ::mtl::detail::throw_or_abort(std::invalid_argument("mult: a " + std::to_string(m) + " x " + std::to_string(k) +
                                     " block matrix times a " + std::to_string(xr) + " x " + std::to_string(xc) +
-                                    " matrix into a " + std::to_string(yr) + " x " + std::to_string(yc) + " one");
+                                    " matrix into a " + std::to_string(yr) + " x " + std::to_string(yc) + " one"));
 }
 } // namespace detail
 
