@@ -333,10 +333,152 @@ kernel void srowsoftmax_inplace(device float* y [[buffer(1)]], constant rowsoftm
     threadgroup float partial[64];
     softmax_row(y, p.y_off, y, p, row, t, partial);
 }
+
+struct rownorm_shape { uint m, n, x_off, x_rs, x_cs, y_off, y_rs, y_cs, g_off, b_off, op; float eps; };
+
+// The sum of a threadgroup's 64 values, to every thread.
+inline float group_sum(float v, uint t, threadgroup float* partial) {
+    partial[t] = v;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 32u; s > 0u; s >>= 1) {
+        if (t < s) partial[t] += partial[t + s];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    const float r = partial[0];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    return r;
+}
+
+// The largest of a threadgroup's 64 values, to every thread.
+inline float group_max(float v, uint t, threadgroup float* partial) {
+    partial[t] = v;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 32u; s > 0u; s >>= 1) {
+        if (t < s) partial[t] = max(partial[t], partial[t + s]);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    const float r = partial[0];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    return r;
+}
+
+// The row's moments, of the row scaled by sc, to every thread: under the
+// layer norm (op 0) shift, its first element, and mean, the mean of
+// x - shift; under the RMS norm both 0. q is the sum of the squared
+// deviations (x - shift) - mean, so a constant row's are exactly 0; the
+// layer norm's mean and q are then corrected by the deviations' sum. Each
+// thread sums its share in blocks of 1024 terms, as softmax_row does.
+inline void norm_moments(device const float* x, uint xb, constant rownorm_shape& p, float sc, uint t,
+                         threadgroup float* partial, thread float& shift, thread float& mean, thread float& corr,
+                         thread float& q) {
+    const uint span = 64u * 1024u;
+    shift = p.op == 0u ? x[xb] * sc : 0.0f;
+    mean = 0.0f;
+    corr = 0.0f;
+    if (p.op == 0u) {
+        float s = 0.0f;
+        for (uint j0 = t; j0 < p.n;) {
+            const uint j1 = p.n - j0 > span ? j0 + span : p.n;
+            float part = 0.0f;
+            for (uint j = j0; j < j1; j += 64u) part += x[xb + j * p.x_cs] * sc - shift;
+            s += part;
+            if (p.n - j0 <= span) break;
+            j0 += span;
+        }
+        mean = group_sum(s, t, partial) / float(p.n);
+    }
+    float s = 0.0f, s1 = 0.0f;
+    for (uint j0 = t; j0 < p.n;) {
+        const uint j1 = p.n - j0 > span ? j0 + span : p.n;
+        float part = 0.0f, part1 = 0.0f;
+        for (uint j = j0; j < j1; j += 64u) {
+            const float d = (x[xb + j * p.x_cs] * sc - shift) - mean;
+            part += d * d;
+            part1 += d;
+        }
+        s += part;
+        s1 += part1;
+        if (p.n - j0 <= span) break;
+        j0 += span;
+    }
+    q = group_sum(s, t, partial);
+    if (p.op == 0u) {   // the corrected two-pass algorithm (see mtl::row_layer_norm)
+        s1   = group_sum(s1, t, partial);
+        corr = s1 / float(p.n);   // apart from mean, whose rounding would lose it
+        q    = max(q - s1 * (s1 / float(p.n)), 0.0f);
+    }
+}
+
+// y = the layer norm (op 0) or the RMS norm (op 1) of each row of x (#1121),
+// one threadgroup of 64 threads a row: the moments, then
+// y = ((x - shift) - mean) / sqrt(q/n + eps) * g (+ b). As for the softmax,
+// the norm in place has its own kernel over the one buffer.
+//
+// As mtl::row_layer_norm does on the host: a row whose mean, sum of squares
+// or q/n + eps overflows, or whose squares underflow, is summed again scaled
+// by sc, a power of two near its largest magnitude, with the exponent held in
+// [-126, 126] so that sc stays a normal float, and not where eps scaled would
+// overflow. A row not rescanned keeps sc = 1. A zero denominator gives b.
+inline void norm_row(device const float* x, uint x_off, device float* y, device const float* g,
+                     device const float* b, constant rownorm_shape& p, uint row, uint t, threadgroup float* partial) {
+    const uint xb = x_off + row * p.x_rs;
+    const float big  = 3.402823466e+38f;
+    const float tiny = 9.86076132e-32f;   // FLT_MIN / FLT_EPSILON, as two_norm's rescan (#690)
+    float sc = 1.0f, eps_s = p.eps, shift, mean, corr, q;
+    norm_moments(x, xb, p, sc, t, partial, shift, mean, corr, q);
+    if (!(fabs(mean) <= big) || !(q <= big) || !(q / float(p.n) + p.eps <= big) || q < tiny) {
+        float a = 0.0f, bad = 0.0f;
+        for (uint j = t; j < p.n; j += 64u) {
+            const float v = fabs(x[xb + j * p.x_cs]);
+            if (v <= big) a = max(a, v);
+            else bad = 1.0f;   // a NaN or an infinity keeps the unscaled sums
+        }
+        a   = group_max(a, t, partial);
+        bad = group_sum(bad, t, partial);
+        if (bad == 0.0f && a > 0.0f) {   // a row of zeros keeps them too
+            int e = 0;
+            frexp(a, e);
+            e = clamp(e, -126, 126);
+            const float s1 = ldexp(1.0f, -e);
+            const float es = p.eps * s1 * s1;
+            if (es <= big) {
+                sc    = s1;
+                eps_s = es;
+                norm_moments(x, xb, p, sc, t, partial, shift, mean, corr, q);
+            }
+        }
+    }
+    const float r   = sqrt(q / float(p.n) + eps_s);
+    const float inv = r == 0.0f ? 0.0f : 1.0f / r;
+    const uint yb = p.y_off + row * p.y_rs;
+    for (uint j = t; j < p.n; j += 64u) {
+        const float v = (((x[xb + j * p.x_cs] * sc - shift) - mean) - corr) * inv * g[p.g_off + j];
+        y[yb + j * p.y_cs] = p.op == 0u ? v + b[p.b_off + j] : v;
+    }
+}
+
+kernel void srownorm(device const float* x [[buffer(0)]], device float* y [[buffer(1)]],
+                     constant rownorm_shape& p [[buffer(2)]], device const float* g [[buffer(3)]],
+                     device const float* b [[buffer(4)]],
+                     uint row [[threadgroup_position_in_grid]], uint t [[thread_position_in_threadgroup]]) {
+    threadgroup float partial[64];
+    norm_row(x, p.x_off, y, g, b, p, row, t, partial);
+}
+
+kernel void srownorm_inplace(device float* y [[buffer(1)]], constant rownorm_shape& p [[buffer(2)]],
+                             device const float* g [[buffer(3)]], device const float* b [[buffer(4)]],
+                             uint row [[threadgroup_position_in_grid]], uint t [[thread_position_in_threadgroup]]) {
+    threadgroup float partial[64];
+    norm_row(y, p.y_off, y, g, b, p, row, t, partial);
+}
 )MSL";
 
 struct rowreduce_shape { std::uint32_t m, n, a_off, a_rs, a_cs, r_off, op; };
 struct rowsoftmax_shape { std::uint32_t m, n, x_off, x_rs, x_cs, y_off, y_rs, y_cs, masked, offset; };
+struct rownorm_shape {
+    std::uint32_t m, n, x_off, x_rs, x_cs, y_off, y_rs, y_cs, g_off, b_off, op;
+    float         eps;
+};
 
 /// The pipeline of a kernel in kernels_msl, compiled at its first use; nil,
 /// with the error in last_error, if it does not compile.
@@ -627,6 +769,56 @@ int mtl5_metal_srow_softmax(std::size_t m, std::size_t n, int masked, std::size_
         if (!in_place) [enc setBuffer:buffer_of(x) offset:0 atIndex:0];
         [enc setBuffer:buffer_of(y) offset:0 atIndex:1];
         [enc setBytes:&shape length:sizeof shape atIndex:2];
+        [enc dispatchThreadgroups:MTLSizeMake(m, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        [enc endEncoding];
+        return run(cb, what);
+    }
+}
+
+/// y = the layer norm (layer != 0) or the RMS norm (b is not read) of each
+/// row of the m x n matrix x (#1121); x and y are stored as in
+/// mtl5_metal_srow_softmax, and g and b have n elements. Offsets are in
+/// bytes. y may be x, the same elements in the same layout, which runs
+/// srownorm_inplace; any other overlap is the caller's to avoid.
+int mtl5_metal_srow_norm(int layer, std::size_t m, std::size_t n, float eps,
+                         int x_col_major, const void* x, std::size_t x_off, std::size_t x_cols,
+                         const void* g, std::size_t g_off, const void* b, std::size_t b_off,
+                         int y_col_major, void* y, std::size_t y_off, std::size_t y_cols) {
+    @autoreleasepool {
+        const char* what = "mtl5_metal_srow_norm";
+        if (m == 0 || n == 0) return 0;
+        if (layer == 0) {   // RMS norm: b is not read; bind g in its place
+            b     = g;
+            b_off = g_off;
+        }
+        constexpr std::size_t u32 = 0xffffffffu;
+        const std::size_t x_rs = x_col_major ? 1 : x_cols, x_cs = x_col_major ? x_cols : 1;
+        const std::size_t y_rs = y_col_major ? 1 : y_cols, y_cs = y_col_major ? y_cols : 1;
+        // The kernel's indices are 32-bit: the last element of x, y, g and b
+        // must fit, and a lane's column index, stepping by 64, must not wrap.
+        if (m > u32 || n > u32 - 64 || x_cols > u32 || y_cols > u32 || x_off / 4 > u32 || y_off / 4 > u32 ||
+            g_off / 4 > u32 - (n - 1) || b_off / 4 > u32 - (n - 1) ||
+            (m - 1) * x_rs + (n - 1) * x_cs > u32 - x_off / 4 || (m - 1) * y_rs + (n - 1) * y_cs > u32 - y_off / 4)
+            return fail(4, "mtl5_metal_srow_norm: a size or offset exceeds 32 bits");
+        const bool in_place = x == y && x_off == y_off && x_col_major == y_col_major && x_cols == y_cols;
+        id<MTLComputePipelineState> p = pipeline(in_place ? "srownorm_inplace" : "srownorm");
+        if (p == nil) return 4;
+        const rownorm_shape shape{static_cast<std::uint32_t>(m),        static_cast<std::uint32_t>(n),
+                                  static_cast<std::uint32_t>(x_off / 4), static_cast<std::uint32_t>(x_rs),
+                                  static_cast<std::uint32_t>(x_cs),     static_cast<std::uint32_t>(y_off / 4),
+                                  static_cast<std::uint32_t>(y_rs),     static_cast<std::uint32_t>(y_cs),
+                                  static_cast<std::uint32_t>(g_off / 4), static_cast<std::uint32_t>(b_off / 4),
+                                  static_cast<std::uint32_t>(layer != 0 ? 0 : 1), eps};
+        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        if (cb == nil) return fail(5, what);
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        if (enc == nil) return fail(5, what);
+        [enc setComputePipelineState:p];
+        if (!in_place) [enc setBuffer:buffer_of(x) offset:0 atIndex:0];
+        [enc setBuffer:buffer_of(y) offset:0 atIndex:1];
+        [enc setBytes:&shape length:sizeof shape atIndex:2];
+        [enc setBuffer:buffer_of(g) offset:0 atIndex:3];
+        [enc setBuffer:buffer_of(b) offset:0 atIndex:4];
         [enc dispatchThreadgroups:MTLSizeMake(m, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
         [enc endEncoding];
         return run(cb, what);

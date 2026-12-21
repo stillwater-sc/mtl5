@@ -4,6 +4,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <vector>
@@ -206,4 +207,15 @@ TEST_CASE("row_softmax: empty matrices and wrong shapes", "[row_softmax][1120]")
     mat::dense2D<double> X(3, 4), wrong_rows(2, 4), wrong_cols(3, 5);
     CHECK_THROWS_AS(row_softmax(X, wrong_rows), std::invalid_argument);
     CHECK_THROWS_AS(row_softmax(X, wrong_cols), std::invalid_argument);
+}
+
+TEST_CASE("row softmax: a 16-bit size type wider than 64,512 columns", "[row_softmax][1121]") {
+    // The block loop's next start, 64512 + 1024, would wrap a 16-bit counter.
+    using P16 = mat::parameters<tag::row_major, mtl::detail::c_index, mat::non_fixed::dimensions, tag::on_heap,
+                                std::uint16_t>;
+    const std::size_t n = 65000;
+    mat::dense2D<double, P16> X(1, n), Y(1, n);
+    for (std::size_t j = 0; j < n; ++j) X(0, j) = 0.0;
+    row_softmax(X, Y);
+    CHECK(std::abs(Y(0, 0) - 1.0 / double(n)) <= 1e-18);
 }

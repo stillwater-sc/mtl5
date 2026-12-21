@@ -160,6 +160,24 @@ inline constexpr bool row_softmax_dispatches_v = false
 #endif
     ;
 
+/// Whether row_layer_norm(X, gamma, beta, Y) and, with VB = VG,
+/// row_rms_norm(X, gamma, Y) run on a device backend (#1121).
+template <typename MX, typename VG, typename VB, typename MY>
+inline constexpr bool row_norm_dispatches_v = false
+#if defined(MTL5_HAS_METAL)
+    || metal::row_norm_dispatches_v<MX, VG, VB, MY>
+#endif
+#if defined(MTL5_HAS_CUDA)
+    || cuda::row_norm_dispatches_v<MX, VG, VB, MY>
+#endif
+#if defined(MTL5_HAS_HIP)
+    || hip::row_norm_dispatches_v<MX, VG, VB, MY>
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    || vulkan::row_norm_dispatches_v<MX, VG, VB, MY>
+#endif
+    ;
+
 template <typename MA, typename MB, typename MC>
 void gemm(const MA& A, const MB& B, MC& C) {
 #if defined(MTL5_HAS_METAL)
@@ -391,6 +409,36 @@ void row_softmax(const MX& X, MY& Y, bool masked, std::size_t offset) {
     if constexpr (vulkan::row_softmax_dispatches_v<MX, MY>) {
         MTL5_DISPATCH_HIT(row_softmax_vulkan);
         return vulkan::row_softmax(X, Y, masked, offset);
+    }
+#endif
+}
+
+/// Y = the layer norm (beta not null) or the RMS norm (beta null) of each
+/// row of X, on the device (#1121).
+template <typename MX, typename VG, typename VB, typename MY>
+void row_norm(const MX& X, const VG& gamma, const VB* beta, MY& Y, typename MX::value_type eps) {
+#if defined(MTL5_HAS_METAL)
+    if constexpr (metal::row_norm_dispatches_v<MX, VG, VB, MY>) {
+        MTL5_DISPATCH_HIT(row_norm_metal);
+        return metal::row_norm(X, gamma, beta, Y, eps);
+    }
+#endif
+#if defined(MTL5_HAS_CUDA)
+    if constexpr (cuda::row_norm_dispatches_v<MX, VG, VB, MY>) {
+        MTL5_DISPATCH_HIT(row_norm_cuda);
+        return cuda::row_norm(X, gamma, beta, Y, eps);
+    }
+#endif
+#if defined(MTL5_HAS_HIP)
+    if constexpr (hip::row_norm_dispatches_v<MX, VG, VB, MY>) {
+        MTL5_DISPATCH_HIT(row_norm_hip);
+        return hip::row_norm(X, gamma, beta, Y, eps);
+    }
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    if constexpr (vulkan::row_norm_dispatches_v<MX, VG, VB, MY>) {
+        MTL5_DISPATCH_HIT(row_norm_vulkan);
+        return vulkan::row_norm(X, gamma, beta, Y, eps);
     }
 #endif
 }

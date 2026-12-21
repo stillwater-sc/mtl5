@@ -1,0 +1,174 @@
+#version 450
+// MTL5 -- Y = the layer norm or the RMS norm of each row of X, in float, for
+// the Vulkan backend (#1121)
+//
+// X and Y are m x n, each addressed by an element offset and a row and a
+// column stride (see sgemm.comp); gamma and beta have n elements. op is the
+// norm:
+//   0, layer: y = (x - mean) / sqrt(var + eps) * gamma + beta, var the
+//      population variance, the mean of (x - mean)^2;
+//   1, RMS:   y = x / sqrt(mean(x^2) + eps) * gamma (beta is not read).
+//
+// One workgroup of 64 invocations takes one row, as srowsoftmax.comp does
+// (a row whose sums overflow is summed again, scaled: see main):
+// the mean (layer norm only), the mean of (x - mean)^2, then y. Each
+// invocation sums its share in blocks of 1024 terms, which it then adds, so
+// a long row's float sums neither stop at 2^24 nor lose terms far smaller
+// than they are. The grid is two-dimensional, so a workgroup past the last
+// row computes nothing but still meets every barrier.
+//
+// Built twice, as srowsoftmax.comp is: out of place X (binding 0) and Y
+// (binding 2) do not overlap; with INPLACE (srownorm_inplace), for Y the same
+// elements as X, X is read through Y. gamma is binding 1, and beta binding 3,
+// which is the result's second binding in the other shaders.
+layout(local_size_x = 64) in;
+
+#ifdef INPLACE
+layout(std430, set = 0, binding = 2) buffer Y_ { float yv[]; };
+#define xv yv   // not x and y, which would rewrite the swizzle in gl_WorkGroupID.x
+#define X_OFF p.y_off
+#else
+layout(std430, set = 0, binding = 0) readonly buffer X_ { float xv[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer Y_ { float yv[]; };
+#define X_OFF p.x_off
+#endif
+layout(std430, set = 0, binding = 1) readonly buffer G_ { float gv[]; };
+layout(std430, set = 0, binding = 3) readonly buffer B_ { float bv[]; };
+
+layout(push_constant) uniform Shape {
+    uint m, n;
+    uint x_off, x_rs, x_cs;
+    uint y_off, y_rs, y_cs;
+    uint g_off, b_off;
+    uint op;
+    float eps;
+} p;
+
+const uint WG = 64;
+const uint SPAN = WG * 1024u;
+shared float partial[WG];
+
+float workgroup_sum(float v) {
+    const uint t = gl_LocalInvocationID.x;
+    partial[t] = v;
+    barrier();
+    for (uint s = WG / 2; s > 0; s >>= 1) {
+        if (t < s) partial[t] += partial[t + s];
+        barrier();
+    }
+    const float r = partial[0];
+    barrier();
+    return r;
+}
+
+float workgroup_max(float v) {
+    const uint t = gl_LocalInvocationID.x;
+    partial[t] = v;
+    barrier();
+    for (uint s = WG / 2; s > 0; s >>= 1) {
+        if (t < s) partial[t] = max(partial[t], partial[t + s]);
+        barrier();
+    }
+    const float r = partial[0];
+    barrier();
+    return r;
+}
+
+// The row's moments, of the row scaled by sc, to every invocation: under
+// the layer norm shift, its first element, and mean, the mean of x - shift;
+// under the RMS norm both 0. q is the sum of the squared deviations
+// (x - shift) - mean, so a constant row's are exactly 0; the layer norm's
+// mean and q are then corrected by the deviations' sum. Called in uniform
+// control flow: the workgroup's row decides everything.
+void moments(bool valid, uint xb, float sc, out float shift, out float mean, out float corr, out float q) {
+    const uint t = gl_LocalInvocationID.x;
+    shift = p.op == 0u && valid ? xv[xb] * sc : 0.0;
+    mean = 0.0;
+    corr = 0.0;
+    if (p.op == 0u) {
+        float s = 0.0;
+        if (valid)
+            for (uint j0 = t; j0 < p.n;) {
+                const uint j1 = p.n - j0 > SPAN ? j0 + SPAN : p.n;
+                float part = 0.0;
+                for (uint j = j0; j < j1; j += WG) part += xv[xb + j * p.x_cs] * sc - shift;
+                s += part;
+                if (p.n - j0 <= SPAN) break;
+                j0 += SPAN;
+            }
+        mean = workgroup_sum(s) / float(p.n);
+    }
+    float s = 0.0, s1 = 0.0;
+    if (valid)
+        for (uint j0 = t; j0 < p.n;) {
+            const uint j1 = p.n - j0 > SPAN ? j0 + SPAN : p.n;
+            float part = 0.0, part1 = 0.0;
+            for (uint j = j0; j < j1; j += WG) {
+                const float d = (xv[xb + j * p.x_cs] * sc - shift) - mean;
+                part += d * d;
+                part1 += d;
+            }
+            s += part;
+            s1 += part1;
+            if (p.n - j0 <= SPAN) break;
+            j0 += SPAN;
+        }
+    q = workgroup_sum(s);
+    if (p.op == 0u) {   // the corrected two-pass algorithm (see mtl::row_layer_norm)
+        s1 = workgroup_sum(s1);
+        corr = s1 / float(p.n);   // apart from mean, whose rounding would lose it
+        q = max(q - s1 * (s1 / float(p.n)), 0.0);
+    }
+}
+
+const float BIG = 3.402823466e+38;
+const float TINY = 9.86076132e-32;   // FLT_MIN / FLT_EPSILON, as two_norm's rescan (#690)
+
+void main() {
+    const uint row = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    const uint t = gl_LocalInvocationID.x;
+    const bool valid = row < p.m;
+    const uint xb = X_OFF + row * p.x_rs;
+
+    // As mtl::row_layer_norm does on the host: a row whose mean, sum of
+    // squares or q/n + eps overflows, or whose squares underflow, is summed
+    // again scaled by sc, a power of two near its largest magnitude, with the
+    // exponent held in [-126, 126] so that sc stays a normal float, and not
+    // where eps scaled would overflow. A row not rescanned keeps sc = 1, an
+    // exact product. A zero denominator gives beta.
+    float sc = 1.0, eps_s = p.eps, shift, mean, corr, q;
+    moments(valid, xb, sc, shift, mean, corr, q);
+    if (!(abs(mean) <= BIG) || !(q <= BIG) || !(q / float(p.n) + p.eps <= BIG) || q < TINY) {
+        float a = 0.0, bad = 0.0;
+        if (valid)
+            for (uint j = t; j < p.n; j += WG) {
+                const float v = abs(xv[xb + j * p.x_cs]);
+                if (v <= BIG) a = max(a, v);
+                else bad = 1.0;   // a NaN or an infinity keeps the unscaled sums
+            }
+        a = workgroup_max(a);
+        bad = workgroup_sum(bad);
+        if (bad == 0.0 && a > 0.0) {   // a row of zeros keeps them too
+            int e;
+            frexp(a, e);
+            e = clamp(e, -126, 126);
+            const float s1 = ldexp(1.0, -e);
+            const float es = p.eps * s1 * s1;
+            if (es <= BIG) {
+                sc = s1;
+                eps_s = es;
+                moments(valid, xb, sc, shift, mean, corr, q);
+            }
+        }
+    }
+    const float r = sqrt(q / float(p.n) + eps_s);
+    const float inv = r == 0.0 ? 0.0 : 1.0 / r;
+
+    if (valid) {
+        const uint yb = p.y_off + row * p.y_rs;
+        for (uint j = t; j < p.n; j += WG) {
+            const float v = (((xv[xb + j * p.x_cs] * sc - shift) - mean) - corr) * inv * gv[p.g_off + j];
+            yv[yb + j * p.y_cs] = p.op == 0u ? v + bv[p.b_off + j] : v;
+        }
+    }
+}

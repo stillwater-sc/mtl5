@@ -32,6 +32,9 @@
 //     (#1123).
 //   - row_softmax(X, Y) for dense2D<float>s in Vulkan memory, through
 //     src/vulkan/srowsoftmax.comp (#1120).
+//   - row_layer_norm and row_rms_norm for dense2D<float>s and
+//     dense_vector<float>s in Vulkan memory, through src/vulkan/srownorm.comp
+//     (#1121).
 //   - lu_factor and cholesky_factor for a dense2D<float> in Vulkan memory,
 //     blocked: the host factors each narrow panel, and the GPU, through
 //     MTL5's shaders, interchanges the rows, solves the panel's block row or
@@ -308,6 +311,42 @@ void row_softmax(const MX& X, MY& Y, bool masked, std::size_t offset) {
     runtime::vulkan::check(mtl5_vulkan_srow_softmax(m, n, masked ? 1 : 0, offset, x.col_major, x.object, x.offset,
                                                     x.stored_rows, x.stored_cols, y_col_major ? 1 : 0, hy.object,
                                                     hy.offset, y_col_major ? n : m, y_col_major ? m : n));
+}
+
+/// Whether row_layer_norm(X, gamma, beta, Y) and, with VB = VG,
+/// row_rms_norm(X, gamma, Y) run on Vulkan (#1121): dense2D<float> X and Y,
+/// and dense_vector<float> gamma and beta, in Vulkan memory.
+template <typename MX, typename VG, typename VB, typename MY>
+inline constexpr bool row_norm_dispatches_v =
+    detail::is_vulkan_dense2D_float<MX>::value && detail::is_vulkan_dense2D_float<MY>::value
+    && detail::is_vulkan_dense_vector_float<VG>::value && detail::is_vulkan_dense_vector_float<VB>::value;
+
+/// Y = the layer norm (beta not null) or the RMS norm (beta null) of each
+/// row of X, on the GPU, through src/vulkan/srownorm.comp. The caller
+/// (mtl::row_layer_norm and mtl::row_rms_norm) has checked the sizes. Y may
+/// be X; any other Y that shares storage with X, gamma or beta goes through
+/// a temporary.
+template <typename MX, typename VG, typename VB, typename MY>
+void row_norm(const MX& X, const VG& gamma, const VB* beta, MY& Y, float eps) {
+    if ((!::mtl::detail::same_object(X, Y) && detail::shares_storage(Y, X)) || detail::shares_storage(Y, gamma) ||
+        (beta != nullptr && detail::shares_storage(Y, *beta))) {
+        detail::temporary_of_t<MY> t(Y.num_rows(), Y.num_cols());   // see gemm
+        row_norm(X, gamma, beta, t, eps);
+        ::mtl::copy(t, Y);
+        return;
+    }
+    const auto m = static_cast<std::size_t>(X.num_rows());
+    const auto n = static_cast<std::size_t>(X.num_cols());
+    if (m == 0 || n == 0) return;
+    const auto x  = detail::operand(X);
+    const auto hg = gamma.data();
+    const auto hb = beta != nullptr ? beta->data() : hg;
+    const auto hy = Y.data();   // a result is contiguous, as gemm's C is
+    constexpr bool y_col_major = std::is_same_v<typename MY::orientation, tag::col_major>;
+    runtime::vulkan::check(mtl5_vulkan_srow_norm(beta != nullptr ? 1 : 0, m, n, eps, x.col_major, x.object, x.offset,
+                                                 x.stored_rows, x.stored_cols, hg.object, hg.offset, hb.object,
+                                                 hb.offset, y_col_major ? 1 : 0, hy.object, hy.offset,
+                                                 y_col_major ? n : m, y_col_major ? m : n));
 }
 
 /// Whether lu_factor<Accumulator>(A, pivot) and cholesky_factor<Accumulator>(A)

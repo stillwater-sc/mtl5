@@ -55,7 +55,8 @@ host_mat random_matrix(std::size_t n, bool spd, unsigned seed) {
 
 constexpr const char* phase_names[vp::phases]   = {"call", "lead", "first", "second", "tail"};
 constexpr const char* kernel_names[vp::kernels] = {"sgemm",   "sgemm_staged", "sgemv",      "saxpy2d",
-                                                     "srowperm", "strsm",        "srowreduce", "srowsoftmax"};
+                                                     "srowperm", "strsm",        "srowreduce", "srowsoftmax",
+                                                     "srownorm"};
 constexpr const char* host_names[vp::host_timers] = {"panels", "wait after a first phase", "wait after a panel",
                                                      "other waits", "factorization in the backend"};
 

@@ -86,8 +86,11 @@ void row_softmax_host(const MX& X, MY& Y, bool masked, std::size_t offset) {
         T mx = x(i, 0);
         for (SC j = 1; j < k; ++j) max_propagating_nan(mx, x(i, j));
         T s = math::zero<T>();
-        for (SC j0 = 0; j0 < k; j0 += SC(softmax_block)) {
-            const SC j1 = k - j0 < SC(softmax_block) ? k : j0 + SC(softmax_block);
+        // The next block's start is computed only below k, so a narrow size
+        // type, such as a 16-bit one, cannot wrap (#1121).
+        for (SC j0 = 0; j0 < k;) {
+            const bool last = static_cast<std::size_t>(k - j0) <= softmax_block;
+            const SC   j1   = last ? k : static_cast<SC>(j0 + SC(softmax_block));
             T part = math::zero<T>();
             for (SC j = j0; j < j1; ++j) {
                 using std::exp;
@@ -96,6 +99,8 @@ void row_softmax_host(const MX& X, MY& Y, bool masked, std::size_t offset) {
                 y(i, j) = static_cast<R>(e);
             }
             s += part;
+            if (last) break;
+            j0 = j1;
         }
         for (SC j = 0; j < k; ++j) y(i, j) = static_cast<R>(static_cast<T>(y(i, j)) / s);
         for (SC j = k; j < n; ++j) y(i, j) = math::zero<R>();
