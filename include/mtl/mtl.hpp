@@ -77,6 +77,7 @@
 #include <mtl/mat/ell_matrix.hpp>
 #include <mtl/mat/permutation_matrix.hpp>
 #include <mtl/mat/block_diagonal2D.hpp>
+#include <mtl/mat/block_matrix.hpp>
 #include <mtl/mat/block_matrix_view.hpp>
 
 // Memory spaces, device runtimes and explicit transfers (#223, #1017)
@@ -84,6 +85,7 @@
 #include <mtl/memory/runtime.hpp>
 #include <mtl/memory/copy.hpp>
 
+#include <mtl/mat/ggml_schemes.hpp>
 #include <mtl/mat/mx_schemes.hpp>
 #include <mtl/mat/shifted_inserter.hpp>
 #include <mtl/vec/unit_vector.hpp>
@@ -182,6 +184,7 @@
 #include <mtl/operation/row_norm.hpp>
 #include <mtl/operation/epilogue.hpp>
 #include <mtl/operation/mult_batched.hpp>
+#include <mtl/operation/block_mult.hpp>
 #include <mtl/operation/min.hpp>
 #include <mtl/operation/trans.hpp>
 #include <mtl/operation/mult.hpp>

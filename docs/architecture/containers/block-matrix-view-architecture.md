@@ -46,9 +46,14 @@ format specifies them, with `memcpy` for multi-byte fields, never through a
 
 **Which schemes live in MTL5.** The OCP Microscaling (MX) formats are a
 vendor-neutral specification, so two of them ship in-tree as `mtl::mx::mxint8`
-and `mtl::mx::mxfp4`. GGML's formats (Q4_0, Q8_0, Q4_K, Q6_K, ...) stay with
-their consumer: their correctness is defined by a llama.cpp version, not by a
-specification, and synapse verifies them against llama.cpp's own encoder.
+and `mtl::mx::mxfp4`. Three of GGML's formats ship in-tree as well, as
+`mtl::ggml::q8_0`, `q4_k` and `q6_k` (#1124), ported from ggml and pinned to
+the GGUF byte layout. #629 had left GGML's formats with their consumer, since
+llama.cpp defines them rather than a specification. #1124 reversed that so the
+GPU backends can decode the formats inside their own kernels, and a kernel can
+only decode a layout it knows. The other GGML formats stay with their consumer.
+The decoders match synapse's `dequantize` bit for bit, over random blocks that
+include NaN and infinite scales.
 
 ## The view
 
@@ -185,7 +190,25 @@ NaN, and INT8's implicit 2^−6.
   round) and is a follow-up.
 - **Fused kernels for the MX schemes.** The customization point is in place;
   the in-tree schemes use the decode path.
-- **An owning variant**, and column-blocked or writable block matrices.
+- **Column-blocked or writable block matrices.**
+
+## The owning matrix, and the GPU
+
+`mat::block_matrix<S, Space>` owns a copy of a view's bytes in a memory space:
+the host's, or a GPU backend's device or shared memory (#1124). On the host,
+`view()` gives the bytes back as a `block_matrix_view<S>`, and `mult(W, x, y)`
+is the view's. In a backend's memory, `mult(W, x, y)` with `x` and `y`
+`dense_vector<float>` in the same backend's memory runs on the GPU, in a kernel
+that decodes each weight as the host decodes it. The weights are never expanded
+into floats in memory. One workgroup takes a row, 32 weights at a time, so a
+row of a few large Q4_K blocks keeps its threads busy. The kernels are
+`sblockgemv.comp` (Vulkan), the MSL kernel `sblockgemv` (Metal), and
+`mtl5_block_gemv` in the CUDA C++ source that NVRTC and hipRTC compile. They
+cover the schemes `device_block_scheme_v` numbers
+(`detail/device_block_schemes.hpp`): mxint8, mxfp4, q8_0, q4_k and q6_k. Each
+GPU sums the products in its own order, so its result agrees with the host's
+to rounding, not bit for bit. The dispatch trace counts
+`block_gemv_{metal,cuda,hip,vulkan}`.
 
 ## File map
 
@@ -194,5 +217,11 @@ NaN, and INT8's implicit 2^−6.
 | `include/mtl/concepts/block_scheme.hpp` | `BlockScheme`, `ElementDecodableScheme` |
 | `include/mtl/mat/block_matrix_view.hpp` | the view, `block_kernels` and its scratch queries, `mult`, `convert`, `operator*` |
 | `include/mtl/mat/mx_schemes.hpp` | `mx::mxint8`, `mx::mxfp4`, `e8m0_to_float`, `e2m1_to_float` |
+| `include/mtl/mat/ggml_schemes.hpp` | `ggml::q8_0`, `ggml::q4_k`, `ggml::q6_k`, `ggml::fp16_to_float` |
+| `include/mtl/mat/block_matrix.hpp` | `block_matrix<S, Space>`, the owning matrix in a memory space |
+| `include/mtl/operation/block_mult.hpp` | `mult(block_matrix, x, y)`, on the host or a GPU backend |
+| `include/mtl/detail/device_block_schemes.hpp` | `device_block_scheme_v`, the schemes the GPU kernels decode |
+| `tests/unit/mat/test_ggml_schemes.cpp` | the GGML decoders on known blocks, `decode_element` against `decode`, `block_matrix` on the host |
+| `tests/unit/device/block_gemv_cases.hpp` | the GPU cases, run by `test_{cuda,hip,metal,vulkan}_block_gemv` |
 | `tests/unit/mat/test_block_matrix_view.cpp` | the encodings, the view, convert, mult, the fused-kernel hook and its scratch |
 | `tests/unit/mat/test_block_matrix_view_mt.cpp` | threaded mult: bit-identity and that the rows split |

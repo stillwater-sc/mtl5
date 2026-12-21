@@ -79,6 +79,7 @@
 #include <utility>
 #include <vector>
 
+#include <mtl/detail/device_block_schemes.hpp>
 #include <mtl/detail/dispatch_trace.hpp>
 #include <mtl/detail/gemm_op.hpp>
 #include <mtl/detail/pivot_test.hpp>
@@ -86,6 +87,7 @@
 #include <mtl/detail/activation.hpp>
 #include <mtl/detail/same_object.hpp>
 #include <mtl/interface/device_fallback.hpp>
+#include <mtl/mat/block_matrix.hpp>
 #include <mtl/mat/dense2D.hpp>
 #include <mtl/memory/copy.hpp>
 #include <mtl/memory/memory_space.hpp>
@@ -235,6 +237,46 @@ void gemm(const MA& A, const MB& B, MC& C) {
                                hc.object, hc.offset);
     }
     runtime::vulkan::check(rc);
+}
+
+namespace detail {
+template <typename W>
+struct is_vulkan_block_matrix : std::false_type {};
+template <typename S, typename Space>
+struct is_vulkan_block_matrix<mat::block_matrix<S, Space>>
+    : std::bool_constant<vulkan_space_v<Space> && ::mtl::detail::device_block_scheme_v<S> >= 0> {};
+} // namespace detail
+
+/// Whether mult(W, x, y) for a block_matrix W runs on Vulkan (#1124): W in
+/// Vulkan memory in a scheme sblockgemv.comp decodes, x and y
+/// dense_vector<float> in Vulkan memory, y writable.
+template <typename W, typename VX, typename VY>
+inline constexpr bool block_gemv_dispatches_v = [] {
+    if constexpr (detail::is_vulkan_block_matrix<W>::value && detail::is_vulkan_dense_vector_float<VX>::value &&
+                  detail::is_vulkan_dense_vector_float<VY>::value)
+        return !VY::read_only;
+    else
+        return false;
+}();
+
+/// y = W x on the GPU, through sblockgemv.comp, which decodes each weight
+/// inside the product. The caller (mtl::mult) has checked the sizes. A y
+/// over x's storage goes through a temporary.
+template <typename W, typename VX, typename VY>
+void block_gemv(const W& A, const VX& x, VY& y) {
+    if (detail::shares_storage(y, x)) {
+        detail::temporary_of_t<VY> t(y.size());
+        block_gemv(A, x, t);
+        ::mtl::copy(t, y);
+        return;
+    }
+    const auto hw = A.bytes().data();
+    const auto hx = x.data();
+    const auto hy = y.data();
+    runtime::vulkan::check(mtl5_vulkan_sblock_gemv(::mtl::detail::device_block_scheme_v<typename W::scheme_type>,
+                                                   A.num_rows(), A.num_cols(), A.blocks_per_row() * W::block_bytes,
+                                                   hw.object, hw.offset, hx.object, hx.offset, hy.object,
+                                                   hy.offset));
 }
 
 namespace detail {

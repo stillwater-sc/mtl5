@@ -62,11 +62,13 @@
 #include <mtl/detail/pivot_test.hpp>
 #include <mtl/detail/row_reduction.hpp>
 #include <mtl/detail/activation.hpp>
+#include <mtl/detail/device_block_schemes.hpp>
 #include <mtl/detail/gemm_op.hpp>
 #include <mtl/detail/same_object.hpp>
 #include <mtl/interface/cuda_rtc.hpp>
 #include <mtl/interface/cuda_runtime.hpp>
 #include <mtl/interface/device_fallback.hpp>
+#include <mtl/mat/block_matrix.hpp>
 #include <mtl/mat/dense2D.hpp>
 #include <mtl/memory/copy.hpp>
 #include <mtl/memory/memory_space.hpp>
@@ -761,6 +763,61 @@ void row_reduce(const M& A, V& r, row_reduction kind) {
     detail::launch(std::is_same_v<T, float> ? "mtl5_srow_reduce" : "mtl5_drow_reduce", static_cast<unsigned>(m),
                    interface::detail::row_reduce_threads, args);
     detail::finish("row reduction");
+}
+
+namespace detail {
+template <typename W>
+struct is_cuda_block_matrix : std::false_type {};
+template <typename S, typename Space>
+struct is_cuda_block_matrix<mat::block_matrix<S, Space>>
+    : std::bool_constant<cuda_space_v<Space> && ::mtl::detail::device_block_scheme_v<S> >= 0> {};
+template <typename V>
+inline constexpr bool is_cuda_float_vector_v = [] {
+    if constexpr (is_cuda_dense_vector<V>::value) return std::is_same_v<typename V::value_type, float>;
+    else return false;
+}();
+} // namespace detail
+
+/// Whether mult(W, x, y) for a block_matrix W runs on CUDA (#1124): W in CUDA
+/// memory in a scheme the kernel decodes, x and y float dense_vectors in
+/// CUDA memory, y writable.
+template <typename W, typename VX, typename VY>
+inline constexpr bool block_gemv_dispatches_v = [] {
+    if constexpr (detail::is_cuda_block_matrix<W>::value && detail::is_cuda_float_vector_v<VX> &&
+                  detail::is_cuda_float_vector_v<VY>)
+        return !VY::read_only;
+    else
+        return false;
+}();
+
+/// y = W x on the GPU, through MTL5's kernel (device_kernel_source.hpp),
+/// which decodes each weight inside the product. The caller (mtl::mult) has
+/// checked the sizes. A y over x's storage goes through a temporary.
+template <typename W, typename VX, typename VY>
+void block_gemv(const W& A, const VX& x, VY& y) {
+    if (detail::shares_storage(y, x)) {
+        VY t(y.size());
+        block_gemv(A, x, t);
+        ::mtl::copy(t, y);
+        return;
+    }
+    unsigned long long rows = A.num_rows(), cols = A.num_cols();
+    if (rows == 0) return;
+    if (cols == 0) {   // no columns: y = 0
+        runtime::cuda::check(cudaMemset(y.data(), 0, rows * sizeof(float)), "block gemv");
+        detail::finish("block gemv");
+        return;
+    }
+    if (rows > static_cast<unsigned long long>(INT_MAX))
+        throw std::length_error("block gemv: more rows than a CUDA grid has blocks");
+    unsigned scheme = static_cast<unsigned>(::mtl::detail::device_block_scheme_v<typename W::scheme_type>);
+    unsigned long long row_bytes = A.blocks_per_row() * W::block_bytes;
+    const unsigned char* w = A.bytes().data();
+    const float* px = x.data();
+    float* py = y.data();
+    void* args[] = {&scheme, &w, &px, &py, &rows, &cols, &row_bytes};
+    detail::launch("mtl5_block_gemv", static_cast<unsigned>(rows), interface::detail::row_reduce_threads, args);
+    detail::finish("block gemv");
 }
 
 /// Whether row_softmax(X, Y) runs on CUDA (#1120): two dense2D of one value

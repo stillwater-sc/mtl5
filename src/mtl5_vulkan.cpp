@@ -162,6 +162,12 @@ struct gemv_shape {
     std::uint32_t a_off, a_rs, a_cs;
     std::uint32_t x_off, y_off;
 };
+/// The push constants of sblockgemv.comp (#1124).
+struct blockgemv_shape {
+    std::uint32_t scheme;
+    std::uint32_t rows, cols, row_bytes;
+    std::uint32_t w_off, x_off, y_off;
+};
 /// The push constants of srowreduce.comp (#1123).
 struct rowreduce_shape {
     std::uint32_t m, n;
@@ -254,6 +260,8 @@ struct context {
     VkPipelineLayout                 rownorm_inplace_layout = VK_NULL_HANDLE;
     VkPipeline                       rownorm_inplace_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 epilogue_layout = VK_NULL_HANDLE;
+    VkPipelineLayout                 blockgemv_layout = VK_NULL_HANDLE;
+    VkPipeline                       blockgemv_pipeline = VK_NULL_HANDLE;
     VkPipeline                       epilogue_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 trsm_layout = VK_NULL_HANDLE;
     VkPipeline                       trsm_pipeline = VK_NULL_HANDLE;
@@ -597,6 +605,10 @@ std::string context::init() {
                                       sizeof(epilogue_shape), epilogue_layout, epilogue_pipeline);
         !e.empty())
         return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_sblockgemv_spv, sizeof(mtl5_vulkan_sblockgemv_spv),
+                                      sizeof(blockgemv_shape), blockgemv_layout, blockgemv_pipeline);
+        !e.empty())
+        return e;
     return {};
 }
 
@@ -615,6 +627,7 @@ void context::teardown() {
         vkDestroyPipeline(device, rownorm_pipeline, nullptr);
         vkDestroyPipeline(device, rownorm_inplace_pipeline, nullptr);
         vkDestroyPipeline(device, epilogue_pipeline, nullptr);
+        vkDestroyPipeline(device, blockgemv_pipeline, nullptr);
         for (auto& row : gemm_pipeline)
             for (VkPipeline p : row) vkDestroyPipeline(device, p, nullptr);
         vkDestroyPipelineLayout(device, gemv_layout, nullptr);
@@ -627,6 +640,7 @@ void context::teardown() {
         vkDestroyPipelineLayout(device, rownorm_layout, nullptr);
         vkDestroyPipelineLayout(device, rownorm_inplace_layout, nullptr);
         vkDestroyPipelineLayout(device, epilogue_layout, nullptr);
+        vkDestroyPipelineLayout(device, blockgemv_layout, nullptr);
         for (auto& row : gemm_layout)
             for (VkPipelineLayout l : row) vkDestroyPipelineLayout(device, l, nullptr);
         vkDestroyQueryPool(device, call_queries, nullptr);
@@ -655,6 +669,8 @@ void context::teardown() {
     rownorm_inplace_layout   = VK_NULL_HANDLE;
     epilogue_pipeline        = VK_NULL_HANDLE;
     epilogue_layout          = VK_NULL_HANDLE;
+    blockgemv_pipeline       = VK_NULL_HANDLE;
+    blockgemv_layout         = VK_NULL_HANDLE;
     trsm_pipeline  = VK_NULL_HANDLE;
     trsm_layout    = VK_NULL_HANDLE;
     for (int i = 0; i < 2; ++i)
@@ -891,7 +907,7 @@ bool profiling = false;
 /// The part of a factorization being recorded (enum phase below), for the
 /// dispatches' totals: phase_call outside one.
 int current_phase = 0;
-constexpr int profile_kernels = 10, profile_phases = 5, profile_host_timers = 5;
+constexpr int profile_kernels = 11, profile_phases = 5, profile_host_timers = 5;
 double      gpu_ms[profile_phases][profile_kernels]     = {};
 std::size_t dispatch_count[profile_phases][profile_kernels] = {};
 double      host_ms[profile_host_timers]                 = {};
@@ -929,7 +945,7 @@ struct host_scope {
 /// The kernel a pipeline runs, the second index of gpu_ms: 0 sgemm.comp,
 /// 1 sgemm_staged.comp, 2 sgemv.comp, 3 saxpy2d.comp, 4 srowperm.comp,
 /// 5 strsm.comp, 6 srowreduce.comp, 7 srowsoftmax.comp, 8 srownorm.comp,
-/// 9 sepilogue.comp.
+/// 9 sepilogue.comp, 10 sblockgemv.comp.
 int kernel_of(VkPipeline pipeline);
 
 /// Adds the time between two timestamps to the totals of `kernel` in `ph`.
@@ -1465,6 +1481,7 @@ int kernel_of(VkPipeline pipeline) {
     if (pipeline == c.rowsoftmax_pipeline || pipeline == c.rowsoftmax_inplace_pipeline) return 7;
     if (pipeline == c.rownorm_pipeline || pipeline == c.rownorm_inplace_pipeline) return 8;
     if (pipeline == c.epilogue_pipeline) return 9;
+    if (pipeline == c.blockgemv_pipeline) return 10;
     return 5;   // strsm.comp, the only other
 }
 
@@ -2575,6 +2592,41 @@ int mtl5_vulkan_sgemm_many(std::size_t count, std::size_t m, std::size_t n, std:
         if (rc != 0) return rc;
     }
     return rec.wait();
+}
+
+/// y (rows) = W x (cols) for block-quantized W (#1124): `rows` rows of
+/// `row_bytes` bytes of encoded blocks of `scheme` (device_block_scheme_v),
+/// decoded inside sblockgemv.comp. Offsets are in bytes; W's is a multiple of
+/// 4, since the shader reads it as words. cols is a multiple of 32.
+int mtl5_vulkan_sblock_gemv(int scheme, std::size_t rows, std::size_t cols, std::size_t row_bytes, const void* w,
+                            std::size_t w_off, const void* x, std::size_t x_off, void* y, std::size_t y_off) {
+    const char* what = "mtl5_vulkan_sblock_gemv";
+    if (!ready()) return not_ready(what);
+    if (scheme < 0 || scheme > 4) return fail(unsupported, std::string(what) + ": no kernel decodes the scheme");
+    if (rows == 0) return 0;   // nothing to write
+    if (cols == 0) return mtl5_vulkan_fill_zero(y, y_off, rows * sizeof(float));
+    if (cols % 32 != 0 || w_off % 4 != 0)
+        return fail(unsupported, std::string(what) + ": cols is not a multiple of 32, or W's offset of 4");
+    const std::size_t bytes = rows * row_bytes;
+    // The shader's byte index into W, and an invocation's unit index, in 32 bits.
+    if (bytes / rows != row_bytes || !fits_u32({rows, cols + 64 * 32, row_bytes, w_off + bytes, x_off / 4, y_off / 4}))
+        return fail(unsupported, std::string(what) + ": a size or offset exceeds 32 bits");
+    std::lock_guard<std::mutex> lock(ctx().mutex);
+    if (ctx().lost.load()) return not_ready(what);   // lost while waiting for the lock
+    // One workgroup per row, on a two-dimensional grid, as in srowreduce.
+    const std::size_t max_x = ctx().props.limits.maxComputeWorkGroupCount[0];
+    const std::size_t gx = std::min(rows, max_x), gy = (rows + gx - 1) / gx;
+    if (gy > ctx().props.limits.maxComputeWorkGroupCount[1])
+        return fail(unsupported, std::string(what) + ": W has more rows than the device has workgroups");
+    const auto u32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
+    blockgemv_shape shape{u32(scheme), u32(rows), u32(cols), u32(row_bytes), u32(w_off / 4), u32(x_off / 4),
+                          u32(y_off / 4)};
+    // W as words: the ones its bytes touch.
+    const operand ops[3] = {operand_of({alloc_of(w), w_off / 4, 0, 1}, 1, (bytes + 3) / 4, &shape.w_off),
+                            operand_of({alloc_of(x), x_off / 4, 0, 1}, 1, cols, &shape.x_off),
+                            operand_of({alloc_of(y), y_off / 4, 0, 1}, 1, rows, &shape.y_off)};
+    return dispatch_locked(ctx().blockgemv_pipeline, ctx().blockgemv_layout, ops, &shape, sizeof shape, u32(gx),
+                           u32(gy), what, 2.0 * static_cast<double>(rows) * static_cast<double>(cols));
 }
 
 /// For tests: the width of the panels of the blocked factorizations

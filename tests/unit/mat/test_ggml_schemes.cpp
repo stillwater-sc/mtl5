@@ -1,0 +1,152 @@
+// GGML's block formats as BlockSchemes, and block_matrix on the host (#1124).
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <random>
+#include <vector>
+
+#include <catch2/catch_template_test_macros.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <mtl/mtl.hpp>
+
+using namespace mtl;
+
+namespace {
+
+void put16(std::vector<std::byte>& b, std::size_t at, std::uint16_t v) {
+    b[at]     = std::byte(v & 0xff);
+    b[at + 1] = std::byte(v >> 8);
+}
+
+// Random blocks whose scales are finite, normal binary16 values near 1, so no
+// weight is a NaN, an infinity or a subnormal.
+template <typename S>
+std::vector<std::byte> random_blocks(std::size_t blocks, unsigned seed) {
+    std::mt19937 gen(seed);
+    std::uniform_int_distribution<int> byte(0, 255), mant(0, 1023), ex(13, 16);
+    std::vector<std::byte> b(blocks * S::block_bytes);
+    for (auto& v : b) v = std::byte(byte(gen));
+    const auto scale = [&] { return static_cast<std::uint16_t>((ex(gen) << 10) | mant(gen)); };
+    for (std::size_t k = 0; k < blocks; ++k) {
+        const std::size_t o = k * S::block_bytes;
+        if constexpr (std::is_same_v<S, ggml::q8_0>) put16(b, o, scale());
+        if constexpr (std::is_same_v<S, ggml::q4_k>) { put16(b, o, scale()); put16(b, o + 2, scale()); }
+        if constexpr (std::is_same_v<S, ggml::q6_k>) put16(b, o + 208, scale());
+        if constexpr (std::is_same_v<S, mx::mxint8> || std::is_same_v<S, mx::mxfp4>)
+            b[o] = std::byte(120 + byte(gen) % 15);
+    }
+    return b;
+}
+
+} // namespace
+
+TEST_CASE("ggml::fp16_to_float decodes binary16 exactly", "[ggml][1124]") {
+    CHECK(ggml::fp16_to_float(0x3c00) == 1.0f);
+    CHECK(ggml::fp16_to_float(0xc000) == -2.0f);
+    CHECK(ggml::fp16_to_float(0x3555) == 0.333251953125f);
+    CHECK(ggml::fp16_to_float(0x7bff) == 65504.0f);
+    CHECK(ggml::fp16_to_float(0x0001) == std::ldexp(1.0f, -24));   // the smallest subnormal
+    CHECK(ggml::fp16_to_float(0x03ff) == std::ldexp(1023.0f, -24));
+    CHECK(ggml::fp16_to_float(0x7c00) == std::numeric_limits<float>::infinity());
+    CHECK(std::isnan(ggml::fp16_to_float(0x7e00)));
+    CHECK(std::signbit(ggml::fp16_to_float(0x8000)));
+    CHECK(ggml::fp16_to_float(0x8000) == 0.0f);
+}
+
+using schemes = std::tuple<ggml::q8_0, ggml::q4_k, ggml::q6_k>;
+
+TEMPLATE_LIST_TEST_CASE("ggml schemes: decode_element equals decode, bit for bit", "[ggml][1124]", schemes) {
+    using S = TestType;
+    static_assert(ElementDecodableScheme<S>);
+    const auto b = random_blocks<S>(16, 7);
+    std::array<float, S::block_size> all{};
+    bool same = true;
+    for (std::size_t k = 0; k < 16; ++k) {
+        S::decode(b.data() + k * S::block_bytes, all.data());
+        for (std::size_t j = 0; j < S::block_size; ++j)
+            same = same && std::bit_cast<std::uint32_t>(S::decode_element(b.data() + k * S::block_bytes, j)) ==
+                               std::bit_cast<std::uint32_t>(all[j]);
+    }
+    CHECK(same);
+}
+
+TEST_CASE("ggml::q8_0 decodes a known block", "[ggml][1124]") {
+    std::vector<std::byte> b(34);
+    put16(b, 0, 0x3800);   // d = 0.5
+    for (int j = 0; j < 32; ++j) b[2 + j] = std::byte(static_cast<std::uint8_t>(static_cast<std::int8_t>(j - 16)));
+    std::array<float, 32> y{};
+    ggml::q8_0::decode(b.data(), y.data());
+    for (int j = 0; j < 32; ++j) CHECK(y[j] == 0.5f * float(j - 16));
+}
+
+TEST_CASE("ggml::q4_k decodes a known block", "[ggml][1124]") {
+    // d = 1, dmin = 0.5; sub-block s has the 6-bit scale s + 33 and min s + 17
+    // (both above 15, so the packed high bits of sub-blocks 4-7 are used);
+    // weight l of a sub-block has the quant l % 16.
+    std::vector<std::byte> b(144);
+    put16(b, 0, 0x3c00);
+    put16(b, 2, 0x3800);
+    std::uint8_t sc[8], mn[8];
+    for (int s = 0; s < 8; ++s) { sc[s] = std::uint8_t(s + 33); mn[s] = std::uint8_t(s + 17); }
+    std::uint8_t q[12] = {};
+    for (int s = 0; s < 4; ++s) {
+        q[s]     = std::uint8_t((sc[s] & 63) | ((sc[s + 4] >> 4) << 6));
+        q[s + 4] = std::uint8_t((mn[s] & 63) | ((mn[s + 4] >> 4) << 6));
+        q[s + 8] = std::uint8_t((sc[s + 4] & 15) | ((mn[s + 4] & 15) << 4));
+    }
+    for (int i = 0; i < 12; ++i) b[4 + i] = std::byte(q[i]);
+    for (int p = 0; p < 4; ++p)        // byte l of pair p: sub-block 2p low, 2p + 1 high
+        for (int l = 0; l < 32; ++l) b[16 + 32 * p + l] = std::byte(std::uint8_t((l % 16) | ((l % 16) << 4)));
+    std::array<float, 256> y{};
+    ggml::q4_k::decode(b.data(), y.data());
+    bool ok = true;
+    for (int s = 0; s < 8; ++s)
+        for (int l = 0; l < 32; ++l) ok = ok && y[32 * s + l] == float(s + 33) * float(l % 16) - 0.5f * float(s + 17);
+    CHECK(ok);
+}
+
+TEST_CASE("ggml::q6_k decodes a known block", "[ggml][1124]") {
+    // d = 0.25; sub-block scales i - 8; every ql byte 0x21 (nibbles 1 and 2)
+    // and every qh byte 0b11100100 (2-bit fields 0, 1, 2, 3).
+    std::vector<std::byte> b(210);
+    for (int i = 0; i < 128; ++i) b[i] = std::byte(0x21);
+    for (int i = 0; i < 64; ++i) b[128 + i] = std::byte(0xE4);
+    for (int i = 0; i < 16; ++i) b[192 + i] = std::byte(static_cast<std::uint8_t>(static_cast<std::int8_t>(i - 8)));
+    put16(b, 208, 0x3400);
+    std::array<float, 256> y{};
+    ggml::q6_k::decode(b.data(), y.data());
+    bool ok = true;
+    for (int h = 0; h < 2; ++h)
+        for (int k = 0; k < 4; ++k)
+            for (int l = 0; l < 32; ++l) {
+                const int q = ((k < 2) ? 1 : 2) | (k << 4);   // low nibble, high field k
+                const int scale = 8 * h + l / 16 + 2 * k - 8;
+                ok = ok && y[128 * h + 32 * k + l] == 0.25f * float(scale) * float(q - 32);
+            }
+    CHECK(ok);
+}
+
+using all_schemes = std::tuple<mx::mxint8, mx::mxfp4, ggml::q8_0, ggml::q4_k, ggml::q6_k>;
+
+TEMPLATE_LIST_TEST_CASE("block_matrix on the host: mult equals the view's", "[block_matrix][1124]", all_schemes) {
+    using S = TestType;
+    const std::size_t rows = 5, cols = 2 * S::block_size;
+    const auto b = random_blocks<S>(rows * 2, 11);
+    const mat::block_matrix_view<S> V(rows, cols, b);
+    const mat::block_matrix<S> W(V);
+    CHECK(W.num_rows() == rows);
+    CHECK(W.num_cols() == cols);
+    CHECK(W.blocks_per_row() == 2);
+    vec::dense_vector<float> x(cols), y(rows), want(rows);
+    for (std::size_t j = 0; j < cols; ++j) x[j] = float(int(j % 7) - 3);
+    mult(W, x, y);
+    mult(V, x, want);
+    for (std::size_t i = 0; i < rows; ++i) CHECK(y[i] == want[i]);
+    CHECK(W.view()(3, cols - 1) == V(3, cols - 1));
+    vec::dense_vector<float> wrong(rows + 1);
+    CHECK_THROWS_AS(mult(W, x, wrong), std::invalid_argument);
+}
