@@ -289,6 +289,25 @@ TEST_CASE("row norms: a mean far below the rounding of the shifted sum", "[row_n
     CHECK(std::abs(double(X(0, 1)) - want) <= 1e-4 * std::abs(want));
 }
 
+TEST_CASE("row norms: a deviation sum that one running float would lose", "[row_norm][1121]") {
+    // 2^26 columns: a 1, then 2^25 zeros, then 2^25 - 1 ones; the mean is
+    // 1/2 and every deviation +-1/2, so the layer norm is -1 and +1. The
+    // deviations' sum, one running float, would stop growing during the
+    // zeros, and its correction gave -1.291 and +0.775.
+    const std::size_t n = std::size_t(1) << 26, h = std::size_t(1) << 25;
+    mat::dense2D<float> X(1, n);
+    vec::dense_vector<float> g(n), b(n);
+    for (std::size_t j = 0; j < n; ++j) {
+        X(0, j) = j == 0 || j > h ? 1.0f : 0.0f;
+        g(j)    = 1.0f;
+        b(j)    = 0.0f;
+    }
+    row_layer_norm(X, g, b, X, 0.0f);
+    INFO("got " << X(0, 1) << " and " << X(0, n - 1));
+    CHECK(std::abs(X(0, 1) + 1.0f) <= 1e-5f);
+    CHECK(std::abs(X(0, n - 1) - 1.0f) <= 1e-5f);
+}
+
 TEST_CASE("row norms: a 16-bit size type wider than 64,512 columns", "[row_norm][1121]") {
     // The block loop's next start, 64512 + 1024, would wrap a 16-bit counter.
     using P16 = mat::parameters<tag::row_major, mtl::detail::c_index, mat::non_fixed::dimensions, tag::on_heap,

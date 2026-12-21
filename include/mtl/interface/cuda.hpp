@@ -348,6 +348,21 @@ void require_finite(const M& A, const char* who) {
         if (!(x - x == T(0))) throw std::invalid_argument(std::string(who) + ": matrix has a NaN or infinite entry");
 }
 
+
+/// The type of a temporary for result M: M's element type, orientation, index
+/// base and size type, in cuda's own device memory, which allocates. M's own
+/// space may describe a caller's storage only (#1121), as in vulkan.hpp.
+template <typename M>
+struct temporary_of;
+template <typename V, typename P>
+struct temporary_of<mat::dense2D<V, P>> {
+    using type = mat::dense2D<V, mat::parameters<typename P::orientation, typename P::index_type,
+                                                 mat::non_fixed::dimensions, tag::on_heap, typename P::size_type,
+                                                 memory_space::device<runtime::cuda>>>;
+};
+template <typename M>
+using temporary_of_t = typename temporary_of<M>::type;
+
 } // namespace detail
 
 /// Whether mult<Accumulator>(A, B, C) runs on CUDA: dense2D<float> or
@@ -405,7 +420,7 @@ void gemm(const MA& A, const MB& B, MC& C) {
         throw std::invalid_argument("mult: the operands' dimensions do not agree");
     using T = typename MC::value_type;
     if (detail::shares_storage(C, A) || detail::shares_storage(C, B)) {
-        MC t(C.num_rows(), C.num_cols());
+        detail::temporary_of_t<MC> t(C.num_rows(), C.num_cols());
         gemm(A, B, t);
         ::mtl::copy(t, C);
         return;
@@ -538,7 +553,7 @@ template <typename MX, typename MY>
 void row_softmax(const MX& X, MY& Y, bool masked, std::size_t offset) {
     using T = typename MY::value_type;
     if (!::mtl::detail::same_object(X, Y) && detail::shares_storage(Y, X)) {
-        MY t(Y.num_rows(), Y.num_cols());
+        detail::temporary_of_t<MY> t(Y.num_rows(), Y.num_cols());
         row_softmax(X, t, masked, offset);
         ::mtl::copy(t, Y);
         return;
@@ -585,7 +600,7 @@ void row_norm(const MX& X, const VG& gamma, const VB* beta, MY& Y, typename MX::
     using T = typename MY::value_type;
     if ((!::mtl::detail::same_object(X, Y) && detail::shares_storage(Y, X)) || detail::shares_storage(Y, gamma) ||
         (beta != nullptr && detail::shares_storage(Y, *beta))) {
-        MY t(Y.num_rows(), Y.num_cols());
+        detail::temporary_of_t<MY> t(Y.num_rows(), Y.num_cols());
         row_norm(X, gamma, beta, t, eps);
         ::mtl::copy(t, Y);
         return;

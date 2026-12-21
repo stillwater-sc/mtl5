@@ -32,6 +32,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <utility>
 
 #include <mtl/concepts/matrix.hpp>
 #include <mtl/concepts/vector.hpp>
@@ -77,6 +78,28 @@ T blocked_sum(SC n, F f) {
         j0 = j1;
     }
     return s;
+}
+
+/// The sums over j in [0, n) of f(j).first and f(j).second, each in blocks
+/// of softmax_block terms, as blocked_sum.
+template <typename T, typename SC, typename F>
+void blocked_sum2(SC n, F f, T& first, T& second) {
+    first  = math::zero<T>();
+    second = math::zero<T>();
+    for (SC j0 = 0; j0 < n;) {
+        const bool last = static_cast<std::size_t>(n - j0) <= softmax_block;
+        const SC   j1   = last ? n : static_cast<SC>(j0 + SC(softmax_block));
+        T part1 = math::zero<T>(), part2 = math::zero<T>();
+        for (SC j = j0; j < j1; ++j) {
+            const auto [a, b] = f(j);
+            part1 += a;
+            part2 += b;
+        }
+        first += part1;
+        second += part2;
+        if (last) break;
+        j0 = j1;
+    }
 }
 
 // layer: layer norm with beta, else RMS norm (beta is null). Y may be X:
@@ -132,12 +155,11 @@ void row_norm_host(const MX& X, const VG& gamma, const VB* beta, MY& Y, typename
             // is what the rounded mean of x - shift lost; it corrects the sum
             // of squares, and each deviation by corr, kept apart from mean,
             // whose rounding would lose it again.
-            T s1 = math::zero<T>();
-            q = blocked_sum<T>(n, [&](SC j) {
+            T s1;
+            blocked_sum2<T>(n, [&](SC j) {
                 const T d = (x(i, j) * sc - shift) - mean;
-                s1 += d;
-                return d * d;
-            });
+                return std::pair<T, T>(d * d, d);
+            }, q, s1);
             corr = s1 / count;
             q -= s1 * (s1 / count);
             if (q < math::zero<T>()) q = math::zero<T>();

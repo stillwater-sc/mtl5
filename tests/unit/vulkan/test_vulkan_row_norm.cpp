@@ -4,6 +4,7 @@
 #define MTL5_DISPATCH_TRACE 1
 #include <cstdlib>
 #include <tuple>
+#include <type_traits>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -24,3 +25,18 @@ using value_types = std::tuple<float>;   // the shaders are float only
 
 #define ROW_NORM_TAG "[vulkan]"
 #include "../device/row_norm_cases.hpp"
+
+// A result's temporary is in the backend's own device memory, which
+// allocates, whatever the result's space (#1121).
+namespace {
+using shared_row_major =
+    mtl::mat::dense2D<float, mtl::mat::parameters<mtl::tag::row_major, mtl::detail::c_index,
+                                                  mtl::mat::non_fixed::dimensions, mtl::tag::on_heap, std::size_t,
+                                                  mtl::memory_space::shared<mtl::runtime::vulkan>>>;
+using temp = mtl::interface::vulkan::detail::temporary_of_t<shared_row_major>;
+static_assert(std::is_same_v<
+              temp, mtl::mat::dense2D<float, mtl::mat::parameters<mtl::tag::row_major, mtl::detail::c_index,
+                                                                  mtl::mat::non_fixed::dimensions, mtl::tag::on_heap,
+                                                                  std::size_t, mtl::memory_space::device<mtl::runtime::vulkan>>>>);
+static_assert(mtl::AllocatingMemorySpace<mtl::memory_space::device<mtl::runtime::vulkan>, float>);
+} // namespace

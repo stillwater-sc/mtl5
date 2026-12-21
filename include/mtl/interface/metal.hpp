@@ -122,6 +122,21 @@ bool shares_storage(const M1& a, const M2& b) {
         && ha.offset < hb.offset + b_bytes && hb.offset < ha.offset + a_bytes;
 }
 
+
+/// The type of a temporary for result M: M's element type, orientation, index
+/// base and size type, in metal's own device memory, which allocates. M's own
+/// space may describe a caller's storage only (#1121), as in vulkan.hpp.
+template <typename M>
+struct temporary_of;
+template <typename V, typename P>
+struct temporary_of<mat::dense2D<V, P>> {
+    using type = mat::dense2D<V, mat::parameters<typename P::orientation, typename P::index_type,
+                                                 mat::non_fixed::dimensions, tag::on_heap, typename P::size_type,
+                                                 memory_space::device<runtime::metal>>>;
+};
+template <typename M>
+using temporary_of_t = typename temporary_of<M>::type;
+
 } // namespace detail
 
 /// Whether mult<Accumulator>(A, B, C) runs on Metal: dense2D<float> operands
@@ -147,7 +162,7 @@ void gemm(const MA& A, const MB& B, MC& C) {
     if (B.num_rows() != A.num_cols() || A.num_rows() != C.num_rows() || B.num_cols() != C.num_cols())
         throw std::invalid_argument("mult: the operands' dimensions do not agree");
     if (detail::shares_storage(C, A) || detail::shares_storage(C, B)) {
-        MC t(C.num_rows(), C.num_cols());
+        detail::temporary_of_t<MC> t(C.num_rows(), C.num_cols());
         gemm(A, B, t);
         ::mtl::copy(t, C);
         return;
@@ -251,7 +266,7 @@ inline constexpr bool row_softmax_dispatches_v =
 template <typename MX, typename MY>
 void row_softmax(const MX& X, MY& Y, bool masked, std::size_t offset) {
     if (!::mtl::detail::same_object(X, Y) && detail::shares_storage(Y, X)) {
-        MY t(Y.num_rows(), Y.num_cols());
+        detail::temporary_of_t<MY> t(Y.num_rows(), Y.num_cols());
         row_softmax(X, t, masked, offset);
         ::mtl::copy(t, Y);
         return;
@@ -284,7 +299,7 @@ template <typename MX, typename VG, typename VB, typename MY>
 void row_norm(const MX& X, const VG& gamma, const VB* beta, MY& Y, float eps) {
     if ((!::mtl::detail::same_object(X, Y) && detail::shares_storage(Y, X)) || detail::shares_storage(Y, gamma) ||
         (beta != nullptr && detail::shares_storage(Y, *beta))) {
-        MY t(Y.num_rows(), Y.num_cols());
+        detail::temporary_of_t<MY> t(Y.num_rows(), Y.num_cols());
         row_norm(X, gamma, beta, t, eps);
         ::mtl::copy(t, Y);
         return;
