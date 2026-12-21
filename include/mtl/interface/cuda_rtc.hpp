@@ -178,4 +178,11 @@ inline void launch(const char* name, unsigned blocks, unsigned threads, void** a
     driver().check(driver().launch_kernel(f, blocks, 1, 1, threads, 1, 1, 0, nullptr, args, nullptr), name);
 }
 
+/// Runs kernel `name` on a gx x gy grid of blocks of `threads` threads, on
+/// the default stream.
+inline void launch(const char* name, unsigned gx, unsigned gy, unsigned threads, void** args) {
+    const CUfunction f = kernel(name);
+    driver().check(driver().launch_kernel(f, gx, gy, 1, threads, 1, 1, 0, nullptr, args, nullptr), name);
+}
+
 } // namespace mtl::interface::cuda::detail

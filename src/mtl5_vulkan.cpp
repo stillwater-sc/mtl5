@@ -168,6 +168,14 @@ struct blockgemv_shape {
     std::uint32_t rows, cols, row_bytes;
     std::uint32_t w_off, x_off, y_off;
 };
+/// The push constants of sblockgemm.comp (#1124).
+struct blockgemm_shape {
+    std::uint32_t scheme;
+    std::uint32_t m, n, kp, row_bytes, w_off;
+    std::uint32_t x_off, x_rs, x_cs;
+    std::uint32_t y_off, y_rs, y_cs;
+    std::uint32_t row0, k0, accumulate;
+};
 /// The push constants of srowreduce.comp (#1123).
 struct rowreduce_shape {
     std::uint32_t m, n;
@@ -262,6 +270,8 @@ struct context {
     VkPipelineLayout                 epilogue_layout = VK_NULL_HANDLE;
     VkPipelineLayout                 blockgemv_layout = VK_NULL_HANDLE;
     VkPipeline                       blockgemv_pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout                 blockgemm_layout = VK_NULL_HANDLE;
+    VkPipeline                       blockgemm_pipeline = VK_NULL_HANDLE;
     VkPipeline                       epilogue_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 trsm_layout = VK_NULL_HANDLE;
     VkPipeline                       trsm_pipeline = VK_NULL_HANDLE;
@@ -609,6 +619,10 @@ std::string context::init() {
                                       sizeof(blockgemv_shape), blockgemv_layout, blockgemv_pipeline);
         !e.empty())
         return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_sblockgemm_spv, sizeof(mtl5_vulkan_sblockgemm_spv),
+                                      sizeof(blockgemm_shape), blockgemm_layout, blockgemm_pipeline);
+        !e.empty())
+        return e;
     return {};
 }
 
@@ -628,6 +642,7 @@ void context::teardown() {
         vkDestroyPipeline(device, rownorm_inplace_pipeline, nullptr);
         vkDestroyPipeline(device, epilogue_pipeline, nullptr);
         vkDestroyPipeline(device, blockgemv_pipeline, nullptr);
+        vkDestroyPipeline(device, blockgemm_pipeline, nullptr);
         for (auto& row : gemm_pipeline)
             for (VkPipeline p : row) vkDestroyPipeline(device, p, nullptr);
         vkDestroyPipelineLayout(device, gemv_layout, nullptr);
@@ -641,6 +656,7 @@ void context::teardown() {
         vkDestroyPipelineLayout(device, rownorm_inplace_layout, nullptr);
         vkDestroyPipelineLayout(device, epilogue_layout, nullptr);
         vkDestroyPipelineLayout(device, blockgemv_layout, nullptr);
+        vkDestroyPipelineLayout(device, blockgemm_layout, nullptr);
         for (auto& row : gemm_layout)
             for (VkPipelineLayout l : row) vkDestroyPipelineLayout(device, l, nullptr);
         vkDestroyQueryPool(device, call_queries, nullptr);
@@ -671,6 +687,8 @@ void context::teardown() {
     epilogue_layout          = VK_NULL_HANDLE;
     blockgemv_pipeline       = VK_NULL_HANDLE;
     blockgemv_layout         = VK_NULL_HANDLE;
+    blockgemm_pipeline       = VK_NULL_HANDLE;
+    blockgemm_layout         = VK_NULL_HANDLE;
     trsm_pipeline  = VK_NULL_HANDLE;
     trsm_layout    = VK_NULL_HANDLE;
     for (int i = 0; i < 2; ++i)
@@ -907,7 +925,7 @@ bool profiling = false;
 /// The part of a factorization being recorded (enum phase below), for the
 /// dispatches' totals: phase_call outside one.
 int current_phase = 0;
-constexpr int profile_kernels = 11, profile_phases = 5, profile_host_timers = 5;
+constexpr int profile_kernels = 12, profile_phases = 5, profile_host_timers = 5;
 double      gpu_ms[profile_phases][profile_kernels]     = {};
 std::size_t dispatch_count[profile_phases][profile_kernels] = {};
 double      host_ms[profile_host_timers]                 = {};
@@ -945,7 +963,7 @@ struct host_scope {
 /// The kernel a pipeline runs, the second index of gpu_ms: 0 sgemm.comp,
 /// 1 sgemm_staged.comp, 2 sgemv.comp, 3 saxpy2d.comp, 4 srowperm.comp,
 /// 5 strsm.comp, 6 srowreduce.comp, 7 srowsoftmax.comp, 8 srownorm.comp,
-/// 9 sepilogue.comp, 10 sblockgemv.comp.
+/// 9 sepilogue.comp, 10 sblockgemv.comp, 11 sblockgemm.comp.
 int kernel_of(VkPipeline pipeline);
 
 /// Adds the time between two timestamps to the totals of `kernel` in `ph`.
@@ -1482,6 +1500,7 @@ int kernel_of(VkPipeline pipeline) {
     if (pipeline == c.rownorm_pipeline || pipeline == c.rownorm_inplace_pipeline) return 8;
     if (pipeline == c.epilogue_pipeline) return 9;
     if (pipeline == c.blockgemv_pipeline) return 10;
+    if (pipeline == c.blockgemm_pipeline) return 11;
     return 5;   // strsm.comp, the only other
 }
 
@@ -2627,6 +2646,96 @@ int mtl5_vulkan_sblock_gemv(int scheme, std::size_t rows, std::size_t cols, std:
                             operand_of({alloc_of(y), y_off / 4, 0, 1}, 1, rows, &shape.y_off)};
     return dispatch_locked(ctx().blockgemv_pipeline, ctx().blockgemv_layout, ops, &shape, sizeof shape, u32(gx),
                            u32(gy), what, 2.0 * static_cast<double>(rows) * static_cast<double>(cols));
+}
+
+/// Y (m x n) = W (m x k) X (k x n) for block-quantized W (#1124): `m` rows of
+/// `row_bytes` bytes of encoded blocks of `scheme` (device_block_scheme_v),
+/// decoded inside sblockgemm.comp. X is stored k x n (n x k when
+/// x_col_major) and Y m x n (n x m when y_col_major). Offsets are in bytes;
+/// W's is a multiple of 4. k is a multiple of 32.
+///
+/// Each submission stays within the dispatch budget, as sgemm_locked's do:
+/// a row of 32 x 32 tiles costs 2 * 32 * (n rounded up to 32) FLOPs per step
+/// of k, the inner index is split into the fewest parts of whole 32-steps
+/// that fit (each later part continues the sums in Y), and the rows into
+/// blocks of whole tiles, as many as fit one part.
+int mtl5_vulkan_sblock_gemm(int scheme, std::size_t m, std::size_t n, std::size_t k, std::size_t row_bytes,
+                            const void* w, std::size_t w_off, int x_col_major, const void* x, std::size_t x_off,
+                            int y_col_major, void* y, std::size_t y_off) {
+    const char* what = "mtl5_vulkan_sblock_gemm";
+    if (!ready()) return not_ready(what);
+    if (scheme < 0 || scheme > 4) return fail(unsupported, std::string(what) + ": no kernel decodes the scheme");
+    if (m == 0 || n == 0) return 0;   // nothing to write
+    if (k == 0) return mtl5_vulkan_fill_zero(y, y_off, m * n * sizeof(float));
+    if (k % 32 != 0 || w_off % 4 != 0)
+        return fail(unsupported, std::string(what) + ": k is not a multiple of 32, or W's offset of 4");
+    std::size_t x_rs, x_cs, y_rs, y_cs;
+    strides(x_col_major != 0, n, x_rs, x_cs);   // X: k x n, or n x k stored
+    if (x_col_major != 0) x_cs = k;
+    strides(y_col_major != 0, n, y_rs, y_cs);
+    if (y_col_major != 0) y_cs = m;
+    const std::size_t bytes = m * row_bytes;
+    // The shader's indices are 32-bit: W's bytes, X's and Y's elements, and
+    // the edges of the last tiles.
+    if (bytes / m != row_bytes || k > std::numeric_limits<std::size_t>::max() / n ||
+        m > std::numeric_limits<std::size_t>::max() / n ||
+        !fits_u32({m + 32, n + 32, k + 32, row_bytes, w_off + bytes, x_off / 4 + k * n, y_off / 4 + m * n}))
+        return fail(unsupported, std::string(what) + ": a size or offset exceeds 32 bits");
+    std::lock_guard<std::mutex> lock(ctx().mutex);
+    if (ctx().lost.load()) return not_ready(what);   // lost while waiting for the lock
+    const auto& limits = ctx().props.limits;
+    const std::size_t gx = (n + 31) / 32, gy = (m + 31) / 32, steps = k / 32;
+    if (gx > limits.maxComputeWorkGroupCount[0])
+        return fail(unsupported, std::string(what) + ": the product needs more workgroups than the device allows");
+    // The budget, as in sgemm_locked: a step of 32 of k for a row of tiles,
+    // parts of whole steps, then blocks of rows in whole tiles.
+    const double budget    = dispatch_budget_flops.load();
+    const double step_cost = 2.0 * 32.0 * static_cast<double>(gx * 32) * 32.0;
+    const double steps_fit = budget / step_cost;
+    const std::size_t parts = steps_fit >= static_cast<double>(steps) ? std::size_t{1}
+                            : !(steps_fit >= 1.0)                    ? steps
+                                                                     : (steps - 1) / static_cast<std::size_t>(steps_fit) + 1;
+    const std::size_t part      = (steps - 1) / parts + 1;   // steps of 32 per submission
+    const double      tiles_fit = budget / (step_cost * static_cast<double>(part));
+    const std::size_t most_tiles = std::min<std::size_t>(
+        tiles_fit >= static_cast<double>(gy) ? gy
+        : !(tiles_fit >= 1.0)                ? std::size_t{1}
+                                             : static_cast<std::size_t>(tiles_fit),
+        limits.maxComputeWorkGroupCount[1]);
+    // A row-major Y's block is bound from its first row, so its rows must
+    // also fit one binding (maxStorageBufferRange, 128 MiB on the Adreno
+    // 623), less the padding binding_base puts before an unaligned start:
+    // at least one tile.
+    const std::size_t align = std::max<std::size_t>(static_cast<std::size_t>(limits.minStorageBufferOffsetAlignment), 4);
+    const std::size_t range = limits.maxStorageBufferRange > align ? limits.maxStorageBufferRange - align : 0;
+    const std::size_t range_tiles =
+        y_col_major != 0 ? gy : std::max<std::size_t>(1, range / (sizeof(float) * n * 32));
+    const std::size_t blocks = (gy - 1) / std::min(most_tiles, range_tiles) + 1;
+    const std::size_t block  = ((gy - 1) / blocks + 1) * 32;   // rows per submission
+    const auto u32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
+    for (std::size_t r0 = 0; r0 < m; r0 += block) {
+        const std::size_t mb = std::min(block, m - r0);
+        for (std::size_t s0 = 0; s0 < steps; s0 += part) {
+            const std::size_t k0 = s0 * 32, kb = std::min(part, steps - s0) * 32;
+            blockgemm_shape shape{u32(scheme), u32(m), u32(n), u32(kb), u32(row_bytes), u32(w_off / 4),
+                                  u32(x_off / 4 + k0 * x_rs), u32(x_rs), u32(x_cs),
+                                  u32(y_off / 4 + r0 * y_rs), u32(y_rs), u32(y_cs),
+                                  u32(r0), u32(k0), u32(k0 != 0 ? 1 : 0)};
+            // W as words: the ones its bytes touch; X's part of the inner
+            // index; Y's rows of this block, from its first row, as the
+            // shader addresses Y (by the row less row0).
+            const operand ops[3] = {
+                operand_of({alloc_of(w), w_off / 4, 0, 1}, 1, (w_off % 4 + bytes + 3) / 4, &shape.w_off),
+                operand_of({alloc_of(x), x_off / 4 + k0 * x_rs, x_rs, x_cs}, kb, n, &shape.x_off),
+                operand_of({alloc_of(y), y_off / 4 + r0 * y_rs, y_rs, y_cs}, mb, n, &shape.y_off)};
+            const std::size_t tiles = (mb - 1) / 32 + 1;
+            const int rc = dispatch_locked(ctx().blockgemm_pipeline, ctx().blockgemm_layout, ops, &shape,
+                                           sizeof shape, u32(gx), u32(tiles), what,
+                                           step_cost * static_cast<double>(kb / 32) * static_cast<double>(tiles));
+            if (rc != 0) return rc;
+        }
+    }
+    return 0;
 }
 
 /// For tests: the width of the panels of the blocked factorizations

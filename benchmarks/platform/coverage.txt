@@ -79,7 +79,7 @@ operation/ger.hpp                   bench   blas2/ger/
 operation/mult.hpp                  bench   blas3/gemm/          # also gemv, mixed and integer gemm
 operation/gemmt.hpp                 bench   blas3/gemmt/
 operation/mult_batched.hpp          bench   blas3/gemm_strided_batched/   # the ranges form shares its code
-operation/block_mult.hpp            bench   blas2/block_gemv/    # GGML Q4_K and Q8_0 weights, decoded as read
+operation/block_mult.hpp            bench   blas2/block_gemv/    # GGML Q4_K and Q8_0 weights, decoded as read; the gemm is blas3/block_gemm
 operation/symm.hpp                  bench   blas3/symm/
 operation/syrk.hpp                  bench   blas3/syrk/
 operation/syr2k.hpp                 bench   blas3/syr2k/

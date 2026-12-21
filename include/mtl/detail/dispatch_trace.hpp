@@ -87,6 +87,10 @@ enum class path : std::size_t {
     block_gemv_cuda,              ///< interface::cuda::block_gemv, MTL5's quantized gemv kernel, NVRTC (#1124)
     block_gemv_hip,               ///< interface::hip::block_gemv, MTL5's quantized gemv kernel, hipRTC (#1124)
     block_gemv_vulkan,            ///< interface::vulkan::block_gemv, MTL5's quantized gemv shader (#1124)
+    block_gemm_metal,             ///< interface::metal::block_gemm, MTL5's quantized gemm kernel (#1124)
+    block_gemm_cuda,              ///< interface::cuda::block_gemm, MTL5's quantized gemm kernel, NVRTC (#1124)
+    block_gemm_hip,               ///< interface::hip::block_gemm, MTL5's quantized gemm kernel, hipRTC (#1124)
+    block_gemm_vulkan,            ///< interface::vulkan::block_gemm, MTL5's quantized gemm shader (#1124)
     count_
 };
 

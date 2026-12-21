@@ -302,6 +302,55 @@ problem block_gemv(size_class c) {
     return p;
 }
 
+/// Y = W X for a block-quantized n x n W and an n x 64 X (#1124): a prefill
+/// of 64 tokens through one projection, W decoded in tiles of 64 rows that
+/// the dense gemm multiplies. 64 sampled entries of Y are checked against the
+/// decoded weights in long double.
+template <typename S>
+problem block_gemm(size_class c) {
+    const std::size_t n = n_mv(c), t = 64;
+    struct D { std::vector<std::byte> bytes; };
+    auto d = std::make_shared<D>();
+    d->bytes.resize(n * (n / S::block_size) * S::block_bytes);
+    std::uint64_t state = 0x2545f4914f6cdd1dull;
+    for (auto& b : d->bytes) {
+        state = state * 6364136223846793005ull + 1442695040888963407ull;
+        b = std::byte(state >> 56);
+    }
+    const auto put_scale = [&](std::size_t at, std::size_t k) {   // binary16 in [0.25, 2)
+        const auto h = static_cast<std::uint16_t>(((13 + k % 3) << 10) | (k * 37 % 1024));
+        d->bytes[at] = std::byte(h & 0xff);
+        d->bytes[at + 1] = std::byte(h >> 8);
+    };
+    for (std::size_t k = 0; k * S::block_bytes < d->bytes.size(); ++k) {
+        const std::size_t o = k * S::block_bytes;
+        if constexpr (std::is_same_v<S, ggml::q4_k>) { put_scale(o, k); put_scale(o + 2, k + 1); }
+        else put_scale(o, k);
+    }
+    struct St { mat::block_matrix_view<S> V; mat::dense2D<float> X, Y; };
+    auto s = std::make_shared<St>(St{mat::block_matrix_view<S>(n, n, d->bytes), mat_of<float>(n, t, 4),
+                                     mat::dense2D<float>(n, t)});
+    problem p{"n=" + std::to_string(n) + " t=64", 2.0 * n * n * t,
+              double(d->bytes.size()) + 2.0 * n * t * sizeof(float), [] {},
+              [s] { mtl::mult(s->V, s->X, s->Y); }, {}};
+    p.check = [s, d, n, t] {
+        error_tracker e(tol<float>(n), "componentwise rel err vs |W||X|, 64 sampled entries");
+        std::vector<float> row(n);
+        for (std::size_t q = 0; q < 64; ++q) {
+            const std::size_t i = (q * 977) % n, j = (q * 31) % t;
+            s->V.decode_row(i, row.data());
+            long double ref = 0, abs = 0;
+            for (std::size_t l = 0; l < n; ++l) {
+                const long double v = (long double)row[l] * s->X(l, j);
+                ref += v; abs += std::fabs(v);
+            }
+            e.add(s->Y(i, j), ref, abs);
+        }
+        return e.result();
+    };
+    return p;
+}
+
 /// gemv on a column-major A, the same values as gemv's. The generic build takes
 /// the column sweep here (#777); a BLAS build calls ?gemv('N').
 template <typename T>
@@ -726,6 +775,8 @@ inline void register_all(registry& r) {
     r.add("blas3", "gemm",  "f32", gemm<float>);
     r.add("blas3", "gemm_strided_batched", "f64", gemm_strided_batched<double>);
     r.add("blas3", "gemm_strided_batched", "f32", gemm_strided_batched<float>);
+    r.add("blas3", "block_gemm", "q4_k", block_gemm<ggml::q4_k>);   // #1124
+    r.add("blas3", "block_gemm", "q8_0", block_gemm<ggml::q8_0>);
     r.add("blas3", "gemmt", "f64", gemmt<double>);
     r.add("blas3", "symm",  "f64", symm<double>);
     r.add("blas3", "syrk",  "f64", syrk<double>);

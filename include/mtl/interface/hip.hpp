@@ -713,6 +713,67 @@ void block_gemv(const W& A, const VX& x, VY& y) {
     detail::finish("block gemv");
 }
 
+namespace detail {
+template <typename M>
+inline constexpr bool is_hip_float_dense2D_v = [] {
+    if constexpr (is_hip_dense2D<M>::value) return std::is_same_v<typename M::value_type, float>;
+    else return false;
+}();
+} // namespace detail
+
+/// Whether mult(W, X, Y) for a block_matrix W runs on HIP (#1124): W in
+/// HIP memory in a scheme the kernel decodes, X and Y dense2D<float> in
+/// HIP memory of either orientation, Y writable.
+template <typename W, typename MX, typename MY>
+inline constexpr bool block_gemm_dispatches_v = [] {
+    if constexpr (detail::is_hip_block_matrix<W>::value && detail::is_hip_float_dense2D_v<MX> &&
+                  detail::is_hip_float_dense2D_v<MY>)
+        return !MY::read_only;
+    else
+        return false;
+}();
+
+/// Y = W X on the GPU, through MTL5's kernel mtl5_block_gemm
+/// (device_kernel_source.hpp, compiled by hipRTC), which decodes tiles of W in shared memory.
+/// The caller (mtl::mult) has checked the sizes. A Y over X's storage goes
+/// through a temporary.
+template <typename W, typename MX, typename MY>
+void block_gemm(const W& A, const MX& X, MY& Y) {
+    if (detail::shares_storage(Y, X)) {
+        detail::temporary_of_t<MY> t(Y.num_rows(), Y.num_cols());
+        block_gemm(A, X, t);
+        ::mtl::copy(t, Y);
+        return;
+    }
+    unsigned long long m = A.num_rows(), k = A.num_cols(), n = static_cast<std::size_t>(X.num_cols());
+    if (m == 0 || n == 0) return;
+    unsigned scheme = static_cast<unsigned>(::mtl::detail::device_block_scheme_v<typename W::scheme_type>);
+    unsigned long long row_bytes = A.blocks_per_row() * W::block_bytes;
+    unsigned long long x_rs = detail::row_major_v<MX> ? n : 1, x_cs = detail::row_major_v<MX> ? 1 : k;
+    unsigned long long y_rs = detail::row_major_v<MY> ? n : 1, y_cs = detail::row_major_v<MY> ? 1 : m;
+    const unsigned long long gx = (n + 31) / 32;
+    if (gx > static_cast<unsigned long long>(INT_MAX))
+        throw std::length_error("block gemm: more columns than a HIP grid has blocks");
+    // HIP needs a grid's work items, blocks times threads, below 2^32 in
+    // each dimension, and 65535 blocks down at most is kept as on CUDA:
+    // taller products go in blocks of rows.
+    if (gx * 256 >= (1ull << 32))
+        throw std::length_error("block gemm: more columns than one HIP launch can take");
+    constexpr unsigned long long most_rows = 65535ull * 32;
+    const float* px = X.data();
+    for (unsigned long long i0 = 0; i0 < m; i0 += most_rows) {
+        unsigned long long mb = std::min(most_rows, m - i0);
+        const unsigned char* w = A.bytes().data() + i0 * row_bytes;
+        float* py = Y.data() + i0 * y_rs;
+        void* args[] = {&scheme, &w, &px, &py, &mb, &n, &k, &row_bytes, &x_rs, &x_cs, &y_rs, &y_cs};
+        runtime::hip::check(hipModuleLaunchKernel(detail::kernel("mtl5_block_gemm"), static_cast<unsigned>(gx),
+                                                  static_cast<unsigned>((mb + 31) / 32), 1, 256, 1, 1, 0, nullptr, args,
+                                                  nullptr),
+                            "block gemm");
+    }
+    detail::finish("block gemm");
+}
+
 /// Whether row_softmax(X, Y) runs on HIP (#1120): two dense2D of one value
 /// type, float or double, in HIP memory the GPU reads.
 template <typename MX, typename MY>

@@ -40,6 +40,9 @@ int         mtl5_metal_srow_reduce(int op, std::size_t m, std::size_t n, int col
 int         mtl5_metal_sblock_gemv(int scheme, std::size_t rows, std::size_t cols, std::size_t row_bytes,
                                    const void* w, std::size_t w_off, const void* x, std::size_t x_off, void* y,
                                    std::size_t y_off);
+int         mtl5_metal_sblock_gemm(int scheme, std::size_t m, std::size_t n, std::size_t k, std::size_t row_bytes,
+                                   const void* w, std::size_t w_off, int x_col_major, const void* x,
+                                   std::size_t x_off, int y_col_major, void* y, std::size_t y_off);
 int         mtl5_metal_srow_softmax(std::size_t m, std::size_t n, int masked, std::size_t offset,
                                     int x_col_major, const void* x, std::size_t x_off, std::size_t x_cols,
                                     int y_col_major, void* y, std::size_t y_off, std::size_t y_cols);

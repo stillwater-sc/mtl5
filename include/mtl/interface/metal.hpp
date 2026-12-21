@@ -302,6 +302,41 @@ void block_gemv(const W& A, const VX& x, VY& y) {
                                                  hw.object, hw.offset, hx.object, hx.offset, hy.object, hy.offset));
 }
 
+/// Whether mult(W, X, Y) for a block_matrix W runs on Metal (#1124): W in
+/// Metal memory in a scheme the kernel sblockgemm decodes, X and Y
+/// dense2D<float> in Metal memory of either orientation, Y writable.
+template <typename W, typename MX, typename MY>
+inline constexpr bool block_gemm_dispatches_v = [] {
+    if constexpr (detail::is_metal_block_matrix<W>::value && detail::is_metal_dense2D_float<MX>::value &&
+                  detail::is_metal_dense2D_float<MY>::value)
+        return !MY::read_only;
+    else
+        return false;
+}();
+
+/// Y = W X on the GPU, through MTL5's MSL kernel sblockgemm
+/// (src/mtl5_metal.mm), which decodes tiles of W in threadgroup memory. The
+/// caller (mtl::mult) has checked the sizes. A Y over X's storage goes
+/// through a temporary.
+template <typename W, typename MX, typename MY>
+void block_gemm(const W& A, const MX& X, MY& Y) {
+    if (detail::shares_storage(Y, X)) {
+        detail::temporary_of_t<MY> t(Y.num_rows(), Y.num_cols());
+        block_gemm(A, X, t);
+        ::mtl::copy(t, Y);
+        return;
+    }
+    const auto hw = A.bytes().data();
+    const auto x  = detail::operand(X);
+    const auto hy = Y.data();   // a result is contiguous
+    constexpr bool y_col_major = std::is_same_v<typename MY::orientation, tag::col_major>;
+    runtime::metal::check(mtl5_metal_sblock_gemm(::mtl::detail::device_block_scheme_v<typename W::scheme_type>,
+                                                 A.num_rows(), static_cast<std::size_t>(X.num_cols()), A.num_cols(),
+                                                 A.blocks_per_row() * W::block_bytes, hw.object, hw.offset,
+                                                 x.col_major, x.object, x.offset, y_col_major ? 1 : 0, hy.object,
+                                                 hy.offset));
+}
+
 /// Whether row_softmax(X, Y) runs on Metal (#1120): two dense2D<float> in
 /// Metal memory.
 template <typename MX, typename MY>
