@@ -4,9 +4,11 @@
 // results over an input's storage, and the refusals.
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <ranges>
 #include <span>
 #include <stdexcept>
 #include <vector>
@@ -189,6 +191,22 @@ TEST_CASE("mult_strided_batched: a result without contiguous storage, and alpha 
     std::vector<mat::dense2D<double>> Cs = {mat::dense2D<double>{{2}}, mat::dense2D<double>{{7}}};
     mult_batched(Cs[0](0, 0), As, Bs, 0.0, Cs);
     CHECK(Cs[1](0, 0) == 30);
+}
+
+TEST_CASE("mult_batched: results through a view with a mutable callable", "[mult_batched][1119]") {
+    // A transform_view whose callable is not const cannot be iterated as
+    // const; the results are still written through it.
+    std::vector<mat::dense2D<double>> As = {mat::dense2D<double>{{2}}, mat::dense2D<double>{{3}}};
+    std::vector<mat::dense2D<double>> Bs = {mat::dense2D<double>{{4}}, mat::dense2D<double>{{5}}};
+    mat::dense2D<double> X(1, 1), Y(1, 1);
+    std::array<mat::dense2D<double>*, 2> out{&X, &Y};
+    int calls = 0;
+    mult_batched(As, Bs, out | std::views::transform([calls](auto* p) mutable -> mat::dense2D<double>& {
+                             ++calls;
+                             return *p;
+                         }));
+    CHECK(X(0, 0) == 8);
+    CHECK(Y(0, 0) == 15);
 }
 
 TEST_CASE("mult_strided_batched: the refusals", "[mult_batched][1119]") {

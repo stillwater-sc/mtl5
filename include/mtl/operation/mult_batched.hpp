@@ -84,11 +84,12 @@ class row_block {
 };
 
 // Whether a block of X's rows is one run of elements that a dense2D view can
-// name: a zero-based, row-major dense2D on the host.
+// name: a zero-based, row-major dense2D whose elements the host can address.
+// Its address is first_element_address(X): data() on the host, the host
+// address of a shared space's buffer otherwise (#1017).
 template <typename M>
 constexpr bool contiguous_row_blocks_v = [] {
-    if constexpr (requires { typename M::orientation; typename M::memory_space; } &&
-                  requires(const M& x) { x.data(); })
+    if constexpr (requires { typename M::orientation; typename M::memory_space; } && contiguous_storage<M>)
         return std::is_same_v<typename M::orientation, tag::row_major> && index_base_of<M>() == 0 &&
                host_accessible_v<typename M::memory_space>;
     else
@@ -101,15 +102,16 @@ template <typename M>
 auto rows_of(const M& X, std::size_t i, std::size_t rows) {
     if constexpr (contiguous_row_blocks_v<M>)
         return mat::const_view(rows, static_cast<std::size_t>(X.num_cols()),
-                               &*X.data() + i * rows * static_cast<std::size_t>(X.num_cols()));
+                               first_element_address(X) + i * rows * static_cast<std::size_t>(X.num_cols()));
     else
         return row_block<const M>(X, i * rows, rows);
 }
 template <typename M>
 auto rows_of_mut(M& X, std::size_t i, std::size_t rows) {
     if constexpr (contiguous_row_blocks_v<M>)
-        return mat::dense2D<typename M::value_type>(rows, static_cast<std::size_t>(X.num_cols()),
-                                                    &*X.data() + i * rows * static_cast<std::size_t>(X.num_cols()));
+        return mat::dense2D<typename M::value_type>(
+            rows, static_cast<std::size_t>(X.num_cols()),
+            const_cast<typename M::value_type*>(first_element_address(X)) + i * rows * static_cast<std::size_t>(X.num_cols()));
     else
         return row_block<M>(X, i * rows, rows);
 }
@@ -206,8 +208,10 @@ void strided_host(const S& alpha, const MA& A, const MB& B, const S& beta, MC& C
 template <typename M>
 using range_matrix_t = std::remove_cvref_t<std::ranges::range_value_t<M>>;
 
+// C is taken as it is, not as const: a view whose callable is not const
+// (a transform_view, say) cannot be iterated as const.
 template <typename RA, typename RB, typename RC>
-std::size_t check_batched(const RA& A, const RB& B, const RC& C, gemm_op op_a, gemm_op op_b, const char* who) {
+std::size_t check_batched(const RA& A, const RB& B, RC& C, gemm_op op_a, gemm_op op_b, const char* who) {
     const auto batch = static_cast<std::size_t>(std::ranges::size(C));
     if (static_cast<std::size_t>(std::ranges::size(A)) != batch || static_cast<std::size_t>(std::ranges::size(B)) != batch)
         batched_refuse(who, "A, B and C hold different numbers of matrices");
@@ -317,7 +321,8 @@ void mult_strided_batched(const MA& A, const MB& B, MC& C, std::size_t batch) {
 /// C_i = alpha op(A_i) op(B_i) + beta C_i for every matrix of the ranges A,
 /// B and C.
 template <Scalar S, std::ranges::forward_range RA, std::ranges::forward_range RB, std::ranges::forward_range RC>
-    requires (std::ranges::sized_range<RA> && std::ranges::sized_range<RB> && std::ranges::sized_range<RC> &&
+    requires (std::ranges::sized_range<const RA> && std::ranges::sized_range<const RB> &&
+              std::ranges::forward_range<const RA> && std::ranges::forward_range<const RB> && std::ranges::sized_range<RC> &&
               ((detail::HostFieldMatrix<detail::range_matrix_t<RA>> && detail::HostFieldMatrix<detail::range_matrix_t<RB>> &&
                 detail::HostFieldMatrix<detail::range_matrix_t<RC>>)
                MTL5_BATCHED_DEVICE(detail::range_matrix_t<RA>, detail::range_matrix_t<RB>, detail::range_matrix_t<RC>)))
@@ -344,7 +349,8 @@ void mult_batched(S alpha, const RA& A, const RB& B, S beta, RC&& C, gemm_op op_
 
 /// C_i = A_i B_i for every matrix of the ranges A, B and C.
 template <std::ranges::forward_range RA, std::ranges::forward_range RB, std::ranges::forward_range RC>
-    requires (std::ranges::sized_range<RA> && std::ranges::sized_range<RB> && std::ranges::sized_range<RC> &&
+    requires (std::ranges::sized_range<const RA> && std::ranges::sized_range<const RB> &&
+              std::ranges::forward_range<const RA> && std::ranges::forward_range<const RB> && std::ranges::sized_range<RC> &&
               ((detail::HostFieldMatrix<detail::range_matrix_t<RA>> && detail::HostFieldMatrix<detail::range_matrix_t<RB>> &&
                 detail::HostFieldMatrix<detail::range_matrix_t<RC>>)
                MTL5_BATCHED_DEVICE(detail::range_matrix_t<RA>, detail::range_matrix_t<RB>, detail::range_matrix_t<RC>)))
