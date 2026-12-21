@@ -184,23 +184,23 @@ mat::dense2D<typename M::value_type> host_copy(const M& X) {
 template <typename S, typename MA, typename MB, typename MC>
 void strided_host(const S& alpha, const MA& A, const MB& B, const S& beta, MC& C, std::size_t batch, gemm_op op_a,
                   gemm_op op_b) {
-    // An input C may share storage with is copied first: every product reads
-    // its inputs as they were before the call.
-    if (may_overlap(C, A)) {
-        const auto a = host_copy(A);
-        strided_host(alpha, a, B, beta, C, batch, op_a, op_b);
-        return;
-    }
-    if (may_overlap(C, B)) {
-        const auto b = host_copy(B);
-        strided_host(alpha, A, b, beta, C, batch, op_a, op_b);
-        return;
-    }
+    // An input C may share storage with is copied first, once: every product
+    // reads its inputs as they were before the call. The products then run on
+    // the copies with no second check, since a C whose storage cannot be seen
+    // answers "may overlap" every time.
     const std::size_t ra = static_cast<std::size_t>(A.num_rows()) / batch;
     const std::size_t rb = static_cast<std::size_t>(B.num_rows()) / batch;
     const std::size_t rc = static_cast<std::size_t>(C.num_rows()) / batch;
-    for (std::size_t i = 0; i < batch; ++i)
-        gemm_one(alpha, rows_of(A, i, ra), op_a, rows_of(B, i, rb), op_b, beta, rows_of_mut(C, i, rc));
+    auto run = [&](const auto& a, const auto& b) {
+        for (std::size_t i = 0; i < batch; ++i)
+            gemm_one(alpha, rows_of(a, i, ra), op_a, rows_of(b, i, rb), op_b, beta, rows_of_mut(C, i, rc));
+    };
+    auto with_b = [&](const auto& a) {
+        if (may_overlap(C, B)) run(a, host_copy(B));
+        else run(a, B);
+    };
+    if (may_overlap(C, A)) with_b(host_copy(A));
+    else with_b(A);
 }
 
 template <typename M>
@@ -273,10 +273,12 @@ concept HostFieldMatrix = FieldMatrix<M>;
 
 /// C_i = alpha op(A_i) op(B_i) + beta C_i for i = 0 .. batch-1, with each
 /// operand's batch stacked along its rows.
+/// alpha and beta are taken by value, so an element of C passed as either is
+/// read once, before any product is written.
 template <Scalar S, typename MA, typename MB, typename MC>
     requires ((detail::HostFieldMatrix<MA> && detail::HostFieldMatrix<MB> && detail::HostFieldMatrix<MC>)
               MTL5_STRIDED_DEVICE(MA, MB, MC))
-void mult_strided_batched(const S& alpha, const MA& A, const MB& B, const S& beta, MC& C, std::size_t batch,
+void mult_strided_batched(S alpha, const MA& A, const MB& B, S beta, MC& C, std::size_t batch,
                           gemm_op op_a = gemm_op::none, gemm_op op_b = gemm_op::none) {
     const char* who = "mtl::mult_strided_batched";
     const auto ar = static_cast<std::size_t>(A.num_rows()), br = static_cast<std::size_t>(B.num_rows());
@@ -319,7 +321,7 @@ template <Scalar S, std::ranges::forward_range RA, std::ranges::forward_range RB
               ((detail::HostFieldMatrix<detail::range_matrix_t<RA>> && detail::HostFieldMatrix<detail::range_matrix_t<RB>> &&
                 detail::HostFieldMatrix<detail::range_matrix_t<RC>>)
                MTL5_BATCHED_DEVICE(detail::range_matrix_t<RA>, detail::range_matrix_t<RB>, detail::range_matrix_t<RC>)))
-void mult_batched(const S& alpha, const RA& A, const RB& B, const S& beta, RC&& C, gemm_op op_a = gemm_op::none,
+void mult_batched(S alpha, const RA& A, const RB& B, S beta, RC&& C, gemm_op op_a = gemm_op::none,
                   gemm_op op_b = gemm_op::none) {
     const std::size_t batch = detail::check_batched(A, B, C, op_a, op_b, "mtl::mult_batched");
     if (batch == 0) return;

@@ -15,6 +15,20 @@
 
 using namespace mtl;
 
+// A writable matrix whose rows are stored apart: no contiguous storage, so
+// every alias check on it answers "may overlap".
+struct row_lists {
+    using value_type = double;
+    using size_type  = std::size_t;
+    std::vector<std::vector<double>> rows;
+    row_lists(std::size_t m, std::size_t n) : rows(m, std::vector<double>(n)) {}
+    size_type num_rows() const { return rows.size(); }
+    size_type num_cols() const { return rows.empty() ? 0 : rows[0].size(); }
+    size_type size() const { return num_rows() * num_cols(); }
+    double  operator()(std::size_t i, std::size_t j) const { return rows[i][j]; }
+    double& operator()(std::size_t i, std::size_t j) { return rows[i][j]; }
+};
+
 namespace {
 
 // Small integers, so every product and sum below is exact in double.
@@ -153,6 +167,28 @@ TEST_CASE("mult_strided_batched: a result over an input's storage reads the inpu
     const auto want_b = reference(1.0, A, gemm_op::trans, B, gemm_op::none, 0.0, D, batch);
     mult_strided_batched(1.0, A, D, 0.0, D, batch, gemm_op::trans, gemm_op::none);
     CHECK(equal(D, want_b));
+}
+
+TEST_CASE("mult_strided_batched: a result without contiguous storage, and alpha in C", "[mult_batched][1119]") {
+    // Stacked 1 x 1 products: C = [2 * 4, 3 * 5].
+    mat::dense2D<double> A = {{2}, {3}}, B = {{4}, {5}};
+    row_lists L(2, 1);
+    mult_strided_batched(1.0, A, B, 0.0, L, 2);
+    CHECK(L(0, 0) == 8);
+    CHECK(L(1, 0) == 15);
+    std::vector<row_lists> Ls(2, row_lists(1, 1));
+    std::vector<mat::dense2D<double>> As = {mat::dense2D<double>{{2}}, mat::dense2D<double>{{3}}};
+    std::vector<mat::dense2D<double>> Bs = {mat::dense2D<double>{{4}}, mat::dense2D<double>{{5}}};
+    mult_batched(1.0, As, Bs, 0.0, Ls);
+    CHECK(Ls[1](0, 0) == 15);
+    // alpha an element of C: read once, before the first product changes it.
+    mat::dense2D<double> C = {{2}, {7}};
+    mult_strided_batched(C(0, 0), A, B, 0.0, C, 2);
+    CHECK(C(0, 0) == 16);
+    CHECK(C(1, 0) == 30);
+    std::vector<mat::dense2D<double>> Cs = {mat::dense2D<double>{{2}}, mat::dense2D<double>{{7}}};
+    mult_batched(Cs[0](0, 0), As, Bs, 0.0, Cs);
+    CHECK(Cs[1](0, 0) == 30);
 }
 
 TEST_CASE("mult_strided_batched: the refusals", "[mult_batched][1119]") {
