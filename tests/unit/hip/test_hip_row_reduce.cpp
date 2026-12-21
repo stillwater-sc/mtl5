@@ -29,9 +29,9 @@ using value_types = std::tuple<float, double>;
 #include "../device/row_reduce_cases.hpp"
 
 TEST_CASE("hip: MTL5's kernels compile through hipRTC, with no device", "[hip][row_reduce][1123]") {
-    // A CDNA and an RDNA target, the second with its target features as a
-    // device's gcnArchName gives them.
-    for (const std::string arch : {"gfx90a", "gfx1100:sramecc-:xnack-"}) {
+    // A CDNA and an RDNA target, and a CDNA one with its target features as a
+    // device's gcnArchName gives them (gfx1100 has no sramecc or xnack).
+    for (const std::string arch : {"gfx90a", "gfx1100", "gfx90a:sramecc+:xnack-"}) {
         INFO(arch);
         const std::vector<char> code = mtl::interface::hip::detail::compile_code(arch);
         CHECK(!code.empty());

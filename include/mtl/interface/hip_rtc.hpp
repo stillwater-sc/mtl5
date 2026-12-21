@@ -25,11 +25,24 @@ inline void check_hiprtc(hiprtcResult r, const char* what) {
         throw std::runtime_error(std::string("runtime::hip: ") + what + ": " + hiprtcGetErrorString(r));
 }
 
+/// Owns a program handle and destroys it on scope exit, however the scope
+/// is left.
+struct program_owner {
+    hiprtcProgram prog = nullptr;
+    program_owner() = default;
+    program_owner(const program_owner&) = delete;
+    program_owner& operator=(const program_owner&) = delete;
+    ~program_owner() {
+        if (prog != nullptr) (void)hiprtcDestroyProgram(&prog);
+    }
+};
+
 /// MTL5's kernels as a code object for arch, such as gfx90a or
 /// gfx90a:sramecc+:xnack-; throws with hipRTC's log if they do not compile.
 /// Needs no GPU: the HIP CI lane compiles them this way.
 inline std::vector<char> compile_code(const std::string& arch) {
-    hiprtcProgram prog = nullptr;
+    program_owner owner;
+    hiprtcProgram& prog = owner.prog;
     check_hiprtc(hiprtcCreateProgram(&prog, ::mtl::interface::detail::device_kernel_source, "mtl5_kernels.hip", 0, nullptr, nullptr),
                  "hiprtcCreateProgram");
     const std::string target = "--offload-arch=" + arch;
@@ -42,7 +55,6 @@ inline std::vector<char> compile_code(const std::string& arch) {
             log.resize(size);
             if (hiprtcGetProgramLog(prog, log.data()) != HIPRTC_SUCCESS) log.clear();
         }
-        (void)hiprtcDestroyProgram(&prog);
         throw std::runtime_error(std::string("runtime::hip: MTL5's kernels do not compile for ") + arch + ": " +
                                  hiprtcGetErrorString(rc) + (log.empty() ? "" : "\n" + log));
     }
@@ -53,7 +65,6 @@ inline std::vector<char> compile_code(const std::string& arch) {
         code.resize(size);
         got = hiprtcGetCode(prog, code.data());
     }
-    (void)hiprtcDestroyProgram(&prog);
     check_hiprtc(got, "hiprtcGetCode");
     return code;
 }

@@ -51,10 +51,23 @@ inline int nvrtc_arch(int arch) {
     return best;
 }
 
+/// Owns a program handle and destroys it on scope exit, however the scope
+/// is left.
+struct program_owner {
+    nvrtcProgram prog = nullptr;
+    program_owner() = default;
+    program_owner(const program_owner&) = delete;
+    program_owner& operator=(const program_owner&) = delete;
+    ~program_owner() {
+        if (prog != nullptr) (void)nvrtcDestroyProgram(&prog);
+    }
+};
+
 /// MTL5's kernels as PTX for compute_<arch>; throws with NVRTC's log if they
 /// do not compile. Needs no GPU: the CUDA CI lane compiles them this way.
 inline std::string compile_ptx(int arch) {
-    nvrtcProgram prog = nullptr;
+    program_owner owner;
+    nvrtcProgram& prog = owner.prog;
     check_nvrtc(nvrtcCreateProgram(&prog, ::mtl::interface::detail::device_kernel_source, "mtl5_kernels.cu", 0, nullptr, nullptr),
                 "nvrtcCreateProgram");
     const std::string target = "--gpu-architecture=compute_" + std::to_string(arch);
@@ -67,7 +80,6 @@ inline std::string compile_ptx(int arch) {
             log.resize(size);
             if (nvrtcGetProgramLog(prog, log.data()) != NVRTC_SUCCESS) log.clear();
         }
-        (void)nvrtcDestroyProgram(&prog);
         throw std::runtime_error(std::string("runtime::cuda: MTL5's kernels do not compile for ") + target + ": " +
                                  nvrtcGetErrorString(rc) + (log.empty() ? "" : "\n" + log));
     }
@@ -78,7 +90,6 @@ inline std::string compile_ptx(int arch) {
         ptx.resize(size);
         got = nvrtcGetPTX(prog, ptx.data());
     }
-    (void)nvrtcDestroyProgram(&prog);
     check_nvrtc(got, "nvrtcGetPTX");
     return ptx;
 }

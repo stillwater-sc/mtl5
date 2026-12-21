@@ -390,8 +390,10 @@ void row_reduce(const M& A, V& r, row_reduction kind) {
         detail::finish("row reduction");
         return;
     }
-    if (m > static_cast<unsigned long long>(std::numeric_limits<int>::max()))
-        throw std::length_error("row reduction: more rows than a HIP grid has blocks");
+    // One block per row: HIP needs the grid's work items, blocks times
+    // threads, below 2^32.
+    if (m * interface::detail::row_reduce_threads >= (1ull << 32))
+        throw std::length_error("row reduction: more rows than one HIP launch can reduce (2^25 - 1 at most)");
     // A row-major A has its rows adjacent; a column-major one, its columns.
     unsigned long long rs = detail::row_major_v<M> ? n : 1, cs = detail::row_major_v<M> ? 1 : m;
     const T* a = A.data();

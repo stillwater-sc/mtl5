@@ -155,3 +155,21 @@ TEST_CASE("row reductions: a strided result over the matrix's own storage", "[ro
     CHECK(A(1, 1) == 22.0);
     CHECK(A(2, 1) == 33.0);
 }
+
+TEST_CASE("row reductions: a one-based matrix (f_index)", "[row_reduce][1123]") {
+    // Element access counts from 1; r stays zero-based.
+    using P = mat::parameters<tag::row_major, mtl::detail::f_index>;
+    mat::dense2D<double, P> A(2, 3);
+    A(1, 1) = 1; A(1, 2) = 5; A(1, 3) = 2;
+    A(2, 1) = -1; A(2, 2) = -3; A(2, 3) = -2;
+    vec::dense_vector<double> r(2);
+    row_max(A, r);
+    CHECK(r[0] == 5.0);
+    CHECK(r[1] == -1.0);
+    row_sum(A, r);
+    CHECK(r[0] == 8.0);
+    CHECK(r[1] == -6.0);
+    row_sum_squares(A, r);
+    CHECK(r[0] == 30.0);
+    CHECK(r[1] == 14.0);
+}

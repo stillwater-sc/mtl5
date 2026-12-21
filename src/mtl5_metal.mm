@@ -282,9 +282,15 @@ id<MTLComputePipelineState> pipeline(const char* name) {
     std::lock_guard<std::mutex> guard(lock);
     if (library == nil && library_error.empty()) {
         MTLCompileOptions* o = [MTLCompileOptions new];
+        // mathMode is in the macOS 15 and iOS 18 SDKs: an older SDK compiles
+        // only the fallback.
+#if (defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000) || \
+    (defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 180000)
         if (@available(macOS 15.0, iOS 18.0, *)) {
             o.mathMode = MTLMathModeSafe;
-        } else {
+        } else
+#endif
+        {
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
             o.fastMathEnabled = NO;

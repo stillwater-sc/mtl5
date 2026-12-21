@@ -50,37 +50,52 @@ void check_row_reduce(const M& A, const V& r, row_reduction kind, const char* wh
 
 // The reduction is a template argument, so a sum never instantiates the
 // maximum's ordering: row_sum of a complex matrix compiles.
+/// The first index of M's element access: 1 for a matrix with f_index, else 0.
+/// r stays zero-based.
+template <typename M>
+constexpr std::size_t index_base_of() {
+    if constexpr (requires { M::index_type::base; })
+        return M::index_type::base;
+    else
+        return 0;
+}
+
 template <typename Accumulator, row_reduction Kind, typename M, typename V>
 void row_reduce_host(const M& A, V& r) {
     using T = typename M::value_type;
     using R = typename V::value_type;
+    using SR = decltype(A.num_rows());
+    using SC = decltype(A.num_cols());
     const auto m = A.num_rows();
     const auto n = A.num_cols();
-    for (decltype(A.num_rows()) i = 0; i < m; ++i) {
+    constexpr std::size_t b = index_base_of<M>();
+    // a(i, j) is element (i, j) counted from zero, whatever A's index base.
+    auto a = [&](SR i, SC j) -> T { return static_cast<T>(A(i + SR(b), j + SC(b))); };
+    for (SR i = 0; i < m; ++i) {
         if constexpr (Kind == row_reduction::max) {
-            T best = A(i, 0);
-            for (decltype(A.num_cols()) j = 1; j < n; ++j) max_propagating_nan(best, static_cast<T>(A(i, j)));
+            T best = a(i, 0);
+            for (SC j = 1; j < n; ++j) max_propagating_nan(best, a(i, j));
             r[i] = static_cast<R>(best);
         } else if constexpr (!std::is_void_v<Accumulator>) {
             using AT = math::accumulator_traits<Accumulator, T>;
             Accumulator acc;
             AT::clear(acc);
-            for (decltype(A.num_cols()) j = 0; j < n; ++j) {
-                const T a = A(i, j);
+            for (SC j = 0; j < n; ++j) {
+                const T x = a(i, j);
                 if constexpr (Kind == row_reduction::sum)
-                    AT::add_product(acc, a, math::one<T>());
+                    AT::add_product(acc, x, math::one<T>());
                 else
-                    AT::add_product(acc, a, a);
+                    AT::add_product(acc, x, x);
             }
             r[i] = static_cast<R>(AT::template value<T>(acc));
         } else {
             T acc = math::zero<T>();
-            for (decltype(A.num_cols()) j = 0; j < n; ++j) {
-                const T a = A(i, j);
+            for (SC j = 0; j < n; ++j) {
+                const T x = a(i, j);
                 if constexpr (Kind == row_reduction::sum)
-                    acc += a;
+                    acc += x;
                 else
-                    acc += a * a;
+                    acc += x * x;
             }
             r[i] = static_cast<R>(acc);
         }
