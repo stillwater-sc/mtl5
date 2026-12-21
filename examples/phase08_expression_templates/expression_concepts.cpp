@@ -3,7 +3,8 @@
 // This example demonstrates:
 //   1. Lazy capture: expressions hold references, not computed values
 //   2. Type inspection: expression types vs concrete types
-//   3. Nested expression trees: composing multiple operations
+//   3. Nested expression trees: composing multiple operations, and printing
+//      the tree with MTL_TREE_DUMP
 //   4. Three ways to materialize an expression
 //   5. Fused accumulation: evaluate and add in one pass
 //   6. Compound assignment operators (+=, -=)
@@ -16,6 +17,7 @@
 // fused loop - no temporary allocations.
 
 #include <mtl/mtl.hpp>
+#include <mtl/debug/expr_tree.hpp>
 #include <iostream>
 #include <iomanip>
 #include <typeinfo>
@@ -129,11 +131,17 @@ int main() {
     std::cout << "      /   \\\n";
     std::cout << "   (2*A)   B\n\n";
 
-    auto nested = 2.0 * A + B - C;
+    auto twoA_plus_B_minus_C = 2.0 * A + B - C;
     std::cout << "is_expression_v<decltype(nested)>: "
-              << std::boolalpha << traits::is_expression_v<decltype(nested)> << "\n";
+              << std::boolalpha << traits::is_expression_v<decltype(twoA_plus_B_minus_C)> << "\n\n";
 
-    mat::dense2D<double> R3 = nested;
+    // The tree is the expression's type. MTL_TREE_DUMP walks that type and prints
+    // one line per node, with the scalar and matrix leaves it contains.
+    std::cout << "Tree of 2.0*A + B - C, from the expression type:\n";
+    MTL_TREE_DUMP(twoA_plus_B_minus_C, std::cout);
+    std::cout << "\n";
+
+    mat::dense2D<double> R3 = twoA_plus_B_minus_C;
     print_matrix("2.0*A + B - C", R3, n, n);
 
     // Verify element-by-element
