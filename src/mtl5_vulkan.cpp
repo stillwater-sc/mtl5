@@ -222,6 +222,8 @@ struct context {
     VkPipeline                       rowreduce_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 rowsoftmax_layout = VK_NULL_HANDLE;
     VkPipeline                       rowsoftmax_pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout                 rowsoftmax_inplace_layout = VK_NULL_HANDLE;
+    VkPipeline                       rowsoftmax_inplace_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 trsm_layout = VK_NULL_HANDLE;
     VkPipeline                       trsm_pipeline = VK_NULL_HANDLE;
     std::mutex                       mutex;   // the queue, cmd, fence and descriptor pool
@@ -548,6 +550,10 @@ std::string context::init() {
     if (std::string e = make_pipeline(mtl5_vulkan_srowsoftmax_spv, sizeof(mtl5_vulkan_srowsoftmax_spv),
                                       sizeof(rowsoftmax_shape), rowsoftmax_layout, rowsoftmax_pipeline); !e.empty())
         return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_srowsoftmax_inplace_spv, sizeof(mtl5_vulkan_srowsoftmax_inplace_spv),
+                                      sizeof(rowsoftmax_shape), rowsoftmax_inplace_layout, rowsoftmax_inplace_pipeline);
+        !e.empty())
+        return e;
     return {};
 }
 
@@ -562,6 +568,7 @@ void context::teardown() {
         vkDestroyPipeline(device, trsm_pipeline, nullptr);
         vkDestroyPipeline(device, rowreduce_pipeline, nullptr);
         vkDestroyPipeline(device, rowsoftmax_pipeline, nullptr);
+        vkDestroyPipeline(device, rowsoftmax_inplace_pipeline, nullptr);
         for (auto& row : gemm_pipeline)
             for (VkPipeline p : row) vkDestroyPipeline(device, p, nullptr);
         vkDestroyPipelineLayout(device, gemv_layout, nullptr);
@@ -570,6 +577,7 @@ void context::teardown() {
         vkDestroyPipelineLayout(device, trsm_layout, nullptr);
         vkDestroyPipelineLayout(device, rowreduce_layout, nullptr);
         vkDestroyPipelineLayout(device, rowsoftmax_layout, nullptr);
+        vkDestroyPipelineLayout(device, rowsoftmax_inplace_layout, nullptr);
         for (auto& row : gemm_layout)
             for (VkPipelineLayout l : row) vkDestroyPipelineLayout(device, l, nullptr);
         vkDestroyQueryPool(device, call_queries, nullptr);
@@ -590,6 +598,8 @@ void context::teardown() {
     rowreduce_layout   = VK_NULL_HANDLE;
     rowsoftmax_pipeline = VK_NULL_HANDLE;
     rowsoftmax_layout   = VK_NULL_HANDLE;
+    rowsoftmax_inplace_pipeline = VK_NULL_HANDLE;
+    rowsoftmax_inplace_layout   = VK_NULL_HANDLE;
     trsm_pipeline  = VK_NULL_HANDLE;
     trsm_layout    = VK_NULL_HANDLE;
     for (int i = 0; i < 2; ++i)
@@ -1392,7 +1402,7 @@ int kernel_of(VkPipeline pipeline) {
     if (pipeline == c.axpy_pipeline) return 3;
     if (pipeline == c.rowperm_pipeline) return 4;
     if (pipeline == c.rowreduce_pipeline) return 6;
-    if (pipeline == c.rowsoftmax_pipeline) return 7;
+    if (pipeline == c.rowsoftmax_pipeline || pipeline == c.rowsoftmax_inplace_pipeline) return 7;
     return 5;   // strsm.comp, the only other
 }
 
@@ -2237,7 +2247,9 @@ int mtl5_vulkan_srow_reduce(int op, std::size_t m, std::size_t n, int col_major,
 /// mask (masked != 0), over row i's columns j <= i + offset, with the rest
 /// of the row 0. x is stored row-major as x_rows x x_cols (n x m when
 /// x_col_major, else m x n), and y likewise. Offsets are in bytes. y may be
-/// x, for the softmax in place; any other overlap is the caller's to avoid.
+/// x, the same elements in the same layout, for the softmax in place, which
+/// runs srowsoftmax_inplace on the one buffer; any other overlap is the
+/// caller's to avoid.
 int mtl5_vulkan_srow_softmax(std::size_t m, std::size_t n, int masked, std::size_t offset,
                              int x_col_major, const void* x, std::size_t x_off, std::size_t x_rows, std::size_t x_cols,
                              int y_col_major, void* y, std::size_t y_off, std::size_t y_rows, std::size_t y_cols) {
@@ -2267,12 +2279,24 @@ int mtl5_vulkan_srow_softmax(std::size_t m, std::size_t n, int masked, std::size
                            static_cast<std::uint32_t>(x_cs),   static_cast<std::uint32_t>(y_off / 4),
                            static_cast<std::uint32_t>(y_rs),   static_cast<std::uint32_t>(y_cs),
                            static_cast<std::uint32_t>(masked != 0 ? 1 : 0), static_cast<std::uint32_t>(masked != 0 ? offset : 0)};
+    const operand y_op = operand_of({alloc_of(y), y_off / 4, y_rs, y_cs}, m, n, &shape.y_off);
+    const bool    in_place = x == y && x_off == y_off && x_col_major == y_col_major && x_cols == y_cols;
+    if (in_place) {
+        // The shader reads x through binding 2 at y's offset. Bindings 0 and
+        // 1 are not read: y is bound there too, with no offset to rebase.
+        operand unused = y_op;
+        unused.off = nullptr;
+        const operand ops[3] = {unused, unused, y_op};
+        return dispatch_locked(ctx().rowsoftmax_inplace_pipeline, ctx().rowsoftmax_inplace_layout, ops, &shape,
+                               sizeof shape, static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy),
+                               "mtl5_vulkan_srow_softmax");
+    }
     // Binding 1 is not read by the shader: X is bound there too, with no
     // offset to rebase (shape.x_off is rebased once, for binding 0).
     const operand x_op = operand_of({alloc_of(x), x_off / 4, x_rs, x_cs}, m, n, &shape.x_off);
     operand unused = x_op;
     unused.off = nullptr;
-    const operand ops[3] = {x_op, unused, operand_of({alloc_of(y), y_off / 4, y_rs, y_cs}, m, n, &shape.y_off)};
+    const operand ops[3] = {x_op, unused, y_op};
     return dispatch_locked(ctx().rowsoftmax_pipeline, ctx().rowsoftmax_layout, ops, &shape, sizeof shape,
                            static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy), "mtl5_vulkan_srow_softmax");
 }

@@ -800,7 +800,8 @@ if(MTL5_WITH_VULKAN)
     foreach(entry sgemm:sgemm sgemm_acc:sgemm:ACCUMULATE sgemm_staged:sgemm_staged
                   sgemm_staged_acc:sgemm_staged:ACCUMULATE sgemm_upd:sgemm:UPDATE
                   sgemm_staged_upd:sgemm_staged:UPDATE sgemv:sgemv saxpy2d:saxpy2d srowperm:srowperm strsm:strsm
-                  srowreduce:srowreduce srowsoftmax:srowsoftmax)
+                  srowreduce:srowreduce srowsoftmax:srowsoftmax
+                  srowsoftmax_inplace:srowsoftmax:INPLACE)
         string(REPLACE ":" ";" _parts "${entry}")
         list(GET _parts 0 _name)
         list(GET _parts 1 shader)

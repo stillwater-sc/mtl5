@@ -736,6 +736,31 @@ problem elementwise(size_class c) {
     return p;
 }
 
+/// The softmax of each row of a square matrix (#1120), checked against the
+/// formula row by row: one exponential per element, with a row maximum and
+/// a row sum around them.
+template <typename T>
+problem row_softmax(size_class c) {
+    const std::size_t n = n_mv(c);
+    struct S { mat::dense2D<T> X, Y; };
+    auto s = std::make_shared<S>(S{mat_of<T>(n, n, 131), mat::dense2D<T>(n, n)});
+    problem p{sq(n), 1.0 * n * n, 2.0 * n * n * sizeof(T), [] {}, [s] { mtl::row_softmax(s->X, s->Y); }, {}};
+    p.check = [s, n] {
+        error_tracker e(tol<T>(n), "rel err vs the formula per element");
+        for (std::size_t i = 0; i < n; ++i) {
+            long double mx = s->X(i, 0), sum = 0;
+            for (std::size_t j = 1; j < n; ++j) mx = std::max<long double>(mx, s->X(i, j));
+            for (std::size_t j = 0; j < n; ++j) sum += std::exp((long double)s->X(i, j) - mx);
+            for (std::size_t j = 0; j < n; ++j) {
+                const long double r = std::exp((long double)s->X(i, j) - mx) / sum;
+                e.add(s->Y(i, j), r, r);
+            }
+        }
+        return e.result();
+    };
+    return p;
+}
+
 inline void register_all(registry& r) {
     r.add("factor", "lu", "f64", lu<double>);
     r.add("factor", "lu", "f32", lu<float>);
@@ -766,6 +791,8 @@ inline void register_all(registry& r) {
     r.add("elementwise", "sin", "f64", elementwise<double, 2>);
     r.add("elementwise", "sqrt", "f64", elementwise<double, 3>);
     r.add("elementwise", "erf", "f64", elementwise<double, 4>);
+    r.add("elementwise", "row_softmax", "f64", row_softmax<double>);
+    r.add("elementwise", "row_softmax", "f32", row_softmax<float>);
 }
 
 } // namespace mtl::bench::platform::dense

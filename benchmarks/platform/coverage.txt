@@ -49,7 +49,7 @@ operation/normest1.hpp              via     sparse/expm_multiply # its degree se
 operation/expm_multiply.hpp         bench   sparse/expm_multiply
 operation/sum.hpp                   bench   blas1/sum/
 operation/row_reduce.hpp            class   blas1/sum/           # per-row sums and maxima: the same streaming reduction
-operation/row_softmax.hpp           class   elementwise/exp/     # an exp per element, with a row maximum and sum around it
+operation/row_softmax.hpp           bench   elementwise/row_softmax/
 operation/sum_dot_k.hpp             bench   blas1/dot_k3/
 operation/product.hpp               class   blas1/sum/           # the same reduction, * for +
 operation/trace.hpp                 class   blas1/sum/           # a strided reduction over n entries
