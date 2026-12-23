@@ -306,3 +306,26 @@ TEMPLATE_TEST_CASE("mult: a y over the matrix behind an expression reads it as i
     CHECK(y(0) == 6);
     CHECK(y(1) == 14);
 }
+
+TEST_CASE("mult: a float matrix times double vectors takes the generic gemv (issue 1133)", "[mult][1133]") {
+    // ?gemv takes a matrix and vectors of one type. With BLAS linked, a float
+    // matrix with double vectors reached the BLAS call and did not compile;
+    // the expression's dense copy above made A + A one. All three take the
+    // generic kernel.
+    mat::dense2D<float> A(2, 2);
+    mat::dense2D<float, one_rm> A1(2, 2);
+    A(0, 0) = A1(1, 1) = 1;
+    A(0, 1) = A1(1, 2) = 2;
+    A(1, 0) = A1(2, 1) = 3;
+    A(1, 1) = A1(2, 2) = 4;
+    vec::dense_vector<double> x(2, 1.0), y(2), y1(2), ye(2);
+    mult(A, x, y);
+    mult(A1, x, y1);
+    mult(A + A, x, ye);
+    CHECK(y(0) == 3);
+    CHECK(y(1) == 7);
+    CHECK(y1(0) == 3);
+    CHECK(y1(1) == 7);
+    CHECK(ye(0) == 6);
+    CHECK(ye(1) == 14);
+}

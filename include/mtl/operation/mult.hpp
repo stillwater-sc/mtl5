@@ -993,9 +993,14 @@ void mult(const M& A, const VIn& x, VOut& y) {
     } else {
 
 #ifdef MTL5_HAS_BLAS
+    // One element type, as the gemm's gate requires: ?gemv takes a float or
+    // a double matrix with vectors of its own type, so a float matrix with
+    // double vectors takes the generic kernel (it did not compile).
     if constexpr (interface::BlasDenseMatrix<M> &&
                   interface::BlasDenseVector<VIn> &&
-                  interface::BlasDenseVector<VOut>) {
+                  interface::BlasDenseVector<VOut> &&
+                  std::is_same_v<typename M::value_type, typename VIn::value_type> &&
+                  std::is_same_v<typename M::value_type, typename VOut::value_type>) {
         using T = typename M::value_type;
         // BLAS takes int dimensions: a larger matrix takes the paths below,
         // as symv, syrk, symm, ger and trmv do (issue 886); the cast truncated.
