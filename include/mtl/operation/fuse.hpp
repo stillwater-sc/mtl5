@@ -4,6 +4,7 @@
 #include <mtl/traits/is_expression.hpp>
 #include <mtl/concepts/matrix.hpp>
 #include <mtl/concepts/vector.hpp>
+#include <mtl/detail/index.hpp>
 #include <mtl/detail/same_object.hpp>
 #include <mtl/mat/dense2D.hpp>
 #include <mtl/mat/expr/expr_alias.hpp>
@@ -26,14 +27,16 @@ bool fused_reads_dest_elsewhere(const Dest& dest, const Expr& expr) {
     }
 }
 
-/// expr evaluated into a dense matrix of Dest's value type.
+/// expr evaluated into a zero-based dense matrix of Dest's value type, read
+/// from expr's own index base (issue 1142).
 template <typename Dest, typename Expr>
 mat::dense2D<typename Dest::value_type> fused_evaluate(const Expr& expr) {
     using V = typename Dest::value_type;
     mat::dense2D<V> tmp(expr.num_rows(), expr.num_cols());
+    constexpr auto eb = static_cast<typename Expr::size_type>(index_base_of<Expr>());
     for (typename Expr::size_type r = 0; r < expr.num_rows(); ++r)
         for (typename Expr::size_type c = 0; c < expr.num_cols(); ++c)
-            tmp(r, c) = static_cast<V>(expr(r, c));
+            tmp(r, c) = static_cast<V>(expr(r + eb, c + eb));
     return tmp;
 }
 
@@ -52,6 +55,9 @@ template <typename Dest, Matrix Expr>
 void fused_assign(Dest& dest, const Expr& expr) {
     using size_type = typename Expr::size_type;
     using dsize = typename Dest::size_type;
+    // dest and expr are each addressed from their own index base (issue 1142).
+    constexpr std::size_t db = detail::index_base_of<Dest>();
+    constexpr auto eb = static_cast<size_type>(detail::index_base_of<Expr>());
     const bool same_shape = static_cast<std::size_t>(dest.num_rows()) == static_cast<std::size_t>(expr.num_rows()) &&
                             static_cast<std::size_t>(dest.num_cols()) == static_cast<std::size_t>(expr.num_cols());
     if (!same_shape || detail::fused_reads_dest_elsewhere(dest, expr)) {
@@ -59,12 +65,13 @@ void fused_assign(Dest& dest, const Expr& expr) {
         dest.change_dim(static_cast<dsize>(tmp.num_rows()), static_cast<dsize>(tmp.num_cols()));
         for (std::size_t r = 0; r < tmp.num_rows(); ++r)
             for (std::size_t c = 0; c < tmp.num_cols(); ++c)
-                dest(static_cast<dsize>(r), static_cast<dsize>(c)) = tmp(r, c);
+                dest(static_cast<dsize>(r + db), static_cast<dsize>(c + db)) = tmp(r, c);
         return;
     }
     for (size_type r = 0; r < expr.num_rows(); ++r)
         for (size_type c = 0; c < expr.num_cols(); ++c)
-            dest(r, c) = static_cast<typename Dest::value_type>(expr(r, c));
+            dest(static_cast<dsize>(r + db), static_cast<dsize>(c + db)) =
+                static_cast<typename Dest::value_type>(expr(r + eb, c + eb));
 }
 
 /// Evaluate a vector expression into a pre-allocated target: dest = expr.
@@ -89,17 +96,20 @@ template <typename Dest, Matrix Expr>
 void fused_plus_assign(Dest& dest, const Expr& expr) {
     using size_type = typename Expr::size_type;
     using dsize = typename Dest::size_type;
+    constexpr std::size_t db = detail::index_base_of<Dest>();   // as in fused_assign
+    constexpr auto eb = static_cast<size_type>(detail::index_base_of<Expr>());
     assert(dest.num_rows() == expr.num_rows() && dest.num_cols() == expr.num_cols());
     if (detail::fused_reads_dest_elsewhere(dest, expr)) {
         const auto tmp = detail::fused_evaluate<Dest>(expr);
         for (std::size_t r = 0; r < tmp.num_rows(); ++r)
             for (std::size_t c = 0; c < tmp.num_cols(); ++c)
-                dest(static_cast<dsize>(r), static_cast<dsize>(c)) += tmp(r, c);
+                dest(static_cast<dsize>(r + db), static_cast<dsize>(c + db)) += tmp(r, c);
         return;
     }
     for (size_type r = 0; r < expr.num_rows(); ++r)
         for (size_type c = 0; c < expr.num_cols(); ++c)
-            dest(r, c) += static_cast<typename Dest::value_type>(expr(r, c));
+            dest(static_cast<dsize>(r + db), static_cast<dsize>(c + db)) +=
+                static_cast<typename Dest::value_type>(expr(r + eb, c + eb));
 }
 
 /// Evaluate a vector expression and add to target: dest += expr

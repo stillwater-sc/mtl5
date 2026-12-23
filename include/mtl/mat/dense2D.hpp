@@ -312,6 +312,11 @@ public:
     }
 
     // -- Expression template construction / assignment -------------------
+    // Each side is addressed from its own index base: the (r, c)-th element
+    // counted from 0 is read from expr at (r + eb, c + eb), eb its operands'
+    // base (detail::index_base_of), and written to this matrix at (r + tb,
+    // c + tb), tb its own. So D = 2.0 * Z works with D one-based and Z
+    // zero-based, and the other way round (issue 1142).
     template <typename Expr>
         requires (!read_only && host_access && Matrix<Expr> && traits::is_expression_v<Expr>
                   && std::convertible_to<typename Expr::value_type, Value>)
@@ -323,9 +328,11 @@ public:
         // independent, so the contiguous element chunking is bit-identical to the
         // serial nested loop, and a wide/short expression splits just like a tall
         // one (serial at MTL5_NUM_THREADS=1). See mtl/detail/ewise.hpp.
+        constexpr size_type tb = index_type::base;
+        constexpr auto eb = static_cast<size_type>(detail::index_base_of<Expr>());
         detail::parallel_ewise_2d(num_rows(), num_cols(), 1,
                                   [&](std::size_t r, std::size_t c) {
-            (*this)(r, c) = static_cast<Value>(expr(r, c));
+            (*this)(r + tb, c + tb) = static_cast<Value>(expr(r + eb, c + eb));
         });
     }
 
@@ -351,9 +358,11 @@ public:
         }
         change_dim(static_cast<size_type>(expr.num_rows()),
                    static_cast<size_type>(expr.num_cols()));
+        constexpr size_type tb = index_type::base;
+        constexpr auto eb = static_cast<size_type>(detail::index_base_of<Expr>());
         detail::parallel_ewise_2d(num_rows(), num_cols(), 1,
                                   [&](std::size_t r, std::size_t c) {
-            (*this)(r, c) = static_cast<Value>(expr(r, c));
+            (*this)(r + tb, c + tb) = static_cast<Value>(expr(r + eb, c + eb));
         });
         return *this;
     }
@@ -363,17 +372,19 @@ public:
                   && std::convertible_to<typename Expr::value_type, Value>)
     dense2D& operator+=(const Expr& expr) {
         assert(num_rows() == expr.num_rows() && num_cols() == expr.num_cols());
+        constexpr size_type tb = index_type::base;   // each side from its own base (issue 1142)
+        constexpr auto eb = static_cast<size_type>(detail::index_base_of<Expr>());
         if (reads_this_elsewhere(expr)) {   // as in operator=(expr)
             const dense2D tmp(expr);
             detail::parallel_ewise_2d(num_rows(), num_cols(), 1,
                                       [&](std::size_t r, std::size_t c) {
-                (*this)(r, c) += tmp(r, c);
+                (*this)(r + tb, c + tb) += tmp(r + tb, c + tb);
             });
             return *this;
         }
         detail::parallel_ewise_2d(num_rows(), num_cols(), 1,
                                   [&](std::size_t r, std::size_t c) {
-            (*this)(r, c) += static_cast<Value>(expr(r, c));
+            (*this)(r + tb, c + tb) += static_cast<Value>(expr(r + eb, c + eb));
         });
         return *this;
     }
@@ -383,17 +394,19 @@ public:
                   && std::convertible_to<typename Expr::value_type, Value>)
     dense2D& operator-=(const Expr& expr) {
         assert(num_rows() == expr.num_rows() && num_cols() == expr.num_cols());
+        constexpr size_type tb = index_type::base;   // each side from its own base (issue 1142)
+        constexpr auto eb = static_cast<size_type>(detail::index_base_of<Expr>());
         if (reads_this_elsewhere(expr)) {   // as in operator=(expr)
             const dense2D tmp(expr);
             detail::parallel_ewise_2d(num_rows(), num_cols(), 1,
                                       [&](std::size_t r, std::size_t c) {
-                (*this)(r, c) -= tmp(r, c);
+                (*this)(r + tb, c + tb) -= tmp(r + tb, c + tb);
             });
             return *this;
         }
         detail::parallel_ewise_2d(num_rows(), num_cols(), 1,
                                   [&](std::size_t r, std::size_t c) {
-            (*this)(r, c) -= static_cast<Value>(expr(r, c));
+            (*this)(r + tb, c + tb) -= static_cast<Value>(expr(r + eb, c + eb));
         });
         return *this;
     }
@@ -423,7 +436,8 @@ private:
     void assign_elements(const dense2D& src) {
         detail::parallel_ewise_2d(num_rows(), num_cols(), 1,
                                   [&](std::size_t r, std::size_t c) {
-            (*this)(r, c) = src(r, c);
+            constexpr size_type b = index_type::base;   // src has this type, so this base
+            (*this)(r + b, c + b) = src(r + b, c + b);
         });
     }
 
