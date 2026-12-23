@@ -282,3 +282,27 @@ TEST_CASE("mat_mat_times_expr: one-based operands count the inner index from 1 (
     for (std::size_t i = 0; i < 2; ++i)
         for (std::size_t j = 0; j < 2; ++j) CHECK(P(i + 1, j + 1) == want(i, j, 3, 2));
 }
+
+TEMPLATE_TEST_CASE("mult: a y over the matrix behind an expression reads it as it was (issue 1133)", "[mult][1133]",
+                   (mat::dense2D<double>), (mat::dense2D<double, one_rm>)) {
+    // y is A's second row. Read lazily, the kernel wrote y(0) into A before
+    // it read that row: [6, 20] for [6, 14]. The gemv now evaluates the
+    // expression into a dense copy first, as the gemm does (issue 886).
+    constexpr std::size_t b = base_of<TestType>();
+    TestType A(2, 2);
+    A(0 + b, 0 + b) = 1;
+    A(0 + b, 1 + b) = 2;
+    A(1 + b, 0 + b) = 3;
+    A(1 + b, 1 + b) = 4;
+    vec::dense_vector<double> x(2, 1.0);
+    vec::dense_vector<double> y(2, A.data() + 2);
+    mult(A + A, x, y);
+    CHECK(y(0) == 6);
+    CHECK(y(1) == 14);
+    CHECK(A(1 + b, 0 + b) == 6);   // y wrote A's storage
+    A(1 + b, 0 + b) = 3;
+    A(1 + b, 1 + b) = 4;
+    mult<long double>(A + A, x, y);   // the scalar kernel
+    CHECK(y(0) == 6);
+    CHECK(y(1) == 14);
+}

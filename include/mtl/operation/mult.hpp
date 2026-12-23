@@ -876,6 +876,49 @@ struct zero_based_operand<mat::dense2D<V, P>> {
     auto& get() { return v; }
 };
 
+/// Whether an operand is, or views, a lazy expression: an expression type, or a
+/// view (anything with base(): trans, hermitian, the triangular and banded
+/// views) whose base is one. storage_overlaps finds no storage behind an
+/// expression, so such an operand that reads C is not seen to alias it
+/// (issue 886): auto E = C + C; gemmt(1, S, trans(E), 0, C).
+template <typename T>
+constexpr bool holds_expression() {
+    if constexpr (traits::is_expression_v<T>) {
+        return true;
+    } else if constexpr (requires(const T& t) { t.base(); }) {
+        return holds_expression<std::remove_cvref_t<decltype(std::declval<const T&>().base())>>();
+    } else {
+        return false;
+    }
+}
+template <typename T>
+inline constexpr bool holds_expression_v = holds_expression<std::remove_cvref_t<T>>();
+
+/// An owning dense copy of a matrix operand, in its own element type: what an
+/// expression operand is evaluated into before a kernel that writes C runs.
+///
+/// A sparse expression is densified too: mult(S + S, B, C) or mult(2.0 * S,
+/// B, C) with a compressed2D S allocates an m x k dense2D, where the operand
+/// was once read lazily. That is the chosen trade (issue 909, option a): the
+/// copy is what lets storage_overlaps see the operand's storage, so that
+/// mult(S, C + C, C) cannot read C while writing it (issue 886). A caller with
+/// a large sparse expression forms the sparse matrix itself first (there is
+/// no expression-to-compressed2D evaluation): a copy of S with its values
+/// scaled for 2.0 * S, or an inserter for a sum. A compressed2D operand is
+/// not copied.
+///
+/// The copy is zero-based, whatever A's index base (issue 1133).
+template <typename M>
+mat::dense2D<typename M::value_type> dense_copy(const M& A) {
+    using SZ = typename M::size_type;
+    constexpr auto b = static_cast<SZ>(index_base_of<M>());
+    mat::dense2D<typename M::value_type> D(A.num_rows(), A.num_cols());
+    for (SZ r = 0; r < A.num_rows(); ++r)
+        for (SZ c = 0; c < A.num_cols(); ++c)
+            D(r, c) = A(r + b, c + b);
+    return D;
+}
+
 } // namespace detail
 
 namespace traits {
@@ -910,9 +953,18 @@ template <typename Accumulator = void, Matrix M, Vector VIn, Vector VOut>
 void mult(const M& A, const VIn& x, VOut& y) {
     assert(A.num_cols() == x.size());
     assert(A.num_rows() == y.size());
-    // A one-based A is multiplied through a zero-based view of its elements:
-    // every path below addresses A from index 0 (issue 1133).
-    if constexpr (detail::one_based_v<M>) {
+    // A lazy expression operand (A + A, 2 * A, ...), or a view of one, is
+    // evaluated once into a dense matrix first, as the matrix-matrix mult
+    // does (issue 886): storage_overlaps can't see the storage behind it, so
+    // a y over that storage was written while the kernel still read it. The
+    // copy reads the expression from its index base (issue 1133).
+    if constexpr (detail::holds_expression_v<M>) {
+        const auto Am = detail::dense_copy(A);
+        mult<Accumulator>(Am, x, y);
+        return;
+    } else if constexpr (detail::one_based_v<M>) {
+        // A one-based A is multiplied through a zero-based view of its
+        // elements: every path below addresses A from index 0 (issue 1133).
         detail::zero_based_operand<const M> a(A);
         mult<Accumulator>(a.get(), x, y);
         return;
@@ -1070,48 +1122,6 @@ void mult_mat_via_temporary(MC& C, F&& compute) {
     C = t;
 }
 
-/// Whether an operand is, or views, a lazy expression: an expression type, or a
-/// view (anything with base(): trans, hermitian, the triangular and banded
-/// views) whose base is one. storage_overlaps finds no storage behind an
-/// expression, so such an operand that reads C is not seen to alias it
-/// (issue 886): auto E = C + C; gemmt(1, S, trans(E), 0, C).
-template <typename T>
-constexpr bool holds_expression() {
-    if constexpr (traits::is_expression_v<T>) {
-        return true;
-    } else if constexpr (requires(const T& t) { t.base(); }) {
-        return holds_expression<std::remove_cvref_t<decltype(std::declval<const T&>().base())>>();
-    } else {
-        return false;
-    }
-}
-template <typename T>
-inline constexpr bool holds_expression_v = holds_expression<std::remove_cvref_t<T>>();
-
-/// An owning dense copy of a matrix operand, in its own element type: what an
-/// expression operand is evaluated into before a kernel that writes C runs.
-///
-/// A sparse expression is densified too: mult(S + S, B, C) or mult(2.0 * S,
-/// B, C) with a compressed2D S allocates an m x k dense2D, where the operand
-/// was once read lazily. That is the chosen trade (issue 909, option a): the
-/// copy is what lets storage_overlaps see the operand's storage, so that
-/// mult(S, C + C, C) cannot read C while writing it (issue 886). A caller with
-/// a large sparse expression forms the sparse matrix itself first (there is
-/// no expression-to-compressed2D evaluation): a copy of S with its values
-/// scaled for 2.0 * S, or an inserter for a sum. A compressed2D operand is
-/// not copied.
-///
-/// The copy is zero-based, whatever A's index base (issue 1133).
-template <typename M>
-mat::dense2D<typename M::value_type> dense_copy(const M& A) {
-    using SZ = typename M::size_type;
-    constexpr auto b = static_cast<SZ>(index_base_of<M>());
-    mat::dense2D<typename M::value_type> D(A.num_rows(), A.num_cols());
-    for (SZ r = 0; r < A.num_rows(); ++r)
-        for (SZ c = 0; c < A.num_cols(); ++c)
-            D(r, c) = A(r + b, c + b);
-    return D;
-}
 
 /// Whether mult can route an aliased C through mult_mat_via_temporary: C's
 /// type can be made at C's size and copy-assigned. Every matrix mult writes
