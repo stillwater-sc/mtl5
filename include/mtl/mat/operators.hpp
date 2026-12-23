@@ -4,6 +4,7 @@
 #include <cassert>
 #include <algorithm>
 #include <cstddef>
+#include <mtl/detail/index.hpp>   // index_base_of
 #include <mtl/detail/thread_pool.hpp>
 #include <mtl/detail/wrapping_arithmetic.hpp>
 #include <mtl/interface/dispatch_traits.hpp>   // interface::row_grain
@@ -101,11 +102,15 @@ template <Matrix M, Vector V>
 auto operator*(const M& A, const V& x) {
     assert(A.num_cols() == x.size());
     using result_t = std::common_type_t<typename M::value_type, typename V::value_type>;
+    using SZ = typename M::size_type;
+    // A(r + b, c + b) is element (r, c) counted from zero, whatever A's index
+    // base: a one-based A was read from to_internal(0) (issue 1133).
+    constexpr auto b = static_cast<SZ>(::mtl::detail::index_base_of<M>());
     vec::dense_vector<result_t> y(A.num_rows());
-    for (typename M::size_type r = 0; r < A.num_rows(); ++r) {
+    for (SZ r = 0; r < A.num_rows(); ++r) {
         auto acc = math::zero<result_t>();
-        for (typename M::size_type c = 0; c < A.num_cols(); ++c) {
-            acc = detail::generic_fma<result_t>(acc, A(r, c), x(c));
+        for (SZ c = 0; c < A.num_cols(); ++c) {
+            acc = detail::generic_fma<result_t>(acc, A(r + b, c + b), x(c));
         }
         y(r) = acc;
     }

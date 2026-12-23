@@ -793,7 +793,141 @@ void mult_via_temporary(VOut& y, F&& compute) {
     for (std::size_t i = 0; i < static_cast<std::size_t>(y.size()); ++i) y(i) = t(i);
 }
 
+/// Whether M's element access starts at 1: a dense2D with f_index, or a view
+/// that passes its indices through to one, such as trans(A) or upper(A)
+/// (issue 1133). Every kernel below addresses its operands from index 0.
+template <typename M>
+inline constexpr bool one_based_v = index_base_of<std::remove_cvref_t<M>>() != 0;
+
+/// A dense2D's elements seen from index 0: a non-owning dense2D over the same
+/// storage, in the same orientation and memory space, read-only for an input.
+/// dense2D stores no padding, so (rows, cols, data()) is the same layout. The
+/// view shares the operand's storage, so the overlap checks still see it, and
+/// it is a dense2D, so BLAS and the SIMD kernels still take it.
+template <typename V, typename P>
+auto zero_based_view(const mat::dense2D<V, P>& A) {
+    using params = mat::parameters<typename P::orientation, c_index, mat::non_fixed::dimensions, tag::read_only,
+                                   typename P::size_type, ::mtl::detail::memory_space_of_t<P>>;
+    return mat::dense2D<V, params>(static_cast<typename params::size_type>(A.num_rows()),
+                                   static_cast<typename params::size_type>(A.num_cols()), A.data());
+}
+template <typename V, typename P>
+    requires (!std::is_same_v<typename P::storage, tag::read_only>)
+auto zero_based_view(mat::dense2D<V, P>& A) {
+    using params = mat::parameters<typename P::orientation, c_index, mat::non_fixed::dimensions, tag::on_heap,
+                                   typename P::size_type, ::mtl::detail::memory_space_of_t<P>>;
+    return mat::dense2D<V, params>(static_cast<typename params::size_type>(A.num_rows()),
+                                   static_cast<typename params::size_type>(A.num_cols()), A.data());
+}
+
+/// Any other one-based input (a view over a one-based dense2D) seen from index
+/// 0: element (r, c) is m(r + b, c + b). It is a view of m, so the overlap
+/// checks see m's storage through base(), and it declares its own base.
+template <typename M>
+class zero_based_indices {
+public:
+    using value_type = typename M::value_type;
+    using size_type  = typename M::size_type;
+    static constexpr std::size_t index_base = 0;
+
+    explicit zero_based_indices(const M& m) : m_(m) {}
+    value_type operator()(size_type r, size_type c) const { return m_(r + b, c + b); }
+    size_type num_rows() const { return m_.num_rows(); }
+    size_type num_cols() const { return m_.num_cols(); }
+    size_type size() const { return m_.size(); }
+    const M& base() const { return m_; }
+
+private:
+    static constexpr auto b = static_cast<size_type>(index_base_of<M>());
+    const M& m_;
+};
+
+/// An operand of mult as the kernels take it: itself, unless it is one-based
+/// (one_based_v), in which case get() sees the same elements from index 0.
+/// It holds references to the operand, so it lives only for the call.
+template <typename M>
+struct zero_based_operand {
+    M& m;
+    explicit zero_based_operand(M& x) : m(x) {}
+    M& get() { return m; }
+};
+template <typename M>
+    requires (one_based_v<M>)
+struct zero_based_operand<const M> {
+    zero_based_indices<M> v;
+    explicit zero_based_operand(const M& x) : v(x) {}
+    zero_based_operand(const zero_based_operand&) = delete;
+    const auto& get() { return v; }
+};
+template <typename V, typename P>
+    requires (P::index_type::base != 0)
+struct zero_based_operand<const mat::dense2D<V, P>> {
+    decltype(zero_based_view(std::declval<const mat::dense2D<V, P>&>())) v;
+    explicit zero_based_operand(const mat::dense2D<V, P>& x) : v(zero_based_view(x)) {}
+    zero_based_operand(const zero_based_operand&) = delete;
+    const auto& get() { return v; }
+};
+template <typename V, typename P>
+    requires (P::index_type::base != 0 && !std::is_same_v<typename P::storage, tag::read_only>)
+struct zero_based_operand<mat::dense2D<V, P>> {
+    decltype(zero_based_view(std::declval<mat::dense2D<V, P>&>())) v;
+    explicit zero_based_operand(mat::dense2D<V, P>& x) : v(zero_based_view(x)) {}
+    zero_based_operand(const zero_based_operand&) = delete;
+    auto& get() { return v; }
+};
+
+/// Whether an operand is, or views, a lazy expression: an expression type, or a
+/// view (anything with base(): trans, hermitian, the triangular and banded
+/// views) whose base is one. storage_overlaps finds no storage behind an
+/// expression, so such an operand that reads C is not seen to alias it
+/// (issue 886): auto E = C + C; gemmt(1, S, trans(E), 0, C).
+template <typename T>
+constexpr bool holds_expression() {
+    if constexpr (traits::is_expression_v<T>) {
+        return true;
+    } else if constexpr (requires(const T& t) { t.base(); }) {
+        return holds_expression<std::remove_cvref_t<decltype(std::declval<const T&>().base())>>();
+    } else {
+        return false;
+    }
+}
+template <typename T>
+inline constexpr bool holds_expression_v = holds_expression<std::remove_cvref_t<T>>();
+
+/// An owning dense copy of a matrix operand, in its own element type: what an
+/// expression operand is evaluated into before a kernel that writes C runs.
+///
+/// A sparse expression is densified too: mult(S + S, B, C) or mult(2.0 * S,
+/// B, C) with a compressed2D S allocates an m x k dense2D, where the operand
+/// was once read lazily. That is the chosen trade (issue 909, option a): the
+/// copy is what lets storage_overlaps see the operand's storage, so that
+/// mult(S, C + C, C) cannot read C while writing it (issue 886). A caller with
+/// a large sparse expression forms the sparse matrix itself first (there is
+/// no expression-to-compressed2D evaluation): a copy of S with its values
+/// scaled for 2.0 * S, or an inserter for a sum. A compressed2D operand is
+/// not copied.
+///
+/// The copy is zero-based, whatever A's index base (issue 1133).
+template <typename M>
+mat::dense2D<typename M::value_type> dense_copy(const M& A) {
+    using SZ = typename M::size_type;
+    constexpr auto b = static_cast<SZ>(index_base_of<M>());
+    mat::dense2D<typename M::value_type> D(A.num_rows(), A.num_cols());
+    for (SZ r = 0; r < A.num_rows(); ++r)
+        for (SZ c = 0; c < A.num_cols(); ++c)
+            D(r, c) = A(r + b, c + b);
+    return D;
+}
+
 } // namespace detail
+
+namespace traits {
+/// The adaptor has its operand's category.
+template <typename M>
+struct category<::mtl::detail::zero_based_indices<M>> {
+    using type = category_t<M>;
+};
+} // namespace traits
 
 /// y = A^T x for a transposed compressed2D. A y that shares storage with x or
 /// with the matrix's values is computed through a temporary, in every build
@@ -819,6 +953,22 @@ template <typename Accumulator = void, Matrix M, Vector VIn, Vector VOut>
 void mult(const M& A, const VIn& x, VOut& y) {
     assert(A.num_cols() == x.size());
     assert(A.num_rows() == y.size());
+    // A lazy expression operand (A + A, 2 * A, ...), or a view of one, is
+    // evaluated once into a dense matrix first, as the matrix-matrix mult
+    // does (issue 886): storage_overlaps can't see the storage behind it, so
+    // a y over that storage was written while the kernel still read it. The
+    // copy reads the expression from its index base (issue 1133).
+    if constexpr (detail::holds_expression_v<M>) {
+        const auto Am = detail::dense_copy(A);
+        mult<Accumulator>(Am, x, y);
+        return;
+    } else if constexpr (detail::one_based_v<M>) {
+        // A one-based A is multiplied through a zero-based view of its
+        // elements: every path below addresses A from index 0 (issue 1133).
+        detail::zero_based_operand<const M> a(A);
+        mult<Accumulator>(a.get(), x, y);
+        return;
+    } else {
 #ifdef MTL5_HAS_DEVICE_BACKEND
     // Operands all in one backend's memory run on its device (#1017); the
     // backend handles aliasing itself, since the host's overlap check cannot
@@ -843,9 +993,14 @@ void mult(const M& A, const VIn& x, VOut& y) {
     } else {
 
 #ifdef MTL5_HAS_BLAS
+    // One element type, as the gemm's gate requires: ?gemv takes a float or
+    // a double matrix with vectors of its own type, so a float matrix with
+    // double vectors takes the generic kernel (it did not compile).
     if constexpr (interface::BlasDenseMatrix<M> &&
                   interface::BlasDenseVector<VIn> &&
-                  interface::BlasDenseVector<VOut>) {
+                  interface::BlasDenseVector<VOut> &&
+                  std::is_same_v<typename M::value_type, typename VIn::value_type> &&
+                  std::is_same_v<typename M::value_type, typename VOut::value_type>) {
         using T = typename M::value_type;
         // BLAS takes int dimensions: a larger matrix takes the paths below,
         // as symv, syrk, symm, ger and trmv do (issue 886); the cast truncated.
@@ -932,6 +1087,7 @@ void mult(const M& A, const VIn& x, VOut& y) {
     MTL5_DISPATCH_HIT(gemv_generic);
     detail::mult_generic_par(A, x, y);
     }
+    }
 }
 
 namespace detail {
@@ -971,44 +1127,6 @@ void mult_mat_via_temporary(MC& C, F&& compute) {
     C = t;
 }
 
-/// Whether an operand is, or views, a lazy expression: an expression type, or a
-/// view (anything with base(): trans, hermitian, the triangular and banded
-/// views) whose base is one. storage_overlaps finds no storage behind an
-/// expression, so such an operand that reads C is not seen to alias it
-/// (issue 886): auto E = C + C; gemmt(1, S, trans(E), 0, C).
-template <typename T>
-constexpr bool holds_expression() {
-    if constexpr (traits::is_expression_v<T>) {
-        return true;
-    } else if constexpr (requires(const T& t) { t.base(); }) {
-        return holds_expression<std::remove_cvref_t<decltype(std::declval<const T&>().base())>>();
-    } else {
-        return false;
-    }
-}
-template <typename T>
-inline constexpr bool holds_expression_v = holds_expression<std::remove_cvref_t<T>>();
-
-/// An owning dense copy of a matrix operand, in its own element type: what an
-/// expression operand is evaluated into before a kernel that writes C runs.
-///
-/// A sparse expression is densified too: mult(S + S, B, C) or mult(2.0 * S,
-/// B, C) with a compressed2D S allocates an m x k dense2D, where the operand
-/// was once read lazily. That is the chosen trade (issue 909, option a): the
-/// copy is what lets storage_overlaps see the operand's storage, so that
-/// mult(S, C + C, C) cannot read C while writing it (issue 886). A caller with
-/// a large sparse expression forms the sparse matrix itself first (there is
-/// no expression-to-compressed2D evaluation): a copy of S with its values
-/// scaled for 2.0 * S, or an inserter for a sum. A compressed2D operand is
-/// not copied.
-template <typename M>
-mat::dense2D<typename M::value_type> dense_copy(const M& A) {
-    mat::dense2D<typename M::value_type> D(A.num_rows(), A.num_cols());
-    for (typename M::size_type r = 0; r < A.num_rows(); ++r)
-        for (typename M::size_type c = 0; c < A.num_cols(); ++c)
-            D(r, c) = A(r, c);
-    return D;
-}
 
 /// Whether mult can route an aliased C through mult_mat_via_temporary: C's
 /// type can be made at C's size and copy-assigned. Every matrix mult writes
@@ -1033,6 +1151,19 @@ void mult(const MA& A, const MB& B, MC& C) {
     assert(A.num_cols() == B.num_rows());
     assert(A.num_rows() == C.num_rows());
     assert(B.num_cols() == C.num_cols());
+    // One-based operands are multiplied through zero-based views of their
+    // elements: every path below addresses them from index 0 (issue 1133).
+    // An expression is left to the dense copy below, which reads it from its
+    // base, so that the overlap checks see the copy's storage.
+    if constexpr ((detail::one_based_v<MA> && !detail::holds_expression_v<MA>) ||
+                  (detail::one_based_v<MB> && !detail::holds_expression_v<MB>) ||
+                  detail::one_based_v<MC>) {
+        detail::zero_based_operand<const MA> a(A);
+        detail::zero_based_operand<const MB> b(B);
+        detail::zero_based_operand<MC> c(C);
+        mult<Accumulator>(a.get(), b.get(), c.get());
+        return;
+    }
 #ifdef MTL5_HAS_DEVICE_BACKEND
     // Operands all in one backend's memory run on its device (#1017); the
     // backend handles aliasing itself.

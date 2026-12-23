@@ -5,6 +5,7 @@
 #include <cassert>
 #include <cstddef>
 #include <type_traits>
+#include <mtl/detail/index.hpp>   // index_base_of
 #include <mtl/traits/is_expression.hpp>
 #include <mtl/traits/category.hpp>
 #include <mtl/traits/ashape.hpp>
@@ -36,9 +37,12 @@ public:
     size_type size()     const { return num_rows() * num_cols(); }
 
     value_type operator()(size_type r, size_type c) const {
+        // The inner index counts from the operands' base, as r and c do
+        // (issue 1133); index_base_of refuses operands of different bases.
+        constexpr auto b = static_cast<size_type>(::mtl::detail::index_base_of<mat_mat_times_expr>());
         auto acc = math::zero<value_type>();
         for (size_type k = 0; k < e1_.num_cols(); ++k)
-            acc += static_cast<value_type>(e1_(r, k)) * static_cast<value_type>(e2_(k, c));
+            acc += static_cast<value_type>(e1_(r, k + b)) * static_cast<value_type>(e2_(k + b, c));
         return acc;
     }
 

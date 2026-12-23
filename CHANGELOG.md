@@ -5,6 +5,26 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`mult` and `A * x` take one-based (`f_index`) dense operands** (issue 1133). Every gemm and gemv kernel addressed its operands from index 0, which for `f_index` is `to_internal(0) = SIZE_MAX`. A one-based `A`, `B` or `C`, or a view of one (`trans`, `upper`, `lower`, `strict_upper`, `hermitian`, `banded`), threw `std::out_of_range` with bounds checking on and was undefined behaviour without it.
+  - **A one-based dense2D** goes into `mult(A, B, C)` and `mult(A, x, y)` as a zero-based, non-owning view of its elements, before any dispatch. So the generic, threaded, BLAS, SIMD and device paths all take it. The view shares the operand's storage, so a `C` over `A` still goes through a temporary.
+  - **A view of one** is read through an adaptor that shifts its indices by the base, on the generic path.
+  - **An expression over one** (`2.0 * A`, `A + A`, `-A`) has its operands' base. The gemm's dense copy of an expression operand reads it from that base. `mat_mat_times_expr` counts its inner index from it. An elementwise expression over operands of different bases does not compile: it reads both at the same indices.
+  - **The gemv evaluates an expression operand into a dense copy first**, as the gemm does (issue 886). `storage_overlaps` cannot see the storage behind an expression, so `mult(A + A, x, y)` with a `y` over `A`'s storage wrote `y` while still reading `A`: `[6, 20]` for `[6, 14]`. This held for zero-based operands too.
+  - **The gemv's BLAS gate requires one element type**, as the gemm's does. With BLAS linked, a `float` matrix with `double` vectors reached `?gemv`, which has no such overload, and did not compile. It now takes the generic kernel.
+  - **`A * x`**, its own loop, reads `A` from its index base.
+  - **The quantized gemm** (`operation/block_mult.hpp`) takes a one-based `X` too, dense or a view; it already took a one-based `Y`.
+  - **`detail::index_base_of<M>()`** moved from `operation/row_reduce.hpp` to `detail/index.hpp`, so `A * x` can use it. It now honours a type's own `index_base`. `map_view` declares 0, since its indices are positions in its maps: `row_sum` of a `mapped` one-based matrix read one past each map.
+  - **`mapped`** checks a map entry against the matrix's own indices: 1 to n for a one-based matrix. It rejected n and accepted 0.
+  - Tests: `tests/unit/operation/test_mult_one_based.cpp` covers:
+    - the issue's table one operand at a time and all at once, in float, double and int32;
+    - both orientations, and sizes past the small-matrix paths;
+    - the views above, expressions, `A * B`, `A * x` and `mult(A, A, A)`;
+    - `mapped` over a one-based matrix.
+
+    `test_block_gemm.cpp` adds a one-based `X` and a transposed one. `compile_fail/mult_mixed_index_base_expression.cpp` checks the refusal. Every new case fails without the fix.
+
 ## [5.30.0] - 2026-12-21
 
 Features since 5.29.0, so it is a minor release. The main one is the device operations a transformer stage needs on a GPU (for branes-ai/embodied-ai-workloads#6), each on the host and on the CUDA, HIP, Metal and Vulkan backends:

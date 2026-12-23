@@ -100,8 +100,7 @@ TEMPLATE_LIST_TEST_CASE("block gemm on the host: W X against the decoded weights
         CHECK(mismatches(V, X, Y, 1e-13) == 0);
     }
     SECTION("a one-based Y") {
-        // Y alone: the copy-out writes it. The tile product is mult()'s,
-        // whose dense kernels take zero-based operands.
+        // Y alone: the copy-out writes it.
         using one = mat::parameters<tag::row_major, mtl::detail::f_index>;
         mat::dense2D<float, one> Y(m, n);
         mat::dense2D<float> X0(k, n), Y0(m, n);
@@ -110,6 +109,28 @@ TEMPLATE_LIST_TEST_CASE("block gemm on the host: W X against the decoded weights
         for (std::size_t i = 0; i < m; ++i)
             for (std::size_t j = 0; j < n; ++j) Y0(i, j) = Y(i + 1, j + 1);
         CHECK(mismatches(V, X0, Y0, 1e-5) == 0);
+    }
+    SECTION("a one-based X, and X and Y both one-based (issue 1133)") {
+        using one = mat::parameters<tag::row_major, mtl::detail::f_index>;
+        mat::dense2D<float> X0(k, n), Y0(m, n);
+        fill(X0, 9);
+        mat::dense2D<float, one> X(k, n), Y1(m, n);
+        for (std::size_t i = 0; i < k; ++i)
+            for (std::size_t j = 0; j < n; ++j) X(i + 1, j + 1) = X0(i, j);
+        mat::dense2D<float> Y(m, n);
+        mult(V, X, Y);
+        CHECK(mismatches(V, X0, Y, 1e-5) == 0);
+        mult(V, X, Y1);
+        for (std::size_t i = 0; i < m; ++i)
+            for (std::size_t j = 0; j < n; ++j) Y0(i, j) = Y1(i + 1, j + 1);
+        CHECK(mismatches(V, X0, Y0, 1e-5) == 0);
+        // A view of a one-based X is copied from its base.
+        mat::dense2D<float, one> Xt(n, k);
+        for (std::size_t i = 0; i < k; ++i)
+            for (std::size_t j = 0; j < n; ++j) Xt(j + 1, i + 1) = X0(i, j);
+        mat::dense2D<float> Yt(m, n);
+        mult(V, trans(Xt), Yt);
+        CHECK(mismatches(V, X0, Yt, 1e-5) == 0);
     }
     SECTION("block_matrix on the host is the view's product") {
         const mat::block_matrix<S> W(V);
