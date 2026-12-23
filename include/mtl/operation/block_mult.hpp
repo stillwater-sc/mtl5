@@ -110,10 +110,12 @@ void mult(const mat::block_matrix_view<S>& W, const MX& X, MY& Y) {
     // storage_overlaps cannot see the storage an expression reads.
     if constexpr (!detail::block_gemm_dense<MX>::value) {
         if (m == 0 || n == 0) return;
+        constexpr std::size_t bx = ::mtl::detail::index_base_of<MX>();   // X's first index
         mat::dense2D<T> x(k, n);
         for (std::size_t i = 0; i < k; ++i)
             for (std::size_t j = 0; j < n; ++j)
-                x(i, j) = static_cast<T>(X(static_cast<typename MX::size_type>(i), static_cast<typename MX::size_type>(j)));
+                x(i, j) = static_cast<T>(X(static_cast<typename MX::size_type>(i + bx),
+                                           static_cast<typename MX::size_type>(j + bx)));
         mult(W, x, Y);
         return;
     } else {

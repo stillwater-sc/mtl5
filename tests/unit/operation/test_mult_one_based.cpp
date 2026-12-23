@@ -244,3 +244,41 @@ TEST_CASE("mapped: a map over a one-based matrix holds its indices (issue 1133)"
     CHECK(r(0) == 17);
     CHECK(r(1) == 5);
 }
+
+TEST_CASE("mult: expressions over one-based matrices (issue 1133)", "[mult][1133]") {
+    // An expression has its operands' base: 2.0 * A, A + A and -A over a
+    // one-based A are read from 1, and the gemm's dense copy of them is
+    // zero-based.
+    using O = mat::dense2D<double, one_rm>;
+    const auto A = make_a<O>(2, 3);
+    const auto A0 = make_a<mat::dense2D<double>>(2, 3);
+    const auto B = make_b<mat::dense2D<double>>(3, 2);
+    const auto B1 = make_b<O>(3, 2);
+    vec::dense_vector<double> x(3, 1.0), y(2);
+
+    mat::dense2D<double> C(2, 2), C2(2, 2);
+    mult(2.0 * A, B, C);
+    mult(A0, B, C2);
+    O C1(2, 2);
+    mult(A + A, B1, C1);   // a one-based C too: the adaptor, then the dense copy
+    for (std::size_t i = 0; i < 2; ++i)
+        for (std::size_t j = 0; j < 2; ++j) {
+            CHECK(C(i, j) == 2 * C2(i, j));
+            CHECK(C1(i + 1, j + 1) == 2 * C2(i, j));
+        }
+    mult(-A, x, y);
+    CHECK(y(0) == -6);
+    CHECK(y(1) == -9);
+    const vec::dense_vector<double> z = (A + A) * x;
+    CHECK(z(0) == 12);
+    CHECK(z(1) == 18);
+}
+
+TEST_CASE("mat_mat_times_expr: one-based operands count the inner index from 1 (issue 1133)", "[mult][1133]") {
+    using O = mat::dense2D<double, one_rm>;
+    const auto A = make_a<O>(2, 3);
+    const auto B = make_b<O>(3, 2);
+    const mat::expr::mat_mat_times_expr<const O&, const O&> P(A, B);
+    for (std::size_t i = 0; i < 2; ++i)
+        for (std::size_t j = 0; j < 2; ++j) CHECK(P(i + 1, j + 1) == want(i, j, 3, 2));
+}

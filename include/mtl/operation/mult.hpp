@@ -1100,12 +1100,16 @@ inline constexpr bool holds_expression_v = holds_expression<std::remove_cvref_t<
 /// no expression-to-compressed2D evaluation): a copy of S with its values
 /// scaled for 2.0 * S, or an inserter for a sum. A compressed2D operand is
 /// not copied.
+///
+/// The copy is zero-based, whatever A's index base (issue 1133).
 template <typename M>
 mat::dense2D<typename M::value_type> dense_copy(const M& A) {
+    using SZ = typename M::size_type;
+    constexpr auto b = static_cast<SZ>(index_base_of<M>());
     mat::dense2D<typename M::value_type> D(A.num_rows(), A.num_cols());
-    for (typename M::size_type r = 0; r < A.num_rows(); ++r)
-        for (typename M::size_type c = 0; c < A.num_cols(); ++c)
-            D(r, c) = A(r, c);
+    for (SZ r = 0; r < A.num_rows(); ++r)
+        for (SZ c = 0; c < A.num_cols(); ++c)
+            D(r, c) = A(r + b, c + b);
     return D;
 }
 
@@ -1134,7 +1138,10 @@ void mult(const MA& A, const MB& B, MC& C) {
     assert(B.num_cols() == C.num_cols());
     // One-based operands are multiplied through zero-based views of their
     // elements: every path below addresses them from index 0 (issue 1133).
-    if constexpr (detail::one_based_v<MA> || detail::one_based_v<MB> ||
+    // An expression is left to the dense copy below, which reads it from its
+    // base, so that the overlap checks see the copy's storage.
+    if constexpr ((detail::one_based_v<MA> && !detail::holds_expression_v<MA>) ||
+                  (detail::one_based_v<MB> && !detail::holds_expression_v<MB>) ||
                   detail::one_based_v<MC>) {
         detail::zero_based_operand<const MA> a(A);
         detail::zero_based_operand<const MB> b(B);

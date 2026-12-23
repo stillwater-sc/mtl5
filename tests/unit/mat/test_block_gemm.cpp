@@ -124,6 +124,13 @@ TEMPLATE_LIST_TEST_CASE("block gemm on the host: W X against the decoded weights
         for (std::size_t i = 0; i < m; ++i)
             for (std::size_t j = 0; j < n; ++j) Y0(i, j) = Y1(i + 1, j + 1);
         CHECK(mismatches(V, X0, Y0, 1e-5) == 0);
+        // A view of a one-based X is copied from its base.
+        mat::dense2D<float, one> Xt(n, k);
+        for (std::size_t i = 0; i < k; ++i)
+            for (std::size_t j = 0; j < n; ++j) Xt(j + 1, i + 1) = X0(i, j);
+        mat::dense2D<float> Yt(m, n);
+        mult(V, trans(Xt), Yt);
+        CHECK(mismatches(V, X0, Yt, 1e-5) == 0);
     }
     SECTION("block_matrix on the host is the view's product") {
         const mat::block_matrix<S> W(V);
