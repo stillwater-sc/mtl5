@@ -21,7 +21,7 @@
 // the product reads them. A Y that shares storage with X, or on the host with
 // a view's encoded bytes (memory the caller owns), is computed through a
 // temporary. A block_matrix owns its bytes and exposes them only as const,
-// so no Y is over them. Y may be one-based.
+// so no Y is over them. X and Y may be one-based (issue 1133).
 
 #include <algorithm>
 #include <cstddef>

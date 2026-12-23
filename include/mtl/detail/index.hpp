@@ -2,6 +2,8 @@
 // MTL5 -- Index types (replaces MTL4 c_index / f_index)
 // c_index: 0-based (C-style), f_index: 1-based (Fortran-style)
 #include <cstddef>
+#include <type_traits>
+#include <utility>
 
 namespace mtl::detail {
 
@@ -21,5 +23,18 @@ struct f_index {
     static constexpr std::size_t to_internal(std::size_t i) { return i - 1; }
     static constexpr std::size_t to_external(std::size_t i) { return i + 1; }
 };
+
+/// The first index of M's element access: 1 for a matrix with f_index, else 0.
+/// A view with no index type of its own, such as trans(A), passes its indices
+/// through to the matrix it wraps, so it has that matrix's base.
+template <typename M>
+constexpr std::size_t index_base_of() {
+    if constexpr (requires { M::index_type::base; })
+        return M::index_type::base;
+    else if constexpr (requires(const M& x) { x.base(); })
+        return index_base_of<std::remove_cvref_t<decltype(std::declval<const M&>().base())>>();
+    else
+        return 0;
+}
 
 } // namespace mtl::detail

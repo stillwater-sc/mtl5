@@ -20,6 +20,7 @@
 // sum<Accumulator> does. The device kernels accumulate in the element type,
 // under the default accumulator only: a non-void accumulator computes here.
 #include <cstddef>
+#include <mtl/detail/index.hpp>   // index_base_of
 #include <stdexcept>
 #include <string>
 #include <type_traits>
@@ -51,20 +52,6 @@ void check_row_reduce(const M& A, const V& r, row_reduction kind, const char* wh
 
 // The reduction is a template argument, so a sum never instantiates the
 // maximum's ordering: row_sum of a complex matrix compiles.
-/// The first index of M's element access: 1 for a matrix with f_index, else 0.
-/// A view with no index type of its own, such as trans(A), passes its indices
-/// through to the matrix it wraps, so it has that matrix's base. r stays
-/// zero-based.
-template <typename M>
-constexpr std::size_t index_base_of() {
-    if constexpr (requires { M::index_type::base; })
-        return M::index_type::base;
-    else if constexpr (requires(const M& x) { x.base(); })
-        return index_base_of<std::remove_cvref_t<decltype(std::declval<const M&>().base())>>();
-    else
-        return 0;
-}
-
 template <typename Accumulator, row_reduction Kind, typename M, typename V>
 void row_reduce_host(const M& A, V& r) {
     using T = typename M::value_type;

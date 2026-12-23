@@ -5,6 +5,15 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`mult` and `A * x` take one-based (`f_index`) dense operands** (issue 1133). Every gemm and gemv kernel addressed its operands from index 0, which for `f_index` is `to_internal(0) = SIZE_MAX`. A one-based `A`, `B` or `C`, or a transposed view of one, threw `std::out_of_range` with bounds checking on and was undefined behaviour without it.
+  - **`mult(A, B, C)` and `mult(A, x, y)`** now multiply a one-based dense2D through a zero-based, non-owning view of its elements, before any dispatch. So the generic, threaded, BLAS, SIMD and device paths all take it. The view shares the operand's storage, so a `C` over `A` still goes through a temporary.
+  - **`A * x`**, its own loop, reads `A` from its index base.
+  - **The quantized gemm** (`operation/block_mult.hpp`) takes a one-based `X` too; it already took a one-based `Y`.
+  - `detail::index_base_of<M>()` moved from `operation/row_reduce.hpp` to `detail/index.hpp`, so `A * x` can use it.
+  - Tests: `tests/unit/operation/test_mult_one_based.cpp` covers the issue's table one operand at a time and all at once, both orientations, sizes past the small-matrix paths, `trans` of a one-based matrix, `A * B`, `A * x`, and `mult(A, A, A)`, in float, double and int32. `test_block_gemm.cpp` adds a one-based `X`. Every new case fails without the fix.
+
 ## [5.30.0] - 2026-12-21
 
 Features since 5.29.0, so it is a minor release. The main one is the device operations a transformer stage needs on a GPU (for branes-ai/embodied-ai-workloads#6), each on the host and on the CUDA, HIP, Metal and Vulkan backends:

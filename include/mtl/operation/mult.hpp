@@ -793,6 +793,78 @@ void mult_via_temporary(VOut& y, F&& compute) {
     for (std::size_t i = 0; i < static_cast<std::size_t>(y.size()); ++i) y(i) = t(i);
 }
 
+/// Whether M is a dense2D whose element access starts at 1 (f_index), or a
+/// transposed view of one (issue 1133). Every kernel below addresses its
+/// operands from index 0.
+template <typename M>
+struct one_based_dense : std::false_type {};
+template <typename V, typename P>
+    requires (P::index_type::base != 0)
+struct one_based_dense<mat::dense2D<V, P>> : std::true_type {};
+template <typename V, typename P>
+    requires (P::index_type::base != 0)
+struct one_based_dense<mat::view::transposed_view<mat::dense2D<V, P>>> : std::true_type {};
+template <typename M>
+inline constexpr bool one_based_dense_v = one_based_dense<std::remove_cvref_t<M>>::value;
+
+/// A dense2D's elements seen from index 0: a non-owning dense2D over the same
+/// storage, in the same orientation and memory space, read-only for an input.
+/// dense2D stores no padding, so (rows, cols, data()) is the same layout. The
+/// view shares the operand's storage, so the overlap checks still see it.
+template <typename V, typename P>
+auto zero_based_view(const mat::dense2D<V, P>& A) {
+    using params = mat::parameters<typename P::orientation, c_index, mat::non_fixed::dimensions, tag::read_only,
+                                   typename P::size_type, ::mtl::detail::memory_space_of_t<P>>;
+    return mat::dense2D<V, params>(static_cast<typename params::size_type>(A.num_rows()),
+                                   static_cast<typename params::size_type>(A.num_cols()), A.data());
+}
+template <typename V, typename P>
+    requires (!std::is_same_v<typename P::storage, tag::read_only>)
+auto zero_based_view(mat::dense2D<V, P>& A) {
+    using params = mat::parameters<typename P::orientation, c_index, mat::non_fixed::dimensions, tag::on_heap,
+                                   typename P::size_type, ::mtl::detail::memory_space_of_t<P>>;
+    return mat::dense2D<V, params>(static_cast<typename params::size_type>(A.num_rows()),
+                                   static_cast<typename params::size_type>(A.num_cols()), A.data());
+}
+
+/// An operand of mult as the kernels take it: itself, unless it is one-based
+/// (one_based_dense_v), in which case get() is a zero-based view of the same
+/// elements. It holds references and views of the operand, so it lives only
+/// for the call.
+template <typename M>
+struct zero_based_operand {
+    M& m;
+    explicit zero_based_operand(M& x) : m(x) {}
+    M& get() { return m; }
+};
+template <typename V, typename P>
+    requires (P::index_type::base != 0)
+struct zero_based_operand<const mat::dense2D<V, P>> {
+    decltype(zero_based_view(std::declval<const mat::dense2D<V, P>&>())) v;
+    explicit zero_based_operand(const mat::dense2D<V, P>& x) : v(zero_based_view(x)) {}
+    zero_based_operand(const zero_based_operand&) = delete;
+    const auto& get() { return v; }
+};
+template <typename V, typename P>
+    requires (P::index_type::base != 0 && !std::is_same_v<typename P::storage, tag::read_only>)
+struct zero_based_operand<mat::dense2D<V, P>> {
+    decltype(zero_based_view(std::declval<mat::dense2D<V, P>&>())) v;
+    explicit zero_based_operand(mat::dense2D<V, P>& x) : v(zero_based_view(x)) {}
+    zero_based_operand(const zero_based_operand&) = delete;
+    auto& get() { return v; }
+};
+template <typename V, typename P>
+    requires (P::index_type::base != 0)
+struct zero_based_operand<const mat::view::transposed_view<mat::dense2D<V, P>>> {
+    using base_view = decltype(zero_based_view(std::declval<const mat::dense2D<V, P>&>()));
+    base_view b;                                  // declared first: t refers to it
+    mat::view::transposed_view<base_view> t;
+    explicit zero_based_operand(const mat::view::transposed_view<mat::dense2D<V, P>>& x)
+        : b(zero_based_view(x.base())), t(b) {}
+    zero_based_operand(const zero_based_operand&) = delete;
+    const auto& get() { return t; }
+};
+
 } // namespace detail
 
 /// y = A^T x for a transposed compressed2D. A y that shares storage with x or
@@ -819,6 +891,13 @@ template <typename Accumulator = void, Matrix M, Vector VIn, Vector VOut>
 void mult(const M& A, const VIn& x, VOut& y) {
     assert(A.num_cols() == x.size());
     assert(A.num_rows() == y.size());
+    // A one-based A is multiplied through a zero-based view of its elements:
+    // every path below addresses A from index 0 (issue 1133).
+    if constexpr (detail::one_based_dense_v<M>) {
+        detail::zero_based_operand<const M> a(A);
+        mult<Accumulator>(a.get(), x, y);
+        return;
+    } else {
 #ifdef MTL5_HAS_DEVICE_BACKEND
     // Operands all in one backend's memory run on its device (#1017); the
     // backend handles aliasing itself, since the host's overlap check cannot
@@ -932,6 +1011,7 @@ void mult(const M& A, const VIn& x, VOut& y) {
     MTL5_DISPATCH_HIT(gemv_generic);
     detail::mult_generic_par(A, x, y);
     }
+    }
 }
 
 namespace detail {
@@ -1033,6 +1113,16 @@ void mult(const MA& A, const MB& B, MC& C) {
     assert(A.num_cols() == B.num_rows());
     assert(A.num_rows() == C.num_rows());
     assert(B.num_cols() == C.num_cols());
+    // One-based operands are multiplied through zero-based views of their
+    // elements: every path below addresses them from index 0 (issue 1133).
+    if constexpr (detail::one_based_dense_v<MA> || detail::one_based_dense_v<MB> ||
+                  detail::one_based_dense_v<MC>) {
+        detail::zero_based_operand<const MA> a(A);
+        detail::zero_based_operand<const MB> b(B);
+        detail::zero_based_operand<MC> c(C);
+        mult<Accumulator>(a.get(), b.get(), c.get());
+        return;
+    }
 #ifdef MTL5_HAS_DEVICE_BACKEND
     // Operands all in one backend's memory run on its device (#1017); the
     // backend handles aliasing itself.
