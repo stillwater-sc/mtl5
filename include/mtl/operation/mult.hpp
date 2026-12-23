@@ -793,24 +793,17 @@ void mult_via_temporary(VOut& y, F&& compute) {
     for (std::size_t i = 0; i < static_cast<std::size_t>(y.size()); ++i) y(i) = t(i);
 }
 
-/// Whether M is a dense2D whose element access starts at 1 (f_index), or a
-/// transposed view of one (issue 1133). Every kernel below addresses its
-/// operands from index 0.
+/// Whether M's element access starts at 1: a dense2D with f_index, or a view
+/// that passes its indices through to one, such as trans(A) or upper(A)
+/// (issue 1133). Every kernel below addresses its operands from index 0.
 template <typename M>
-struct one_based_dense : std::false_type {};
-template <typename V, typename P>
-    requires (P::index_type::base != 0)
-struct one_based_dense<mat::dense2D<V, P>> : std::true_type {};
-template <typename V, typename P>
-    requires (P::index_type::base != 0)
-struct one_based_dense<mat::view::transposed_view<mat::dense2D<V, P>>> : std::true_type {};
-template <typename M>
-inline constexpr bool one_based_dense_v = one_based_dense<std::remove_cvref_t<M>>::value;
+inline constexpr bool one_based_v = index_base_of<std::remove_cvref_t<M>>() != 0;
 
 /// A dense2D's elements seen from index 0: a non-owning dense2D over the same
 /// storage, in the same orientation and memory space, read-only for an input.
 /// dense2D stores no padding, so (rows, cols, data()) is the same layout. The
-/// view shares the operand's storage, so the overlap checks still see it.
+/// view shares the operand's storage, so the overlap checks still see it, and
+/// it is a dense2D, so BLAS and the SIMD kernels still take it.
 template <typename V, typename P>
 auto zero_based_view(const mat::dense2D<V, P>& A) {
     using params = mat::parameters<typename P::orientation, c_index, mat::non_fixed::dimensions, tag::read_only,
@@ -827,15 +820,44 @@ auto zero_based_view(mat::dense2D<V, P>& A) {
                                    static_cast<typename params::size_type>(A.num_cols()), A.data());
 }
 
+/// Any other one-based input (a view over a one-based dense2D) seen from index
+/// 0: element (r, c) is m(r + b, c + b). It is a view of m, so the overlap
+/// checks see m's storage through base(), and it declares its own base.
+template <typename M>
+class zero_based_indices {
+public:
+    using value_type = typename M::value_type;
+    using size_type  = typename M::size_type;
+    static constexpr std::size_t index_base = 0;
+
+    explicit zero_based_indices(const M& m) : m_(m) {}
+    value_type operator()(size_type r, size_type c) const { return m_(r + b, c + b); }
+    size_type num_rows() const { return m_.num_rows(); }
+    size_type num_cols() const { return m_.num_cols(); }
+    size_type size() const { return m_.size(); }
+    const M& base() const { return m_; }
+
+private:
+    static constexpr auto b = static_cast<size_type>(index_base_of<M>());
+    const M& m_;
+};
+
 /// An operand of mult as the kernels take it: itself, unless it is one-based
-/// (one_based_dense_v), in which case get() is a zero-based view of the same
-/// elements. It holds references and views of the operand, so it lives only
-/// for the call.
+/// (one_based_v), in which case get() sees the same elements from index 0.
+/// It holds references to the operand, so it lives only for the call.
 template <typename M>
 struct zero_based_operand {
     M& m;
     explicit zero_based_operand(M& x) : m(x) {}
     M& get() { return m; }
+};
+template <typename M>
+    requires (one_based_v<M>)
+struct zero_based_operand<const M> {
+    zero_based_indices<M> v;
+    explicit zero_based_operand(const M& x) : v(x) {}
+    zero_based_operand(const zero_based_operand&) = delete;
+    const auto& get() { return v; }
 };
 template <typename V, typename P>
     requires (P::index_type::base != 0)
@@ -853,19 +875,16 @@ struct zero_based_operand<mat::dense2D<V, P>> {
     zero_based_operand(const zero_based_operand&) = delete;
     auto& get() { return v; }
 };
-template <typename V, typename P>
-    requires (P::index_type::base != 0)
-struct zero_based_operand<const mat::view::transposed_view<mat::dense2D<V, P>>> {
-    using base_view = decltype(zero_based_view(std::declval<const mat::dense2D<V, P>&>()));
-    base_view b;                                  // declared first: t refers to it
-    mat::view::transposed_view<base_view> t;
-    explicit zero_based_operand(const mat::view::transposed_view<mat::dense2D<V, P>>& x)
-        : b(zero_based_view(x.base())), t(b) {}
-    zero_based_operand(const zero_based_operand&) = delete;
-    const auto& get() { return t; }
-};
 
 } // namespace detail
+
+namespace traits {
+/// The adaptor has its operand's category.
+template <typename M>
+struct category<::mtl::detail::zero_based_indices<M>> {
+    using type = category_t<M>;
+};
+} // namespace traits
 
 /// y = A^T x for a transposed compressed2D. A y that shares storage with x or
 /// with the matrix's values is computed through a temporary, in every build
@@ -893,7 +912,7 @@ void mult(const M& A, const VIn& x, VOut& y) {
     assert(A.num_rows() == y.size());
     // A one-based A is multiplied through a zero-based view of its elements:
     // every path below addresses A from index 0 (issue 1133).
-    if constexpr (detail::one_based_dense_v<M>) {
+    if constexpr (detail::one_based_v<M>) {
         detail::zero_based_operand<const M> a(A);
         mult<Accumulator>(a.get(), x, y);
         return;
@@ -1115,8 +1134,8 @@ void mult(const MA& A, const MB& B, MC& C) {
     assert(B.num_cols() == C.num_cols());
     // One-based operands are multiplied through zero-based views of their
     // elements: every path below addresses them from index 0 (issue 1133).
-    if constexpr (detail::one_based_dense_v<MA> || detail::one_based_dense_v<MB> ||
-                  detail::one_based_dense_v<MC>) {
+    if constexpr (detail::one_based_v<MA> || detail::one_based_v<MB> ||
+                  detail::one_based_v<MC>) {
         detail::zero_based_operand<const MA> a(A);
         detail::zero_based_operand<const MB> b(B);
         detail::zero_based_operand<MC> c(C);

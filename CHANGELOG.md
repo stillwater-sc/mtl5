@@ -7,12 +7,20 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Fixed
 
-- **`mult` and `A * x` take one-based (`f_index`) dense operands** (issue 1133). Every gemm and gemv kernel addressed its operands from index 0, which for `f_index` is `to_internal(0) = SIZE_MAX`. A one-based `A`, `B` or `C`, or a transposed view of one, threw `std::out_of_range` with bounds checking on and was undefined behaviour without it.
-  - **`mult(A, B, C)` and `mult(A, x, y)`** now multiply a one-based dense2D through a zero-based, non-owning view of its elements, before any dispatch. So the generic, threaded, BLAS, SIMD and device paths all take it. The view shares the operand's storage, so a `C` over `A` still goes through a temporary.
+- **`mult` and `A * x` take one-based (`f_index`) dense operands** (issue 1133). Every gemm and gemv kernel addressed its operands from index 0, which for `f_index` is `to_internal(0) = SIZE_MAX`. A one-based `A`, `B` or `C`, or a view of one (`trans`, `upper`, `lower`, `strict_upper`, `hermitian`, `banded`), threw `std::out_of_range` with bounds checking on and was undefined behaviour without it.
+  - **A one-based dense2D** goes into `mult(A, B, C)` and `mult(A, x, y)` as a zero-based, non-owning view of its elements, before any dispatch. So the generic, threaded, BLAS, SIMD and device paths all take it. The view shares the operand's storage, so a `C` over `A` still goes through a temporary.
+  - **A view of one** is read through an adaptor that shifts its indices by the base, on the generic path.
   - **`A * x`**, its own loop, reads `A` from its index base.
   - **The quantized gemm** (`operation/block_mult.hpp`) takes a one-based `X` too; it already took a one-based `Y`.
-  - `detail::index_base_of<M>()` moved from `operation/row_reduce.hpp` to `detail/index.hpp`, so `A * x` can use it.
-  - Tests: `tests/unit/operation/test_mult_one_based.cpp` covers the issue's table one operand at a time and all at once, both orientations, sizes past the small-matrix paths, `trans` of a one-based matrix, `A * B`, `A * x`, and `mult(A, A, A)`, in float, double and int32. `test_block_gemm.cpp` adds a one-based `X`. Every new case fails without the fix.
+  - **`detail::index_base_of<M>()`** moved from `operation/row_reduce.hpp` to `detail/index.hpp`, so `A * x` can use it. It now honours a type's own `index_base`. `map_view` declares 0, since its indices are positions in its maps: `row_sum` of a `mapped` one-based matrix read one past each map.
+  - **`mapped`** checks a map entry against the matrix's own indices: 1 to n for a one-based matrix. It rejected n and accepted 0.
+  - Tests: `tests/unit/operation/test_mult_one_based.cpp` covers:
+    - the issue's table one operand at a time and all at once, in float, double and int32;
+    - both orientations, and sizes past the small-matrix paths;
+    - the views above, `A * B`, `A * x` and `mult(A, A, A)`;
+    - `mapped` over a one-based matrix.
+
+    `test_block_gemm.cpp` adds a one-based `X`. Every new case fails without the fix.
 
 ## [5.30.0] - 2026-12-21
 

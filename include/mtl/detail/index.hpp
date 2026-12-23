@@ -25,11 +25,15 @@ struct f_index {
 };
 
 /// The first index of M's element access: 1 for a matrix with f_index, else 0.
-/// A view with no index type of its own, such as trans(A), passes its indices
-/// through to the matrix it wraps, so it has that matrix's base.
+/// A type that states its own (a static index_base, as map_view does: its
+/// indices are positions in its maps) has that. A view with neither, such as
+/// trans(A), passes its indices through to the matrix it wraps, so it has that
+/// matrix's base.
 template <typename M>
 constexpr std::size_t index_base_of() {
-    if constexpr (requires { M::index_type::base; })
+    if constexpr (requires { M::index_base; })
+        return M::index_base;
+    else if constexpr (requires { M::index_type::base; })
         return M::index_type::base;
     else if constexpr (requires(const M& x) { x.base(); })
         return index_base_of<std::remove_cvref_t<decltype(std::declval<const M&>().base())>>();

@@ -5,6 +5,7 @@
 #include <stdexcept>
 #include <vector>
 #include <mtl/config.hpp>
+#include <mtl/detail/index.hpp>   // index_base_of
 #include <mtl/detail/exceptions.hpp>
 #include <mtl/traits/category.hpp>
 #include <mtl/traits/ashape.hpp>
@@ -23,16 +24,22 @@ public:
     using size_type       = typename Matrix::size_type;
     using const_reference = value_type;
     using reference       = value_type;
+    /// Its indices are positions in the maps, counted from 0, whatever the
+    /// matrix's index base (detail::index_base_of, issue 1133).
+    static constexpr std::size_t index_base = 0;
 
     map_view(const Matrix& m,
              const std::vector<size_type>& row_map,
              const std::vector<size_type>& col_map)
         : ref_(m), row_map_(row_map), col_map_(col_map) {
+        // A map entry is an index of m, so it is counted from m's base: 1 to
+        // n for a one-based m (issue 1133).
+        constexpr auto b = static_cast<size_type>(::mtl::detail::index_base_of<Matrix>());
         for (size_type r : row_map_)
-            if (r >= m.num_rows())
+            if (r < b || r - b >= m.num_rows())
                 ::mtl::detail::throw_or_abort(std::out_of_range("map_view: row map entry out of range"));
         for (size_type c : col_map_)
-            if (c >= m.num_cols())
+            if (c < b || c - b >= m.num_cols())
                 ::mtl::detail::throw_or_abort(std::out_of_range("map_view: column map entry out of range"));
     }
 

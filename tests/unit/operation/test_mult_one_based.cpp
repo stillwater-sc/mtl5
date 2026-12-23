@@ -9,6 +9,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
+#include <vector>
 
 #include <mtl/mtl.hpp>
 
@@ -181,4 +183,64 @@ TEMPLATE_TEST_CASE("mult: a one-based matrix times a vector (issue 1133)", "[mul
         CHECK(z(0) == TestType(6));
         CHECK(z(1) == TestType(9));
     }
+}
+
+TEST_CASE("mult: views over a one-based matrix pass its indices through (issue 1133)", "[mult][1133]") {
+    // The same 4 x 4 values, one zero-based and one one-based: each view of the
+    // one-based matrix must multiply as the same view of the zero-based one.
+    const std::size_t n = 4;
+    mat::dense2D<double> Z(n, n);
+    mat::dense2D<double, one_rm> O(n, n);
+    for (std::size_t i = 0; i < n; ++i)
+        for (std::size_t j = 0; j < n; ++j) Z(i, j) = O(i + 1, j + 1) = double(n * i + j + 1);
+    const auto B = make_b<mat::dense2D<double>>(n, 3);
+    vec::dense_vector<double> x(n);
+    for (std::size_t i = 0; i < n; ++i) x(i) = double(i + 1);
+
+    auto same = [&](const auto& vz, const auto& vo) {
+        mat::dense2D<double> Cz(n, 3), Co(n, 3);
+        mult(vz, B, Cz);
+        mult(vo, B, Co);
+        vec::dense_vector<double> yz(n), yo(n);
+        mult(vz, x, yz);
+        mult(vo, x, yo);
+        const vec::dense_vector<double> sz = vz * x, so = vo * x;
+        bool ok = true;
+        for (std::size_t i = 0; i < n; ++i) {
+            ok = ok && yz(i) == yo(i) && sz(i) == so(i) && yz(i) == sz(i);
+            for (std::size_t j = 0; j < 3; ++j) ok = ok && Cz(i, j) == Co(i, j);
+        }
+        return ok;
+    };
+    CHECK(same(upper(Z), upper(O)));
+    CHECK(same(lower(Z), lower(O)));
+    CHECK(same(strict_upper(Z), strict_upper(O)));
+    CHECK(same(hermitian(Z), hermitian(O)));
+    CHECK(same(banded(Z, 1, 1), banded(O, 1, 1)));
+}
+
+TEST_CASE("mapped: a map over a one-based matrix holds its indices (issue 1133)", "[mult][1133]") {
+    // A map entry is an index of the matrix: 1 to n for a one-based one. The
+    // view itself is indexed from 0, by position in its maps.
+    using O = mat::dense2D<double, one_rm>;
+    O A(3, 3);
+    for (std::size_t i = 0; i < 3; ++i)
+        for (std::size_t j = 0; j < 3; ++j) A(i + 1, j + 1) = double(3 * i + j + 1);
+    // Rows 3 and 1, columns 2 and 3: [[8, 9], [2, 3]].
+    const auto V = mapped(A, std::vector<std::size_t>{3, 1}, std::vector<std::size_t>{2, 3});
+    CHECK(V(0, 0) == 8);
+    CHECK(V(1, 1) == 3);
+    CHECK_THROWS_AS(mapped(A, std::vector<std::size_t>{0}, std::vector<std::size_t>{1}), std::out_of_range);
+    CHECK_THROWS_AS(mapped(A, std::vector<std::size_t>{1}, std::vector<std::size_t>{4}), std::out_of_range);
+
+    vec::dense_vector<double> x(2, 1.0), y(2), r(2);
+    const vec::dense_vector<double> z = V * x;
+    mult(V, x, y);
+    row_sum(V, r);
+    CHECK(z(0) == 17);
+    CHECK(z(1) == 5);
+    CHECK(y(0) == 17);
+    CHECK(y(1) == 5);
+    CHECK(r(0) == 17);
+    CHECK(r(1) == 5);
 }
