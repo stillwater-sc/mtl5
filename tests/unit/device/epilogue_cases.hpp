@@ -206,3 +206,78 @@ TEMPLATE_LIST_TEST_CASE("epilogue on the device: empty matrices and wrong sizes"
     CHECK_THROWS_AS(bias_add(C, b5), std::invalid_argument);
     CHECK_THROWS_AS(residual_add(C, wrong), std::invalid_argument);
 }
+
+TEMPLATE_LIST_TEST_CASE("epilogue on the device: the residual multiplied, residual_mul and glu (#1137)",
+                        "[epilogue][1137]" EPILOGUE_TAG, epilogue_backend::value_types) {
+    using namespace epilogue_cases;
+    epilogue_backend::require_device();
+    namespace dt = ::mtl::detail::dispatch_trace;
+    for (const auto [m, n] : {std::pair<std::size_t, std::size_t>{1, 1}, {7, 65}, {65, 129}, {130, 1000}}) {
+        INFO("m = " << m << ", n = " << n);
+        const auto H  = filled<TestType, tag::row_major>(m, n, int(m + n));
+        const auto HR = filled<TestType, tag::col_major>(m, n, int(m + 2 * n));
+        const auto hb = ramp<TestType>(n);
+        const auto R  = copy_to<dev>(HR);
+        const auto b  = copy_to<dev>(hb);
+        auto run = [&](auto&& op) {
+            auto C    = copy_to<dev>(H);
+            auto want = H;
+            dt::reset();
+            op(C, b, R);
+            op(want, hb, HR);
+            CHECK(dt::count(epilogue_backend::path) == 1);
+            check_close<TestType>(to_host(C), want, m, n);
+        };
+        run([](auto& C, const auto&, const auto& R) { residual_mul(C, R); });
+        run([](auto& C, const auto&, const auto& R) { glu(C, activation::silu, R); });
+        run([](auto& C, const auto&, const auto& R) { glu(C, activation::gelu, R); });
+        for (const activation act : {activation::identity, activation::gelu_tanh, activation::silu})
+            run([act](auto& C, const auto& b, const auto& R) { epilogue(C, b, act, R, residual_op::mul); });
+    }
+    // Exact where nothing rounds but the product: (C * R) for small integers
+    // and halves, and a multiplied residual never added.
+    const auto H  = filled<TestType, tag::row_major>(5, 9, 3);
+    const auto HR = filled<TestType, tag::row_major>(5, 9, 11);
+    auto C = copy_to<dev>(H);
+    residual_mul(C, copy_to<dev>(HR));
+    const auto got = to_host(C);
+    for (std::size_t i = 0; i < 5; ++i)
+        for (std::size_t j = 0; j < 9; ++j) CHECK(got(i, j) == H(i, j) * HR(i, j));
+    // R over C's storage: C squared, element by element.
+    auto S = copy_to<dev>(H);
+    residual_mul(S, S);
+    const auto sq = to_host(S);
+    for (std::size_t i = 0; i < 5; ++i)
+        for (std::size_t j = 0; j < 9; ++j) CHECK(sq(i, j) == H(i, j) * H(i, j));
+    mat_in<TestType, dev, tag::row_major> E(0, 4), wrong(2, 4), C3(3, 4);
+    residual_mul(E, E);
+    CHECK_THROWS_AS(residual_mul(C3, wrong), std::invalid_argument);
+    CHECK_THROWS_AS(glu(C3, activation::silu, wrong), std::invalid_argument);
+}
+
+TEMPLATE_LIST_TEST_CASE("attention_temperature on the device equals the host's (#1137)",
+                        "[epilogue][1137]" EPILOGUE_TAG, epilogue_backend::value_types) {
+    using namespace epilogue_cases;
+    epilogue_backend::require_device();
+    namespace dt = ::mtl::detail::dispatch_trace;
+    struct shape { std::size_t m, n, pos0, len; double scale; };
+    for (const shape s : {shape{1, 1, 0, 1, 0.1}, {7, 65, 5, 4, 0.1}, {130, 129, 8190, 8192, 0.25},
+                          {65, 1000, 0, 1, 0.5}}) {
+        INFO("m = " << s.m << ", n = " << s.n << ", pos0 = " << s.pos0 << ", floor_len = " << s.len);
+        const auto H = filled<TestType, tag::row_major>(s.m, s.n, int(s.m + s.n));
+        auto C = copy_to<dev>(H);
+        auto want = H;
+        dt::reset();
+        attention_temperature(C, s.pos0, s.scale, s.len);
+        attention_temperature(want, s.pos0, s.scale, s.len);
+        CHECK(dt::count(epilogue_backend::path) == 1);
+        check_close<TestType>(to_host(C), want, s.m, s.n);
+        auto K = copy_to<dev>(filled<TestType, tag::col_major>(s.m, s.n, 7));
+        auto wk = filled<TestType, tag::col_major>(s.m, s.n, 7);
+        attention_temperature(K, s.pos0, s.scale, s.len);
+        attention_temperature(wk, s.pos0, s.scale, s.len);
+        check_close<TestType>(to_host(K), wk, s.m, s.n);
+    }
+    mat_in<TestType, dev, tag::row_major> C3(3, 4);
+    CHECK_THROWS_AS(attention_temperature(C3, 0, 1.0, 0), std::invalid_argument);
+}

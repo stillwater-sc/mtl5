@@ -1,0 +1,97 @@
+#version 450
+// MTL5 -- Y(i, :) = row tokens[i] of block-quantized W, decoded, in float, for
+// the Vulkan backend (#1137): an embedding lookup
+//
+// W has rows of row_bytes bytes of encoded blocks from byte 4 * w_off on, in
+// the scheme device_block_scheme_v numbers (0 mxint8, 1 mxfp4, 2 q8_0, 3
+// q4_k, 4 q6_k); tokens holds count row indices from element t_off on; Y is
+// count x cols, addressed by an element offset and a row and a column stride.
+// Each weight is decoded as sblockgemm.comp decodes it (the helpers below are
+// a copy of its own: GLSL files share nothing). A workgroup takes a row of Y
+// at a time, stepping by the grid's width. Every token is a row of W: the
+// host checks them before the dispatch.
+layout(local_size_x = 128) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer W_ { uint w[]; };
+layout(std430, set = 0, binding = 1) readonly buffer T_ { uint tokens[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer Y_ { float y[]; };
+
+layout(push_constant) uniform Shape {
+    uint scheme;
+    uint count, cols, row_bytes, w_off;
+    uint t_off;
+    uint y_off, y_rs, y_cs;
+} p;
+
+uint byte_at(uint i) {   // byte i of W, from its start
+    const uint at = 4u * p.w_off + i;
+    return (w[at >> 2] >> (8u * (at & 3u))) & 0xffu;
+}
+int int8_at(uint i) { return bitfieldExtract(int(byte_at(i)), 0, 8); }
+
+float fp16_at(uint i) {
+    const uint h = byte_at(i) | (byte_at(i + 1u) << 8);
+    const uint sign = (h & 0x8000u) << 16, e = (h >> 10) & 0x1fu;
+    uint f = h & 0x3ffu;
+    if (e == 0x1fu) return uintBitsToFloat(sign | 0x7f800000u | (f << 13));
+    if (e != 0u) return uintBitsToFloat(sign | ((e + 112u) << 23) | (f << 13));
+    if (f == 0u) return uintBitsToFloat(sign);
+    uint b = 113u;
+    while ((f & 0x400u) == 0u) {
+        f <<= 1;
+        --b;
+    }
+    return uintBitsToFloat(sign | (b << 23) | ((f & 0x3ffu) << 13));
+}
+// 2^(e - 127) for an E8M0 byte e < 255: 2^-127 is a float subnormal.
+float e8m0(uint e) { return e == 0u ? uintBitsToFloat(0x00400000u) : uintBitsToFloat(e << 23); }
+float e2m1(uint code) {
+    const float m[8] = float[8](0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0);
+    const float v = m[code & 7u];
+    return (code & 8u) != 0u ? -v : v;
+}
+
+// Weight j of row r, decoded alone, as sblockgemm.comp's weight().
+float weight(uint r, uint j) {
+    const uint row = r * p.row_bytes, t = j % 32u;
+    if (p.scheme == 0u) {          // mxint8
+        const uint b = row + (j / 32u) * 33u, e = byte_at(b);
+        if (e == 255u) return uintBitsToFloat(0x7fc00000u);
+        return float(int8_at(b + 1u + t)) * 0.015625 * e8m0(e);
+    }
+    if (p.scheme == 1u) {          // mxfp4
+        const uint b = row + (j / 32u) * 17u, e = byte_at(b);
+        if (e == 255u) return uintBitsToFloat(0x7fc00000u);
+        const uint v = byte_at(b + 1u + (t & 15u));
+        return e2m1(t < 16u ? (v & 15u) : (v >> 4)) * e8m0(e);
+    }
+    if (p.scheme == 2u) {          // q8_0
+        const uint b = row + (j / 32u) * 34u;
+        return float(int8_at(b + 2u + t)) * fp16_at(b);
+    }
+    if (p.scheme == 3u) {          // q4_k
+        const uint b = row + (j / 256u) * 144u, s = (j % 256u) / 32u, q = b + 4u;
+        uint sc, mn;
+        if (s < 4u) {
+            sc = byte_at(q + s) & 63u;
+            mn = byte_at(q + s + 4u) & 63u;
+        } else {
+            sc = (byte_at(q + s + 4u) & 15u) | ((byte_at(q + s - 4u) >> 6) << 4);
+            mn = (byte_at(q + s + 4u) >> 4) | ((byte_at(q + s) >> 6) << 4);
+        }
+        const uint v = byte_at(b + 16u + (s / 2u) * 32u + t);
+        return fp16_at(b) * float(sc) * float((s % 2u == 0u) ? (v & 15u) : (v >> 4)) - fp16_at(b + 2u) * float(mn);
+    }
+    const uint b = row + (j / 256u) * 210u;   // q6_k
+    const uint rr = (j % 256u) / 32u, h = rr / 4u, k = rr % 4u;
+    const uint lo = byte_at(b + 64u * h + t + 32u * (k % 2u)), hi = byte_at(b + 128u + 32u * h + t);
+    const int qv = int(((k < 2u) ? (lo & 15u) : (lo >> 4)) | (((hi >> (2u * k)) & 3u) << 4)) - 32;
+    return fp16_at(b + 208u) * float(int8_at(b + 192u + 8u * h + 2u * k + t / 16u)) * float(qv);
+}
+
+void main() {
+    for (uint i = gl_WorkGroupID.x; i < p.count; i += gl_NumWorkGroups.x) {
+        const uint r = tokens[p.t_off + i];
+        for (uint j = gl_LocalInvocationID.x; j < p.cols; j += 128u) y[p.y_off + i * p.y_rs + j * p.y_cs] = weight(r, j);
+    }
+}

@@ -457,7 +457,10 @@ inline void norm_row(device const float* x, uint x_off, device float* y, device 
     }
 }
 
-struct epilogue_shape { uint m, n, c_off, c_rs, c_cs, r_off, r_rs, r_cs, b_off, c_col_major, act, has_b, has_r; };
+struct epilogue_shape {
+    uint m, n, c_off, c_rs, c_cs, r_off, r_rs, r_cs, b_off, c_col_major, act, has_b, has_r, has_t, t_pos0, t_len;
+    float t_scale;
+};
 
 // erfc(x) for float: Numerical Recipes' erfcc, a Chebyshev fit with a
 // fractional error below 1.2e-7 everywhere. MSL has no erf.
@@ -480,7 +483,9 @@ inline float erfc_f(float x) {
 // c = act(c + b) + r, element by element (#1122): act is mtl::activation's
 // code, 0 none, 1 GELU (erf form), 2 GELU (tanh form), 3 SiLU, each x s(x)
 // with s computed without cancellation (see operation/epilogue.hpp) and 0
-// where s is 0. b and r are read only where has_b and has_r say so. A
+// where s is 0. b is read only where has_b says so; has_r is 0 for no r, 1
+// to add it and 2 to multiply by it, element by element (#1137); with has_t,
+// row i is then scaled by its attention temperature (#1137). A
 // grid-stride loop over c's elements in its storage order.
 kernel void sepilogue(device float* c [[buffer(0)]], device const float* b [[buffer(1)]],
                       device const float* r [[buffer(2)]], constant epilogue_shape& p [[buffer(3)]],
@@ -509,7 +514,9 @@ kernel void sepilogue(device float* c [[buffer(0)]], device const float* b [[buf
             }
             v = s == 0.0f ? 0.0f : v * s;
         }
-        if (p.has_r != 0u) v += r[p.r_off + i * p.r_rs + j * p.r_cs];
+        if (p.has_r == 1u) v += r[p.r_off + i * p.r_rs + j * p.r_cs];
+        else if (p.has_r == 2u) v *= r[p.r_off + i * p.r_rs + j * p.r_cs];
+        if (p.has_t != 0u) v *= 1.0f + p.t_scale * log(float((p.t_pos0 + i) / p.t_len) + 1.0f);
         c[ci] = v;
     }
 }
@@ -655,6 +662,20 @@ inline float bg_weight(uint scheme, device const uchar* row, uint j) {
     return bg_fp16(b + 208) * bg_int8(b[192u + 8u * h + 2u * k + t / 16u]) * float(qv);
 }
 
+// Y(i, :) = row tokens[i] of W, decoded (#1137): an embedding lookup, as the
+// CUDA and HIP kernel mtl5_block_gather computes it. Each weight is decoded
+// by bg_weight, as sblockgemm decodes it; one threadgroup a row of Y, which
+// is addressed by an element offset and a row and a column stride. Every
+// token is a row of W: the host checks them before the dispatch.
+struct blockgather_shape { uint scheme, count, cols, row_bytes, w_off, y_off, y_rs, y_cs; };
+kernel void sblockgather(device const uchar* w [[buffer(0)]], device const uint* tokens [[buffer(1)]],
+                         device float* y [[buffer(2)]], constant blockgather_shape& p [[buffer(3)]],
+                         uint g [[threadgroup_position_in_grid]], uint t [[thread_position_in_threadgroup]]) {
+    if (g >= p.count) return;
+    device const uchar* row = w + p.w_off + tokens[g] * p.row_bytes;
+    for (uint j = t; j < p.cols; j += 64u) y[p.y_off + g * p.y_rs + j * p.y_cs] = bg_weight(p.scheme, row, j);
+}
+
 // Y (m x n) = W (m x k) X (k x n) for block-quantized W (#1124), as the
 // CUDA and HIP kernel mtl5_block_gemm computes it: a threadgroup of 256
 // threads a 32 x 32 tile of Y, decoding the tile's weights into threadgroup
@@ -693,6 +714,7 @@ struct blockgemm_shape {
 };
 
 struct blockgemv_shape { std::uint32_t scheme, rows, cols, row_bytes, w_off, x_off, y_off; };
+struct blockgather_shape { std::uint32_t scheme, count, cols, row_bytes, w_off, y_off, y_rs, y_cs; };
 
 struct rowreduce_shape { std::uint32_t m, n, a_off, a_rs, a_cs, r_off, op; };
 struct rowsoftmax_shape { std::uint32_t m, n, x_off, x_rs, x_cs, y_off, y_rs, y_cs, masked, offset; };
@@ -701,7 +723,9 @@ struct rownorm_shape {
     float         eps;
 };
 struct epilogue_shape {
-    std::uint32_t m, n, c_off, c_rs, c_cs, r_off, r_rs, r_cs, b_off, c_col_major, act, has_b, has_r;
+    std::uint32_t m, n, c_off, c_rs, c_cs, r_off, r_rs, r_cs, b_off, c_col_major, act, has_b, has_r, has_t, t_pos0,
+        t_len;
+    float t_scale;
 };
 
 /// The pipeline of a kernel in kernels_msl, compiled at its first use; nil,
@@ -1036,6 +1060,51 @@ int mtl5_metal_sblock_gemv(int scheme, std::size_t rows, std::size_t cols, std::
     }
 }
 
+/// Y(i, :) = row tokens[i] of W, decoded inside the kernel sblockgather
+/// (#1137): W has `rows` rows of `row_bytes` bytes of encoded blocks of
+/// `scheme`, and `cols` columns; Y is count x cols (cols x count when
+/// y_col_major). The tokens are host memory, copied into a shared buffer;
+/// each is below rows. Offsets are in bytes.
+int mtl5_metal_sblock_gather(int scheme, std::size_t rows, std::size_t cols, std::size_t row_bytes, const void* w,
+                             std::size_t w_off, const std::uint32_t* tokens, std::size_t count, int y_col_major,
+                             void* y, std::size_t y_off) {
+    @autoreleasepool {
+        const char* what = "mtl5_metal_sblock_gather";
+        if (scheme < 0 || scheme > 4) return fail(4, "mtl5_metal_sblock_gather: no kernel decodes the scheme");
+        if (count == 0 || cols == 0) return 0;
+        for (std::size_t i = 0; i < count; ++i)
+            if (tokens[i] >= rows) return fail(4, "mtl5_metal_sblock_gather: a token is not a row of W");
+        constexpr std::size_t u32 = 0xffffffffu;
+        // The kernel's indices are 32-bit: W's bytes from w_off on, and Y's
+        // elements from y_off on.
+        const std::size_t bytes = rows * row_bytes, y_rs = y_col_major ? 1 : cols, y_cs = y_col_major ? count : 1;
+        if (bytes / rows != row_bytes || rows > u32 || cols > u32 - 64 || count > u32 || w_off > u32 ||
+            bytes > u32 - w_off || count > u32 / cols || y_off / 4 > u32 - count * cols)
+            return fail(4, "mtl5_metal_sblock_gather: a size or offset exceeds 32 bits");
+        id<MTLComputePipelineState> p = pipeline("sblockgather");
+        if (p == nil) return 4;
+        id<MTLBuffer> tb = new_buffer(count * sizeof(std::uint32_t), true);
+        if (tb == nil) return fail(2, "mtl5_metal_sblock_gather: could not allocate the tokens");
+        std::memcpy(tb.contents, tokens, count * sizeof(std::uint32_t));
+        const blockgather_shape shape{static_cast<std::uint32_t>(scheme),    static_cast<std::uint32_t>(count),
+                                      static_cast<std::uint32_t>(cols),      static_cast<std::uint32_t>(row_bytes),
+                                      static_cast<std::uint32_t>(w_off),     static_cast<std::uint32_t>(y_off / 4),
+                                      static_cast<std::uint32_t>(y_rs),      static_cast<std::uint32_t>(y_cs)};
+        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        if (cb == nil) return fail(5, what);
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        if (enc == nil) return fail(5, what);
+        [enc setComputePipelineState:p];
+        [enc setBuffer:buffer_of(w) offset:0 atIndex:0];
+        [enc setBuffer:tb offset:0 atIndex:1];
+        [enc setBuffer:buffer_of(y) offset:0 atIndex:2];
+        [enc setBytes:&shape length:sizeof shape atIndex:3];
+        [enc dispatchThreadgroups:MTLSizeMake(count, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+        [enc endEncoding];
+        return run(cb, what);
+    }
+}
+
 /// Y (m x n) = W (m x k) X (k x n) for block-quantized W (#1124), decoded
 /// inside the kernel sblockgemm. X is stored k x n (n x k when x_col_major)
 /// and Y m x n (n x m when y_col_major). Offsets are in bytes; k is a
@@ -1179,7 +1248,8 @@ int mtl5_metal_srow_norm(int layer, std::size_t m, std::size_t n, float eps,
 /// c's storage is the caller's to avoid.
 int mtl5_metal_sepilogue(std::size_t m, std::size_t n, int act, int c_col_major, void* c, std::size_t c_off,
                          std::size_t c_cols, const void* b, std::size_t b_off, int r_col_major, const void* r,
-                         std::size_t r_off, std::size_t r_cols) {
+                         std::size_t r_off, std::size_t r_cols, int r_mul, int has_t, std::size_t t_pos0,
+                         std::size_t t_len, float t_scale) {
     @autoreleasepool {
         const char* what = "mtl5_metal_sepilogue";
         if (m == 0 || n == 0) return 0;
@@ -1192,7 +1262,8 @@ int mtl5_metal_sepilogue(std::size_t m, std::size_t n, int act, int c_col_major,
         if (m > u32 || n > u32 || (m * n) / n != m || m * n > u32 - threads || c_cols > u32 ||
             c_off / 4 > u32 || (m - 1) * c_rs + (n - 1) * c_cs > u32 - c_off / 4 ||
             (b != nullptr && b_off / 4 > u32 - (n - 1)) ||
-            (r != nullptr && (r_cols > u32 || r_off / 4 > u32 || (m - 1) * r_rs + (n - 1) * r_cs > u32 - r_off / 4)))
+            (r != nullptr && (r_cols > u32 || r_off / 4 > u32 || (m - 1) * r_rs + (n - 1) * r_cs > u32 - r_off / 4)) ||
+            (has_t != 0 && (t_len == 0 || t_len > u32 || t_pos0 > u32 - m)))
             return fail(4, "mtl5_metal_sepilogue: a size or offset exceeds 32 bits");
         id<MTLComputePipelineState> p = pipeline("sepilogue");
         if (p == nil) return 4;
@@ -1202,7 +1273,12 @@ int mtl5_metal_sepilogue(std::size_t m, std::size_t n, int act, int c_col_major,
                                    static_cast<std::uint32_t>(r_rs),     static_cast<std::uint32_t>(r_cs),
                                    static_cast<std::uint32_t>(b_off / 4),
                                    static_cast<std::uint32_t>(c_col_major != 0), static_cast<std::uint32_t>(act),
-                                   static_cast<std::uint32_t>(b != nullptr), static_cast<std::uint32_t>(r != nullptr)};
+                                   static_cast<std::uint32_t>(b != nullptr),
+                                   static_cast<std::uint32_t>(r == nullptr ? 0 : r_mul != 0 ? 2 : 1),
+                                   static_cast<std::uint32_t>(has_t != 0),
+                                   static_cast<std::uint32_t>(has_t != 0 ? t_pos0 : 0),
+                                   static_cast<std::uint32_t>(has_t != 0 ? t_len : 1),
+                                   t_scale};
         id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];

@@ -168,6 +168,13 @@ struct blockgemv_shape {
     std::uint32_t rows, cols, row_bytes;
     std::uint32_t w_off, x_off, y_off;
 };
+/// The push constants of sblockgather.comp (#1137).
+struct blockgather_shape {
+    std::uint32_t scheme;
+    std::uint32_t count, cols, row_bytes, w_off;
+    std::uint32_t t_off;
+    std::uint32_t y_off, y_rs, y_cs;
+};
 /// The push constants of sblockgemm.comp (#1124).
 struct blockgemm_shape {
     std::uint32_t scheme;
@@ -197,6 +204,8 @@ struct epilogue_shape {
     std::uint32_t r_off, r_rs, r_cs;
     std::uint32_t b_off;
     std::uint32_t c_col_major, act, has_b, has_r;
+    std::uint32_t has_t, t_pos0, t_len;   // the attention temperature (#1137)
+    float         t_scale;
 };
 /// The push constants of srownorm.comp (#1121).
 struct rownorm_shape {
@@ -272,6 +281,8 @@ struct context {
     VkPipeline                       blockgemv_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 blockgemm_layout = VK_NULL_HANDLE;
     VkPipeline                       blockgemm_pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout                 blockgather_layout = VK_NULL_HANDLE;
+    VkPipeline                       blockgather_pipeline = VK_NULL_HANDLE;
     VkPipeline                       epilogue_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 trsm_layout = VK_NULL_HANDLE;
     VkPipeline                       trsm_pipeline = VK_NULL_HANDLE;
@@ -623,6 +634,10 @@ std::string context::init() {
                                       sizeof(blockgemm_shape), blockgemm_layout, blockgemm_pipeline);
         !e.empty())
         return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_sblockgather_spv, sizeof(mtl5_vulkan_sblockgather_spv),
+                                      sizeof(blockgather_shape), blockgather_layout, blockgather_pipeline);
+        !e.empty())
+        return e;
     return {};
 }
 
@@ -643,6 +658,7 @@ void context::teardown() {
         vkDestroyPipeline(device, epilogue_pipeline, nullptr);
         vkDestroyPipeline(device, blockgemv_pipeline, nullptr);
         vkDestroyPipeline(device, blockgemm_pipeline, nullptr);
+        vkDestroyPipeline(device, blockgather_pipeline, nullptr);
         for (auto& row : gemm_pipeline)
             for (VkPipeline p : row) vkDestroyPipeline(device, p, nullptr);
         vkDestroyPipelineLayout(device, gemv_layout, nullptr);
@@ -657,6 +673,7 @@ void context::teardown() {
         vkDestroyPipelineLayout(device, epilogue_layout, nullptr);
         vkDestroyPipelineLayout(device, blockgemv_layout, nullptr);
         vkDestroyPipelineLayout(device, blockgemm_layout, nullptr);
+        vkDestroyPipelineLayout(device, blockgather_layout, nullptr);
         for (auto& row : gemm_layout)
             for (VkPipelineLayout l : row) vkDestroyPipelineLayout(device, l, nullptr);
         vkDestroyQueryPool(device, call_queries, nullptr);
@@ -689,6 +706,8 @@ void context::teardown() {
     blockgemv_layout         = VK_NULL_HANDLE;
     blockgemm_pipeline       = VK_NULL_HANDLE;
     blockgemm_layout         = VK_NULL_HANDLE;
+    blockgather_pipeline     = VK_NULL_HANDLE;
+    blockgather_layout       = VK_NULL_HANDLE;
     trsm_pipeline  = VK_NULL_HANDLE;
     trsm_layout    = VK_NULL_HANDLE;
     for (int i = 0; i < 2; ++i)
@@ -925,7 +944,8 @@ bool profiling = false;
 /// The part of a factorization being recorded (enum phase below), for the
 /// dispatches' totals: phase_call outside one.
 int current_phase = 0;
-constexpr int profile_kernels = 12, profile_phases = 5, profile_host_timers = 5;
+// profile_kernels is vulkan_profile::kernels (vulkan_runtime.hpp), kept equal by hand.
+constexpr int profile_kernels = 13, profile_phases = 5, profile_host_timers = 5;
 double      gpu_ms[profile_phases][profile_kernels]     = {};
 std::size_t dispatch_count[profile_phases][profile_kernels] = {};
 double      host_ms[profile_host_timers]                 = {};
@@ -963,7 +983,7 @@ struct host_scope {
 /// The kernel a pipeline runs, the second index of gpu_ms: 0 sgemm.comp,
 /// 1 sgemm_staged.comp, 2 sgemv.comp, 3 saxpy2d.comp, 4 srowperm.comp,
 /// 5 strsm.comp, 6 srowreduce.comp, 7 srowsoftmax.comp, 8 srownorm.comp,
-/// 9 sepilogue.comp, 10 sblockgemv.comp, 11 sblockgemm.comp.
+/// 9 sepilogue.comp, 10 sblockgemv.comp, 11 sblockgemm.comp, 12 sblockgather.comp.
 int kernel_of(VkPipeline pipeline);
 
 /// Adds the time between two timestamps to the totals of `kernel` in `ph`.
@@ -1501,6 +1521,7 @@ int kernel_of(VkPipeline pipeline) {
     if (pipeline == c.epilogue_pipeline) return 9;
     if (pipeline == c.blockgemv_pipeline) return 10;
     if (pipeline == c.blockgemm_pipeline) return 11;
+    if (pipeline == c.blockgather_pipeline) return 12;
     return 5;   // strsm.comp, the only other
 }
 
@@ -2498,13 +2519,16 @@ int mtl5_vulkan_srow_norm(int layer, std::size_t m, std::size_t n, float eps,
                            &b_op);
 }
 
-/// c = act(c + b) + r, element by element (#1122): c and r are m x n and
+/// c = act(c + b) + r, or with r_mul act(c + b) * r, element by element
+/// (#1122, #1137), then with has_t each row i scaled by its attention
+/// temperature, 1 + t_scale ln(floor((t_pos0 + i) / t_len) + 1): c and r are m x n and
 /// stored as in mtl5_vulkan_srow_softmax, b has n elements; act is
 /// mtl::activation's code. b and r may be null (not read). Offsets are in
 /// bytes. b or r over c's storage is the caller's to avoid.
 int mtl5_vulkan_sepilogue(std::size_t m, std::size_t n, int act, int c_col_major, void* c, std::size_t c_off,
                           std::size_t c_rows, std::size_t c_cols, const void* b, std::size_t b_off, int r_col_major,
-                          const void* r, std::size_t r_off, std::size_t r_rows, std::size_t r_cols) {
+                          const void* r, std::size_t r_off, std::size_t r_rows, std::size_t r_cols, int r_mul,
+                          int has_t, std::size_t t_pos0, std::size_t t_len, float t_scale) {
     if (!ready()) return not_ready("mtl5_vulkan_sepilogue");
     if (m == 0 || n == 0) return 0;
     static_cast<void>(c_rows);
@@ -2519,7 +2543,8 @@ int mtl5_vulkan_sepilogue(std::size_t m, std::size_t n, int act, int c_col_major
         std::min<std::size_t>((total + 127) / 128, ctx().props.limits.maxComputeWorkGroupCount[0]);
     // The shader's element index steps by groups * 128 (its workgroup) and
     // must not wrap in 32 bits.
-    if (total / n != m || !fits_u32({m, n, total + groups * 128, c_off / 4, c_cols, r_off / 4, r_cols, b_off / 4}))
+    if (total / n != m || !fits_u32({m, n, total + groups * 128, c_off / 4, c_cols, r_off / 4, r_cols, b_off / 4}) ||
+        (has_t != 0 && (t_len == 0 || !fits_u32({t_len, t_pos0, t_pos0 + m}))))
         return fail(unsupported, "mtl5_vulkan_sepilogue: a size or offset exceeds 32 bits");
     epilogue_shape shape{static_cast<std::uint32_t>(m),        static_cast<std::uint32_t>(n),
                          static_cast<std::uint32_t>(c_off / 4), static_cast<std::uint32_t>(c_rs),
@@ -2527,7 +2552,9 @@ int mtl5_vulkan_sepilogue(std::size_t m, std::size_t n, int act, int c_col_major
                          static_cast<std::uint32_t>(r_rs),     static_cast<std::uint32_t>(r_cs),
                          static_cast<std::uint32_t>(b_off / 4), static_cast<std::uint32_t>(c_col_major != 0),
                          static_cast<std::uint32_t>(act),      static_cast<std::uint32_t>(b != nullptr),
-                         static_cast<std::uint32_t>(r != nullptr)};
+                         static_cast<std::uint32_t>(r == nullptr ? 0 : r_mul != 0 ? 2 : 1),
+                         static_cast<std::uint32_t>(has_t != 0), static_cast<std::uint32_t>(has_t != 0 ? t_pos0 : 0),
+                         static_cast<std::uint32_t>(has_t != 0 ? t_len : 1), t_scale};
     const operand c_op = operand_of({alloc_of(c), c_off / 4, c_rs, c_cs}, m, n, &shape.c_off);
     // An absent b or r: c is bound in its place, not read, with no offset to
     // rebase.
@@ -2646,6 +2673,45 @@ int mtl5_vulkan_sblock_gemv(int scheme, std::size_t rows, std::size_t cols, std:
                             operand_of({alloc_of(y), y_off / 4, 0, 1}, 1, rows, &shape.y_off)};
     return dispatch_locked(ctx().blockgemv_pipeline, ctx().blockgemv_layout, ops, &shape, sizeof shape, u32(gx),
                            u32(gy), what, 2.0 * static_cast<double>(rows) * static_cast<double>(cols));
+}
+
+/// Y(i, :) = row tokens[i] of W, decoded inside sblockgather.comp (#1137): W
+/// has `rows` rows of `row_bytes` bytes of encoded blocks of `scheme`, and
+/// `cols` columns; Y is count x cols (cols x count when y_col_major). The
+/// tokens are host memory, copied into a staging buffer; each is below rows.
+/// Offsets are in bytes; W's is a multiple of 4.
+int mtl5_vulkan_sblock_gather(int scheme, std::size_t rows, std::size_t cols, std::size_t row_bytes, const void* w,
+                              std::size_t w_off, const std::uint32_t* tokens, std::size_t count, int y_col_major,
+                              void* y, std::size_t y_off) {
+    const char* what = "mtl5_vulkan_sblock_gather";
+    if (!ready()) return not_ready(what);
+    if (scheme < 0 || scheme > 4) return fail(unsupported, std::string(what) + ": no kernel decodes the scheme");
+    if (count == 0 || cols == 0) return 0;   // nothing to write
+    if (w_off % 4 != 0) return fail(unsupported, std::string(what) + ": W's offset is not a multiple of 4");
+    for (std::size_t i = 0; i < count; ++i)
+        if (tokens[i] >= rows) return fail(unsupported, std::string(what) + ": a token is not a row of W");
+    const std::size_t bytes = rows * row_bytes, elems = count * cols;
+    // The shader's byte index into W, and its element index into Y, in 32 bits.
+    if (bytes / rows != row_bytes || elems / count != cols ||
+        !fits_u32({rows, cols + 128, count, row_bytes, w_off + bytes, y_off / 4 + elems}))
+        return fail(unsupported, std::string(what) + ": a size or offset exceeds 32 bits");
+    std::lock_guard<std::mutex> lock(ctx().mutex);
+    if (ctx().lost.load()) return not_ready(what);   // lost while waiting for the lock
+    allocation* host = new_allocation(count * sizeof(std::uint32_t), role::staging, what);
+    if (host == nullptr) return last_code;
+    const allocation_owner host_owner{host};
+    std::memcpy(host->mapped, tokens, count * sizeof(std::uint32_t));
+    const std::size_t gx = std::min<std::size_t>(count, ctx().props.limits.maxComputeWorkGroupCount[0]);
+    const auto u32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
+    std::size_t y_rs, y_cs;
+    strides(y_col_major != 0, y_col_major != 0 ? count : cols, y_rs, y_cs);
+    blockgather_shape shape{u32(scheme), u32(count), u32(cols), u32(row_bytes), u32(w_off / 4), 0,
+                            u32(y_off / 4), u32(y_rs), u32(y_cs)};
+    const operand ops[3] = {operand_of({alloc_of(w), w_off / 4, 0, 1}, 1, (bytes + 3) / 4, &shape.w_off),
+                            operand{host, 0, count, &shape.t_off},
+                            operand_of({alloc_of(y), y_off / 4, y_rs, y_cs}, count, cols, &shape.y_off)};
+    return dispatch_locked(ctx().blockgather_pipeline, ctx().blockgather_layout, ops, &shape, sizeof shape, u32(gx),
+                           1, what);
 }
 
 /// Y (m x n) = W (m x k) X (k x n) for block-quantized W (#1124): `m` rows of

@@ -11,8 +11,10 @@
 // It defines MTL5_HAS_DEVICE_BACKEND when a backend is linked. Without one it
 // declares nothing, and the operations compile as before.
 #include <cstddef>
+#include <cstdint>
 
 #include <ranges>
+#include <span>
 
 #include <mtl/detail/activation.hpp>
 #include <mtl/detail/gemm_op.hpp>
@@ -225,6 +227,24 @@ inline constexpr bool block_gemm_dispatches_v = false
 #endif
 #if defined(MTL5_HAS_VULKAN)
     || vulkan::block_gemm_dispatches_v<W, MX, MY>
+#endif
+    ;
+
+/// Whether gather_rows(W, tokens, Y) for a block_matrix W runs on a device
+/// backend (#1137).
+template <typename W, typename MY>
+inline constexpr bool block_gather_dispatches_v = false
+#if defined(MTL5_HAS_METAL)
+    || metal::block_gather_dispatches_v<W, MY>
+#endif
+#if defined(MTL5_HAS_CUDA)
+    || cuda::block_gather_dispatches_v<W, MY>
+#endif
+#if defined(MTL5_HAS_HIP)
+    || hip::block_gather_dispatches_v<W, MY>
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    || vulkan::block_gather_dispatches_v<W, MY>
 #endif
     ;
 
@@ -545,31 +565,33 @@ void row_norm(const MX& X, const VG& gamma, const VB* beta, MY& Y, typename MX::
 #endif
 }
 
-/// C = act(C + b) + R on the device (#1122); b and R may be null.
+/// C = act(C + b) + R, or with residual_op::mul act(C + b) * R, on the device
+/// (#1122, #1137); b and R may be null.
 template <typename MC, typename VB, typename MR>
-void epilogue(MC& C, const VB* b, ::mtl::activation act, const MR* R) {
+void epilogue(MC& C, const VB* b, ::mtl::activation act, const MR* R,
+              ::mtl::residual_op rop = ::mtl::residual_op::add, const ::mtl::row_temperature* temp = nullptr) {
 #if defined(MTL5_HAS_METAL)
     if constexpr (metal::epilogue_dispatches_v<MC, VB, MR>) {
         MTL5_DISPATCH_HIT(epilogue_metal);
-        return metal::epilogue(C, b, act, R);
+        return metal::epilogue(C, b, act, R, rop, temp);
     }
 #endif
 #if defined(MTL5_HAS_CUDA)
     if constexpr (cuda::epilogue_dispatches_v<MC, VB, MR>) {
         MTL5_DISPATCH_HIT(epilogue_cuda);
-        return cuda::epilogue(C, b, act, R);
+        return cuda::epilogue(C, b, act, R, rop, temp);
     }
 #endif
 #if defined(MTL5_HAS_HIP)
     if constexpr (hip::epilogue_dispatches_v<MC, VB, MR>) {
         MTL5_DISPATCH_HIT(epilogue_hip);
-        return hip::epilogue(C, b, act, R);
+        return hip::epilogue(C, b, act, R, rop, temp);
     }
 #endif
 #if defined(MTL5_HAS_VULKAN)
     if constexpr (vulkan::epilogue_dispatches_v<MC, VB, MR>) {
         MTL5_DISPATCH_HIT(epilogue_vulkan);
-        return vulkan::epilogue(C, b, act, R);
+        return vulkan::epilogue(C, b, act, R, rop, temp);
     }
 #endif
 }
@@ -622,6 +644,35 @@ void block_gemm(const W& A, const MX& X, MY& Y) {
     if constexpr (vulkan::block_gemm_dispatches_v<W, MX, MY>) {
         MTL5_DISPATCH_HIT(block_gemm_vulkan);
         return vulkan::block_gemm(A, X, Y);
+    }
+#endif
+}
+
+/// Y(i, :) = row tokens[i] of W, decoded, on the device (#1137).
+template <typename W, typename MY>
+void block_gather(const W& A, std::span<const std::uint32_t> tokens, MY& Y) {
+#if defined(MTL5_HAS_METAL)
+    if constexpr (metal::block_gather_dispatches_v<W, MY>) {
+        MTL5_DISPATCH_HIT(block_gather_metal);
+        return metal::block_gather(A, tokens, Y);
+    }
+#endif
+#if defined(MTL5_HAS_CUDA)
+    if constexpr (cuda::block_gather_dispatches_v<W, MY>) {
+        MTL5_DISPATCH_HIT(block_gather_cuda);
+        return cuda::block_gather(A, tokens, Y);
+    }
+#endif
+#if defined(MTL5_HAS_HIP)
+    if constexpr (hip::block_gather_dispatches_v<W, MY>) {
+        MTL5_DISPATCH_HIT(block_gather_hip);
+        return hip::block_gather(A, tokens, Y);
+    }
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    if constexpr (vulkan::block_gather_dispatches_v<W, MY>) {
+        MTL5_DISPATCH_HIT(block_gather_vulkan);
+        return vulkan::block_gather(A, tokens, Y);
     }
 #endif
 }

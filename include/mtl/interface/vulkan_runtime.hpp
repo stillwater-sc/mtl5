@@ -71,13 +71,17 @@ int         mtl5_vulkan_sgemm_many(std::size_t count, std::size_t m, std::size_t
 int         mtl5_vulkan_sblock_gemv(int scheme, std::size_t rows, std::size_t cols, std::size_t row_bytes,
                                     const void* w, std::size_t w_off, const void* x, std::size_t x_off, void* y,
                                     std::size_t y_off);
+int         mtl5_vulkan_sblock_gather(int scheme, std::size_t rows, std::size_t cols, std::size_t row_bytes,
+                                      const void* w, std::size_t w_off, const std::uint32_t* tokens,
+                                      std::size_t count, int y_col_major, void* y, std::size_t y_off);
 int         mtl5_vulkan_sblock_gemm(int scheme, std::size_t m, std::size_t n, std::size_t k, std::size_t row_bytes,
                                     const void* w, std::size_t w_off, int x_col_major, const void* x,
                                     std::size_t x_off, int y_col_major, void* y, std::size_t y_off);
 int         mtl5_vulkan_sepilogue(std::size_t m, std::size_t n, int act, int c_col_major, void* c,
                                   std::size_t c_off, std::size_t c_rows, std::size_t c_cols, const void* b,
                                   std::size_t b_off, int r_col_major, const void* r, std::size_t r_off,
-                                  std::size_t r_rows, std::size_t r_cols);
+                                  std::size_t r_rows, std::size_t r_cols, int r_mul, int has_t,
+                                  std::size_t t_pos0, std::size_t t_len, float t_scale);
 int         mtl5_vulkan_sgemv(int trans_a, std::size_t m, std::size_t n,
                               const void* a, std::size_t a_off, std::size_t a_rows, std::size_t a_cols,
                               const void* x, std::size_t x_off, void* y, std::size_t y_off);
@@ -216,7 +220,7 @@ struct vulkan_profile {
     enum phase : int { call = 0, lead, first, second, tail, phases };
     /// The shader a dispatch ran: saxpy2d is the factorizations' copies of
     /// panels to and from the host, and of -L21 (and Cholesky's L21^T).
-    enum kernel : int { sgemm = 0, sgemm_staged, sgemv, saxpy2d, srowperm, strsm, srowreduce, srowsoftmax, srownorm, sepilogue, sblockgemv, sblockgemm, kernels };
+    enum kernel : int { sgemm = 0, sgemm_staged, sgemv, saxpy2d, srowperm, strsm, srowreduce, srowsoftmax, srownorm, sepilogue, sblockgemv, sblockgemm, sblockgather, kernels };
     /// The host's time in a factorization: its panels (Cholesky's diagonal
     /// blocks); its waits after a first phase, after a panel (for the second
     /// phase), and the others (the first panel's copy, and the end); and the

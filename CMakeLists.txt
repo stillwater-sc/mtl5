@@ -800,13 +800,14 @@ if(MTL5_WITH_VULKAN)
     # srownorm the layer and RMS norms (#1121), and sepilogue the bias,
     # activation and residual on a gemm's result (#1122), and sblockgemv the
     # quantized gemv and sblockgemm the quantized gemm over block_matrix
-    # weights (#1124).
+    # weights (#1124), and sblockgather the row gather (embedding lookup)
+    # from them (#1137).
     foreach(entry sgemm:sgemm sgemm_acc:sgemm:ACCUMULATE sgemm_staged:sgemm_staged
                   sgemm_staged_acc:sgemm_staged:ACCUMULATE sgemm_upd:sgemm:UPDATE
                   sgemm_staged_upd:sgemm_staged:UPDATE sgemv:sgemv saxpy2d:saxpy2d srowperm:srowperm strsm:strsm
                   srowreduce:srowreduce srowsoftmax:srowsoftmax
                   srowsoftmax_inplace:srowsoftmax:INPLACE srownorm:srownorm srownorm_inplace:srownorm:INPLACE
-                  sepilogue:sepilogue sblockgemv:sblockgemv sblockgemm:sblockgemm)
+                  sepilogue:sepilogue sblockgemv:sblockgemv sblockgemm:sblockgemm sblockgather:sblockgather)
         string(REPLACE ":" ";" _parts "${entry}")
         list(GET _parts 0 _name)
         list(GET _parts 1 shader)

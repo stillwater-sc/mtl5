@@ -220,17 +220,22 @@ __device__ void mtl5_norm_moments(const T* xr, unsigned long long n, unsigned lo
 
 // C = act(C + b) + R, element by element (#1122): C is m x n, its (i, j)
 // entry at c[i * crs + j * ccs]; b has n elements; R is m x n, its entry at
-// r[i * rrs + j * rcs]. has_b and has_r say whether b and R are read. act is
+// r[i * rrs + j * rcs]. has_b says whether b is read; has_r is 0 for no R,
+// 1 to add it and 2 to multiply by it, element by element (mtl::residual_op,
+// #1137). With has_t, row i is then scaled by its attention temperature,
+// 1 + t_scale ln(floor((t_pos0 + i) / t_len) + 1) (mtl::row_temperature,
+// #1137). act is
 // mtl::activation's code: 0 none, 1 GELU (erf form), 2 GELU (tanh form),
 // 3 SiLU. Each is x s(x), s computed without cancellation (see
 // operation/epilogue.hpp), and 0 where s is 0. A grid-stride loop over C's
 // elements in its storage order (c_col_major), so that writes coalesce.
-#define MTL5_EPILOGUE(NAME, T, EXP, ERFC)                                                              \
+#define MTL5_EPILOGUE(NAME, T, EXP, ERFC, LOG)                                                         \
     extern "C" __global__ void NAME(T* c, const T* b, const T* r, unsigned long long m,                \
                                     unsigned long long n, unsigned long long crs,                      \
                                     unsigned long long ccs, unsigned long long rrs,                    \
                                     unsigned long long rcs, unsigned c_col_major, unsigned act,        \
-                                    unsigned has_b, unsigned has_r) {                                  \
+                                    unsigned has_b, unsigned has_r, unsigned has_t,                    \
+                                    unsigned long long t_pos0, unsigned long long t_len, T t_scale) {  \
         const unsigned long long total = m * n;                                                        \
         const unsigned long long step = (unsigned long long)gridDim.x * blockDim.x;                    \
         for (unsigned long long k = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;         \
@@ -253,13 +258,15 @@ __device__ void mtl5_norm_moments(const T* xr, unsigned long long n, unsigned lo
                 }                                                                                      \
                 v = s == T(0) ? T(0) : v * s;                                                          \
             }                                                                                          \
-            if (has_r) v += r[i * rrs + j * rcs];                                                      \
+            if (has_r == 1u) v += r[i * rrs + j * rcs];                                                \
+            else if (has_r == 2u) v *= r[i * rrs + j * rcs];                                           \
+            if (has_t) v *= T(1) + t_scale * LOG(T((t_pos0 + i) / t_len) + T(1));                     \
             c[i * crs + j * ccs] = v;                                                                  \
         }                                                                                              \
     }
 
-MTL5_EPILOGUE(mtl5_sepilogue, float, expf, erfcf)
-MTL5_EPILOGUE(mtl5_depilogue, double, exp, erfc)
+MTL5_EPILOGUE(mtl5_sepilogue, float, expf, erfcf, logf)
+MTL5_EPILOGUE(mtl5_depilogue, double, exp, erfc, log)
 
 MTL5_ROW_NORM(mtl5_srow_norm, float, sqrtf, fabsf, frexpf, ldexpf, 3.402823466e+38f, 9.86076132e-32f, 126)
 MTL5_ROW_NORM(mtl5_drow_norm, double, sqrt, fabs, frexp, ldexp, 1.7976931348623157e+308, 1.0020841800044864e-292,
@@ -432,6 +439,20 @@ extern "C" __global__ void mtl5_block_gemm(unsigned scheme, const unsigned char*
         const unsigned long long i = i0 + tr + 8u * q, j = j0 + tc;
         if (i < m && j < n) y[i * y_rs + j * y_cs] = acc[q];
     }
+}
+// Y(i, :) = row tokens[i] of block-quantized W, decoded (#1137): an
+// embedding lookup. Y is count x cols, addressed by a row and a column
+// stride; each weight is decoded by mtl5_block_weight, as the block gemm
+// decodes it. One block of threads a row of Y. A token past W's rows is the
+// caller's to refuse: the host checks every token before the launch.
+extern "C" __global__ void mtl5_block_gather(unsigned scheme, const unsigned char* w, const unsigned* tokens,
+                                             float* y, unsigned long long count, unsigned long long cols,
+                                             unsigned long long row_bytes, unsigned long long y_rs,
+                                             unsigned long long y_cs) {
+    const unsigned long long i = blockIdx.x;
+    if (i >= count) return;
+    const unsigned char* row = w + (unsigned long long)tokens[i] * row_bytes;
+    for (unsigned long long j = threadIdx.x; j < cols; j += blockDim.x) y[i * y_rs + j * y_cs] = mtl5_block_weight(scheme, row, j);
 }
 )KERNELS";
 
