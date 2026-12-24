@@ -30,6 +30,7 @@ std::size_t mtl5_vulkan_sgemm_staged_submissions();
 std::size_t mtl5_vulkan_sgemv_submissions();
 std::size_t mtl5_vulkan_sgemmfew_submissions();
 std::size_t mtl5_vulkan_transposed_submissions();
+std::size_t mtl5_vulkan_sblockgemv_submissions();
 std::size_t mtl5_vulkan_set_few_columns(std::size_t bound);
 int         mtl5_vulkan_profile(int on);
 int         mtl5_vulkan_profile_supported();

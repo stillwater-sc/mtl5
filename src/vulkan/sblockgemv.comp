@@ -13,11 +13,17 @@
 // bytes) do not start on words. The allocation is whole words (new_allocation
 // rounds it up), so the last word is in the buffer.
 //
-// One workgroup of 64 invocations takes one row, as srowreduce.comp does, a
-// unit of 32 consecutive weights at a time: every scheme's blocks split into
-// such units, which keeps the invocations busy on a row of few large blocks;
-// a row of one-element blocks (f16, bf16) may end in a shorter unit.
-// A tree in shared memory sums their shares. The grid is two-dimensional, so
+// One workgroup of 64 invocations takes one row, as srowreduce.comp does,
+// in units of 32 consecutive weights: every scheme's blocks split into such
+// units, and a row of one-element blocks (f16, bf16) may end in a shorter
+// unit. 32 invocations decode a unit together, one weight each, two units
+// at a time (#1162): they read neighbouring bytes, and the unit's scale is
+// one address for all of them. With one invocation per unit, as before, each
+// read its 32 weights alone, a unit's length apart from its neighbours, and
+// the shader ran 2 to 4 times slower on the Adreno 623 (Q4_K at 2048: 14.0
+// ms against 6.5). Four weights per invocation, eight units at a time, ran
+// slower for most schemes, by up to 25% (Q6_K at 2048), and faster only for
+// MXINT8 at 2048 and F16 at 4096, by a few percent. A tree in shared memory sums their shares. The grid is two-dimensional, so
 // rows may exceed the device's limit on workgroups in one dimension. The
 // power-of-two scales and the binary16 ones are built from their bits, as
 // exact as the host's decode: unpackHalf2x16 may flush a subnormal.
@@ -69,33 +75,27 @@ float bf16_at(uint i) { return uintBitsToFloat((byte_at(i) | (byte_at(i + 1u) <<
 // The 4-bit quant of weight t < 32 of a Q4_0 or Q5_0 block whose quants
 // start at byte qs: the low nibbles are weights 0-15, the high ones 16-31.
 uint nibble(uint qs, uint t) { return t < 16u ? (byte_at(qs + t) & 15u) : (byte_at(qs + t - 16u) >> 4); }
-uint word_at(uint i) { return byte_at(i) | (byte_at(i + 1u) << 8) | (byte_at(i + 2u) << 16) | (byte_at(i + 3u) << 24); }
 
-// The dot of unit u of row r (its weights 32 u to 32 u + n - 1) with x: n is
-// 32, but for a one-element scheme the row's last unit may be shorter.
-float unit_dot(uint r, uint u, uint n) {
+// Weight t < 32 of unit u of row r (the row's weight 32 u + t), decoded as
+// the host decodes it. The 32 invocations of a unit call it together, so
+// they read neighbouring bytes, and the unit's scale bytes are the same
+// address for all of them.
+float weight(uint r, uint u, uint t) {
     const uint row = r * p.row_bytes;
-    const uint xs = p.x_off + 32u * u;
-    float acc = 0.0;
     if (p.scheme == 0u) {          // mxint8: 33-byte blocks of 32
         const uint b = row + u * 33u;
         const uint e = byte_at(b);
         if (e == 255u) return uintBitsToFloat(0x7fc00000u);
-        const float scale = e8m0(e);
-        for (uint t = 0u; t < 32u; ++t) acc += (float(int8_at(b + 1u + t)) * 0.015625 * scale) * x[xs + t];
+        return float(int8_at(b + 1u + t)) * 0.015625 * e8m0(e);
     } else if (p.scheme == 1u) {   // mxfp4: 17-byte blocks of 32
         const uint b = row + u * 17u;
         const uint e = byte_at(b);
         if (e == 255u) return uintBitsToFloat(0x7fc00000u);
-        const float scale = e8m0(e);
-        for (uint t = 0u; t < 32u; ++t) {
-            const uint v = byte_at(b + 1u + (t & 15u));
-            acc += (e2m1(t < 16u ? (v & 15u) : (v >> 4)) * scale) * x[xs + t];
-        }
+        const uint v = byte_at(b + 1u + (t & 15u));
+        return e2m1(t < 16u ? (v & 15u) : (v >> 4)) * e8m0(e);
     } else if (p.scheme == 2u) {   // q8_0: 34-byte blocks of 32
         const uint b = row + u * 34u;
-        const float d = fp16_at(b);
-        for (uint t = 0u; t < 32u; ++t) acc += (float(int8_at(b + 2u + t)) * d) * x[xs + t];
+        return float(int8_at(b + 2u + t)) * fp16_at(b);
     } else if (p.scheme == 3u) {   // q4_k: 144-byte blocks of 256, unit = sub-block s
         const uint b = row + (u / 8u) * 144u;
         const uint s = u % 8u, q = b + 4u;
@@ -109,46 +109,39 @@ float unit_dot(uint r, uint u, uint n) {
         }
         const float d1 = fp16_at(b) * float(sc), m1 = fp16_at(b + 2u) * float(m);
         const uint qs = b + 16u + (s / 2u) * 32u;
-        for (uint t = 0u; t < 32u; ++t) {
-            const uint v = (s % 2u == 0u) ? (byte_at(qs + t) & 15u) : (byte_at(qs + t) >> 4);
-            acc += (d1 * float(v) - m1) * x[xs + t];
-        }
+        const uint v = (s % 2u == 0u) ? (byte_at(qs + t) & 15u) : (byte_at(qs + t) >> 4);
+        return d1 * float(v) - m1;
     } else if (p.scheme == 5u) {   // q4_0: 18-byte blocks of 32
         const uint b = row + u * 18u;
-        const float d = fp16_at(b);
-        for (uint t = 0u; t < 32u; ++t) acc += (float(int(nibble(b + 2u, t)) - 8) * d) * x[xs + t];
+        return float(int(nibble(b + 2u, t)) - 8) * fp16_at(b);
     } else if (p.scheme == 6u) {   // q5_0: 22-byte blocks of 32
         const uint b = row + u * 22u;
-        const float d = fp16_at(b);
-        const uint qh = word_at(b + 2u);
-        for (uint t = 0u; t < 32u; ++t)
-            acc += (float(int(nibble(b + 6u, t) | (((qh >> t) & 1u) << 4)) - 16) * d) * x[xs + t];
+        const uint hb = byte_at(b + 2u + t / 8u);   // the byte of qh that holds bit t
+        return float(int(nibble(b + 6u, t) | (((hb >> (t % 8u)) & 1u) << 4)) - 16) * fp16_at(b);
     } else if (p.scheme == 7u) {   // f16: one weight in 2 bytes
-        const uint b = row + u * 64u;
-        for (uint t = 0u; t < n; ++t) acc += fp16_at(b + 2u * t) * x[xs + t];
+        return fp16_at(row + u * 64u + 2u * t);
     } else if (p.scheme == 8u) {   // bf16: one weight in 2 bytes
-        const uint b = row + u * 64u;
-        for (uint t = 0u; t < n; ++t) acc += bf16_at(b + 2u * t) * x[xs + t];
+        return bf16_at(row + u * 64u + 2u * t);
     } else {                       // q6_k: 210-byte blocks of 256, unit = (half h, k)
         const uint b = row + (u / 8u) * 210u;
         const uint rr = u % 8u, h = rr / 4u, k = rr % 4u;
-        const float d = fp16_at(b + 208u);
         const uint sc = b + 192u + 8u * h + 2u * k;
-        for (uint t = 0u; t < 32u; ++t) {
-            const uint lo = byte_at(b + 64u * h + t + 32u * (k % 2u)), hi = byte_at(b + 128u + 32u * h + t);
-            const int qv = int(((k < 2u) ? (lo & 15u) : (lo >> 4)) | (((hi >> (2u * k)) & 3u) << 4)) - 32;
-            acc += (d * float(int8_at(sc + t / 16u)) * float(qv)) * x[xs + t];
-        }
+        const uint lo = byte_at(b + 64u * h + t + 32u * (k % 2u)), hi = byte_at(b + 128u + 32u * h + t);
+        const int qv = int(((k < 2u) ? (lo & 15u) : (lo >> 4)) | (((hi >> (2u * k)) & 3u) << 4)) - 32;
+        return fp16_at(b + 208u) * float(int8_at(sc + t / 16u)) * float(qv);
     }
-    return acc;
 }
 
 void main() {
     const uint r = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
     const uint t = gl_LocalInvocationID.x;
+    // Invocation t takes weight t % 32 of every other unit, from unit t / 32
+    // on: two units at a time, each spread over 32 invocations.
+    const uint lane = t % 32u, units = (p.cols + 31u) / 32u;
     float acc = 0.0;
     if (r < p.rows)
-        for (uint u = t; u < (p.cols + 31u) / 32u; u += WG) acc += unit_dot(r, u, min(p.cols - 32u * u, 32u));
+        for (uint u = t / 32u; u < units; u += WG / 32u)
+            if (32u * u + lane < p.cols) acc += weight(r, u, lane) * x[p.x_off + 32u * u + lane];
     partial[t] = acc;
     barrier();
     for (uint s = WG / 2u; s > 0u; s >>= 1) {
