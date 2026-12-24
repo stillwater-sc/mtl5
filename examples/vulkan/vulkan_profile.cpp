@@ -57,7 +57,7 @@ constexpr const char* phase_names[vp::phases]   = {"call", "lead", "first", "sec
 constexpr const char* kernel_names[vp::kernels] = {"sgemm",   "sgemm_staged", "sgemv",      "saxpy2d",
                                                      "srowperm", "strsm",        "srowreduce", "srowsoftmax",
                                                      "srownorm",  "sepilogue",    "sblockgemv", "sblockgemm",
-                                                     "sblockgather", "srope", "skvappend", "sattention"};
+                                                     "sblockgather", "srope", "skvappend", "sattention", "sgemmfew"};
 constexpr const char* host_names[vp::host_timers] = {"panels", "wait after a first phase", "wait after a panel",
                                                      "other waits", "factorization in the backend"};
 

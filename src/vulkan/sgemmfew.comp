@@ -1,0 +1,112 @@
+#version 450
+#extension GL_EXT_control_flow_attributes : require
+// MTL5 -- C = A * B in float for a B of a few columns, for the Vulkan
+// backend (#1160)
+//
+// A is m x k, B is k x n with n <= NC, and C is m x n, each addressed by an
+// element offset and a row and a column stride (see sgemm.comp). The gemm
+// shaders compute a 64 x 128 tile of C whatever n is; this shader reads A
+// once and keeps one sum per column of B, as sgemv.comp does for one column.
+// The caller runs a wider B in groups of NC columns.
+//
+// By rows (the default): one workgroup of 64 invocations computes ROWS rows
+// of C. Each invocation sums a strided share of those rows against each
+// column of B, and the 64 partial sums of each element are added in shared
+// memory as a tree, so neighbouring invocations read neighbouring elements
+// of A's rows (column stride 1). Each element of B read serves ROWS rows: with
+// one row per workgroup, B's reads cost n times A's, and 8 columns took
+// longer than the gemm on the Adreno 623.
+//
+// Both variants compute NC columns whatever n is, reading B's last column
+// again for the missing ones, so that the loops unroll and the sums stay
+// in registers: with a loop bounded by n, the TRANSPOSED variant took 6.6 ms
+// for 8 columns at 2048 on the Adreno, against 3.9.
+//
+// TRANSPOSED, for an A whose rows are its stored columns (row stride 1): a
+// workgroup computes OUT consecutive rows of C, one per column of
+// invocations, and each of its SLICES rows of invocations sums every
+// SLICES-th term, added in shared memory at the end, as in sgemv.comp's
+// TRANSPOSED variant.
+//
+// The grid is two-dimensional, so m may exceed the device's limit on
+// workgroups in one dimension.
+const uint NC = 8;
+#ifdef TRANSPOSED
+const uint OUT = 64, SLICES = 2;
+layout(local_size_x = 64, local_size_y = 2) in;
+#else
+const uint WG = 64;
+layout(local_size_x = 64) in;
+#endif
+
+layout(std430, set = 0, binding = 0) readonly buffer A_ { float a[]; };
+layout(std430, set = 0, binding = 1) readonly buffer B_ { float b[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer C_ { float c[]; };
+
+layout(push_constant) uniform Shape {
+    uint m, n, k;
+    uint a_off, a_rs, a_cs;
+    uint b_off, b_rs, b_cs;
+    uint c_off, c_rs, c_cs;
+} p;
+
+#ifdef TRANSPOSED
+shared float partial[SLICES][NC][OUT];
+
+void main() {
+    const uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    const uint o = gl_LocalInvocationID.x, s = gl_LocalInvocationID.y;
+    const uint row = group * OUT + o;
+    float acc[NC];
+    [[unroll]] for (uint q = 0u; q < NC; ++q) acc[q] = 0.0;
+    if (row < p.m)
+        for (uint j = s; j < p.k; j += SLICES) {
+            const float av = a[p.a_off + row * p.a_rs + j * p.a_cs];
+            [[unroll]] for (uint q = 0u; q < NC; ++q) acc[q] += av * b[p.b_off + j * p.b_rs + min(q, p.n - 1u) * p.b_cs];
+        }
+    [[unroll]] for (uint q = 0u; q < NC; ++q) partial[s][q][o] = acc[q];
+    barrier();
+    if (s == 0 && row < p.m)
+        for (uint q = 0u; q < p.n; ++q) {
+            float sum = partial[0][q][o];
+            for (uint t = 1u; t < SLICES; ++t) sum += partial[t][q][o];
+            c[p.c_off + row * p.c_rs + q * p.c_cs] = sum;
+        }
+}
+#else
+const uint ROWS = 4;
+shared float partial[ROWS][NC][WG];
+
+void main() {
+    const uint row0 = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * ROWS;
+    const uint t = gl_LocalInvocationID.x;
+    // A workgroup past the last row, from rounding the grid up to whole rows
+    // of workgroups: nothing to write. The whole workgroup returns, before
+    // any barrier.
+    if (row0 >= p.m) return;
+    float acc[ROWS][NC];
+    [[unroll]] for (uint r = 0u; r < ROWS; ++r)
+        [[unroll]] for (uint q = 0u; q < NC; ++q) acc[r][q] = 0.0;
+    for (uint j = t; j < p.k; j += WG) {
+        float bv[NC];
+        [[unroll]] for (uint q = 0u; q < NC; ++q) bv[q] = b[p.b_off + j * p.b_rs + min(q, p.n - 1u) * p.b_cs];
+        [[unroll]] for (uint r = 0u; r < ROWS; ++r) {
+            const float av = a[p.a_off + min(row0 + r, p.m - 1u) * p.a_rs + j * p.a_cs];
+            [[unroll]] for (uint q = 0u; q < NC; ++q) acc[r][q] += av * bv[q];
+        }
+    }
+    [[unroll]] for (uint r = 0u; r < ROWS; ++r)
+        [[unroll]] for (uint q = 0u; q < NC; ++q) partial[r][q][t] = acc[r][q];
+    barrier();
+    for (uint s = WG / 2; s > 0; s >>= 1) {
+        if (t < s)
+            [[unroll]] for (uint r = 0u; r < ROWS; ++r)
+                [[unroll]] for (uint q = 0u; q < NC; ++q) partial[r][q][t] += partial[r][q][t + s];
+        barrier();
+    }
+    if (t < ROWS * NC) {
+        const uint r = t / NC, q = t % NC;
+        if (q < p.n && row0 + r < p.m) c[p.c_off + (row0 + r) * p.c_rs + q * p.c_cs] = partial[r][q][0];
+    }
+}
+#endif

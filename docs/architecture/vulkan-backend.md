@@ -79,7 +79,7 @@ float c00 = sC(0, 0);                     // read in place
 
 | Call | Operands | Runs as |
 |---|---|---|
-| `mult(A, B, C)` | `dense2D<float>`, all in Vulkan memory | `src/vulkan/sgemm.comp`, or `src/vulkan/sgemm_staged.comp` when neither B's columns nor A's rows are adjacent in memory (see the kernels below). A product with one column or one row runs `src/vulkan/sgemv.comp` instead, in any orientation: 1.3 ms against 14 for 2048 x 2048 times one column on the Adreno 623 (#1139), and 0.9 ms against 14.5 for a column-major `A` (#1159). It does so only when the matrix and both vectors each fit one binding (`maxStorageBufferRange`, 128 MiB on the Adreno 623): sgemv binds each whole, so a larger one, such as an 8192 x 8192 float matrix there, stays on the gemm, which binds a block at a time |
+| `mult(A, B, C)` | `dense2D<float>`, all in Vulkan memory | `src/vulkan/sgemm.comp`, or `src/vulkan/sgemm_staged.comp` when neither B's columns nor A's rows are adjacent in memory (see the kernels below). A product with one column or one row runs `src/vulkan/sgemv.comp` instead, in any orientation: 1.3 ms against 14 for 2048 x 2048 times one column on the Adreno 623 (#1139), and 0.9 ms against 14.5 for a column-major `A` (#1159). It does so only when the matrix and both vectors each fit one binding (`maxStorageBufferRange`, 128 MiB on the Adreno 623): sgemv binds each whole, so a larger one, such as an 8192 x 8192 float matrix there, stays on the gemm, which binds a block at a time. A product with 2 to 8 columns, or rows, runs `src/vulkan/sgemmfew.comp`, under the same binding condition (#1160): 3.4 to 7.2 ms against 14 to 15 at 2048 |
 | `mult(A, x, y)` | `dense2D<float>` and `dense_vector<float>`, all in Vulkan memory | `src/vulkan/sgemv.comp`: one workgroup per row of a row-major `A`; for a column-major `A`, its `TRANSPOSED` variant, a workgroup per 64 rows, whose invocations each own a row and read along `A`'s stored rows (#1159): 27 ms to 0.9 ms at 2048 on the Adreno 623 |
 | `row_max(A, r)`, `row_sum(A, r)`, `row_sum_squares(A, r)` | `dense2D<float>` and `dense_vector<float>`, all in Vulkan memory | `src/vulkan/srowreduce.comp`: one workgroup of 64 invocations per row, as in `sgemv.comp` (#1123) |
 | `row_softmax(X, Y)`, `row_softmax(X, Y, causal{offset})` | two `dense2D<float>`, all in Vulkan memory; `Y` may be `X` | `src/vulkan/srowsoftmax.comp`: one workgroup of 64 invocations per row, in three passes (#1120) |
@@ -111,6 +111,26 @@ float c00 = sC(0, 0);                     // read in place
   - **Three builds of each:** as is, with `C` `writeonly`; with `ACCUMULATE`, where each sum starts from the value in `C`, for the later parts of a long inner index; and with `UPDATE`, `C += A B` with the sums formed from 0 and added to `C` at the end, as BLAS's `sgemm` with `beta = 1` rounds, for the factorizations' trailing updates: about 50 GFLOP/s on such an update, where `ACCUMULATE` ran at 45.
   - **`C` is read through a second binding.** The two builds that read `C` take it from binding 3, the same buffer bound `readonly`, and write it through binding 2, still `writeonly`. Read and written through one read-write binding, the Adreno ran them at 24 to 26 GFLOP/s, against 57 for the plain build. SPIR-V lets a compiler assume that two variables without the `Aliased` decoration do not overlap, and GLSL cannot say `Aliased`, so the backend adds it to both variables when it loads those builds; it cost nothing on the Adreno.
 - **`sgemv`:** one workgroup of 64 invocations computes one element of `y`. Each invocation sums a strided share of the row, and the partial sums are added as a tree.
+- **`sgemmfew`** (#1160): `C = A B` for a `B` of up to 8 columns, reading `A` once and keeping 8 sums per row, where the gemm's 64 × 128 tile would compute 128 columns to keep a few. A few rows run as `Cᵀ = Bᵀ Aᵀ`.
+  - **By rows,** for an `A` with adjacent rows: a workgroup of 64 invocations computes 4 rows of `C`, each invocation a strided share of them, added as a tree. With one row per workgroup, as in `sgemv`, each workgroup read all of `B`, and 8 columns took 24 ms at 2048, longer than the gemm.
+  - **`TRANSPOSED`,** for an `A` with adjacent columns: a workgroup computes 64 rows, one per invocation, as `sgemv`'s variant does.
+  - **A long inner index runs by rows** in both shaders, past 2^19: each invocation of a `TRANSPOSED` variant sums half of it for one row, so 2 rows and k = 2^24, which fit one binding, would have been one dispatch of about 3 s on the Adreno, past the second after which its driver loses the device. By rows, that product takes 212 ms; at 2^19, `TRANSPOSED` takes 95. `mtl5_vulkan_transposed_submissions` counts the variants' dispatches, for tests.
+  - **8 sums always:** both compute 8 columns whatever `n` is, reading `B`'s last column again for the missing ones. With a loop bounded by `n`, the sums apparently left the registers on the Adreno: the `TRANSPOSED` variant took 6.6 ms for 8 columns at 2048, where it now takes 3.9.
+  - **The bound:** `mtl5_vulkan_sgemm` routes a product whose fewer dimension is at most 8, one dispatch. `mtl5_vulkan_set_few_columns` changes the bound, for tests and measurements; wider products run in groups of 8 columns. `mtl5_vulkan_sgemmfew_submissions` counts the dispatches.
+  - **Adreno 623, best of 11, ms:**
+
+    | product, columns (or rows) | 2 | 4 | 8 | 12 | 16 |
+    |---|---:|---:|---:|---:|---:|
+    | 2048, `A` row-major, `sgemmfew` | 3.4 | 3.6 | 7.2 | 14.9 | 15.2 |
+    | 2048, `A` row-major, gemm | 14.4 | 14.7 | 15.1 | 15.2 | 15.2 |
+    | 2048, `A` column-major, `sgemmfew` | 3.5 | 3.9 | 3.9 | 7.5 | 7.8 |
+    | 2048, `A` column-major, gemm | 14.4 | 14.5 | 14.4 | 14.4 | 14.5 |
+    | 2048, a few rows times a row-major `W`, `sgemmfew` | 3.5 | 4.0 | 4.0 | 7.9 | 8.0 |
+    | 2048, a few rows times a row-major `W`, gemm | 7.5 | 7.5 | 7.6 | 7.9 | 8.0 |
+    | 4096, `A` row-major, `sgemmfew` | 9.5 | 10.7 | 26.6 | 53.5 | 54.9 |
+    | 4096, `A` row-major, gemm | 55.7 | 56.5 | 57.8 | 57.9 | 57.8 |
+
+    At 768, 8 columns took 0.9 to 1.8 ms against 3.0 to 3.6 for the gemm, but at 12 the gemm won by rows, 3.6 ms against 5.3: hence the bound of 8.
 - **Speed of `sgemm`,** on the Adreno 623 (issue 1022, second part and later). The first shader, with a 16 × 16 tile and two elements of `C` per invocation, ran at about 17 GFLOP/s. A standalone harness timed variants at n = 1024 with all operands row-major:
 
   | variant | GFLOP/s |

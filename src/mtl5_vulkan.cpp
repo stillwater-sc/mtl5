@@ -104,6 +104,15 @@ std::atomic<bool> map_device_memory{true};
 constexpr std::size_t gemm_tile_rows = 64;
 constexpr std::size_t gemm_tile_cols = 128;
 
+/// The longest inner index that sgemv.comp's and sgemmfew.comp's TRANSPOSED
+/// variants run (review of #1160). Each of their invocations sums half of
+/// it for one row, so with few rows a long one runs as one long dispatch:
+/// 2 rows and k = 2^20 took 191 ms on the Adreno 623, and 2^24, which fits
+/// one binding, would pass the second after which its driver loses the
+/// device (see dispatch_budget_flops). Past it, the default variants run,
+/// whose 64 invocations share a row: 15 ms for that product.
+constexpr std::size_t transposed_max_inner = std::size_t{1} << 19;
+
 /// The floating-point operations one sgemm submission aims to carry, counted
 /// over whole 64 x 128 tiles (see mtl5_vulkan_sgemm); a submission is never
 /// smaller than one row of tiles and one step of k, which may exceed it. A
@@ -122,6 +131,20 @@ std::atomic<std::size_t> sgemm_staged_submissions{0};
 /// The sgemv submissions completed so far, a one-column (or one-row) gemm's
 /// among them (#1139), for tests of the shader choice.
 std::atomic<std::size_t> sgemv_submissions{0};
+/// The sgemmfew.comp dispatches completed so far (#1160), one per group of
+/// up to eight columns, for tests of the shader choice.
+std::atomic<std::size_t> sgemmfew_submissions{0};
+/// The dispatches of sgemv.comp's and sgemmfew.comp's TRANSPOSED variants
+/// so far, for tests of the variant choice (review of #1160).
+std::atomic<std::size_t> transposed_submissions{0};
+/// The widest product (the fewer of its rows and columns) that
+/// mtl5_vulkan_sgemm runs through sgemmfew.comp rather than the gemm shaders
+/// (#1160): one dispatch of up to eight columns. On the Adreno 623 at 2048
+/// it took 3.4-7.2 ms for 2 to 8 columns against the gemm's 14-15 (7.6 for a
+/// few rows); at 12 to 16 columns the two were about even, and at 768 the
+/// gemm won by rows. mtl5_vulkan_set_few_columns changes it, for tests and
+/// measurements.
+std::atomic<std::size_t> few_columns_bound{8};
 /// Every submission to the queue so far, for tests of the factorizations'
 /// batching.
 std::atomic<std::size_t> queue_submissions{0};
@@ -292,6 +315,10 @@ struct context {
     // sgemv.comp with TRANSPOSED (#1159): a gemv of an A read by columns.
     VkPipelineLayout                 gemvt_layout = VK_NULL_HANDLE;
     VkPipeline                       gemvt_pipeline = VK_NULL_HANDLE;
+    // sgemmfew.comp, as is and with TRANSPOSED (#1160): a product with a few
+    // columns, by A's rows or by its columns.
+    VkPipelineLayout                 few_layout[2] = {};
+    VkPipeline                       few_pipeline[2] = {};
     // The factorizations' helpers: saxpy2d.comp, srowperm.comp and strsm.comp.
     VkPipelineLayout                 axpy_layout = VK_NULL_HANDLE;
     VkPipeline                       axpy_pipeline = VK_NULL_HANDLE;
@@ -635,6 +662,12 @@ std::string context::init() {
     if (std::string e = make_pipeline(mtl5_vulkan_sgemvt_spv, sizeof(mtl5_vulkan_sgemvt_spv), sizeof(gemv_shape),
                                       gemvt_layout, gemvt_pipeline); !e.empty())
         return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_sgemmfew_spv, sizeof(mtl5_vulkan_sgemmfew_spv), sizeof(gemm_shape),
+                                      few_layout[0], few_pipeline[0]); !e.empty())
+        return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_sgemmfewt_spv, sizeof(mtl5_vulkan_sgemmfewt_spv), sizeof(gemm_shape),
+                                      few_layout[1], few_pipeline[1]); !e.empty())
+        return e;
     if (std::string e = make_pipeline(mtl5_vulkan_saxpy2d_spv, sizeof(mtl5_vulkan_saxpy2d_spv), sizeof(axpy_shape),
                                       axpy_layout, axpy_pipeline); !e.empty())
         return e;
@@ -701,6 +734,7 @@ void context::teardown() {
     if (device != VK_NULL_HANDLE) {
         vkDestroyPipeline(device, gemv_pipeline, nullptr);
         vkDestroyPipeline(device, gemvt_pipeline, nullptr);
+        for (VkPipeline p : few_pipeline) vkDestroyPipeline(device, p, nullptr);
         vkDestroyPipeline(device, axpy_pipeline, nullptr);
         vkDestroyPipeline(device, rowperm_pipeline, nullptr);
         vkDestroyPipeline(device, trsm_pipeline, nullptr);
@@ -720,6 +754,7 @@ void context::teardown() {
             for (VkPipeline p : row) vkDestroyPipeline(device, p, nullptr);
         vkDestroyPipelineLayout(device, gemv_layout, nullptr);
         vkDestroyPipelineLayout(device, gemvt_layout, nullptr);
+        for (VkPipelineLayout l : few_layout) vkDestroyPipelineLayout(device, l, nullptr);
         vkDestroyPipelineLayout(device, axpy_layout, nullptr);
         vkDestroyPipelineLayout(device, rowperm_layout, nullptr);
         vkDestroyPipelineLayout(device, trsm_layout, nullptr);
@@ -749,6 +784,10 @@ void context::teardown() {
     gemv_layout    = VK_NULL_HANDLE;
     gemvt_pipeline = VK_NULL_HANDLE;
     gemvt_layout   = VK_NULL_HANDLE;
+    for (int t = 0; t < 2; ++t) {
+        few_pipeline[t] = VK_NULL_HANDLE;
+        few_layout[t]   = VK_NULL_HANDLE;
+    }
     axpy_pipeline  = VK_NULL_HANDLE;
     axpy_layout    = VK_NULL_HANDLE;
     rowperm_pipeline = VK_NULL_HANDLE;
@@ -1014,7 +1053,7 @@ bool profiling = false;
 /// dispatches' totals: phase_call outside one.
 int current_phase = 0;
 // profile_kernels is vulkan_profile::kernels (vulkan_runtime.hpp), kept equal by hand.
-constexpr int profile_kernels = 16, profile_phases = 5, profile_host_timers = 5;
+constexpr int profile_kernels = 17, profile_phases = 5, profile_host_timers = 5;
 double      gpu_ms[profile_phases][profile_kernels]     = {};
 std::size_t dispatch_count[profile_phases][profile_kernels] = {};
 double      host_ms[profile_host_timers]                 = {};
@@ -1595,6 +1634,7 @@ int kernel_of(VkPipeline pipeline) {
     if (pipeline == c.rope_pipeline) return 13;
     if (pipeline == c.kvappend_pipeline) return 14;
     if (pipeline == c.attention_pipeline) return 15;
+    if (pipeline == c.few_pipeline[0] || pipeline == c.few_pipeline[1]) return 16;
     return 5;   // strsm.comp, the only other
 }
 
@@ -2180,6 +2220,57 @@ int spotrf_locked(strided A, strided upper, std::size_t n, float* diag, int* sta
     return 0;
 }
 
+/// C = A B through sgemmfew.comp (#1160), for a B of n <= few_columns_bound
+/// columns: A rows x k, B k x n and C rows x n, as strided views. The columns
+/// go in groups of eight, one dispatch each. Returns -1, having run nothing,
+/// when an operand's binding would exceed maxStorageBufferRange or a size or
+/// offset 32 bits: the caller then runs the gemm shaders, which bind a block
+/// of rows and a part of the inner index.
+int few_columns(std::size_t rows, std::size_t n, std::size_t k, const strided& a, const strided& b, const strided& c) {
+    constexpr std::size_t nc = 8;   // NC in sgemmfew.comp
+    auto&             cx     = ctx();
+    const std::size_t limit  = cx.props.limits.maxStorageBufferRange;
+    // Every element offset, stride and size the push constants carry, and
+    // the last group of 64 rows of the TRANSPOSED variant.
+    const std::size_t c_end = c.off + (rows - 1) * c.rs + (n - 1) * c.cs + 1;
+    if (!fits_u32({rows, n, k, a.off, a.rs, a.cs, b.off + (k - 1) * b.rs + (n - 1) * b.cs, b.rs, b.cs, c_end, c.rs, c.cs}) ||
+        rows > std::numeric_limits<std::uint32_t>::max() - 64)
+        return -1;
+    const operand op_a = operand_of(a, rows, k, nullptr);
+    if (bound_bytes(op_a.lo, op_a.hi) > limit) return -1;
+    for (std::size_t c0 = 0; c0 < n; c0 += nc) {
+        const std::size_t w   = std::min(nc, n - c0);
+        const operand     o_b = operand_of({b.a, b.off + c0 * b.cs, b.rs, b.cs}, k, w, nullptr);
+        const operand     o_c = operand_of({c.a, c.off + c0 * c.cs, c.rs, c.cs}, rows, w, nullptr);
+        if (bound_bytes(o_b.lo, o_b.hi) > limit || bound_bytes(o_c.lo, o_c.hi) > limit) return -1;
+    }
+    // By A's rows when they are contiguous, else by its stored rows, unless
+    // the inner index is too long for that (transposed_max_inner).
+    const int         t      = a.cs == 1 || k > transposed_max_inner ? 0 : 1;
+    const std::size_t groups = t == 1 ? (rows + 63) / 64 : (rows + 3) / 4;
+    const std::size_t max_x  = cx.props.limits.maxComputeWorkGroupCount[0];
+    const std::size_t gx = std::min(groups, max_x), gy = (groups + gx - 1) / gx;
+    if (gy > cx.props.limits.maxComputeWorkGroupCount[1]) return -1;
+    std::lock_guard<std::mutex> lock(cx.mutex);
+    if (cx.lost.load()) return not_ready("mtl5_vulkan_sgemm");   // lost while waiting for the lock
+    for (std::size_t c0 = 0; c0 < n; c0 += nc) {
+        const std::size_t w = std::min(nc, n - c0);
+        const strided     bs{b.a, b.off + c0 * b.cs, b.rs, b.cs}, cs{c.a, c.off + c0 * c.cs, c.rs, c.cs};
+        const auto        u = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
+        gemm_shape shape{u(rows), u(w), u(k), u(a.off), u(a.rs), u(a.cs), u(bs.off), u(bs.rs), u(bs.cs),
+                         u(cs.off), u(cs.rs), u(cs.cs)};
+        const operand ops[3] = {operand_of(a, rows, k, &shape.a_off), operand_of(bs, k, w, &shape.b_off),
+                                operand_of(cs, rows, w, &shape.c_off)};
+        if (const int rc = dispatch_locked(cx.few_pipeline[t], cx.few_layout[t], ops, &shape, sizeof shape,
+                                           u(gx), u(gy), "mtl5_vulkan_sgemm");
+            rc != 0)
+            return rc;
+        sgemmfew_submissions.fetch_add(1);
+        if (t == 1) transposed_submissions.fetch_add(1);
+    }
+    return 0;
+}
+
 } // namespace
 
 extern "C" {
@@ -2286,6 +2377,18 @@ std::size_t mtl5_vulkan_sgemm_staged_submissions() { return sgemm_staged_submiss
 /// For tests: the submissions since the process started that ran sgemv.comp,
 /// a one-column (or one-row) gemm's included (#1139).
 std::size_t mtl5_vulkan_sgemv_submissions() { return sgemv_submissions.load(); }
+
+/// For tests: the sgemmfew.comp dispatches since the process started, one
+/// per group of up to eight columns of a product with a few columns (#1160).
+std::size_t mtl5_vulkan_sgemmfew_submissions() { return sgemmfew_submissions.load(); }
+
+/// For tests: the dispatches since the process started that ran the
+/// TRANSPOSED variant of sgemv.comp or sgemmfew.comp.
+std::size_t mtl5_vulkan_transposed_submissions() { return transposed_submissions.load(); }
+
+/// For tests and measurements: the widest product that runs sgemmfew.comp
+/// (see few_columns_bound); 0 or 1 turns it off. Returns the previous bound.
+std::size_t mtl5_vulkan_set_few_columns(std::size_t bound) { return few_columns_bound.exchange(bound); }
 
 int mtl5_vulkan_available() { return ready() ? 1 : 0; }
 
@@ -2397,9 +2500,12 @@ int mtl5_vulkan_sgemv(int trans_a, std::size_t m, std::size_t n, const void* a, 
 /// orientation, so C = op(A) b. With m = 1, C^T = op(B)^T a, A's one row
 /// contiguous; op(B)^T is B as stored when B is transposed. A transposed
 /// matrix runs sgemv.comp's TRANSPOSED variant, which reads it by stored
-/// rows (#1159). A product whose matrix or vectors exceed one binding
-/// (maxStorageBufferRange, 128 MiB on the Adreno): sgemv binds each whole, the
-/// gemm only a block of rows and a part of the inner index.
+/// rows (#1159). A product with a few columns, up to few_columns_bound, runs
+/// sgemmfew.comp, which reads A once for all of them (#1160); a few rows run
+/// as C^T = op(B)^T op(A)^T. Either stays on the gemm when a matrix or vector
+/// exceeds one binding (maxStorageBufferRange, 128 MiB on the Adreno): sgemv
+/// and sgemmfew bind each whole, the gemm only a block of rows and a part of
+/// the inner index.
 int mtl5_vulkan_sgemm(int trans_a, int trans_b, std::size_t m, std::size_t n, std::size_t k,
                       const void* a, std::size_t a_off, std::size_t a_rows, std::size_t a_cols,
                       const void* b, std::size_t b_off, std::size_t b_rows, std::size_t b_cols,
@@ -2429,6 +2535,14 @@ int mtl5_vulkan_sgemm(int trans_a, int trans_b, std::size_t m, std::size_t n, st
     std::size_t a_rs, a_cs, b_rs, b_cs;
     strides(trans_a != 0, a_cols, a_rs, a_cs);
     strides(trans_b != 0, b_cols, b_rs, b_cs);
+    // A few columns, or a few rows as C^T = op(B)^T op(A)^T (#1160).
+    if (const std::size_t few = few_columns_bound.load(); std::min(m, n) <= few) {
+        const strided sa{alloc_of(a), a_off / 4, a_rs, a_cs}, sb{alloc_of(b), b_off / 4, b_rs, b_cs};
+        const int rc = n <= m ? few_columns(m, n, k, sa, sb, {alloc_of(c), c_off / 4, n, 1})
+                              : few_columns(n, m, k, {sb.a, sb.off, sb.cs, sb.rs}, {sa.a, sa.off, sa.cs, sa.rs},
+                                            {alloc_of(c), c_off / 4, 1, n});
+        if (rc != -1) return rc;
+    }
     if (!fits_u32({m, n, k, a_off / 4, a_cols, b_off / 4, b_cols, c_off / 4}))
         return fail(unsupported, "mtl5_vulkan_sgemm: a size or offset exceeds 32 bits");
     std::lock_guard<std::mutex> lock(ctx().mutex);
@@ -2458,7 +2572,7 @@ int mtl5_vulkan_sgemv(int trans_a, std::size_t m, std::size_t n,
     if (ctx().lost.load()) return not_ready("mtl5_vulkan_sgemv");   // lost while waiting for the lock
     // One workgroup per row, or per 64 rows of a transposed A (#1159), on a
     // two-dimensional grid.
-    const bool        trans  = trans_a != 0;
+    const bool        trans  = trans_a != 0 && n <= transposed_max_inner;
     const std::size_t groups = trans ? (m + 63) / 64 : m;
     const std::size_t max_x  = ctx().props.limits.maxComputeWorkGroupCount[0];
     const std::size_t gx = std::min(groups, max_x), gy = (groups + gx - 1) / gx;
@@ -2474,6 +2588,7 @@ int mtl5_vulkan_sgemv(int trans_a, std::size_t m, std::size_t n,
                                    trans ? ctx().gemvt_layout : ctx().gemv_layout, ops, &shape, sizeof shape,
                                    static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy), "mtl5_vulkan_sgemv");
     if (rc == 0) sgemv_submissions.fetch_add(1);
+    if (rc == 0 && trans) transposed_submissions.fetch_add(1);
     return rc;
 }
 

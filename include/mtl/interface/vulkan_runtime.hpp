@@ -28,6 +28,9 @@ double      mtl5_vulkan_set_dispatch_budget(double flops);
 std::size_t mtl5_vulkan_sgemm_submissions();
 std::size_t mtl5_vulkan_sgemm_staged_submissions();
 std::size_t mtl5_vulkan_sgemv_submissions();
+std::size_t mtl5_vulkan_sgemmfew_submissions();
+std::size_t mtl5_vulkan_transposed_submissions();
+std::size_t mtl5_vulkan_set_few_columns(std::size_t bound);
 int         mtl5_vulkan_profile(int on);
 int         mtl5_vulkan_profile_supported();
 void        mtl5_vulkan_profile_read(double* gpu_ms, std::size_t* dispatches, double* host_ms);
@@ -232,7 +235,7 @@ struct vulkan_profile {
     enum phase : int { call = 0, lead, first, second, tail, phases };
     /// The shader a dispatch ran: saxpy2d is the factorizations' copies of
     /// panels to and from the host, and of -L21 (and Cholesky's L21^T).
-    enum kernel : int { sgemm = 0, sgemm_staged, sgemv, saxpy2d, srowperm, strsm, srowreduce, srowsoftmax, srownorm, sepilogue, sblockgemv, sblockgemm, sblockgather, srope, skvappend, sattention, kernels };
+    enum kernel : int { sgemm = 0, sgemm_staged, sgemv, saxpy2d, srowperm, strsm, srowreduce, srowsoftmax, srownorm, sepilogue, sblockgemv, sblockgemm, sblockgather, srope, skvappend, sattention, sgemmfew, kernels };
     /// The host's time in a factorization: its panels (Cholesky's diagonal
     /// blocks); its waits after a first phase, after a panel (for the second
     /// phase), and the others (the first panel's copy, and the end); and the
