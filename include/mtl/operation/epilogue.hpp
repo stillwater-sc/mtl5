@@ -126,9 +126,8 @@ void epilogue_host(MC& C, const VB* b, activation act, const MR* R, residual_op 
             if (temp != nullptr) {
                 using std::log;
                 const std::size_t q = (temp->pos0 + static_cast<std::size_t>(i)) / temp->floor_len;
-                // q reaches T through double, as the scale does: a T need
-                // not be constructible from std::size_t.
-                const T tq = static_cast<T>(static_cast<double>(q));
+                // q as a T, rounded once (detail::count_as).
+                const T tq = count_as<T>(q);
                 t = math::one<T>() + static_cast<T>(temp->scale) * log(tq + math::one<T>());
             }
         for (SC j = 0; j < C.num_cols(); ++j) {

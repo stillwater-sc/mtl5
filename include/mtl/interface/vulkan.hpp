@@ -657,6 +657,45 @@ void epilogue(MC& C, const VB* b, ::mtl::activation act, const MR* R,
                                                  temp != nullptr ? static_cast<float>(temp->scale) : 0.0f));
 }
 
+/// Whether rope(X, ...) runs on Vulkan (#1137): a dense2D<float> X, and the
+/// frequency factors (when VF is not void) a dense_vector<float>, in Vulkan
+/// memory.
+template <typename MX, typename VF>
+inline constexpr bool rope_dispatches_v = detail::is_vulkan_dense2D_float<MX>::value && detail::epilogue_bias_v<VF>();
+
+/// Rotary position embedding over the rows of X on the GPU, through
+/// src/vulkan/srope.comp; f may be null. The caller (mtl::rope)
+/// has checked the sizes. Factors over X's storage are copied first.
+template <typename MX, typename VF>
+void rope(MX& X, const VF* f, const ::mtl::rope_params& p) {
+    if constexpr (!std::is_void_v<VF>)
+        if (f != nullptr && detail::shares_storage(X, *f)) {
+            detail::temporary_of_t<VF> t(f->size());
+            ::mtl::copy(*f, t);
+            ::mtl::interface::vulkan::rope(X, static_cast<const decltype(t)*>(&t), p);   // qualified: ADL finds mtl::detail::rope
+            return;
+        }
+    const auto m = static_cast<std::size_t>(X.num_rows());
+    const auto n = static_cast<std::size_t>(X.num_cols());
+    if (m == 0 || n == 0) return;
+    const auto hx = X.data();   // a result is contiguous, as gemm's C is
+    constexpr bool x_col_major = std::is_same_v<typename MX::orientation, tag::col_major>;
+    const void* fo = nullptr;
+    std::size_t foff = 0;
+    if constexpr (!std::is_void_v<VF>)
+        if (f != nullptr) {
+            const auto hf = f->data();
+            fo   = hf.object;
+            foff = hf.offset;
+        }
+    const auto& s = p.scaling;
+    runtime::vulkan::check(mtl5_vulkan_srope(m, n, x_col_major ? 1 : 0, hx.object, hx.offset, x_col_major ? m : n, fo,
+                                           foff, p.head_dim, p.pos0, static_cast<float>(p.theta_scale),
+                                           p.mode == ::mtl::rope_mode::neox ? 1 : 0, static_cast<float>(s.freq_scale),
+                                           static_cast<float>(s.ext_factor), static_cast<float>(s.attn_factor),
+                                           static_cast<float>(s.corr_low), static_cast<float>(s.corr_high)));
+}
+
 /// Whether lu_factor<Accumulator>(A, pivot) and cholesky_factor<Accumulator>(A)
 /// run on Vulkan: a dense2D<float> in Vulkan memory, under the default
 /// accumulator.

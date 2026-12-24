@@ -997,6 +997,61 @@ void epilogue(MC& C, const VB* b, ::mtl::activation act, const MR* R,
     detail::finish("epilogue");
 }
 
+/// Whether rope(X, ...) runs on HIP (#1137): X a dense2D of float or double
+/// in HIP memory the GPU reads, and the frequency factors (when VF is not
+/// void) a dense_vector of the same value type, there too.
+template <typename MX, typename VF>
+inline constexpr bool rope_dispatches_v = [] {
+    if constexpr (detail::is_hip_dense2D<MX>::value)
+        return detail::epilogue_operand_v<VF, MX>();
+    else
+        return false;
+}();
+
+/// Rotary position embedding over the rows of X on the GPU, through MTL5's
+/// kernel (device_kernel_source.hpp); f may be null. The caller (mtl::rope)
+/// has checked the sizes, and that X has rows and columns. Factors over X's
+/// storage are copied first.
+template <typename MX, typename VF>
+void rope(MX& X, const VF* f, const ::mtl::rope_params& p) {
+    using T = typename MX::value_type;
+    if constexpr (!std::is_void_v<VF>)
+        if (f != nullptr && detail::shares_storage(X, *f)) {
+            detail::temporary_of_t<VF> t(f->size());
+            ::mtl::copy(*f, t);
+            ::mtl::interface::hip::rope(X, static_cast<const decltype(t)*>(&t), p);   // qualified: ADL finds mtl::detail::rope
+            return;
+        }
+    unsigned long long m = static_cast<std::size_t>(X.num_rows());
+    unsigned long long n = static_cast<std::size_t>(X.num_cols());
+    if (m == 0 || n == 0) return;
+    unsigned long long xrs = detail::row_major_v<MX> ? n : 1, xcs = detail::row_major_v<MX> ? 1 : m;
+    T*       x  = X.data();
+    const T* fp = x;   // not read when has_f is 0
+    unsigned has_f = 0;
+    if constexpr (!std::is_void_v<VF>)
+        if (f != nullptr) {
+            fp    = f->data();
+            has_f = 1;
+        }
+    unsigned long long hd = p.head_dim, pos0 = p.pos0;
+    T        ts = static_cast<T>(p.theta_scale);
+    unsigned neox = p.mode == ::mtl::rope_mode::neox ? 1u : 0u;
+    T fs = static_cast<T>(p.scaling.freq_scale), ef = static_cast<T>(p.scaling.ext_factor);
+    T af = static_cast<T>(p.scaling.attn_factor), cl = static_cast<T>(p.scaling.corr_low);
+    T ch = static_cast<T>(p.scaling.corr_high);
+    void* args[] = {&x, &fp, &m, &n, &xrs, &xcs, &hd, &pos0, &ts, &has_f, &neox, &fs, &ef, &af, &cl, &ch};
+    const unsigned long long pairs = m * (n / 2);
+    const unsigned long long blocks64 = (pairs + interface::detail::row_reduce_threads - 1) / interface::detail::row_reduce_threads;
+    const unsigned blocks = static_cast<unsigned>(blocks64 < (1ull << 20) ? blocks64 : (1ull << 20));
+    const hipFunction_t kf = detail::kernel(std::is_same_v<T, float> ? "mtl5_srope" : "mtl5_drope");
+    runtime::hip::check(hipModuleLaunchKernel(kf, blocks, 1, 1, interface::detail::row_reduce_threads, 1, 1, 0, nullptr,
+                                              args, nullptr),
+                        "rope");
+    detail::finish("rope");
+}
+
+
 /// lu_factor on the GPU: P*A = L*U, with L (unit diagonal) below the diagonal
 /// of A and U on and above it. host_factor(H, pivot) is the host lu_factor,
 /// for the fallback of device_fallback.hpp.

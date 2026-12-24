@@ -211,6 +211,24 @@ inline constexpr bool epilogue_dispatches_v = epilogue_writable<MC>() && (false
 #endif
     );
 
+/// Whether rope(X, ...) runs on a device backend (#1137): VF is void without
+/// frequency factors. X must be writable, as an epilogue's C.
+template <typename MX, typename VF>
+inline constexpr bool rope_dispatches_v = epilogue_writable<MX>() && (false
+#if defined(MTL5_HAS_METAL)
+    || metal::rope_dispatches_v<MX, VF>
+#endif
+#if defined(MTL5_HAS_CUDA)
+    || cuda::rope_dispatches_v<MX, VF>
+#endif
+#if defined(MTL5_HAS_HIP)
+    || hip::rope_dispatches_v<MX, VF>
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    || vulkan::rope_dispatches_v<MX, VF>
+#endif
+    );
+
 
 /// Whether mult(W, X, Y) for a block_matrix W runs on a device backend
 /// (#1124).
@@ -592,6 +610,36 @@ void epilogue(MC& C, const VB* b, ::mtl::activation act, const MR* R,
     if constexpr (vulkan::epilogue_dispatches_v<MC, VB, MR>) {
         MTL5_DISPATCH_HIT(epilogue_vulkan);
         return vulkan::epilogue(C, b, act, R, rop, temp);
+    }
+#endif
+}
+
+/// Rotary position embedding over the rows of X on the device (#1137); f may
+/// be null.
+template <typename MX, typename VF>
+void rope(MX& X, const VF* f, const ::mtl::rope_params& p) {
+#if defined(MTL5_HAS_METAL)
+    if constexpr (metal::rope_dispatches_v<MX, VF>) {
+        MTL5_DISPATCH_HIT(rope_metal);
+        return metal::rope(X, f, p);
+    }
+#endif
+#if defined(MTL5_HAS_CUDA)
+    if constexpr (cuda::rope_dispatches_v<MX, VF>) {
+        MTL5_DISPATCH_HIT(rope_cuda);
+        return cuda::rope(X, f, p);
+    }
+#endif
+#if defined(MTL5_HAS_HIP)
+    if constexpr (hip::rope_dispatches_v<MX, VF>) {
+        MTL5_DISPATCH_HIT(rope_hip);
+        return hip::rope(X, f, p);
+    }
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    if constexpr (vulkan::rope_dispatches_v<MX, VF>) {
+        MTL5_DISPATCH_HIT(rope_vulkan);
+        return vulkan::rope(X, f, p);
     }
 #endif
 }

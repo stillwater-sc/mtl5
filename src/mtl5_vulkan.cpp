@@ -168,6 +168,14 @@ struct blockgemv_shape {
     std::uint32_t rows, cols, row_bytes;
     std::uint32_t w_off, x_off, y_off;
 };
+/// The push constants of srope.comp (#1137).
+struct rope_shape {
+    std::uint32_t m, n;
+    std::uint32_t x_off, x_rs, x_cs;
+    std::uint32_t f_off, has_f;
+    std::uint32_t head_dim, pos0, neox;
+    float         theta_scale, freq_scale, ext_factor, attn_factor, corr_low, corr_high;
+};
 /// The push constants of sblockgather.comp (#1137).
 struct blockgather_shape {
     std::uint32_t scheme;
@@ -283,6 +291,8 @@ struct context {
     VkPipeline                       blockgemm_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 blockgather_layout = VK_NULL_HANDLE;
     VkPipeline                       blockgather_pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout                 rope_layout = VK_NULL_HANDLE;
+    VkPipeline                       rope_pipeline = VK_NULL_HANDLE;
     VkPipeline                       epilogue_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 trsm_layout = VK_NULL_HANDLE;
     VkPipeline                       trsm_pipeline = VK_NULL_HANDLE;
@@ -638,6 +648,10 @@ std::string context::init() {
                                       sizeof(blockgather_shape), blockgather_layout, blockgather_pipeline);
         !e.empty())
         return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_srope_spv, sizeof(mtl5_vulkan_srope_spv), sizeof(rope_shape),
+                                      rope_layout, rope_pipeline);
+        !e.empty())
+        return e;
     return {};
 }
 
@@ -659,6 +673,7 @@ void context::teardown() {
         vkDestroyPipeline(device, blockgemv_pipeline, nullptr);
         vkDestroyPipeline(device, blockgemm_pipeline, nullptr);
         vkDestroyPipeline(device, blockgather_pipeline, nullptr);
+        vkDestroyPipeline(device, rope_pipeline, nullptr);
         for (auto& row : gemm_pipeline)
             for (VkPipeline p : row) vkDestroyPipeline(device, p, nullptr);
         vkDestroyPipelineLayout(device, gemv_layout, nullptr);
@@ -674,6 +689,7 @@ void context::teardown() {
         vkDestroyPipelineLayout(device, blockgemv_layout, nullptr);
         vkDestroyPipelineLayout(device, blockgemm_layout, nullptr);
         vkDestroyPipelineLayout(device, blockgather_layout, nullptr);
+        vkDestroyPipelineLayout(device, rope_layout, nullptr);
         for (auto& row : gemm_layout)
             for (VkPipelineLayout l : row) vkDestroyPipelineLayout(device, l, nullptr);
         vkDestroyQueryPool(device, call_queries, nullptr);
@@ -708,6 +724,8 @@ void context::teardown() {
     blockgemm_layout         = VK_NULL_HANDLE;
     blockgather_pipeline     = VK_NULL_HANDLE;
     blockgather_layout       = VK_NULL_HANDLE;
+    rope_pipeline            = VK_NULL_HANDLE;
+    rope_layout              = VK_NULL_HANDLE;
     trsm_pipeline  = VK_NULL_HANDLE;
     trsm_layout    = VK_NULL_HANDLE;
     for (int i = 0; i < 2; ++i)
@@ -945,7 +963,7 @@ bool profiling = false;
 /// dispatches' totals: phase_call outside one.
 int current_phase = 0;
 // profile_kernels is vulkan_profile::kernels (vulkan_runtime.hpp), kept equal by hand.
-constexpr int profile_kernels = 13, profile_phases = 5, profile_host_timers = 5;
+constexpr int profile_kernels = 14, profile_phases = 5, profile_host_timers = 5;
 double      gpu_ms[profile_phases][profile_kernels]     = {};
 std::size_t dispatch_count[profile_phases][profile_kernels] = {};
 double      host_ms[profile_host_timers]                 = {};
@@ -983,7 +1001,8 @@ struct host_scope {
 /// The kernel a pipeline runs, the second index of gpu_ms: 0 sgemm.comp,
 /// 1 sgemm_staged.comp, 2 sgemv.comp, 3 saxpy2d.comp, 4 srowperm.comp,
 /// 5 strsm.comp, 6 srowreduce.comp, 7 srowsoftmax.comp, 8 srownorm.comp,
-/// 9 sepilogue.comp, 10 sblockgemv.comp, 11 sblockgemm.comp, 12 sblockgather.comp.
+/// 9 sepilogue.comp, 10 sblockgemv.comp, 11 sblockgemm.comp, 12 sblockgather.comp,
+/// 13 srope.comp.
 int kernel_of(VkPipeline pipeline);
 
 /// Adds the time between two timestamps to the totals of `kernel` in `ph`.
@@ -1522,6 +1541,7 @@ int kernel_of(VkPipeline pipeline) {
     if (pipeline == c.blockgemv_pipeline) return 10;
     if (pipeline == c.blockgemm_pipeline) return 11;
     if (pipeline == c.blockgather_pipeline) return 12;
+    if (pipeline == c.rope_pipeline) return 13;
     return 5;   // strsm.comp, the only other
 }
 
@@ -2565,6 +2585,47 @@ int mtl5_vulkan_sepilogue(std::size_t m, std::size_t n, int act, int c_col_major
     const operand ops[3] = {r_op, b_op, c_op};
     return dispatch_locked(ctx().epilogue_pipeline, ctx().epilogue_layout, ops, &shape, sizeof shape,
                            static_cast<std::uint32_t>(groups), 1, "mtl5_vulkan_sepilogue");
+}
+
+/// Rotary position embedding over the rows of x, inside srope.comp (#1137):
+/// x is m x n, stored as in mtl5_vulkan_srow_softmax; row r is at position
+/// pos0 + r; f has head_dim / 2 factors, or is null (every factor 1). Offsets
+/// are in bytes. f over x's storage is the caller's to avoid.
+int mtl5_vulkan_srope(std::size_t m, std::size_t n, int x_col_major, void* x, std::size_t x_off, std::size_t x_cols,
+                      const void* f, std::size_t f_off, std::size_t head_dim, std::size_t pos0, float theta_scale,
+                      int neox, float freq_scale, float ext_factor, float attn_factor, float corr_low,
+                      float corr_high) {
+    const char* what = "mtl5_vulkan_srope";
+    if (!ready()) return not_ready(what);
+    if (m == 0 || n == 0) return 0;
+    if (head_dim == 0 || head_dim % 2 != 0 || n % head_dim != 0)
+        return fail(unsupported, std::string(what) + ": head_dim must be even, not 0, and divide n");
+    std::size_t x_rs, x_cs;
+    strides(x_col_major != 0, x_cols, x_rs, x_cs);
+    std::lock_guard<std::mutex> lock(ctx().mutex);
+    if (ctx().lost.load()) return not_ready(what);   // lost while waiting for the lock
+    const std::size_t pairs = m * (n / 2);
+    const std::size_t groups =
+        std::min<std::size_t>((pairs + 127) / 128, ctx().props.limits.maxComputeWorkGroupCount[0]);
+    // The shader's pair index steps by groups * 128 and must not wrap in 32
+    // bits; positions, element indices and offsets are 32-bit too.
+    if (pairs / (n / 2) != m || !fits_u32({m, n, pairs + groups * 128, x_off / 4, x_cols, f_off / 4, head_dim}) ||
+        !fits_u32({pos0, pos0 + (m - 1)}) || pos0 + (m - 1) < pos0)
+        return fail(unsupported, std::string(what) + ": a size, offset or position exceeds 32 bits");
+    const auto u32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
+    rope_shape shape{u32(m),        u32(n),        u32(x_off / 4), u32(x_rs),     u32(x_cs),
+                     u32(f_off / 4), u32(f != nullptr), u32(head_dim), u32(pos0), u32(neox != 0),
+                     theta_scale,   freq_scale,    ext_factor,     attn_factor,   corr_low,
+                     corr_high};
+    const operand x_op = operand_of({alloc_of(x), x_off / 4, x_rs, x_cs}, m, n, &shape.x_off);
+    // Absent factors: x is bound in their place, not read, with no offset to
+    // rebase.
+    operand unused = x_op;
+    unused.off     = nullptr;
+    const operand f_op = f != nullptr ? operand_of({alloc_of(f), f_off / 4, 0, 1}, 1, head_dim / 2, &shape.f_off) : unused;
+    const operand ops[3] = {f_op, unused, x_op};   // binding 1 is not read
+    return dispatch_locked(ctx().rope_pipeline, ctx().rope_layout, ops, &shape, sizeof shape,
+                           static_cast<std::uint32_t>(groups), 1, what);
 }
 
 /// C_i (m x n) = alpha * A_i (m x k) * B_i (k x n) + beta * C_i for i < count
