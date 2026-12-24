@@ -17,7 +17,8 @@
 //
 // Supported containers:
 //   - dense_vector<T> -> dense_vector<U>
-//   - dense2D<T> -> dense2D<U>
+//   - dense2D<T, P> -> dense2D<U, P'>, P' with P's orientation and index
+//     base (issue 1143); the result owns its elements on the host
 
 #include <cmath>
 #include <cstddef>
@@ -186,26 +187,38 @@ vec::dense_vector<Target> project_onto(const vec::dense_vector<Source>& src, Sca
     return dst;
 }
 
+namespace detail {
+
+/// The parameters of a projected or embedded matrix: the source's orientation
+/// and index base, owning heap storage on the host (issue 1143). The source
+/// may be a view or fixed-size; the result is neither.
+template <typename P>
+using projected_parameters = mat::parameters<typename P::orientation, typename P::index_type>;
+
+} // namespace detail
+
 /// Project a dense 2D matrix onto a narrower element type; integer targets
 /// saturate (see the vector overload).
-template <Scalar Target, Scalar Source>
-    requires ProjectableOnto<Target, Source>
-mat::dense2D<Target> project_onto(const mat::dense2D<Source>& src) {
-    mat::dense2D<Target> dst(src.num_rows(), src.num_cols());
+template <Scalar Target, Scalar Source, typename P>
+    requires (ProjectableOnto<Target, Source> && mat::dense2D<Source, P>::host_access)
+mat::dense2D<Target, detail::projected_parameters<P>> project_onto(const mat::dense2D<Source, P>& src) {
+    mat::dense2D<Target, detail::projected_parameters<P>> dst(src.num_rows(), src.num_cols());
+    constexpr std::size_t b = P::index_type::base;   // both sides share it: by position
     for (std::size_t r = 0; r < src.num_rows(); ++r)
         for (std::size_t c = 0; c < src.num_cols(); ++c)
-            dst(r, c) = detail::saturating_cast<Target>(src(r, c));
+            dst(r + b, c + b) = detail::saturating_cast<Target>(src(r + b, c + b));
     return dst;
 }
 
 /// Scaled projection of a dense 2D matrix with saturating conversion.
-template <Scalar Target, Scalar Source, Scalar ScaleType>
-    requires ProjectableOnto<Target, Source>
-mat::dense2D<Target> project_onto(const mat::dense2D<Source>& src, ScaleType scale) {
-    mat::dense2D<Target> dst(src.num_rows(), src.num_cols());
+template <Scalar Target, Scalar Source, Scalar ScaleType, typename P>
+    requires (ProjectableOnto<Target, Source> && mat::dense2D<Source, P>::host_access)
+mat::dense2D<Target, detail::projected_parameters<P>> project_onto(const mat::dense2D<Source, P>& src, ScaleType scale) {
+    mat::dense2D<Target, detail::projected_parameters<P>> dst(src.num_rows(), src.num_cols());
+    constexpr std::size_t b = P::index_type::base;   // both sides share it: by position
     for (std::size_t r = 0; r < src.num_rows(); ++r)
         for (std::size_t c = 0; c < src.num_cols(); ++c)
-            dst(r, c) = detail::saturating_cast<Target>(scale * src(r, c));
+            dst(r + b, c + b) = detail::saturating_cast<Target>(scale * src(r + b, c + b));
     return dst;
 }
 
@@ -236,24 +249,26 @@ vec::dense_vector<Target> embed_into(const vec::dense_vector<Source>& src, Scale
 }
 
 /// Embed a dense 2D matrix into a wider element type.
-template <Scalar Target, Scalar Source>
-    requires EmbeddableInto<Target, Source>
-mat::dense2D<Target> embed_into(const mat::dense2D<Source>& src) {
-    mat::dense2D<Target> dst(src.num_rows(), src.num_cols());
+template <Scalar Target, Scalar Source, typename P>
+    requires (EmbeddableInto<Target, Source> && mat::dense2D<Source, P>::host_access)
+mat::dense2D<Target, detail::projected_parameters<P>> embed_into(const mat::dense2D<Source, P>& src) {
+    mat::dense2D<Target, detail::projected_parameters<P>> dst(src.num_rows(), src.num_cols());
+    constexpr std::size_t b = P::index_type::base;   // both sides share it: by position
     for (std::size_t r = 0; r < src.num_rows(); ++r)
         for (std::size_t c = 0; c < src.num_cols(); ++c)
-            dst(r, c) = static_cast<Target>(src(r, c));
+            dst(r + b, c + b) = static_cast<Target>(src(r + b, c + b));
     return dst;
 }
 
 /// Scaled embedding of a dense 2D matrix with saturating conversion.
-template <Scalar Target, Scalar Source, Scalar ScaleType>
-    requires EmbeddableInto<Target, Source>
-mat::dense2D<Target> embed_into(const mat::dense2D<Source>& src, ScaleType scale) {
-    mat::dense2D<Target> dst(src.num_rows(), src.num_cols());
+template <Scalar Target, Scalar Source, Scalar ScaleType, typename P>
+    requires (EmbeddableInto<Target, Source> && mat::dense2D<Source, P>::host_access)
+mat::dense2D<Target, detail::projected_parameters<P>> embed_into(const mat::dense2D<Source, P>& src, ScaleType scale) {
+    mat::dense2D<Target, detail::projected_parameters<P>> dst(src.num_rows(), src.num_cols());
+    constexpr std::size_t b = P::index_type::base;   // both sides share it: by position
     for (std::size_t r = 0; r < src.num_rows(); ++r)
         for (std::size_t c = 0; c < src.num_cols(); ++c)
-            dst(r, c) = detail::saturating_cast<Target>(scale * src(r, c));
+            dst(r + b, c + b) = detail::saturating_cast<Target>(scale * src(r + b, c + b));
     return dst;
 }
 

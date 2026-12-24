@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <mtl/concepts/vector.hpp>
 #include <mtl/concepts/matrix.hpp>
+#include <mtl/detail/index.hpp>
 #include <mtl/vec/dense_vector.hpp>
 #include <mtl/mat/dense2D.hpp>
 
@@ -31,14 +32,21 @@ void convert(const VSrc& src, VDst& dst) {
 }
 
 /// Convert a matrix into a pre-allocated destination of (possibly) another type.
+/// Each side is addressed from its own index base (detail::index_base_of), by
+/// position: the (r, c)-th element counted from 0. So a one-based (f_index)
+/// matrix converts into a zero-based one and the other way round (issue 1143).
 template <Matrix MSrc, Matrix MDst>
 void convert(const MSrc& src, MDst& dst) {
     assert(src.num_rows() == dst.num_rows());
     assert(src.num_cols() == dst.num_cols());
     using D = typename MDst::value_type;
-    for (typename MSrc::size_type r = 0; r < src.num_rows(); ++r)
-        for (typename MSrc::size_type c = 0; c < src.num_cols(); ++c)
-            dst(r, c) = static_cast<D>(src(r, c));
+    using ssize = typename MSrc::size_type;
+    using dsize = typename MDst::size_type;
+    constexpr auto sb = static_cast<ssize>(detail::index_base_of<MSrc>());
+    constexpr auto db = static_cast<dsize>(detail::index_base_of<MDst>());
+    for (ssize r = 0; r < src.num_rows(); ++r)
+        for (ssize c = 0; c < src.num_cols(); ++c)
+            dst(static_cast<dsize>(r) + db, static_cast<dsize>(c) + db) = static_cast<D>(src(r + sb, c + sb));
 }
 
 /// Convert a vector to a new dense_vector<DstValue> (out-of-place convenience).
