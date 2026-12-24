@@ -7,6 +7,22 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Changed
 
+- **Vulkan: a faster `sblockgemv.comp`, and a one-column block product runs it** (issue 1162, a follow-up of issue 1139).
+  - **The shader:** 32 invocations now decode a unit of 32 weights together, one weight each, two units at a time per workgroup of 64. They read neighbouring bytes, and the unit's scale bytes are one address for all of them. Before, each invocation decoded a whole unit alone, a unit's length away from its neighbours. Each weight is still decoded and multiplied as before; only the order of the sum changes.
+  - **The route:** `mtl5_vulkan_sblock_gemm` with one column of `Y` calls `mtl5_vulkan_sblock_gemv`, when `W`, `X` and `Y` each fit one binding and the inner index is at most 2^21. One workgroup sums a row in one dispatch: a Q4_K row of 2^21 took 60 ms on the Adreno, so 2^25, which fits a binding, would near the second after which its driver loses the device. The gemm splits a longer inner index into parts. `mtl5_vulkan_sblockgemv_submissions` counts the shader's dispatches, for tests.
+  - **Adreno 623, best of 15, `mult(W, X, Y)` with one column:**
+
+    | scheme | 2048 before | 2048 after | 4096 before | 4096 after |
+    |---|---:|---:|---:|---:|
+    | Q4_K | 13.3 ms | 6.5 ms | 51.2 ms | 24.4 ms |
+    | Q6_K | 12.2 ms | 4.8 ms | 46.8 ms | 16.0 ms |
+    | Q8_0 | 11.1 ms | 3.3 ms | 40.7 ms | 10.9 ms |
+    | Q4_0 | 11.4 ms | 4.6 ms | 43.9 ms | 15.3 ms |
+    | F16 | 11.8 ms | 4.2 ms | 45.6 ms | 13.1 ms |
+
+    The table's speed-ups at 2048 run from 2.0 (Q4_K) to 3.4 (Q8_0); BF16, MXINT8 and MXFP4 gained 2.9 to 3.1, Q5_0 2.3. The vector product `mult(W, x, y)`, already on `sblockgemv.comp`, went from 14.0 to 6.8 ms for Q4_K at 2048 and from 5.7 to 3.2 for Q8_0; the schemes gained 1.1 times (MXFP4, 3.9 to 3.6 ms) to 3.6 (F16, 15.3 to 4.2).
+  - **Still slow:** Q4_K reads its weights at about 0.4 GB/s, against about 12 GB/s for the dense f32 `sgemv.comp`; the per-weight decode of its scales is the likely cost. Four weights per invocation, to share that decode, ran slower for most schemes.
+
 - **Host: a one-column or one-row `dense2D` product runs as a gemv** (issue 1161, a follow-up of issue 1139).
   - **The cause:** with one column, the generic gemm's i-k-j loop updates one element of C at every k, a chain of loads and stores. At n = 8192 on the Arduino Ventuno, `accel/gemm_col` took 287 ms against 19.9 for `mult(A, x, y)`.
   - **The change:** `mult(A, B, C)` on host `dense2D`s computes one column of C as `C = A b`, and one row as `Cᵀ = Bᵀ aᵀ`, through the matrix-vector kernels, over the operands' own storage. Without BLAS or the native-fast GEMM, the sums run in the generic gemm's order, so the bits are unchanged where the compiler does not contract. A BLAS build calls `?gemv` and the native-fast build its SIMD gemv, which sum in their own order. One row takes the route only for built-in arithmetic types, since the gemv swaps the factors of each term.
@@ -36,7 +52,7 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 - **Vulkan: a one-column or one-row `mult(A, B, C)` runs `sgemv.comp`, not the gemm shaders** (issue 1139). The gemm shaders compute C in 64 x 128 tiles, so with n = 1 each workgroup did a whole tile's work to keep one column. This is the decoder's one-token product, which ran at 0.2 to 0.5 GFLOP/s on the Adreno 623.
   - **Which products:** `mtl5_vulkan_sgemm` hands the product to `mtl5_vulkan_sgemv` when sgemv reads the matrix by rows: one column with `A` row-major (C = A b), or one row with `B` column-major (C = a^T B). A column-major C is computed as C^T, which keeps the same rule. This holds only when the matrix and both vectors each fit one binding (`maxStorageBufferRange`, 128 MiB on the Adreno 623). sgemv binds each one whole, so a larger product, such as one with an 8192 x 8192 float matrix there, stays on the gemm, which binds a block of rows and a part of the inner index at a time.
-  - **Which stay on the gemm:** the two transposed cases, because sgemv reading by columns was slower than the gemm on the Adreno (27 ms against 14 at 2048). Issue 1159, below, gives sgemv a transposed variant and routes them too. The quantized `block_matrix` product also stays on `sblockgemm.comp`, because `sblockgemv.comp` is no faster for one column there (Q4_K at 2048: 14.3 ms against 13.6).
+  - **Which stay on the gemm:** the two transposed cases, because sgemv reading by columns was slower than the gemm on the Adreno (27 ms against 14 at 2048). Issue 1159, below, gives sgemv a transposed variant and routes them too. The quantized `block_matrix` product also stays on `sblockgemm.comp`, because `sblockgemv.comp` is no faster for one column there (Q4_K at 2048: 14.3 ms against 13.6). Issue 1162, above, makes it faster and routes that product too.
   - **Adreno 623 timings** (best of 15, before and after):
 
     | product | d = 768 | d = 2048 |

@@ -137,6 +137,9 @@ std::atomic<std::size_t> sgemmfew_submissions{0};
 /// The dispatches of sgemv.comp's and sgemmfew.comp's TRANSPOSED variants
 /// so far, for tests of the variant choice (review of #1160).
 std::atomic<std::size_t> transposed_submissions{0};
+/// The sblockgemv.comp dispatches so far, a one-column block gemm's among
+/// them (#1162), for tests of the shader choice.
+std::atomic<std::size_t> sblockgemv_submissions{0};
 /// The widest product (the fewer of its rows and columns) that
 /// mtl5_vulkan_sgemm runs through sgemmfew.comp rather than the gemm shaders
 /// (#1160): one dispatch of up to eight columns. On the Adreno 623 at 2048
@@ -2386,6 +2389,10 @@ std::size_t mtl5_vulkan_sgemmfew_submissions() { return sgemmfew_submissions.loa
 /// TRANSPOSED variant of sgemv.comp or sgemmfew.comp.
 std::size_t mtl5_vulkan_transposed_submissions() { return transposed_submissions.load(); }
 
+/// For tests: the sblockgemv.comp dispatches since the process started, a
+/// one-column block gemm's included (#1162).
+std::size_t mtl5_vulkan_sblockgemv_submissions() { return sblockgemv_submissions.load(); }
+
 /// For tests and measurements: the widest product that runs sgemmfew.comp
 /// (see few_columns_bound); 0 or 1 turns it off. Returns the previous bound.
 std::size_t mtl5_vulkan_set_few_columns(std::size_t bound) { return few_columns_bound.exchange(bound); }
@@ -3055,8 +3062,10 @@ int mtl5_vulkan_sblock_gemv(int scheme, std::size_t rows, std::size_t cols, std:
     const operand ops[3] = {operand_of({alloc_of(w), w_off / 4, 0, 1}, 1, (bytes + 3) / 4, &shape.w_off),
                             operand_of({alloc_of(x), x_off / 4, 0, 1}, 1, cols, &shape.x_off),
                             operand_of({alloc_of(y), y_off / 4, 0, 1}, 1, rows, &shape.y_off)};
-    return dispatch_locked(ctx().blockgemv_pipeline, ctx().blockgemv_layout, ops, &shape, sizeof shape, u32(gx),
-                           u32(gy), what, 2.0 * static_cast<double>(rows) * static_cast<double>(cols));
+    const int rc = dispatch_locked(ctx().blockgemv_pipeline, ctx().blockgemv_layout, ops, &shape, sizeof shape,
+                                   u32(gx), u32(gy), what, 2.0 * static_cast<double>(rows) * static_cast<double>(cols));
+    if (rc == 0) sblockgemv_submissions.fetch_add(1);
+    return rc;
 }
 
 /// Y(i, :) = row tokens[i] of W, decoded inside sblockgather.comp (#1137): W
@@ -3109,9 +3118,9 @@ int mtl5_vulkan_sblock_gather(int scheme, std::size_t rows, std::size_t cols, st
 /// of k, the inner index is split into the fewest parts of whole 32-steps
 /// that fit (each later part continues the sums in Y), and the rows into
 /// blocks of whole tiles, as many as fit one part. A product with one column
-/// stays here: on the Adreno 623, sblockgemv.comp is no faster for it (Q4_K
-/// at 2048: 14.3 ms against 13.6; at 768, 4.7 against 2.8), unlike sgemv.comp
-/// against the dense gemm (#1139).
+/// runs sblockgemv.comp instead (#1162), when W, x and y each fit one binding
+/// (sblockgemv binds each whole): 2.0 to 3.4 times faster at 2048 on the
+/// Adreno 623 (Q4_K: 6.5 ms against 13.3; Q8_0: 3.3 against 11.1).
 int mtl5_vulkan_sblock_gemm(int scheme, std::size_t m, std::size_t n, std::size_t k, std::size_t row_bytes,
                             const void* w, std::size_t w_off, int x_col_major, const void* x, std::size_t x_off,
                             int y_col_major, void* y, std::size_t y_off) {
@@ -3123,6 +3132,17 @@ int mtl5_vulkan_sblock_gemm(int scheme, std::size_t m, std::size_t n, std::size_
     // One-element schemes (7 f16, 8 bf16) take any k; the others come in units of 32.
     if ((scheme < 7 && k % 32 != 0) || w_off % 4 != 0)
         return fail(unsupported, std::string(what) + ": k is not a multiple of 32, or W's offset of 4");
+    // One column: X's column and Y are contiguous in either orientation.
+    // Not past an inner index of 2^21 (review of #1162): one workgroup sums
+    // a row in one dispatch, 60 ms for a Q4_K row of 2^21 on the Adreno 623,
+    // so 2^25, which fits one binding, would near the second after which its
+    // driver loses the device. The gemm splits a long inner index into parts.
+    if (n == 1 && k <= (std::size_t{1} << 21) && m * row_bytes / m == row_bytes) {
+        const std::size_t limit = ctx().props.limits.maxStorageBufferRange;
+        if (bound_bytes(w_off / 4, w_off / 4 + (m * row_bytes + 3) / 4) <= limit &&
+            bound_bytes(x_off / 4, x_off / 4 + k) <= limit && bound_bytes(y_off / 4, y_off / 4 + m) <= limit)
+            return mtl5_vulkan_sblock_gemv(scheme, m, k, row_bytes, w, w_off, x, x_off, y, y_off);
+    }
     std::size_t x_rs, x_cs, y_rs, y_cs;
     strides(x_col_major != 0, n, x_rs, x_cs);   // X: k x n, or n x k stored
     if (x_col_major != 0) x_cs = k;
