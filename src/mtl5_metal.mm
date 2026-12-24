@@ -709,11 +709,12 @@ struct blockgemv_shape { uint scheme, rows, cols, row_bytes, w_off, x_off, y_off
 
 // y = W x for block-quantized W (#1124): W is rows rows of row_bytes bytes of
 // encoded blocks from byte w_off on, in the scheme device_block_scheme_v
-// numbers (0 mxint8, 1 mxfp4, 2 q8_0, 3 q4_k, 4 q6_k). Each weight is decoded
-// as the host decodes it, inside the kernel, as the CUDA and HIP kernel does
-// (device_kernel_source.hpp): one threadgroup of 128 threads a row, a unit
-// of 32 consecutive weights at a time, and a tree in threadgroup memory. The
-// binary16 and E8M0 scales are built from their bits.
+// numbers (0 mxint8, 1 mxfp4, 2 q8_0, 3 q4_k, 4 q6_k, 5 q4_0, 6 q5_0, 7 f16,
+// 8 bf16). Each weight is decoded as the host decodes it, inside the kernel,
+// as the CUDA and HIP kernel does (device_kernel_source.hpp): one
+// threadgroup of 128 threads a row, a unit of 32 consecutive weights at a
+// time (a row of one-element blocks may end in a shorter one), and a tree in
+// threadgroup memory. The binary16 and E8M0 scales are built from their bits.
 inline float bg_fp16(device const uchar* p) {
     const uint h = uint(p[0]) | (uint(p[1]) << 8);
     const uint sign = (h & 0x8000u) << 16, e = (h >> 10) & 0x1fu;
@@ -732,8 +733,15 @@ inline float bg_e2m1(uint code) {
     return (code & 8u) != 0u ? -v : v;
 }
 inline float bg_int8(uchar b) { return float(int(b) - (int(b & 0x80u) << 1)); }
-// The dot of unit u of a row (its weights 32 u to 32 u + 31) with x[0, 32).
-inline float bg_unit_dot(uint scheme, device const uchar* row, uint u, device const float* x) {
+inline float bg_bf16(device const uchar* p) { return as_type<float>((uint(p[0]) | (uint(p[1]) << 8)) << 16); }
+// The 4-bit quant of weight t < 32 of a Q4_0 or Q5_0 block's quants qs.
+inline uint bg_nibble(device const uchar* qs, uint t) { return t < 16u ? (qs[t] & 15u) : (qs[t - 16u] >> 4); }
+inline uint bg_word(device const uchar* p) {
+    return uint(p[0]) | (uint(p[1]) << 8) | (uint(p[2]) << 16) | (uint(p[3]) << 24);
+}
+// The dot of unit u of a row (its weights 32 u to 32 u + n - 1) with x[0, n):
+// n is 32, but for a one-element scheme the row's last unit may be shorter.
+inline float bg_unit_dot(uint scheme, device const uchar* row, uint u, device const float* x, uint n) {
     float acc = 0.0f;
     if (scheme == 0u) {          // mxint8: 33-byte blocks of 32
         device const uchar* b = row + u * 33u;
@@ -765,6 +773,21 @@ inline float bg_unit_dot(uint scheme, device const uchar* row, uint u, device co
             const uint v = (s % 2u == 0u) ? (qs[t] & 15u) : (qs[t] >> 4);
             acc += (d1 * float(v) - m1) * x[t];
         }
+    } else if (scheme == 5u) {   // q4_0: 18-byte blocks of 32
+        device const uchar* b = row + u * 18u;
+        const float d = bg_fp16(b);
+        for (uint t = 0; t < 32u; ++t) acc += (float(int(bg_nibble(b + 2, t)) - 8) * d) * x[t];
+    } else if (scheme == 6u) {   // q5_0: 22-byte blocks of 32
+        device const uchar* b = row + u * 22u;
+        const float d = bg_fp16(b);
+        const uint qh = bg_word(b + 2);
+        for (uint t = 0; t < 32u; ++t) acc += (float(int(bg_nibble(b + 6, t) | (((qh >> t) & 1u) << 4)) - 16) * d) * x[t];
+    } else if (scheme == 7u) {   // f16: one weight in 2 bytes
+        device const uchar* b = row + u * 64u;
+        for (uint t = 0; t < n; ++t) acc += bg_fp16(b + 2u * t) * x[t];
+    } else if (scheme == 8u) {   // bf16: one weight in 2 bytes
+        device const uchar* b = row + u * 64u;
+        for (uint t = 0; t < n; ++t) acc += bg_bf16(b + 2u * t) * x[t];
     } else {                     // q6_k: 210-byte blocks of 256, unit = (half h, k)
         device const uchar* b = row + (u / 8u) * 210u;
         const uint r = u % 8u, h = r / 4u, k = r % 4u;
@@ -785,7 +808,8 @@ kernel void sblockgemv(device const uchar* w [[buffer(0)]], device const float* 
     float acc = 0.0f;
     if (i < p.rows) {
         device const uchar* row = w + p.w_off + i * p.row_bytes;
-        for (uint u = t; u < p.cols / 32u; u += 128u) acc += bg_unit_dot(p.scheme, row, u, x + p.x_off + 32u * u);
+        for (uint u = t; u < (p.cols + 31u) / 32u; u += 128u)
+            acc += bg_unit_dot(p.scheme, row, u, x + p.x_off + 32u * u, min(p.cols - 32u * u, 32u));
     }
     partial[t] = acc;
     threadgroup_barrier(mem_flags::mem_threadgroup);
@@ -815,6 +839,16 @@ inline float bg_weight(uint scheme, device const uchar* row, uint j) {
         device const uchar* b = row + (j / 32u) * 34u;
         return bg_int8(b[2 + t]) * bg_fp16(b);
     }
+    if (scheme == 5u) {          // q4_0
+        device const uchar* b = row + (j / 32u) * 18u;
+        return float(int(bg_nibble(b + 2, t)) - 8) * bg_fp16(b);
+    }
+    if (scheme == 6u) {          // q5_0
+        device const uchar* b = row + (j / 32u) * 22u;
+        return float(int(bg_nibble(b + 6, t) | (((bg_word(b + 2) >> t) & 1u) << 4)) - 16) * bg_fp16(b);
+    }
+    if (scheme == 7u) return bg_fp16(row + 2u * j);   // f16
+    if (scheme == 8u) return bg_bf16(row + 2u * j);   // bf16
     if (scheme == 3u) {          // q4_k
         device const uchar* b = row + (j / 256u) * 144u;
         const uint s = (j % 256u) / 32u;
@@ -850,7 +884,8 @@ kernel void sblockgather(device const uchar* w [[buffer(0)]], device const uint*
 // CUDA and HIP kernel mtl5_block_gemm computes it: a threadgroup of 256
 // threads a 32 x 32 tile of Y, decoding the tile's weights into threadgroup
 // memory 32 steps of k at a time. X and Y are addressed by an element offset
-// and a row and a column stride; k is a multiple of 32.
+// and a row and a column stride. k is a multiple of 32 but for a one-element
+// scheme (f16, bf16), whose last step of k is guarded.
 kernel void sblockgemm(device const uchar* w [[buffer(0)]], device const float* x [[buffer(1)]],
                        device float* y [[buffer(2)]], constant blockgemm_shape& p [[buffer(3)]],
                        uint2 g [[threadgroup_position_in_grid]], uint2 l2 [[thread_position_in_threadgroup]]) {
@@ -862,8 +897,8 @@ kernel void sblockgemm(device const uchar* w [[buffer(0)]], device const float* 
     for (uint k0 = 0; k0 < p.k; k0 += 32u) {
         for (uint e = t; e < 1024u; e += 256u) {
             const uint r = e / 32u, c = e % 32u;
-            ws[r][c] = i0 + r < p.m ? bg_weight(p.scheme, w + p.w_off + (i0 + r) * p.row_bytes, k0 + c) : 0.0f;
-            xs[r][c] = j0 + c < p.n ? x[p.x_off + (k0 + r) * p.x_rs + (j0 + c) * p.x_cs] : 0.0f;
+            ws[r][c] = i0 + r < p.m && k0 + c < p.k ? bg_weight(p.scheme, w + p.w_off + (i0 + r) * p.row_bytes, k0 + c) : 0.0f;
+            xs[r][c] = j0 + c < p.n && k0 + r < p.k ? x[p.x_off + (k0 + r) * p.x_rs + (j0 + c) * p.x_cs] : 0.0f;
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint l = 0; l < 32u; ++l) {
@@ -1207,15 +1242,16 @@ int mtl5_metal_srow_reduce(int op, std::size_t m, std::size_t n, int col_major,
 /// y (rows) = W x (cols) for block-quantized W (#1124): `rows` rows of
 /// `row_bytes` bytes of encoded blocks of `scheme` (device_block_scheme_v),
 /// decoded inside the kernel sblockgemv. Offsets are in bytes; cols is a
-/// multiple of 32.
+/// multiple of 32, but for a one-element scheme.
 int mtl5_metal_sblock_gemv(int scheme, std::size_t rows, std::size_t cols, std::size_t row_bytes, const void* w,
                            std::size_t w_off, const void* x, std::size_t x_off, void* y, std::size_t y_off) {
     @autoreleasepool {
         const char* what = "mtl5_metal_sblock_gemv";
-        if (scheme < 0 || scheme > 4) return fail(4, "mtl5_metal_sblock_gemv: no kernel decodes the scheme");
+        if (scheme < 0 || scheme > 8) return fail(4, "mtl5_metal_sblock_gemv: no kernel decodes the scheme");
         if (rows == 0) return 0;
         if (cols == 0) return mtl5_metal_fill_zero(y, y_off, rows * sizeof(float));
-        if (cols % 32 != 0) return fail(4, "mtl5_metal_sblock_gemv: cols is not a multiple of 32");
+        // One-element schemes (7 f16, 8 bf16) take any cols; the others come in units of 32.
+        if (scheme < 7 && cols % 32 != 0) return fail(4, "mtl5_metal_sblock_gemv: cols is not a multiple of 32");
         constexpr std::size_t u32 = 0xffffffffu;
         // The kernel's indices are 32-bit: W's bytes from w_off on, x's and
         // y's elements, and a thread's unit index, stepping by 128.
@@ -1254,7 +1290,7 @@ int mtl5_metal_sblock_gather(int scheme, std::size_t rows, std::size_t cols, std
                              void* y, std::size_t y_off) {
     @autoreleasepool {
         const char* what = "mtl5_metal_sblock_gather";
-        if (scheme < 0 || scheme > 4) return fail(4, "mtl5_metal_sblock_gather: no kernel decodes the scheme");
+        if (scheme < 0 || scheme > 8) return fail(4, "mtl5_metal_sblock_gather: no kernel decodes the scheme");
         if (count == 0 || cols == 0) return 0;
         for (std::size_t i = 0; i < count; ++i)
             if (tokens[i] >= rows) return fail(4, "mtl5_metal_sblock_gather: a token is not a row of W");
@@ -1292,16 +1328,17 @@ int mtl5_metal_sblock_gather(int scheme, std::size_t rows, std::size_t cols, std
 /// Y (m x n) = W (m x k) X (k x n) for block-quantized W (#1124), decoded
 /// inside the kernel sblockgemm. X is stored k x n (n x k when x_col_major)
 /// and Y m x n (n x m when y_col_major). Offsets are in bytes; k is a
-/// multiple of 32.
+/// multiple of 32, but for a one-element scheme.
 int mtl5_metal_sblock_gemm(int scheme, std::size_t m, std::size_t n, std::size_t k, std::size_t row_bytes,
                            const void* w, std::size_t w_off, int x_col_major, const void* x, std::size_t x_off,
                            int y_col_major, void* y, std::size_t y_off) {
     @autoreleasepool {
         const char* what = "mtl5_metal_sblock_gemm";
-        if (scheme < 0 || scheme > 4) return fail(4, "mtl5_metal_sblock_gemm: no kernel decodes the scheme");
+        if (scheme < 0 || scheme > 8) return fail(4, "mtl5_metal_sblock_gemm: no kernel decodes the scheme");
         if (m == 0 || n == 0) return 0;
         if (k == 0) return mtl5_metal_fill_zero(y, y_off, m * n * sizeof(float));
-        if (k % 32 != 0) return fail(4, "mtl5_metal_sblock_gemm: k is not a multiple of 32");
+        // One-element schemes (7 f16, 8 bf16) take any k; the others come in units of 32.
+        if (scheme < 7 && k % 32 != 0) return fail(4, "mtl5_metal_sblock_gemm: k is not a multiple of 32");
         constexpr std::size_t u32 = 0xffffffffu;
         const std::size_t bytes = m * row_bytes;
         // The kernel's indices are 32-bit: W's bytes, X's and Y's elements,

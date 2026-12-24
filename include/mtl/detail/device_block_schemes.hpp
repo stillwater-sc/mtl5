@@ -18,5 +18,9 @@ template <> inline constexpr int device_block_scheme_v<mx::mxfp4>   = 1;
 template <> inline constexpr int device_block_scheme_v<ggml::q8_0>  = 2;
 template <> inline constexpr int device_block_scheme_v<ggml::q4_k>  = 3;
 template <> inline constexpr int device_block_scheme_v<ggml::q6_k>  = 4;
+template <> inline constexpr int device_block_scheme_v<ggml::q4_0>  = 5;   // #1138
+template <> inline constexpr int device_block_scheme_v<ggml::q5_0>  = 6;
+template <> inline constexpr int device_block_scheme_v<ggml::f16>   = 7;
+template <> inline constexpr int device_block_scheme_v<ggml::bf16>  = 8;
 
 } // namespace mtl::detail

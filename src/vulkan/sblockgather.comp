@@ -4,8 +4,9 @@
 //
 // W has rows of row_bytes bytes of encoded blocks from byte 4 * w_off on, in
 // the scheme device_block_scheme_v numbers (0 mxint8, 1 mxfp4, 2 q8_0, 3
-// q4_k, 4 q6_k); tokens holds count row indices from element t_off on; Y is
-// count x cols, addressed by an element offset and a row and a column stride.
+// q4_k, 4 q6_k, 5 q4_0, 6 q5_0, 7 f16, 8 bf16); tokens holds count row
+// indices from element t_off on; Y is count x cols, addressed by an element
+// offset and a row and a column stride.
 // Each weight is decoded as sblockgemm.comp decodes it (the helpers below are
 // a copy of its own: GLSL files share nothing). A workgroup takes a row of Y
 // at a time, stepping by the grid's width. Every token is a row of W: the
@@ -50,6 +51,11 @@ float e2m1(uint code) {
     const float v = m[code & 7u];
     return (code & 8u) != 0u ? -v : v;
 }
+float bf16_at(uint i) { return uintBitsToFloat((byte_at(i) | (byte_at(i + 1u) << 8)) << 16); }
+// The 4-bit quant of weight t < 32 of a Q4_0 or Q5_0 block whose quants
+// start at byte qs: the low nibbles are weights 0-15, the high ones 16-31.
+uint nibble(uint qs, uint t) { return t < 16u ? (byte_at(qs + t) & 15u) : (byte_at(qs + t - 16u) >> 4); }
+uint word_at(uint i) { return byte_at(i) | (byte_at(i + 1u) << 8) | (byte_at(i + 2u) << 16) | (byte_at(i + 3u) << 24); }
 
 // Weight j of row r, decoded alone, as sblockgemm.comp's weight().
 float weight(uint r, uint j) {
@@ -69,6 +75,16 @@ float weight(uint r, uint j) {
         const uint b = row + (j / 32u) * 34u;
         return float(int8_at(b + 2u + t)) * fp16_at(b);
     }
+    if (p.scheme == 5u) {          // q4_0
+        const uint b = row + (j / 32u) * 18u;
+        return float(int(nibble(b + 2u, t)) - 8) * fp16_at(b);
+    }
+    if (p.scheme == 6u) {          // q5_0
+        const uint b = row + (j / 32u) * 22u;
+        return float(int(nibble(b + 6u, t) | (((word_at(b + 2u) >> t) & 1u) << 4)) - 16) * fp16_at(b);
+    }
+    if (p.scheme == 7u) return fp16_at(row + 2u * j);   // f16
+    if (p.scheme == 8u) return bf16_at(row + 2u * j);   // bf16
     if (p.scheme == 3u) {          // q4_k
         const uint b = row + (j / 256u) * 144u, s = (j % 256u) / 32u, q = b + 4u;
         uint sc, mn;

@@ -319,13 +319,14 @@ MTL5_ROW_NORM(mtl5_drow_norm, double, sqrt, fabs, frexp, ldexp, 1.79769313486231
 // y = W x for block-quantized W (#1124), rows x cols, each row row_bytes
 // bytes of encoded blocks at w, as block_matrix stores them. scheme is
 // device_block_scheme_v (detail/device_block_schemes.hpp):
-//   0 mxint8, 1 mxfp4 (mat/mx_schemes.hpp), 2 q8_0, 3 q4_k, 4 q6_k
-//   (mat/ggml_schemes.hpp).
+//   0 mxint8, 1 mxfp4 (mat/mx_schemes.hpp), 2 q8_0, 3 q4_k, 4 q6_k,
+//   5 q4_0, 6 q5_0, 7 f16, 8 bf16 (mat/ggml_schemes.hpp).
 // Each weight is decoded as the scheme's host decoder decodes it, inside the
 // kernel; the weights are never expanded in memory. One block of 128
 // threads takes one row, a unit of 32 consecutive weights at a time (every
 // scheme's blocks split into such units, which keeps the threads busy on a
-// row of few large blocks), and a tree in shared memory sums the threads'
+// row of few large blocks; a row of one-element blocks, f16 or bf16, may end
+// in a shorter unit), and a tree in shared memory sums the threads'
 // shares. The power-of-two scales of the MX schemes are built from their
 // bits, as exact as the host's ldexp.
 __device__ float mtl5_fp16(const unsigned char* p) {
@@ -348,8 +349,23 @@ __device__ float mtl5_e2m1(unsigned code) {
     const float v = m[code & 7u];
     return (code & 8u) ? -v : v;
 }
-// The dot of unit u of a row (its weights 32 u to 32 u + 31) with x[0, 32).
-__device__ float mtl5_unit_dot(unsigned scheme, const unsigned char* row, unsigned long long u, const float* x) {
+// bfloat16 bits at p, little-endian, to float: the top half of a binary32.
+__device__ float mtl5_bf16(const unsigned char* p) {
+    return __int_as_float((int)(((unsigned)p[0] | ((unsigned)p[1] << 8)) << 16));
+}
+// The 4-bit quant of weight t < 32 of a Q4_0 or Q5_0 block whose quants are
+// at qs: the low nibbles are weights 0-15, the high ones 16-31.
+__device__ unsigned mtl5_nibble(const unsigned char* qs, unsigned t) {
+    return t < 16u ? (qs[t] & 15u) : (qs[t - 16u] >> 4);
+}
+// Q5_0's fifth bits, the little-endian word at p.
+__device__ unsigned mtl5_word(const unsigned char* p) {
+    return (unsigned)p[0] | ((unsigned)p[1] << 8) | ((unsigned)p[2] << 16) | ((unsigned)p[3] << 24);
+}
+// The dot of unit u of a row (its weights 32 u to 32 u + n - 1) with x[0, n):
+// n is 32, but for a one-element scheme the row's last unit may be shorter.
+__device__ float mtl5_unit_dot(unsigned scheme, const unsigned char* row, unsigned long long u, const float* x,
+                               unsigned n) {
     const float nan = __int_as_float(0x7fc00000);
     float acc = 0.0f;
     if (scheme == 0u) {          // mxint8: 33-byte blocks of 32
@@ -382,6 +398,22 @@ __device__ float mtl5_unit_dot(unsigned scheme, const unsigned char* row, unsign
             const unsigned v = (s % 2u == 0u) ? (qs[t] & 15u) : (qs[t] >> 4);
             acc += (d1 * (float)v - m1) * x[t];
         }
+    } else if (scheme == 5u) {   // q4_0: 18-byte blocks of 32
+        const unsigned char* b = row + u * 18u;
+        const float d = mtl5_fp16(b);
+        for (unsigned t = 0; t < 32u; ++t) acc += ((float)((int)mtl5_nibble(b + 2, t) - 8) * d) * x[t];
+    } else if (scheme == 6u) {   // q5_0: 22-byte blocks of 32
+        const unsigned char* b = row + u * 22u;
+        const float d = mtl5_fp16(b);
+        const unsigned qh = mtl5_word(b + 2);
+        for (unsigned t = 0; t < 32u; ++t)
+            acc += ((float)((int)(mtl5_nibble(b + 6, t) | (((qh >> t) & 1u) << 4)) - 16) * d) * x[t];
+    } else if (scheme == 7u) {   // f16: one weight in 2 bytes
+        const unsigned char* b = row + u * 64u;
+        for (unsigned t = 0; t < n; ++t) acc += mtl5_fp16(b + 2u * t) * x[t];
+    } else if (scheme == 8u) {   // bf16: one weight in 2 bytes
+        const unsigned char* b = row + u * 64u;
+        for (unsigned t = 0; t < n; ++t) acc += mtl5_bf16(b + 2u * t) * x[t];
     } else {                     // q6_k: 210-byte blocks of 256, unit = (half h, k)
         const unsigned char* b = row + (u / 8u) * 210u;
         const unsigned r = (unsigned)(u % 8u), h = r / 4u, k = r % 4u;
@@ -404,7 +436,8 @@ extern "C" __global__ void mtl5_block_gemv(unsigned scheme, const unsigned char*
     float acc = 0.0f;
     if (i < rows) {
         const unsigned char* row = w + i * row_bytes;
-        for (unsigned long long u = t; u < cols / 32u; u += 128u) acc += mtl5_unit_dot(scheme, row, u, x + 32u * u);
+        for (unsigned long long u = t; u < (cols + 31u) / 32u; u += 128u)
+            acc += mtl5_unit_dot(scheme, row, u, x + 32u * u, cols - 32u * u < 32u ? (unsigned)(cols - 32u * u) : 32u);
     }
     partial[t] = acc;
     __syncthreads();
@@ -433,6 +466,16 @@ __device__ float mtl5_block_weight(unsigned scheme, const unsigned char* row, un
         const unsigned char* b = row + (j / 32u) * 34u;
         return (float)(signed char)b[2 + t] * mtl5_fp16(b);
     }
+    if (scheme == 5u) {          // q4_0
+        const unsigned char* b = row + (j / 32u) * 18u;
+        return (float)((int)mtl5_nibble(b + 2, t) - 8) * mtl5_fp16(b);
+    }
+    if (scheme == 6u) {          // q5_0
+        const unsigned char* b = row + (j / 32u) * 22u;
+        return (float)((int)(mtl5_nibble(b + 6, t) | (((mtl5_word(b + 2) >> t) & 1u) << 4)) - 16) * mtl5_fp16(b);
+    }
+    if (scheme == 7u) return mtl5_fp16(row + 2u * j);   // f16
+    if (scheme == 8u) return mtl5_bf16(row + 2u * j);   // bf16
     if (scheme == 3u) {          // q4_k
         const unsigned char* b = row + (j / 256u) * 144u;
         const unsigned s = (unsigned)((j % 256u) / 32u);
@@ -449,8 +492,9 @@ __device__ float mtl5_block_weight(unsigned scheme, const unsigned char* row, un
     const int q = (int)(((k < 2u) ? (lo & 15u) : (lo >> 4)) | (((hi >> (2u * k)) & 3u) << 4)) - 32;
     return mtl5_fp16(b + 208) * (float)(signed char)b[192u + 8u * h + 2u * k + t / 16u] * (float)q;
 }
-// Y (m x n) = W (m x k) X (k x n) for block-quantized W (#1124): k is a
-// multiple of 32, X and Y are addressed by a row and a column stride. A
+// Y (m x n) = W (m x k) X (k x n) for block-quantized W (#1124): X and Y are
+// addressed by a row and a column stride. k is a multiple of 32 but for a
+// one-element scheme (f16, bf16), whose last step of k is guarded. A
 // block of 256 threads computes a 32 x 32 tile of Y, four entries a thread.
 // For each 32 steps of k it decodes the tile's 32 x 32 weights into shared
 // memory, and loads the matching 32 x 32 tile of X, so each weight is
@@ -469,8 +513,8 @@ extern "C" __global__ void mtl5_block_gemm(unsigned scheme, const unsigned char*
     for (unsigned long long k0 = 0; k0 < k; k0 += 32u) {
         for (unsigned e = t; e < 1024u; e += 256u) {
             const unsigned r = e / 32u, c = e % 32u;
-            ws[r][c] = i0 + r < m ? mtl5_block_weight(scheme, w + (i0 + r) * row_bytes, k0 + c) : 0.0f;
-            xs[r][c] = j0 + c < n ? x[(k0 + r) * x_rs + (j0 + c) * x_cs] : 0.0f;
+            ws[r][c] = i0 + r < m && k0 + c < k ? mtl5_block_weight(scheme, w + (i0 + r) * row_bytes, k0 + c) : 0.0f;
+            xs[r][c] = j0 + c < n && k0 + r < k ? x[(k0 + r) * x_rs + (j0 + c) * x_cs] : 0.0f;
         }
         __syncthreads();
         for (unsigned l = 0; l < 32u; ++l) {

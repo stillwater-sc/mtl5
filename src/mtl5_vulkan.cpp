@@ -2855,15 +2855,17 @@ int mtl5_vulkan_sgemm_many(std::size_t count, std::size_t m, std::size_t n, std:
 /// y (rows) = W x (cols) for block-quantized W (#1124): `rows` rows of
 /// `row_bytes` bytes of encoded blocks of `scheme` (device_block_scheme_v),
 /// decoded inside sblockgemv.comp. Offsets are in bytes; W's is a multiple of
-/// 4, since the shader reads it as words. cols is a multiple of 32.
+/// 4, since the shader reads it as words. cols is a multiple of 32, but for a
+/// one-element scheme.
 int mtl5_vulkan_sblock_gemv(int scheme, std::size_t rows, std::size_t cols, std::size_t row_bytes, const void* w,
                             std::size_t w_off, const void* x, std::size_t x_off, void* y, std::size_t y_off) {
     const char* what = "mtl5_vulkan_sblock_gemv";
     if (!ready()) return not_ready(what);
-    if (scheme < 0 || scheme > 4) return fail(unsupported, std::string(what) + ": no kernel decodes the scheme");
+    if (scheme < 0 || scheme > 8) return fail(unsupported, std::string(what) + ": no kernel decodes the scheme");
     if (rows == 0) return 0;   // nothing to write
     if (cols == 0) return mtl5_vulkan_fill_zero(y, y_off, rows * sizeof(float));
-    if (cols % 32 != 0 || w_off % 4 != 0)
+    // One-element schemes (7 f16, 8 bf16) take any cols; the others come in units of 32.
+    if ((scheme < 7 && cols % 32 != 0) || w_off % 4 != 0)
         return fail(unsupported, std::string(what) + ": cols is not a multiple of 32, or W's offset of 4");
     const std::size_t bytes = rows * row_bytes;
     // The shader's byte index into W, and an invocation's unit index, in 32 bits.
@@ -2897,7 +2899,7 @@ int mtl5_vulkan_sblock_gather(int scheme, std::size_t rows, std::size_t cols, st
                               void* y, std::size_t y_off) {
     const char* what = "mtl5_vulkan_sblock_gather";
     if (!ready()) return not_ready(what);
-    if (scheme < 0 || scheme > 4) return fail(unsupported, std::string(what) + ": no kernel decodes the scheme");
+    if (scheme < 0 || scheme > 8) return fail(unsupported, std::string(what) + ": no kernel decodes the scheme");
     if (count == 0 || cols == 0) return 0;   // nothing to write
     if (w_off % 4 != 0) return fail(unsupported, std::string(what) + ": W's offset is not a multiple of 4");
     for (std::size_t i = 0; i < count; ++i)
@@ -2930,7 +2932,7 @@ int mtl5_vulkan_sblock_gather(int scheme, std::size_t rows, std::size_t cols, st
 /// `row_bytes` bytes of encoded blocks of `scheme` (device_block_scheme_v),
 /// decoded inside sblockgemm.comp. X is stored k x n (n x k when
 /// x_col_major) and Y m x n (n x m when y_col_major). Offsets are in bytes;
-/// W's is a multiple of 4. k is a multiple of 32.
+/// W's is a multiple of 4. k is a multiple of 32, but for a one-element scheme.
 ///
 /// Each submission stays within the dispatch budget, as sgemm_locked's do:
 /// a row of 32 x 32 tiles costs 2 * 32 * (n rounded up to 32) FLOPs per step
@@ -2942,10 +2944,11 @@ int mtl5_vulkan_sblock_gemm(int scheme, std::size_t m, std::size_t n, std::size_
                             int y_col_major, void* y, std::size_t y_off) {
     const char* what = "mtl5_vulkan_sblock_gemm";
     if (!ready()) return not_ready(what);
-    if (scheme < 0 || scheme > 4) return fail(unsupported, std::string(what) + ": no kernel decodes the scheme");
+    if (scheme < 0 || scheme > 8) return fail(unsupported, std::string(what) + ": no kernel decodes the scheme");
     if (m == 0 || n == 0) return 0;   // nothing to write
     if (k == 0) return mtl5_vulkan_fill_zero(y, y_off, m * n * sizeof(float));
-    if (k % 32 != 0 || w_off % 4 != 0)
+    // One-element schemes (7 f16, 8 bf16) take any k; the others come in units of 32.
+    if ((scheme < 7 && k % 32 != 0) || w_off % 4 != 0)
         return fail(unsupported, std::string(what) + ": k is not a multiple of 32, or W's offset of 4");
     std::size_t x_rs, x_cs, y_rs, y_cs;
     strides(x_col_major != 0, n, x_rs, x_cs);   // X: k x n, or n x k stored
@@ -2962,7 +2965,7 @@ int mtl5_vulkan_sblock_gemm(int scheme, std::size_t m, std::size_t n, std::size_
     std::lock_guard<std::mutex> lock(ctx().mutex);
     if (ctx().lost.load()) return not_ready(what);   // lost while waiting for the lock
     const auto& limits = ctx().props.limits;
-    const std::size_t gx = (n + 31) / 32, gy = (m + 31) / 32, steps = k / 32;
+    const std::size_t gx = (n + 31) / 32, gy = (m + 31) / 32, steps = (k + 31) / 32;   // the last may be short
     if (gx > limits.maxComputeWorkGroupCount[0])
         return fail(unsupported, std::string(what) + ": the product needs more workgroups than the device allows");
     // The budget, as in sgemm_locked: a step of 32 of k for a row of tiles,
@@ -2994,7 +2997,7 @@ int mtl5_vulkan_sblock_gemm(int scheme, std::size_t m, std::size_t n, std::size_
     for (std::size_t r0 = 0; r0 < m; r0 += block) {
         const std::size_t mb = std::min(block, m - r0);
         for (std::size_t s0 = 0; s0 < steps; s0 += part) {
-            const std::size_t k0 = s0 * 32, kb = std::min(part, steps - s0) * 32;
+            const std::size_t k0 = s0 * 32, kb = std::min(part * 32, k - k0);
             blockgemm_shape shape{u32(scheme), u32(m), u32(n), u32(kb), u32(row_bytes), u32(w_off / 4),
                                   u32(x_off / 4 + k0 * x_rs), u32(x_rs), u32(x_cs),
                                   u32(y_off / 4 + r0 * y_rs), u32(y_rs), u32(y_cs),
@@ -3009,7 +3012,7 @@ int mtl5_vulkan_sblock_gemm(int scheme, std::size_t m, std::size_t n, std::size_
             const std::size_t tiles = (mb - 1) / 32 + 1;
             const int rc = dispatch_locked(ctx().blockgemm_pipeline, ctx().blockgemm_layout, ops, &shape,
                                            sizeof shape, u32(gx), u32(tiles), what,
-                                           step_cost * static_cast<double>(kb / 32) * static_cast<double>(tiles));
+                                           step_cost * static_cast<double>((kb + 31) / 32) * static_cast<double>(tiles));
             if (rc != 0) return rc;
         }
     }
