@@ -7,9 +7,24 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Changed
 
+- **Vulkan: a transposed gemv that reads by rows, so every one-column or one-row product runs sgemv** (issue 1159, a follow-up of issue 1139).
+  - **The variant:** `sgemv.comp` gains a `TRANSPOSED` variant for an `A` whose rows are its stored columns. A workgroup computes 64 consecutive elements of `y`, one per invocation, in two slices of the inner index, so neighbouring invocations read neighbouring elements of a stored row. The default variant would read such an `A` a stored row's length apart.
+  - **Where it runs:** `mtl5_vulkan_sgemv` runs the variant for `trans_a`, which covers `mult(A, x, y)` with a column-major `A`. `mtl5_vulkan_sgemm` now routes the two layouts that issue 1139 left on the gemm: A b with `A` column-major, and a^T B with `B` row-major. The binding checks stay.
+  - **Adreno 623, best of 15, at 2048:**
+
+    | product | before | after |
+    |---|---|---|
+    | `mult(A, x, y)`, `A` column-major | 27.3 ms | 0.89 ms |
+    | A b, `A` column-major (was the gemm) | 14.5 ms | 0.89 ms |
+    | a^T B, `B` row-major (was the gemm) | 7.8 ms | 0.84 ms |
+
+    The by-rows layouts are unchanged: 1.31 and 1.66 ms.
+  - **Profiling:** the GPU profile counts the variant as kernel 2, `sgemv`, so `vulkan_profile::kernels` is unchanged.
+  - **Tests:** the shader-choice test now expects sgemv alone for all 8 orientations. Its shapes include partial and multiple groups of 64 rows (70, 129, 200), and the column-major gemv cases add 64 x 500 and 65 x 1.
+
 - **Vulkan: a one-column or one-row `mult(A, B, C)` runs `sgemv.comp`, not the gemm shaders** (issue 1139). The gemm shaders compute C in 64 x 128 tiles, so with n = 1 each workgroup did a whole tile's work to keep one column. This is the decoder's one-token product, which ran at 0.2 to 0.5 GFLOP/s on the Adreno 623.
   - **Which products:** `mtl5_vulkan_sgemm` hands the product to `mtl5_vulkan_sgemv` when sgemv reads the matrix by rows: one column with `A` row-major (C = A b), or one row with `B` column-major (C = a^T B). A column-major C is computed as C^T, which keeps the same rule. This holds only when the matrix and both vectors each fit one binding (`maxStorageBufferRange`, 128 MiB on the Adreno 623). sgemv binds each one whole, so a larger product, such as one with an 8192 x 8192 float matrix there, stays on the gemm, which binds a block of rows and a part of the inner index at a time.
-  - **Which stay on the gemm:** the two transposed cases, because sgemv reading by columns is slower than the gemm on the Adreno (27 ms against 14 at 2048). The quantized `block_matrix` product also stays on `sblockgemm.comp`, because `sblockgemv.comp` is no faster for one column there (Q4_K at 2048: 14.3 ms against 13.6).
+  - **Which stay on the gemm:** the two transposed cases, because sgemv reading by columns was slower than the gemm on the Adreno (27 ms against 14 at 2048). Issue 1159, below, gives sgemv a transposed variant and routes them too. The quantized `block_matrix` product also stays on `sblockgemm.comp`, because `sblockgemv.comp` is no faster for one column there (Q4_K at 2048: 14.3 ms against 13.6).
   - **Adreno 623 timings** (best of 15, before and after):
 
     | product | d = 768 | d = 2048 |

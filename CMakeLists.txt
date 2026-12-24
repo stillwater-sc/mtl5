@@ -805,7 +805,7 @@ if(MTL5_WITH_VULKAN)
     # binary16 KV append and causal attention over it (#1137).
     foreach(entry sgemm:sgemm sgemm_acc:sgemm:ACCUMULATE sgemm_staged:sgemm_staged
                   sgemm_staged_acc:sgemm_staged:ACCUMULATE sgemm_upd:sgemm:UPDATE
-                  sgemm_staged_upd:sgemm_staged:UPDATE sgemv:sgemv saxpy2d:saxpy2d srowperm:srowperm strsm:strsm
+                  sgemm_staged_upd:sgemm_staged:UPDATE sgemv:sgemv sgemvt:sgemv:TRANSPOSED saxpy2d:saxpy2d srowperm:srowperm strsm:strsm
                   srowreduce:srowreduce srowsoftmax:srowsoftmax
                   srowsoftmax_inplace:srowsoftmax:INPLACE srownorm:srownorm srownorm_inplace:srownorm:INPLACE
                   sepilogue:sepilogue sblockgemv:sblockgemv sblockgemm:sblockgemm sblockgather:sblockgather srope:srope
