@@ -182,6 +182,7 @@ struct attention_shape {
     std::uint32_t q_off, q_rs, q_cs;
     std::uint32_t o_off, o_rs, o_cs;
     std::uint32_t kc_off, kc_odd, vc_off, vc_odd;
+    std::uint32_t b0, b1;
     float         scale;
 };
 /// The push constants of srope.comp (#1137).
@@ -2734,20 +2735,46 @@ int mtl5_vulkan_sattention(std::size_t m, std::size_t n_heads, std::size_t n_kv,
     std::size_t q_rs, q_cs, o_rs, o_cs;
     strides(q_col_major != 0, q_col_major != 0 ? m : qc, q_rs, q_cs);
     strides(o_col_major != 0, o_col_major != 0 ? m : qc, o_rs, o_cs);
-    attention_shape shape{u32(m),        u32(n_heads), u32(n_kv),           u32(hd),        u32(pos0),
-                          u32(q_off / 4), u32(q_rs),    u32(q_cs),           u32(o_off / 4), u32(o_rs),
-                          u32(o_cs),     u32(kc_off / 4), u32(kc_off / 2 % 2), u32(vc_off / 4), u32(vc_off / 2 % 2),
-                          scale};
+    attention_shape shape{u32(m),         u32(n_heads),     u32(n_kv),           u32(hd),
+                          u32(pos0),      u32(q_off / 4),   u32(q_rs),           u32(q_cs),
+                          u32(o_off / 4), u32(o_rs),        u32(o_cs),           u32(kc_off / 4),
+                          u32(kc_off / 2 % 2), u32(vc_off / 4), u32(vc_off / 2 % 2), 0u,
+                          0u,             scale};
     // A cache's operand: the words over rows 0 .. end - 1.
     const auto cache_op = [&](const void* a, std::size_t off, std::uint32_t* word) {
         return operand{alloc_of(a), off / 4, (off / 2 + end * row + 1) / 2, word};
     };
-    const operand vc_op = cache_op(vc, vc_off, &shape.vc_off);
-    const operand ops[3] = {operand_of({alloc_of(q), q_off / 4, q_rs, q_cs}, m, qc, &shape.q_off),
-                            cache_op(kc, kc_off, &shape.kc_off),
-                            operand_of({alloc_of(o), o_off / 4, o_rs, o_cs}, m, qc, &shape.o_off)};
-    return dispatch_locked(ctx().attention_pipeline, ctx().attention_layout, ops, &shape, sizeof shape,
-                           static_cast<std::uint32_t>(groups), 1, what, 0, &vc_op);
+    // A driver resets a job that runs too long (see dispatch_budget_flops):
+    // the (row, head) pairs are split into submissions of at most the
+    // budget, each pair counted as the shader computes it, three passes of
+    // scores and one of the weighted sum over its positions; a submission is
+    // never less than one pair. dispatch_locked rebases the offsets, so each
+    // submission's shape starts from the same words.
+    const double budget = dispatch_budget_flops.load();
+    const attention_shape base = shape;
+    for (std::size_t b0 = 0; b0 < work;) {
+        std::size_t b1   = b0;
+        double      cost = 0;
+        while (b1 < work) {
+            const double pair = double(pos0 + b1 / n_heads + 1) * (8.0 * double(hd) + 5.0);
+            if (b1 > b0 && !(cost + pair <= budget)) break;
+            cost += pair;
+            ++b1;
+        }
+        shape    = base;
+        shape.b0 = u32(b0);
+        shape.b1 = u32(b1);
+        const operand vc_op = cache_op(vc, vc_off, &shape.vc_off);
+        const operand ops[3] = {operand_of({alloc_of(q), q_off / 4, q_rs, q_cs}, m, qc, &shape.q_off),
+                                cache_op(kc, kc_off, &shape.kc_off),
+                                operand_of({alloc_of(o), o_off / 4, o_rs, o_cs}, m, qc, &shape.o_off)};
+        if (int rc = dispatch_locked(ctx().attention_pipeline, ctx().attention_layout, ops, &shape, sizeof shape,
+                                     static_cast<std::uint32_t>(std::min(groups, b1 - b0)), 1, what, cost, &vc_op);
+            rc != 0)
+            return rc;
+        b0 = b1;
+    }
+    return 0;
 }
 
 /// C_i (m x n) = alpha * A_i (m x k) * B_i (k x n) + beta * C_i for i < count

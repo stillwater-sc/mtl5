@@ -11,6 +11,8 @@
 // a cache starting at half 2 * kc_off + kc_odd. Q is binding 0, Kc binding
 // 1, O binding 2, Vc binding 3.
 //
+// The (row, head) pairs b0 .. b1 - 1, b = row * n_heads + head: the host
+// splits a long call into submissions that stay within the dispatch budget.
 // One workgroup of 128 a (row, head), in a grid-stride loop, in three passes
 // over the positions, each invocation a strided share: the maximum score, the
 // sum of exp(score - max), then 128 positions at a time, their probabilities
@@ -29,6 +31,7 @@ layout(push_constant) uniform Shape {
     uint q_off, q_rs, q_cs;
     uint o_off, o_rs, o_cs;
     uint kc_off, kc_odd, vc_off, vc_odd;
+    uint b0, b1;
     float scale;
 } p;
 
@@ -104,7 +107,7 @@ float reduce128(uint op, float v, uint t) {
 void main() {
     const uint t = gl_LocalInvocationID.x;
     const uint group = p.n_heads / p.n_kv, row = p.n_kv * p.hd;
-    for (uint b = gl_WorkGroupID.x; b < p.m * p.n_heads; b += gl_NumWorkGroups.x) {
+    for (uint b = p.b0 + gl_WorkGroupID.x; b < p.b1; b += gl_NumWorkGroups.x) {
         const uint i = b / p.n_heads, h = b % p.n_heads, ko = h / group * p.hd, n_pos = p.pos0 + i + 1u;
         const uint kb = 2u * p.kc_off + p.kc_odd + ko, vb = 2u * p.vc_off + p.vc_odd + ko;
         for (uint d = t; d < p.hd; d += 128u) qs[d] = from_fp16(to_fp16(qv[p.q_off + i * p.q_rs + (h * p.hd + d) * p.q_cs]));

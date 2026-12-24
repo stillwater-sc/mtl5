@@ -573,6 +573,8 @@ inline constexpr bool attention_dispatches_v = detail::is_metal_dense2D_float<MQ
 /// rows and columns. K or V over a cache's storage is copied first.
 template <typename MK, typename MV, typename MKc, typename MVc>
 void kv_append(const MK& K, const MV& V, MKc& Kc, MVc& Vc, std::size_t pos0) {
+    if (detail::shares_storage(Kc, Vc))
+        throw std::invalid_argument("mtl::kv_append on Metal: the K and V caches overlap");
     if (detail::shares_storage(Kc, K) || detail::shares_storage(Kc, V) || detail::shares_storage(Vc, K)
         || detail::shares_storage(Vc, V)) {
         detail::temporary_of_t<MK> k(K.num_rows(), K.num_cols());

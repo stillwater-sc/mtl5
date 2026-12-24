@@ -211,6 +211,44 @@ TEST_CASE("kv_append rounds to binary16, to nearest and ties to even (#1137)", "
     CHECK(Kc(4, 3) == 0u);   // row 3 untouched
 }
 
+TEST_CASE("causal_attention on empty and 1 x 1 operands, and a scale past float's range (#1137)",
+          "[attention][1137]") {
+    SECTION("empty: nothing appended, nothing written") {
+        cache_t Kc(3, 4), Vc(3, 4);
+        mat::dense2D<float> K0(0, 4), Q0(0, 8), O0(0, 8);
+        kv_append(K0, K0, Kc, Vc, 3);   // no rows, at the caches' end
+        causal_attention(Q0, Kc, Vc, 4, 3, 0.5, O0);
+        for (std::size_t t = 0; t < 3; ++t)
+            for (std::size_t j = 0; j < 4; ++j) CHECK(Kc(t, j) == 0u);
+    }
+    SECTION("1 x 1: one head of 1 over one position is that position's value") {
+        cache_t Kc(1, 1), Vc(1, 1);
+        mat::dense2D<float> K(1, 1), V(1, 1), Q(1, 1), O(1, 1);
+        K(0, 0) = 0.75f;
+        V(0, 0) = -1.3f;
+        Q(0, 0) = 2.0f;
+        kv_append(K, V, Kc, Vc, 0);
+        causal_attention(Q, Kc, Vc, 1, 0, 1.0, O);
+        CHECK(O(0, 0) == ggml::fp16_to_float(Vc(0, 0)));
+        CHECK(O(0, 0) == r16(-1.3f));
+    }
+    SECTION("a double scale past float's range stays finite in double") {
+        // Scores 0 and 1e40: the second position takes all the weight. A
+        // scale narrowed to float would be infinite, and 0 * inf a NaN.
+        cache_t Kc(2, 1), Vc(2, 1);
+        mat::dense2D<float> K(2, 1), V(2, 1);
+        K(0, 0) = 0.0f;
+        K(1, 0) = 1.0f;
+        V(0, 0) = 0.0f;
+        V(1, 0) = 1.0f;
+        kv_append(K, V, Kc, Vc, 0);
+        mat::dense2D<double> Q(1, 1), O(1, 1);
+        Q(0, 0) = 1.0;
+        causal_attention(Q, Kc, Vc, 1, 1, 1e40, O);
+        CHECK(O(0, 0) == 1.0);
+    }
+}
+
 TEST_CASE("causal_attention over col-major and one-based operands equals the row-major result (#1137)",
           "[attention][1137]") {
     const std::size_t hd = 4, kc = 8, qc = 16, max_ctx = 6;
@@ -290,6 +328,11 @@ TEST_CASE("causal_attention with O over Q, in double, and its checks (#1137)", "
         CHECK_THROWS_AS(kv_append(K, V, K0, V0, 3), std::invalid_argument);                       // rows 3 .. 5 of 5
         CHECK_THROWS_AS(kv_append(K, V, K0, K0, 0), std::invalid_argument);                       // one cache
         CHECK_THROWS_AS(kv_append(K, V, K0, Other, 0), std::invalid_argument);                    // caches differ
+        // Two caches over one buffer, the second a row on: rows would collide.
+        std::vector<std::uint16_t> shared((max_ctx + 1) * kc, 0u);
+        cache_t A(max_ctx, kc, shared.data()), B(max_ctx, kc, shared.data() + kc);
+        CHECK_THROWS_AS(kv_append(K, V, A, B, 0), std::invalid_argument);                         // caches overlap
+        CHECK(std::all_of(shared.begin(), shared.end(), [](std::uint16_t h) { return h == 0u; }));
         for (std::size_t t = 0; t < max_ctx; ++t)
             for (std::size_t j = 0; j < kc; ++j) CHECK(K0(t, j) == 0u);
     }

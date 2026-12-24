@@ -29,12 +29,12 @@
 // 2^-11 of sum_t |p_t V_t|.
 //
 // Checked in every build (std::invalid_argument): K and V have the same
-// shape, the caches the same shape as each other and K's column count, and
-// pos0 + rows fits in the caches' rows; head_dim is not 0 and divides the
-// column counts of Q and the caches, n_kv_heads is at least 1 and divides
-// n_heads, and O has Q's shape. Kc and Vc are different objects. An O over
-// Q's or a cache's storage, and caches over K's or V's, are computed through
-// a temporary.
+// shape, the caches the same shape as each other and K's column count,
+// pos0 + rows fits in the caches' rows, and the caches do not overlap;
+// head_dim is not 0 and divides the column counts of Q and the caches,
+// n_kv_heads is at least 1 and divides n_heads, and O has Q's shape. An O
+// over Q's or a cache's storage, and caches over K's or V's, are computed
+// through a temporary.
 
 #include <algorithm>
 #include <cmath>
@@ -100,8 +100,11 @@ void check_kv_append(const MK& K, const MV& V, const MKc& Kc, const MVc& Vc, std
     if (m > rows || pos0 > rows - m)
         throw_or_abort(std::invalid_argument("mtl::kv_append: rows " + std::to_string(pos0) + " + " +
                                              std::to_string(m) + " of caches of " + std::to_string(rows)));
-    if (same_object(Kc, Vc) && m > 0 && c > 0)
-        throw_or_abort(std::invalid_argument("mtl::kv_append: K and V into one cache"));
+    // Caches over one buffer would write K's and V's rows over each other:
+    // the same object, or overlapping host storage (a GPU backend checks its
+    // own memory).
+    if (storage_overlaps(Kc, Vc) && m > 0 && c > 0)
+        throw_or_abort(std::invalid_argument("mtl::kv_append: the K and V caches overlap"));
 }
 
 template <typename MQ, typename MKc, typename MVc, typename MO>
@@ -180,7 +183,7 @@ void attention_host(const MQ& Q, const MKc& Kc, const MVc& Vc, std::size_t hd, s
     const auto m = static_cast<std::size_t>(Q.num_rows());
     const std::size_t n_heads = static_cast<std::size_t>(Q.num_cols()) / hd;
     const std::size_t group   = n_heads / (static_cast<std::size_t>(Kc.num_cols()) / hd);
-    const T sc = T(static_cast<float>(scale));
+    const T sc = T(scale);
     std::vector<T> q(hd), s;
     for (std::size_t i = 0; i < m; ++i) {
         const std::size_t n_pos = pos0 + i + 1;
