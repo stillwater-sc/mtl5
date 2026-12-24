@@ -211,8 +211,8 @@ TEST_CASE("rope_theta_scale and rope_yarn_corr_dims follow ggml's float arithmet
 TEST_CASE("rope keeps a long double position past 2^53 (#1137)", "[rope][1137]") {
     // A long double with a 64-bit significand holds 2^53 + 1; through double
     // it would round to 2^53, an angle one radian off.
-    if constexpr (std::numeric_limits<long double>::digits > 53) {
-        const std::size_t pos = (std::size_t{1} << 53) + 1;
+    if constexpr (std::numeric_limits<long double>::digits > 53 && std::numeric_limits<std::size_t>::digits > 53) {
+        const auto pos = static_cast<std::size_t>((std::uint64_t{1} << 53) + 1);
         mat::dense2D<long double> X(1, 2);
         X(0, 0) = 1.0L;
         X(0, 1) = 0.0L;
@@ -223,4 +223,15 @@ TEST_CASE("rope keeps a long double position past 2^53 (#1137)", "[rope][1137]")
     } else {
         SUCCEED("long double is double here: nothing past 2^53 to keep");
     }
+}
+
+TEST_CASE("rope selects YaRN by the converted ext_factor (#1137)", "[rope][1137]") {
+    // 1e-50 is not zero in double but is in float: plain RoPE, mscale 1, as
+    // the kernels decide it. Under YaRN, mscale would be 1 + 0.1 ln 4.
+    mat::dense2D<float> X(1, 2);
+    X(0, 0) = 1.0f;
+    X(0, 1) = 0.0f;
+    rope(X, 2, 0, 1.0, rope_mode::normal, rope_scaling{0.25, 1e-50, 1.0, 0.0, 0.0});
+    CHECK(X(0, 0) == 1.0f);
+    CHECK(X(0, 1) == 0.0f);
 }

@@ -532,7 +532,8 @@ struct rope_shape {
 // (pos0 + r) theta_scale^i / f[i] (f[i] = 1 without has_f). The power is
 // built by repeated multiplication, as the host and ggml build it; YaRN
 // (ext_factor != 0) as operation/rope.hpp gives it. The library compiles in
-// safe math mode, so cos, sin and / are the precise ones. One thread a pair,
+// safe math mode with the precise functions (pipeline()), so cos, sin, log
+// and / are the precise ones. One thread a pair,
 // in a grid-stride loop over the m * n / 2 pairs.
 kernel void srope(device float* x [[buffer(0)]], device const float* f [[buffer(1)]],
                   constant rope_shape& p [[buffer(2)]],
@@ -790,7 +791,10 @@ id<MTLComputePipelineState> pipeline(const char* name) {
 #if (defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000) || \
     (defined(__IPHONE_OS_VERSION_MAX_ALLOWED) && __IPHONE_OS_VERSION_MAX_ALLOWED >= 180000)
         if (@available(macOS 15.0, iOS 18.0, *)) {
+            // Safe mode alone keeps the fast cos, sin, log and erfc:
+            // fastMathEnabled = NO selected the precise ones, and so does this.
             o.mathMode = MTLMathModeSafe;
+            o.mathFloatingPointFunctions = MTLMathFloatingPointFunctionsPrecise;
         } else
 #endif
         {

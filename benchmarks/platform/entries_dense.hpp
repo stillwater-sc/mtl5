@@ -78,6 +78,7 @@
 #include <mtl/operation/lu.hpp>
 #include <mtl/operation/lu_iterative_refine.hpp>
 #include <mtl/operation/qr.hpp>
+#include <mtl/operation/rope.hpp>
 #include <mtl/operation/schur.hpp>
 #include <mtl/operation/sin.hpp>
 #include <mtl/operation/sqrt.hpp>
@@ -816,6 +817,38 @@ problem epilogue(size_class c) {
     return p;
 }
 
+/// rope over a square matrix (#1137): heads of 128, Llama's theta base and
+/// positions from 1000, checked against the angle formula pair by pair.
+/// Per pair: cos and sin, the four products and two sums of the rotation,
+/// mscale's two products and the factor's division (10 flops), plus the
+/// average 31.5 products of the power theta_scale^k.
+template <typename T>
+problem rope(size_class c) {
+    const std::size_t n = n_mv(c), head_dim = 128, half = head_dim / 2, pos0 = 1000;
+    const double ts = mtl::rope_theta_scale(10000.0f, head_dim);
+    struct S { mat::dense2D<T> X0, X; };
+    auto s = std::make_shared<S>(S{mat_of<T>(n, n, 154), mat::dense2D<T>(n, n)});
+    const double pairs = 0.5 * n * n;
+    problem p{sq(n), pairs * (10.0 + 0.5 * (half - 1)), 2.0 * n * n * sizeof(T), [s] { s->X = s->X0; },
+              [s, ts] { mtl::rope(s->X, 128, 1000, ts); }, {}};
+    p.check = [s, n, ts] {
+        // An angle's rounding grows with k: about (k + 2) ulps of t.
+        error_tracker e(tol<T>(64), "error vs the angle formula per pair");
+        for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t h = 0; h < n / 128; ++h)
+                for (std::size_t k = 0; k < 64; ++k) {
+                    const long double t  = (long double)(1000 + i) * std::pow((long double)ts, (long double)k);
+                    const std::size_t a  = h * 128 + 2 * k;
+                    const long double x0 = s->X0(i, a), x1 = s->X0(i, a + 1);
+                    const long double scale = (std::fabs(x0) + std::fabs(x1)) * (1 + t);
+                    e.add(s->X(i, a), x0 * std::cos(t) - x1 * std::sin(t), scale);
+                    e.add(s->X(i, a + 1), x0 * std::sin(t) + x1 * std::cos(t), scale);
+                }
+        return e.result();
+    };
+    return p;
+}
+
 inline void register_all(registry& r) {
     r.add("factor", "lu", "f64", lu<double>);
     r.add("factor", "lu", "f32", lu<float>);
@@ -854,6 +887,8 @@ inline void register_all(registry& r) {
     r.add("elementwise", "row_rms_norm", "f32", row_norm<float, false>);
     r.add("elementwise", "epilogue", "f64", epilogue<double>);
     r.add("elementwise", "epilogue", "f32", epilogue<float>);
+    r.add("elementwise", "rope", "f64", rope<double>);
+    r.add("elementwise", "rope", "f32", rope<float>);
 }
 
 } // namespace mtl::bench::platform::dense

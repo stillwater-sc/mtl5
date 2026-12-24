@@ -12,12 +12,13 @@
 // there without factors, and not read); binding 1 is not read.
 //
 // GLSL's sin and cos are specified only to 2^-11 inside [-pi, pi], and an
-// angle here reaches the position itself. So sin_cos reduces t by pi/2 in
-// seven parts, the first six of 4 significant bits: k * part is exact for
-// |k| < 2^20 (|t| < 1.6e6) without a fused multiply-add, which Vulkan does
-// not promise. On [-pi/4, pi/4] Cephes' sinf and cosf polynomials: within
-// 1.6e-7 of sin and cos for |t| < 1.6e6, measured. Past that the reduction
-// loses bits.
+// angle here reaches the position itself. So sin_cos reduces t by pi/2
+// itself. Below 2^20 in seven parts, the first six of 4 significant bits:
+// k * part is exact for |k| < 2^20 without a fused multiply-add, which Vulkan
+// does not promise. From 2^20 on, Payne and Hanek's reduction: t's 24-bit
+// significand times a 96-bit window of 2/pi's bits, in integers, which is
+// exact over the whole float range. On [-pi/4, pi/4] Cephes' sinf and cosf
+// polynomials: within 1.6e-7 of sin and cos, measured.
 //
 // One invocation a pair, in a grid-stride loop over the m * n / 2 pairs; 128
 // invocations, the most every Vulkan device must take.
@@ -34,20 +35,74 @@ layout(push_constant) uniform Shape {
     float theta_scale, freq_scale, ext_factor, attn_factor, corr_low, corr_high;
 } p;
 
+// 2/pi's first 224 bits after the binary point, between two zero words: bit j
+// of 2/pi (j = 1, 2, ...) is bit j + 31 of the stream, counted from word 0's
+// top bit.
+const uint two_over_pi[9] = uint[9](0u, 0xa2f9836eu, 0x4e441529u, 0xfc2757d1u, 0xf534ddc0u,
+                                    0xdb629599u, 0x3c439041u, 0xfe5163abu, 0u);
+
+// For a finite a >= 2^20: a = (4j + q) pi/2 + r, |r| <= pi/4, as (q, r).
+// a = m 2^s with m the 24-bit significand. Bits of 2/pi before j = s - 1
+// contribute multiples of 4 to a * 2/pi, so a 96-bit window from there gives
+// m * W * 2^-94: two bits of quadrant and 94 of fraction.
+float reduce_large(float a, out uint q) {
+    const uint bits = floatBitsToUint(a);
+    const uint m = (bits & 0x7fffffu) | 0x800000u;
+    const int s = int(bits >> 23) - 150;   // the exponent, less 127 and 23
+    const uint p0 = uint(s + 30), w = p0 / 32u, sh = p0 % 32u;
+    uint win[3];
+    for (uint i = 0u; i < 3u; ++i)
+        win[i] = sh == 0u ? two_over_pi[w + i]
+                          : (two_over_pi[w + i] << sh) | (two_over_pi[w + i + 1u] >> (32u - sh));
+    uint h0, l0, h1, l1, h2, l2;
+    umulExtended(m, win[0], h0, l0);
+    umulExtended(m, win[1], h1, l1);
+    umulExtended(m, win[2], h2, l2);
+    uint c1, c2;
+    const uint p1 = uaddCarry(h2, l1, c1);
+    const uint p2 = l0 + h1 + c1;   // the carry out of p2 is past the quadrant
+    q = (p2 >> 30u) & 3u;
+    uint hi = p2 & 0x3fffffffu, lo = p1;
+    const bool neg = (hi & 0x20000000u) != 0u;   // fraction >= 1/2: the next quadrant, less
+    if (neg) {
+        q = (q + 1u) & 3u;
+        // 2^62 - (hi, lo)
+        lo = uint(0) - lo;
+        hi = 0x40000000u - hi - (lo != 0u ? 1u : 0u);
+    }
+    precise float f = float(hi) * 9.313225746154785e-10 + float(lo) * 2.168404344971009e-19;   // 2^-30, 2^-62
+    if (neg) f = -f;
+    return f * 1.57079632679489661923;
+}
+
 // (sin t, cos t), as the header says.
 vec2 sin_cos(float t) {
-    precise float k = roundEven(t * 0.636619746685028076171875);   // 2 / pi
-    precise float r = t - k * 1.5;
-    r = r - k * 0.0703125;
-    r = r - k * 0.000457763671875;
-    r = r - k * 2.47955322265625e-05;
-    r = r - k * 1.1920928955078125e-06;
-    r = r - k * 7.450580596923828e-08;
-    r = r - k * 9.92093629470503e-10;
+    if (isinf(t) || isnan(t)) return vec2(t - t);
+    precise float r;
+    int q;
+    if (abs(t) < 1048576.0) {
+        precise float k = roundEven(t * 0.636619746685028076171875);   // 2 / pi
+        r = t - k * 1.5;
+        r = r - k * 0.0703125;
+        r = r - k * 0.000457763671875;
+        r = r - k * 2.47955322265625e-05;
+        r = r - k * 1.1920928955078125e-06;
+        r = r - k * 7.450580596923828e-08;
+        r = r - k * 9.92093629470503e-10;
+        q = int(k) & 3;
+    } else {
+        uint uq;
+        r = reduce_large(abs(t), uq);
+        // sin(-a) = -sin a, cos(-a) = cos a: -a is quadrant -q, remainder -r.
+        if (t < 0.0) {
+            r = -r;
+            uq = (4u - uq) & 3u;
+        }
+        q = int(uq);
+    }
     const float z = r * r;
     const float s = ((-1.9515295891e-4 * z + 8.3321608736e-3) * z - 1.6666654611e-1) * z * r + r;
     const float c = ((2.443315711809948e-5 * z - 1.388731625493765e-3) * z + 4.166664568298827e-2) * z * z - 0.5 * z + 1.0;
-    const int q = int(k) & 3;
     if (q == 0) return vec2(s, c);
     if (q == 1) return vec2(c, -s);
     if (q == 2) return vec2(-s, -c);

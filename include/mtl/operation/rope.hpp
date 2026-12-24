@@ -6,8 +6,8 @@
 // X.num_cols() / head_dim heads of head_dim elements. Pair k of every head
 // (k < head_dim / 2) is turned by the angle
 //   theta_k = pos * theta_scale^k / freq_factors[k],
-// the power built by repeated multiplication, theta_{k+1} = theta_k *
-// theta_scale, as ggml's rope cache builds it:
+// the power pos * theta_scale^k built by repeated multiplication, one
+// theta_scale per pair, as ggml's rope cache builds it:
 //   (x0, x1) -> (x0 cos t - x1 sin t, x0 sin t + x1 cos t), each times mscale.
 // mode picks the pairs: rope_mode::normal (x[2k], x[2k + 1]), as GGUF stores
 // Llama's Q and K, or rope_mode::neox (x[k], x[k + head_dim / 2]), Qwen2's.
@@ -16,7 +16,7 @@
 // With the default rope_scaling, t = theta_k and mscale = 1: plain RoPE.
 // YaRN (scaling.ext_factor != 0) follows ggml's rope_yarn operation for
 // operation:
-//   theta_interp = freq_scale * theta_extrap, theta_extrap = theta_k / ff_k,
+//   theta_interp = freq_scale * theta_extrap, theta_extrap = theta_k,
 //   ramp = (1 - clamp((k - corr_low) / max(0.001, corr_high - corr_low), 0, 1)) * ext_factor,
 //   t = theta_interp (1 - ramp) + theta_extrap ramp,
 //   mscale = attn_factor (1 + 0.1 ln(1 / freq_scale)).
@@ -135,7 +135,7 @@ void rope_host(MX& X, const VF* f, const rope_params& p) {
     const T ext_factor  = static_cast<T>(s.ext_factor);
     const T corr_low    = static_cast<T>(s.corr_low);
     const T corr_span   = std::max(static_cast<T>(0.001), static_cast<T>(s.corr_high) - corr_low);
-    const bool yarn     = s.ext_factor != 0;
+    const bool yarn     = ext_factor != math::zero<T>();   // as converted, as the kernels test it
     // mscale is the same for every pair: attn_factor, times 1 + 0.1 ln(1 /
     // freq_scale) under YaRN.
     T mscale = static_cast<T>(s.attn_factor);

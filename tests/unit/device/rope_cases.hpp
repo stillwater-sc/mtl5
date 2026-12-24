@@ -125,6 +125,35 @@ TEMPLATE_LIST_TEST_CASE("rope on the device equals the host's (#1137)", "[rope][
             }
 }
 
+// Angles past 2^20, to 3e9 (#1137): Vulkan's shader reduces those by Payne
+// and Hanek's method, and its seven-part reduction was off by up to half a
+// radian there. Plain RoPE without factors builds every angle by the same
+// products on every backend and the host, correctly rounded everywhere, so
+// only sin and cos differ: a tolerance of a few float ulps of |x0| + |x1| <=
+// 4, whatever the angle. Not with factors: Vulkan divides only to 2.5 ulps,
+// and at 3e9 an ulp of the angle is 256 radians (the header's last-bit caveat).
+TEMPLATE_LIST_TEST_CASE("rope on the device at large angles (#1137)", "[rope][1137]" ROPE_TAG,
+                        rope_backend::value_types) {
+    using namespace rope_cases;
+    using V = TestType;
+    rope_backend::require_device();
+    namespace dt = ::mtl::detail::dispatch_trace;
+    const std::size_t head_dim = 64, n = 2 * head_dim;
+    const double ts = std::pow(10000.0, -2.0 / double(head_dim));   // pair 0 at the position, pair 31 1e4 below
+    for (const std::size_t pos0 : {std::size_t{1048570}, std::size_t{16777214}, std::size_t{3000000000u}})
+        for (const rope_mode mode : {rope_mode::normal, rope_mode::neox}) {
+            INFO("pos0 " << pos0 << ", neox " << (mode == rope_mode::neox));
+            const auto H = filled<V, tag::row_major>(3, n, int(pos0 % 31));
+            auto want = H;
+            auto X    = copy_to<dev>(H);
+            dt::reset();
+            rope(want, head_dim, pos0, ts, mode);
+            rope(X, head_dim, pos0, ts, mode);
+            CHECK(dt::count(rope_backend::path) == 1);
+            check_close(to_host(X), want, 3, n, 1.6e-6);
+        }
+}
+
 TEMPLATE_LIST_TEST_CASE("rope on the device: the argument checks, and empty matrices (#1137)", "[rope][1137]" ROPE_TAG,
                         rope_backend::value_types) {
     using namespace rope_cases;
