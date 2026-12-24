@@ -158,10 +158,13 @@ TEST_CASE("rope over a column-major and a one-based X equals the row-major resul
     rope(R, head_dim, 100, ts, rope_mode::neox);
     rope(C, head_dim, 100, ts, rope_mode::neox);
     rope(O, head_dim, 100, ts, rope_mode::neox);
+    // Within a few ulps, not bit for bit: the orientations' loops vectorize
+    // and contract differently (SVE2, FMA lanes).
     for (std::size_t i = 0; i < rows; ++i)
         for (std::size_t j = 0; j < cols; ++j) {
-            CHECK(C(i, j) == R(i, j));
-            CHECK(O(i + 1, j + 1) == R(i, j));
+            const float tol = 4e-6f * (1.0f + std::fabs(R(i, j)));
+            CHECK(std::fabs(C(i, j) - R(i, j)) <= tol);
+            CHECK(std::fabs(O(i + 1, j + 1) - R(i, j)) <= tol);
         }
     CHECK(matches_synapse(O, x0, head_dim, 100, ts, {}, true, {}, 1));
 }
