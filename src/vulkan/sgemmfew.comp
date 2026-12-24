@@ -80,6 +80,10 @@ shared float partial[ROWS][NC][WG];
 void main() {
     const uint row0 = (gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x) * ROWS;
     const uint t = gl_LocalInvocationID.x;
+    // A workgroup past the last row, from rounding the grid up to whole rows
+    // of workgroups: nothing to write. The whole workgroup returns, before
+    // any barrier.
+    if (row0 >= p.m) return;
     float acc[ROWS][NC];
     [[unroll]] for (uint r = 0u; r < ROWS; ++r)
         [[unroll]] for (uint q = 0u; q < NC; ++q) acc[r][q] = 0.0;
