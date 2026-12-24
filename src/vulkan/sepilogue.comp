@@ -3,8 +3,11 @@
 // backend (#1122)
 //
 // C and R are m x n, each addressed by an element offset and a row and a
-// column stride (see sgemm.comp); b has n elements. has_b and has_r say
-// whether b and R are read. act is mtl::activation's code: 0 none, 1 GELU
+// column stride (see sgemm.comp); b has n elements. has_b says whether b is
+// read; has_r is 0 for no R, 1 to add it and 2 to multiply by it, element by
+// element (mtl::residual_op, #1137). With has_t, row i is then scaled by its
+// attention temperature, 1 + t_scale ln(floor((t_pos0 + i) / t_len) + 1)
+// (mtl::row_temperature, #1137). act is mtl::activation's code: 0 none, 1 GELU
 // (erf form), 2 GELU (tanh form), 3 SiLU. Each is x s(x), s computed without
 // cancellation (see operation/epilogue.hpp), and 0 where s is 0.
 //
@@ -26,6 +29,8 @@ layout(push_constant) uniform Shape {
     uint r_off, r_rs, r_cs;
     uint b_off;
     uint c_col_major, act, has_b, has_r;
+    uint has_t, t_pos0, t_len;   // the attention temperature (#1137)
+    float t_scale;
 } p;
 
 // erfc(x) for float: Numerical Recipes' erfcc, a Chebyshev fit with a
@@ -71,7 +76,9 @@ void main() {
             }
             v = s == 0.0 ? 0.0 : v * s;
         }
-        if (p.has_r != 0u) v += rv[p.r_off + i * p.r_rs + j * p.r_cs];
+        if (p.has_r == 1u) v += rv[p.r_off + i * p.r_rs + j * p.r_cs];
+        else if (p.has_r == 2u) v *= rv[p.r_off + i * p.r_rs + j * p.r_cs];
+        if (p.has_t != 0u) v *= 1.0 + p.t_scale * log(float((p.t_pos0 + i) / p.t_len) + 1.0);
         cv[ci] = v;
     }
 }

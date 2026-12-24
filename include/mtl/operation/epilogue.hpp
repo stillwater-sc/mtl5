@@ -9,9 +9,20 @@
 //                              x / 2 (1 + tanh(sqrt(2/pi) (x + 0.044715 x^3)));
 //   silu(C):                   C = x / (1 + e^-x);
 //   residual_add(C, R):        C += R;
-//   epilogue(C, b, act[, R]):  C = act(C + b) + R, in one pass: the bias,
+//   residual_mul(C, R):        C(i, j) *= R(i, j), element by element (#1137);
+//   epilogue(C, b, act[, R[, residual_op::mul]]):
+//                              C = act(C + b) + R, in one pass: the bias,
 //                              then the activation, then the residual, as a
-//                              transformer's layers apply them after a gemm.
+//                              transformer's layers apply them after a gemm;
+//                              with residual_op::mul, C = act(C + b) * R;
+//   glu(C, act, R):            C = act(C) * R, a gated linear unit: with
+//                              activation::silu, SwiGLU's silu(gate) * up
+//                              (#1137);
+//   attention_temperature(X, pos0, scale, floor_len):
+//                              row i, at position pos0 + i, scaled by
+//                              1 + scale ln(floor((pos0 + i) / floor_len) + 1),
+//                              as Llama 4's and Mistral 3's attention scale
+//                              their queries (#1137).
 //
 // Every activation here is x s(x), with s in [0, 1]: the normal CDF, or a
 // logistic sigmoid (the tanh form, since 1 + tanh(u) = 2 / (1 + e^-2u)). s is
@@ -92,18 +103,28 @@ void check_epilogue(const MC& C, const VB* b, const MR* R, const char* who) {
             throw_or_abort(std::invalid_argument(std::string(who) + ": the residual's shape is not the matrix's"));
 }
 
-// C = act(C + b) + R, element by element; b and R may be absent (null). Each
+// C = act(C + b) + R (or * R, with residual_op::mul), element by element; b
+// and R may be absent (null). Each
 // element of C is read and then written once, so C in place is safe; b or R
 // over C's storage goes through a copy first (see epilogue). Without
 // Activates, act is identity and the activations are not instantiated, so
 // bias_add and residual_add take a type with no exp or erfc.
 template <bool Activates, typename MC, typename VB, typename MR>
-void epilogue_host(MC& C, const VB* b, activation act, const MR* R) {
+void epilogue_host(MC& C, const VB* b, activation act, const MR* R, residual_op rop, const row_temperature* temp) {
     using T  = typename MC::value_type;
     using SR = decltype(C.num_rows());
     using SC = decltype(C.num_cols());
     constexpr std::size_t bc = index_base_of<MC>();
-    for (SR i = 0; i < C.num_rows(); ++i)
+    for (SR i = 0; i < C.num_rows(); ++i) {
+        // Row i's attention temperature, applied last: the integer quotient
+        // floor((pos0 + i) / floor_len), then the logarithm in T.
+        T t = math::one<T>();
+        if constexpr (Activates)
+            if (temp != nullptr) {
+                using std::log;
+                const std::size_t q = (temp->pos0 + static_cast<std::size_t>(i)) / temp->floor_len;
+                t = math::one<T>() + static_cast<T>(temp->scale) * log(static_cast<T>(q) + math::one<T>());
+            }
         for (SC j = 0; j < C.num_cols(); ++j) {
             T v = static_cast<T>(C(i + SR(bc), j + SC(bc)));
             if constexpr (!std::is_void_v<VB>)
@@ -112,19 +133,24 @@ void epilogue_host(MC& C, const VB* b, activation act, const MR* R) {
             if constexpr (!std::is_void_v<MR>)
                 if (R != nullptr) {
                     constexpr std::size_t br = index_base_of<MR>();
-                    v = v + static_cast<T>((*R)(i + SR(br), j + SC(br)));
+                    const T r = static_cast<T>((*R)(i + SR(br), j + SC(br)));
+                    v = rop == residual_op::mul ? v * r : v + r;
                 }
+            if constexpr (Activates)
+                if (temp != nullptr) v = v * t;
             C(i + SR(bc), j + SC(bc)) = v;
         }
+    }
 }
 
 template <bool Activates, typename MC, typename VB, typename MR>
-void epilogue(MC& C, const VB* b, activation act, const MR* R, const char* who) {
+void epilogue(MC& C, const VB* b, activation act, const MR* R, const char* who,
+              residual_op rop = residual_op::add, const row_temperature* temp = nullptr) {
     check_epilogue(C, b, R, who);
     if (C.num_rows() == 0 || C.num_cols() == 0) return;
 #ifdef MTL5_HAS_DEVICE_BACKEND
     if constexpr (interface::device::epilogue_dispatches_v<MC, VB, MR>) {
-        interface::device::epilogue(C, b, act, R);
+        interface::device::epilogue(C, b, act, R, rop, temp);
         return;
     } else
 #endif
@@ -148,10 +174,10 @@ void epilogue(MC& C, const VB* b, activation act, const MR* R, const char* who) 
                         using SB = decltype(b->size());
                         vec::dense_vector<typename VB::value_type> v(b->size());
                         for (SB j = 0; j < b->size(); ++j) v(std::size_t(j)) = (*b)(j);
-                        epilogue_host<Activates>(C, static_cast<const decltype(v)*>(&v), act, r);
+                        epilogue_host<Activates>(C, static_cast<const decltype(v)*>(&v), act, r, rop, temp);
                         return;
                     }
-                epilogue_host<Activates>(C, b, act, r);
+                epilogue_host<Activates>(C, b, act, r, rop, temp);
             };
             if constexpr (!std::is_void_v<MR>)
                 if (R != nullptr && fused_reads_dest_elsewhere(C, *R)) {
@@ -180,11 +206,21 @@ concept OrderedFieldMatrix = FieldMatrix<M> && std::totally_ordered<typename M::
 #define MTL5_EPILOGUE_DEVICE(MC, VB, MR)
 #endif
 
-/// C = act(C + b) + R, in one pass.
+/// C = act(C + b) + R, in one pass; with residual_op::mul, C = act(C + b) * R,
+/// element by element (#1137).
 template <typename MC, typename VB, typename MR>
     requires ((detail::OrderedFieldMatrix<MC> && Vector<VB> && Matrix<MR>) MTL5_EPILOGUE_DEVICE(MC, VB, MR))
-void epilogue(MC& C, const VB& b, activation act, const MR& R) {
-    detail::epilogue<true>(C, &b, act, &R, "mtl::epilogue");
+void epilogue(MC& C, const VB& b, activation act, const MR& R, residual_op rop = residual_op::add) {
+    detail::epilogue<true>(C, &b, act, &R, "mtl::epilogue", rop);
+}
+
+/// C = act(C) * R, element by element: a gated linear unit (#1137). With
+/// activation::silu it is SwiGLU's silu(gate) * up, with activation::gelu
+/// GeGLU's, in one pass over C (the gate) and R (the up projection).
+template <typename MC, typename MR>
+    requires ((detail::OrderedFieldMatrix<MC> && Matrix<MR>) MTL5_EPILOGUE_DEVICE(MC, void, MR))
+void glu(MC& C, activation act, const MR& R) {
+    detail::epilogue<true>(C, static_cast<const void*>(nullptr), act, &R, "mtl::glu", residual_op::mul);
 }
 
 /// C = act(C + b), in one pass.
@@ -208,6 +244,15 @@ void residual_add(MC& C, const MR& R) {
     detail::epilogue<false>(C, static_cast<const void*>(nullptr), activation::identity, &R, "mtl::residual_add");
 }
 
+/// C(i, j) *= R(i, j), element by element (#1137): a gated unit's product
+/// with its activation applied apart (synapse's mul node).
+template <typename MC, typename MR>
+    requires ((detail::OrderedFieldMatrix<MC> && Matrix<MR>) MTL5_EPILOGUE_DEVICE(MC, void, MR))
+void residual_mul(MC& C, const MR& R) {
+    detail::epilogue<false>(C, static_cast<const void*>(nullptr), activation::identity, &R, "mtl::residual_mul",
+                            residual_op::mul);
+}
+
 /// C = GELU(C), the erf form, or with gelu_approximation::tanh its tanh
 /// approximation.
 template <typename MC>
@@ -216,6 +261,20 @@ void gelu(MC& C, gelu_approximation form = gelu_approximation::none) {
     detail::epilogue<true>(C, static_cast<const void*>(nullptr),
                      form == gelu_approximation::tanh ? activation::gelu_tanh : activation::gelu,
                      static_cast<const void*>(nullptr), "mtl::gelu");
+}
+
+/// Row i of X, at position pos0 + i, scaled by its attention temperature
+/// 1 + scale ln(floor((pos0 + i) / floor_len) + 1) (#1137), as llama.cpp
+/// scales Llama 4's and Mistral 3's queries. floor_len must be at least 1.
+/// On a device the logarithm is the GPU's, in the last bits.
+template <typename MX>
+    requires (detail::OrderedFieldMatrix<MX> MTL5_EPILOGUE_DEVICE(MX, void, void))
+void attention_temperature(MX& X, std::size_t pos0, double scale, std::size_t floor_len) {
+    if (floor_len == 0)
+        detail::throw_or_abort(std::invalid_argument("mtl::attention_temperature: floor_len must be at least 1"));
+    const row_temperature t{pos0, floor_len, scale};
+    detail::epilogue<true>(X, static_cast<const void*>(nullptr), activation::identity,
+                           static_cast<const void*>(nullptr), "mtl::attention_temperature", residual_op::add, &t);
 }
 
 /// C = SiLU(C) = C / (1 + e^-C).

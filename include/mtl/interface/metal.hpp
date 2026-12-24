@@ -56,6 +56,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <iterator>
 #include <limits>
 #include <ranges>
@@ -337,6 +338,32 @@ void block_gemm(const W& A, const MX& X, MY& Y) {
                                                  hy.offset));
 }
 
+/// Whether gather_rows(W, tokens, Y) runs on Metal (#1137): W a block_matrix
+/// in Metal memory in a scheme the kernels decode, Y a writable
+/// dense2D<float> there, of either orientation.
+template <typename W, typename MY>
+inline constexpr bool block_gather_dispatches_v = [] {
+    if constexpr (detail::is_metal_block_matrix<W>::value && detail::is_metal_dense2D_float<MY>::value)
+        return !MY::read_only;
+    else
+        return false;
+}();
+
+/// Y(i, :) = row tokens[i] of W, decoded, on the GPU (#1137): an embedding
+/// lookup, through MTL5's MSL kernel sblockgather (src/mtl5_metal.mm), which
+/// decodes each weight as sblockgemm does. The caller (mtl::gather_rows) has
+/// checked the sizes and that every token is a row of W.
+template <typename W, typename MY>
+void block_gather(const W& A, std::span<const std::uint32_t> tokens, MY& Y) {
+    const auto hw = A.bytes().data();
+    const auto hy = Y.data();   // a result is contiguous, as gemm's C is
+    constexpr bool y_col_major = std::is_same_v<typename MY::orientation, tag::col_major>;
+    runtime::metal::check(mtl5_metal_sblock_gather(::mtl::detail::device_block_scheme_v<typename W::scheme_type>,
+                                                   A.num_rows(), A.num_cols(), A.blocks_per_row() * W::block_bytes,
+                                                   hw.object, hw.offset, tokens.data(), tokens.size(), y_col_major ? 1 : 0,
+                                                   hy.object, hy.offset));
+}
+
 /// Whether row_softmax(X, Y) runs on Metal (#1120): two dense2D<float> in
 /// Metal memory.
 template <typename MX, typename MY>
@@ -433,19 +460,20 @@ inline constexpr bool epilogue_dispatches_v =
 /// its parts) has checked the sizes. A b or an R over C's storage, C itself
 /// included, is copied first: the kernel assumes its buffers do not alias.
 template <typename MC, typename VB, typename MR>
-void epilogue(MC& C, const VB* b, ::mtl::activation act, const MR* R) {
+void epilogue(MC& C, const VB* b, ::mtl::activation act, const MR* R,
+              ::mtl::residual_op rop = ::mtl::residual_op::add, const ::mtl::row_temperature* temp = nullptr) {
     if constexpr (!std::is_void_v<MR>)
         if (R != nullptr && detail::shares_storage(C, *R)) {
             detail::temporary_of_t<MR> t(R->num_rows(), R->num_cols());
             ::mtl::copy(*R, t);
-            epilogue(C, b, act, static_cast<const decltype(t)*>(&t));
+            epilogue(C, b, act, static_cast<const decltype(t)*>(&t), rop, temp);
             return;
         }
     if constexpr (!std::is_void_v<VB>)
         if (b != nullptr && detail::shares_storage(C, *b)) {
             detail::temporary_of_t<VB> t(b->size());
             ::mtl::copy(*b, t);
-            epilogue(C, static_cast<const decltype(t)*>(&t), act, R);
+            epilogue(C, static_cast<const decltype(t)*>(&t), act, R, rop, temp);
             return;
         }
     const auto m = static_cast<std::size_t>(C.num_rows());
@@ -473,7 +501,10 @@ void epilogue(MC& C, const VB* b, ::mtl::activation act, const MR* R) {
             r_cols      = r.stored_cols;
         }
     runtime::metal::check(mtl5_metal_sepilogue(m, n, static_cast<int>(act), c_col_major ? 1 : 0, hc.object, hc.offset,
-                                               c_col_major ? m : n, bo, boff, r_col_major, ro, roff, r_cols));
+                                               c_col_major ? m : n, bo, boff, r_col_major, ro, roff, r_cols,
+                                               rop == ::mtl::residual_op::mul ? 1 : 0, temp != nullptr ? 1 : 0,
+                                               temp != nullptr ? temp->pos0 : 0, temp != nullptr ? temp->floor_len : 1,
+                                               temp != nullptr ? static_cast<float>(temp->scale) : 0.0f));
 }
 
 namespace detail {

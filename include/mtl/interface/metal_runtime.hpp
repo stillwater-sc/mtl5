@@ -40,6 +40,9 @@ int         mtl5_metal_srow_reduce(int op, std::size_t m, std::size_t n, int col
 int         mtl5_metal_sblock_gemv(int scheme, std::size_t rows, std::size_t cols, std::size_t row_bytes,
                                    const void* w, std::size_t w_off, const void* x, std::size_t x_off, void* y,
                                    std::size_t y_off);
+int         mtl5_metal_sblock_gather(int scheme, std::size_t rows, std::size_t cols, std::size_t row_bytes,
+                                     const void* w, std::size_t w_off, const std::uint32_t* tokens,
+                                     std::size_t count, int y_col_major, void* y, std::size_t y_off);
 int         mtl5_metal_sblock_gemm(int scheme, std::size_t m, std::size_t n, std::size_t k, std::size_t row_bytes,
                                    const void* w, std::size_t w_off, int x_col_major, const void* x,
                                    std::size_t x_off, int y_col_major, void* y, std::size_t y_off);
@@ -57,7 +60,8 @@ int         mtl5_metal_sgemm_many(std::size_t count, int trans_a, int trans_b, s
                                   const mtl5_metal_block* b, const mtl5_metal_block* c);
 int         mtl5_metal_sepilogue(std::size_t m, std::size_t n, int act, int c_col_major, void* c,
                                  std::size_t c_off, std::size_t c_cols, const void* b, std::size_t b_off,
-                                 int r_col_major, const void* r, std::size_t r_off, std::size_t r_cols);
+                                 int r_col_major, const void* r, std::size_t r_off, std::size_t r_cols,
+                                 int r_mul, int has_t, std::size_t t_pos0, std::size_t t_len, float t_scale);
 int         mtl5_metal_srow_norm(int layer, std::size_t m, std::size_t n, float eps,
                                  int x_col_major, const void* x, std::size_t x_off, std::size_t x_cols,
                                  const void* g, std::size_t g_off, const void* b, std::size_t b_off,

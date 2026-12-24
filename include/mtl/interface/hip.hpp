@@ -36,6 +36,8 @@
 
 #include <limits>
 #include <cstddef>
+#include <cstdint>
+#include <span>
 #include <functional>
 #include <iterator>
 #include <ranges>
@@ -774,6 +776,45 @@ void block_gemm(const W& A, const MX& X, MY& Y) {
     detail::finish("block gemm");
 }
 
+/// Whether gather_rows(W, tokens, Y) runs on HIP (#1137): W a block_matrix in
+/// HIP memory in a scheme the kernels decode, Y a writable dense2D<float>
+/// there, of either orientation.
+template <typename W, typename MY>
+inline constexpr bool block_gather_dispatches_v = [] {
+    if constexpr (detail::is_hip_block_matrix<W>::value && detail::is_hip_float_dense2D_v<MY>)
+        return !MY::read_only;
+    else
+        return false;
+}();
+
+/// Y(i, :) = row tokens[i] of W, decoded, on the GPU (#1137): an embedding
+/// lookup, through MTL5's kernel mtl5_block_gather (device_kernel_source.hpp),
+/// which decodes each weight as the block gemm does. The token ids are
+/// copied to the device first. The caller (mtl::gather_rows) has checked the
+/// sizes and that every token is a row of W.
+template <typename W, typename MY>
+void block_gather(const W& A, std::span<const std::uint32_t> tokens, MY& Y) {
+    unsigned long long count = tokens.size(), cols = A.num_cols();
+    if (count == 0 || cols == 0) return;
+    // One block per row: HIP needs the grid's work items, blocks times
+    // threads, below 2^32.
+    if (count * interface::detail::row_reduce_threads >= (1ull << 32))
+        throw std::length_error("block gather: more rows than one HIP launch can take (2^25 - 1 at most)");
+    detail::scratch<unsigned> dt(tokens.size());
+    runtime::hip::check(hipMemcpy(dt.p, tokens.data(), tokens.size() * sizeof(unsigned), hipMemcpyHostToDevice), "block gather");
+    unsigned scheme = static_cast<unsigned>(::mtl::detail::device_block_scheme_v<typename W::scheme_type>);
+    unsigned long long row_bytes = A.blocks_per_row() * W::block_bytes;
+    unsigned long long y_rs = detail::row_major_v<MY> ? cols : 1, y_cs = detail::row_major_v<MY> ? 1 : count;
+    const unsigned char* w = A.bytes().data();
+    const unsigned* t = dt.p;
+    float* py = Y.data();
+    void* args[] = {&scheme, &w, &t, &py, &count, &cols, &row_bytes, &y_rs, &y_cs};
+    runtime::hip::check(hipModuleLaunchKernel(detail::kernel("mtl5_block_gather"), static_cast<unsigned>(count), 1, 1,
+                                              interface::detail::row_reduce_threads, 1, 1, 0, nullptr, args, nullptr),
+                        "block gather");
+    detail::finish("block gather");
+}
+
 /// Whether row_softmax(X, Y) runs on HIP (#1120): two dense2D of one value
 /// type, float or double, in HIP memory the GPU reads.
 template <typename MX, typename MY>
@@ -901,20 +942,21 @@ inline constexpr bool epilogue_dispatches_v = [] {
 /// and columns. A b or an R over C's storage, C itself included, is copied
 /// first.
 template <typename MC, typename VB, typename MR>
-void epilogue(MC& C, const VB* b, ::mtl::activation act, const MR* R) {
+void epilogue(MC& C, const VB* b, ::mtl::activation act, const MR* R,
+              ::mtl::residual_op rop = ::mtl::residual_op::add, const ::mtl::row_temperature* temp = nullptr) {
     using T = typename MC::value_type;
     if constexpr (!std::is_void_v<MR>)
         if (R != nullptr && detail::shares_storage(C, *R)) {
             detail::temporary_of_t<MR> t(R->num_rows(), R->num_cols());
             ::mtl::copy(*R, t);
-            epilogue(C, b, act, static_cast<const decltype(t)*>(&t));
+            epilogue(C, b, act, static_cast<const decltype(t)*>(&t), rop, temp);
             return;
         }
     if constexpr (!std::is_void_v<VB>)
         if (b != nullptr && detail::shares_storage(C, *b)) {
             detail::temporary_of_t<VB> t(b->size());
             ::mtl::copy(*b, t);
-            epilogue(C, static_cast<const decltype(t)*>(&t), act, R);
+            epilogue(C, static_cast<const decltype(t)*>(&t), act, R, rop, temp);
             return;
         }
     unsigned long long m = static_cast<std::size_t>(C.num_rows());
@@ -936,11 +978,16 @@ void epilogue(MC& C, const VB* b, ::mtl::activation act, const MR* R) {
             rp    = R->data();
             rrs   = detail::row_major_v<MR> ? n : 1;
             rcs   = detail::row_major_v<MR> ? 1 : m;
-            has_r = 1;
+            has_r = static_cast<unsigned>(rop);
         }
     unsigned c_col_major = detail::row_major_v<MC> ? 0u : 1u;
     unsigned a = static_cast<unsigned>(act);
-    void* args[] = {&c, &bp, &rp, &m, &n, &crs, &ccs, &rrs, &rcs, &c_col_major, &a, &has_b, &has_r};
+    unsigned           has_t   = temp != nullptr ? 1u : 0u;
+    unsigned long long t_pos0  = temp != nullptr ? temp->pos0 : 0;
+    unsigned long long t_len   = temp != nullptr ? temp->floor_len : 1;
+    T                  t_scale = temp != nullptr ? static_cast<T>(temp->scale) : T(0);
+    void* args[] = {&c,           &bp, &rp,    &m,     &n,      &crs,   &ccs,  &rrs,
+                    &rcs,         &c_col_major, &a,    &has_b, &has_r, &has_t, &t_pos0, &t_len, &t_scale};
     const unsigned long long blocks64 = (m * n + interface::detail::row_reduce_threads - 1) / interface::detail::row_reduce_threads;
     const unsigned blocks = static_cast<unsigned>(blocks64 < (1ull << 20) ? blocks64 : (1ull << 20));
     const hipFunction_t f = detail::kernel(std::is_same_v<T, float> ? "mtl5_sepilogue" : "mtl5_depilogue");
