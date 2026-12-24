@@ -313,6 +313,16 @@ TEST_CASE("vulkan: a one-column or one-row product runs sgemv.comp, in every ori
         CHECK(ran_gemv([&] { check_gemm<dev, R, C, C>(m, k, n); }));
         CHECK(ran_gemv([&] { check_gemm<dev, C, C, C>(m, k, n); }));
     }
+    // An m past 32 bits is refused, not wrapped: with trans_a, m + 64 once
+    // wrapped to a small value and the grid divided by zero (#1159).
+    {
+        vec_in<dev> buf(64);
+        const auto h = buf.data();
+        for (const std::size_t huge : {std::numeric_limits<std::size_t>::max(), std::size_t{0xffffffffu} - 10})
+            for (const int trans : {0, 1})
+                CHECK(mtl5_vulkan_sgemv(trans, huge, 1, h.object, h.offset, 1, 1, h.object, h.offset, h.object,
+                                        h.offset) != 0);
+    }
     // Two columns stay on the gemm shaders.
     const std::size_t v = mtl5_vulkan_sgemv_submissions();
     check_gemm<dev, R, R, R>(70, 45, 2);
