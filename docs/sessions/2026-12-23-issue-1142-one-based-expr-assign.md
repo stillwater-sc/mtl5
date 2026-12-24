@@ -32,7 +32,7 @@ Resolve #1142, found while resolving issue 1133 (#1140). Assigning a matrix expr
 ## Decisions
 
 - **#1143, option (a):** widen `project_onto` to any `dense2D<Source, P>`. The result keeps the source's index base and orientation, and is filled by position. The user picked this over (b) any `Matrix` with a zero-based result, and (c) leaving the default parameters only.
-  - `embed_into` is to be treated the same way, as `project_onto`'s mirror. That has not been confirmed.
+  - `embed_into` is treated the same way, as `project_onto`'s mirror. The user confirmed this later the same day.
 
 ## Reviews
 
@@ -53,5 +53,5 @@ Resolve #1142, found while resolving issue 1133 (#1140). Assigning a matrix expr
 
 ## Still open
 
-- **#1143**, with option (a) decided. To do after this PR.
+- **#1143**, with option (a) decided. Fixed later the same day by #1146 (see `2026-12-23-issue-1143-one-based-convert-projection.md`).
 - **Elementwise expressions over mixed bases** are still refused at compile time, as recorded for issue 1133.
