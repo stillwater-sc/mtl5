@@ -2450,8 +2450,9 @@ int mtl5_vulkan_sgemv(int trans_a, std::size_t m, std::size_t n,
     std::size_t a_rs, a_cs;
     strides(trans_a != 0, a_cols, a_rs, a_cs);
     // m + 64: the transposed variant's row index runs to the end of the last
-    // group of 64. m is checked first, so that the sum cannot wrap.
-    if (!fits_u32({m, n, a_off / 4, a_cols, x_off / 4, y_off / 4}) || !fits_u32({m + 64}))
+    // group of 64. It is compared as m against the limit less 64, so that no
+    // sum can wrap, even with a 32-bit size_t.
+    if (!fits_u32({m, n, a_off / 4, a_cols, x_off / 4, y_off / 4}) || m > std::numeric_limits<std::uint32_t>::max() - 64)
         return fail(unsupported, "mtl5_vulkan_sgemv: a size or offset exceeds 32 bits");
     std::lock_guard<std::mutex> lock(ctx().mutex);
     if (ctx().lost.load()) return not_ready("mtl5_vulkan_sgemv");   // lost while waiting for the lock
