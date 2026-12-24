@@ -104,6 +104,15 @@ std::atomic<bool> map_device_memory{true};
 constexpr std::size_t gemm_tile_rows = 64;
 constexpr std::size_t gemm_tile_cols = 128;
 
+/// The longest inner index that sgemv.comp's and sgemmfew.comp's TRANSPOSED
+/// variants run (review of #1160). Each of their invocations sums half of
+/// it for one row, so with few rows a long one runs as one long dispatch:
+/// 2 rows and k = 2^20 took 191 ms on the Adreno 623, and 2^24, which fits
+/// one binding, would pass the second after which its driver loses the
+/// device (see dispatch_budget_flops). Past it, the default variants run,
+/// whose 64 invocations share a row: 15 ms for that product.
+constexpr std::size_t transposed_max_inner = std::size_t{1} << 19;
+
 /// The floating-point operations one sgemm submission aims to carry, counted
 /// over whole 64 x 128 tiles (see mtl5_vulkan_sgemm); a submission is never
 /// smaller than one row of tiles and one step of k, which may exceed it. A
@@ -125,6 +134,9 @@ std::atomic<std::size_t> sgemv_submissions{0};
 /// The sgemmfew.comp dispatches completed so far (#1160), one per group of
 /// up to eight columns, for tests of the shader choice.
 std::atomic<std::size_t> sgemmfew_submissions{0};
+/// The dispatches of sgemv.comp's and sgemmfew.comp's TRANSPOSED variants
+/// so far, for tests of the variant choice (review of #1160).
+std::atomic<std::size_t> transposed_submissions{0};
 /// The widest product (the fewer of its rows and columns) that
 /// mtl5_vulkan_sgemm runs through sgemmfew.comp rather than the gemm shaders
 /// (#1160): one dispatch of up to eight columns. On the Adreno 623 at 2048
@@ -2232,8 +2244,9 @@ int few_columns(std::size_t rows, std::size_t n, std::size_t k, const strided& a
         const operand     o_c = operand_of({c.a, c.off + c0 * c.cs, c.rs, c.cs}, rows, w, nullptr);
         if (bound_bytes(o_b.lo, o_b.hi) > limit || bound_bytes(o_c.lo, o_c.hi) > limit) return -1;
     }
-    // By A's rows when they are contiguous, else by its stored rows.
-    const int         t      = a.cs == 1 ? 0 : 1;
+    // By A's rows when they are contiguous, else by its stored rows, unless
+    // the inner index is too long for that (transposed_max_inner).
+    const int         t      = a.cs == 1 || k > transposed_max_inner ? 0 : 1;
     const std::size_t groups = t == 1 ? (rows + 63) / 64 : (rows + 3) / 4;
     const std::size_t max_x  = cx.props.limits.maxComputeWorkGroupCount[0];
     const std::size_t gx = std::min(groups, max_x), gy = (groups + gx - 1) / gx;
@@ -2253,6 +2266,7 @@ int few_columns(std::size_t rows, std::size_t n, std::size_t k, const strided& a
             rc != 0)
             return rc;
         sgemmfew_submissions.fetch_add(1);
+        if (t == 1) transposed_submissions.fetch_add(1);
     }
     return 0;
 }
@@ -2367,6 +2381,10 @@ std::size_t mtl5_vulkan_sgemv_submissions() { return sgemv_submissions.load(); }
 /// For tests: the sgemmfew.comp dispatches since the process started, one
 /// per group of up to eight columns of a product with a few columns (#1160).
 std::size_t mtl5_vulkan_sgemmfew_submissions() { return sgemmfew_submissions.load(); }
+
+/// For tests: the dispatches since the process started that ran the
+/// TRANSPOSED variant of sgemv.comp or sgemmfew.comp.
+std::size_t mtl5_vulkan_transposed_submissions() { return transposed_submissions.load(); }
 
 /// For tests and measurements: the widest product that runs sgemmfew.comp
 /// (see few_columns_bound); 0 or 1 turns it off. Returns the previous bound.
@@ -2554,7 +2572,7 @@ int mtl5_vulkan_sgemv(int trans_a, std::size_t m, std::size_t n,
     if (ctx().lost.load()) return not_ready("mtl5_vulkan_sgemv");   // lost while waiting for the lock
     // One workgroup per row, or per 64 rows of a transposed A (#1159), on a
     // two-dimensional grid.
-    const bool        trans  = trans_a != 0;
+    const bool        trans  = trans_a != 0 && n <= transposed_max_inner;
     const std::size_t groups = trans ? (m + 63) / 64 : m;
     const std::size_t max_x  = ctx().props.limits.maxComputeWorkGroupCount[0];
     const std::size_t gx = std::min(groups, max_x), gy = (groups + gx - 1) / gx;
@@ -2570,6 +2588,7 @@ int mtl5_vulkan_sgemv(int trans_a, std::size_t m, std::size_t n,
                                    trans ? ctx().gemvt_layout : ctx().gemv_layout, ops, &shape, sizeof shape,
                                    static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy), "mtl5_vulkan_sgemv");
     if (rc == 0) sgemv_submissions.fetch_add(1);
+    if (rc == 0 && trans) transposed_submissions.fetch_add(1);
     return rc;
 }
 

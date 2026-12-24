@@ -371,6 +371,32 @@ TEST_CASE("vulkan: a product with a few columns or rows runs sgemmfew.comp, in e
     mtl5_vulkan_set_few_columns(bound);
 }
 
+TEST_CASE("vulkan: a long inner index runs the default variants, not TRANSPOSED (review of #1160)",
+          "[vulkan][1160]") {
+    // Each invocation of a TRANSPOSED variant sums half of the inner index
+    // for one row. With 2 rows and k = 2^24 that was one dispatch of about
+    // 3 s on the Adreno 623, whose driver loses the device after about one.
+    // Past k = 2^19, the default variants run, whose 64 invocations share a
+    // row, here reading a column-major A by its strided rows.
+    require_vulkan();
+    using R = tag::row_major;
+    using C = tag::col_major;
+    const std::size_t bound = mtl5_vulkan_set_few_columns(8);
+    const std::size_t at = std::size_t{1} << 19;
+    for (const std::size_t n : {std::size_t{1}, std::size_t{2}}) {
+        INFO("n = " << n);
+        std::size_t t = mtl5_vulkan_transposed_submissions();
+        check_gemm<dev, C, R, R>(2, at, n);   // the longest the variants run
+        CHECK(mtl5_vulkan_transposed_submissions() - t == 1);
+        t = mtl5_vulkan_transposed_submissions();
+        const std::size_t f = mtl5_vulkan_sgemmfew_submissions(), v = mtl5_vulkan_sgemv_submissions();
+        check_gemm<dev, C, R, R>(2, at + 1, n);
+        CHECK(mtl5_vulkan_transposed_submissions() == t);
+        CHECK(mtl5_vulkan_sgemmfew_submissions() + mtl5_vulkan_sgemv_submissions() - f - v == 1);
+    }
+    mtl5_vulkan_set_few_columns(bound);
+}
+
 TEST_CASE("vulkan: operands at offsets inside larger buffers", "[vulkan][1022]") {
     // The shaders bind whole buffers and take each operand's element offset
     // as a push constant: matrices viewed at an offset must be read and

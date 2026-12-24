@@ -11,6 +11,7 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
   - **The shader:** `sgemmfew.comp` computes `C = A B` for a `B` of up to 8 columns, reading `A` once and keeping a sum per column. By rows, a workgroup computes 4 rows of `C`; its `TRANSPOSED` variant, for an `A` with adjacent columns, computes 64. A few rows run as `Cᵀ = Bᵀ Aᵀ`.
   - **Where it runs:** `mtl5_vulkan_sgemm` routes a product whose fewer dimension is 2 to 8, in every orientation, when each operand fits one binding, as for sgemv. `mtl5_vulkan_set_few_columns` changes the bound, for tests; `mtl5_vulkan_sgemmfew_submissions` counts the dispatches.
   - **Adreno 623, at 2048, 2 to 8 columns:** 3.4 to 7.2 ms by rows and 3.5 to 3.9 for a column-major `A`, against 14.4 to 15.1 for the gemm; a few rows, 3.5 to 4.0 against 7.5. At 4096, 9.5 to 26.6 ms against 56 to 58. At 12 columns the two are about even, and at 768 the gemm won by rows, so the bound is 8.
+  - **A long inner index:** past 2^19, `sgemmfew.comp` and `sgemv.comp` run by rows, not `TRANSPOSED`, whose invocations each sum half of it for one row: with 2 rows and k = 2^24 that would be one dispatch of about 3 s on the Adreno, past its driver's limit of about one. By rows it takes 212 ms. This also covers the one-column products of issue 1159.
   - **Profiling:** the GPU profile counts it as a 17th kernel, `sgemmfew`.
 
 - **Vulkan: a transposed gemv that reads by rows, so every one-column or one-row product runs sgemv** (issue 1159, a follow-up of issue 1139).
