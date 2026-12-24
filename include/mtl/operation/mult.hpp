@@ -1117,6 +1117,39 @@ inline constexpr bool gemm_dispatches_blas_v = [] {
 
 namespace detail {
 
+/// Whether M is a dense2D in host memory: its elements are data()[0, size())
+/// with no padding, in either orientation, so one row or one column of it is
+/// a contiguous vector (#1161).
+template <typename M>
+inline constexpr bool host_dense2D_v = false;
+template <typename V, typename P>
+inline constexpr bool host_dense2D_v<mat::dense2D<V, P>> =
+    std::is_same_v<::mtl::detail::memory_space_of_t<P>, memory_space::host>;
+
+/// The elements of a host dense2D with one row or one column, as a vector
+/// over its storage: read-only for an input, writing through for C.
+template <typename V, typename P>
+auto as_vector(const mat::dense2D<V, P>& M) {
+    using params = vec::parameters<tag::col_major, vec::non_fixed::dimension, tag::read_only, std::size_t>;
+    return vec::dense_vector<V, params>(static_cast<std::size_t>(M.size()), M.data());
+}
+template <typename V, typename P>
+    requires (!std::is_same_v<typename P::storage, tag::read_only>)
+auto as_vector(mat::dense2D<V, P>& M) {
+    return vec::dense_vector<V>(static_cast<std::size_t>(M.size()), M.data());
+}
+
+/// A host dense2D's transpose, read-only over the same storage: a row-major
+/// r x c buffer is the column-major c x r transpose (#1161).
+template <typename V, typename P>
+auto transposed_storage(const mat::dense2D<V, P>& M) {
+    using other  = std::conditional_t<std::is_same_v<typename P::orientation, tag::row_major>, tag::col_major,
+                                      tag::row_major>;
+    using params = mat::parameters<other, c_index, mat::non_fixed::dimensions, tag::read_only, typename P::size_type>;
+    return mat::dense2D<V, params>(static_cast<typename params::size_type>(M.num_cols()),
+                                   static_cast<typename params::size_type>(M.num_rows()), M.data());
+}
+
 /// C = op(A, B) through a temporary of C's own type, then copy-assigned into C,
 /// which writes a non-owning C's buffer in place (#833). For a C that shares
 /// storage with an input: the kernels write C while they still read A and B.
@@ -1316,6 +1349,36 @@ void mult(const MA& A, const MB& B, MC& C) {
         detail::mult_generic_par<Accumulator>(A, B, C);
         return;
     } else {
+
+    // One column of C, or one row, is a matrix-vector product (#1161): C = A b,
+    // or C^T = B^T a^T. The gemm kernels have little to work with there: the
+    // generic i-k-j loop updates one element of C at every k, a chain of loads
+    // and stores, and ran 10 to 40 times slower than mult(A, x, y) at 4096.
+    // Without BLAS or the native-fast GEMM, the generic gemv sums each
+    // element in the generic gemm's order, so the bits agree where the
+    // compiler does not contract (see docs/performance/ikj-gemm-and-crs-dense.md).
+    // The BLAS and SIMD builds take their gemv rather than their gemm, each
+    // summing in its own order. Only host memory: a dense2D in a device
+    // space keeps its own path.
+    if constexpr (detail::host_dense2D_v<MB> && detail::host_dense2D_v<MC>) {
+        if (C.num_cols() == 1) {
+            auto y = detail::as_vector(C);
+            mult(A, detail::as_vector(B), y);
+            return;
+        }
+        // One row only for built-in arithmetic types: the matrix-vector
+        // kernels form B(k, c) * a(k), the gemm's terms with the factors
+        // swapped, which a scalar type whose product does not commute
+        // would compute differently.
+        if constexpr (detail::host_dense2D_v<MA> && std::is_arithmetic_v<typename MA::value_type> &&
+                      std::is_arithmetic_v<typename MB::value_type>) {
+            if (C.num_rows() == 1) {
+                auto y = detail::as_vector(C);
+                mult(detail::transposed_storage(B), detail::as_vector(A), y);
+                return;
+            }
+        }
+    }
 
 #ifdef MTL5_HAS_BLAS
     // ?gemm takes one element type, so mixed operands (float A, double B and C)
