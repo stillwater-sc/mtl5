@@ -142,15 +142,14 @@ void rope_host(MX& X, const VF* f, const rope_params& p) {
     if (yarn) mscale = mscale * (math::one<T>() + static_cast<T>(0.1) * log(math::one<T>() / freq_scale));
     std::vector<T> c(half), sn(half);
     for (SR i = 0; i < X.num_rows(); ++i) {
-        // The position reaches T through double: a T need not be
-        // constructible from std::size_t, and for float this rounds once.
-        T theta = static_cast<T>(static_cast<double>(p.pos0 + static_cast<std::size_t>(i)));
+        // The position as a T, rounded once (detail::count_as).
+        T theta = count_as<T>(p.pos0 + static_cast<std::size_t>(i));
         for (std::size_t k = 0; k < half; ++k) {
             const T theta_extrap = theta / ff[k];
             const T theta_interp = freq_scale * theta_extrap;
             T       t            = theta_interp;
             if (yarn) {
-                const T y    = (static_cast<T>(static_cast<double>(k)) - corr_low) / corr_span;
+                const T y    = (count_as<T>(k) - corr_low) / corr_span;
                 const T ramp = (math::one<T>() - std::min(math::one<T>(), std::max(math::zero<T>(), y))) * ext_factor;
                 t            = theta_interp * (math::one<T>() - ramp) + theta_extrap * ramp;
             }

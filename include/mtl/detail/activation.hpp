@@ -4,6 +4,7 @@
 // interface/device_dispatch.hpp includes first, can name them.
 
 #include <cstddef>
+#include <type_traits>
 
 namespace mtl {
 
@@ -62,6 +63,22 @@ struct rope_params {
     rope_mode    mode        = rope_mode::normal;
     rope_scaling scaling     = {};
 };
+
+namespace detail {
+
+/// A count or a position as a value of T (#1137): an arithmetic T directly,
+/// which rounds once and keeps every integer T holds (a long double holds
+/// positions past 2^53); another T through double, since it need not be
+/// constructible from std::size_t.
+template <typename T>
+T count_as(std::size_t v) {
+    if constexpr (std::is_arithmetic_v<T>)
+        return static_cast<T>(v);
+    else
+        return static_cast<T>(static_cast<double>(v));
+}
+
+} // namespace detail
 
 /// GELU's form, as PyTorch's approximate argument names it.
 enum class gelu_approximation { none, tanh };

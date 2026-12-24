@@ -168,15 +168,26 @@ TEST_CASE("rope over a column-major and a one-based X equals the row-major resul
 
 TEST_CASE("rope: the argument checks, before anything is written (#1137)", "[rope][1137]") {
     mat::dense2D<float> X(2, 12);
-    fill(X, std::vector<float>(24, 1.0f));
+    const auto x0 = random_values(24, 2);
+    fill(X, x0);
     vec::dense_vector<float> f3(3), f2(2);
+    const auto unchanged = [&] {
+        for (std::size_t i = 0; i < 2; ++i)
+            for (std::size_t j = 0; j < 12; ++j)
+                if (X(i, j) != x0[i * 12 + j]) return false;
+        return true;
+    };
     CHECK_THROWS_AS(rope(X, 0, 0, 0.5), std::invalid_argument);    // head_dim 0
+    CHECK(unchanged());
     CHECK_THROWS_AS(rope(X, 3, 0, 0.5), std::invalid_argument);    // odd
+    CHECK(unchanged());
     CHECK_THROWS_AS(rope(X, 8, 0, 0.5), std::invalid_argument);    // does not divide 12
+    CHECK(unchanged());
     CHECK_THROWS_AS(rope(X, 6, 0, 0.5, f2), std::invalid_argument);   // 2 factors for 3 pairs
+    CHECK(unchanged());
     constexpr std::size_t top = std::numeric_limits<std::size_t>::max();
     CHECK_THROWS_AS(rope(X, 6, top, 0.5), std::invalid_argument);  // the second row's position wraps
-    CHECK(X(1, 11) == 1.0f);
+    CHECK(unchanged());   // not even the first row
     for (std::size_t k = 0; k < 3; ++k) f3(k) = 1.0f;
     rope(X, 6, 0, 0.5, f3);   // a factor vector of the right size
     mat::dense2D<float> E(0, 12), Z(3, 0);
@@ -195,4 +206,21 @@ TEST_CASE("rope_theta_scale and rope_yarn_corr_dims follow ggml's float arithmet
     CHECK(c[0] <= c[1]);
     CHECK(c[0] == std::floor(c[0]));
     CHECK(c[1] == std::ceil(c[1]));
+}
+
+TEST_CASE("rope keeps a long double position past 2^53 (#1137)", "[rope][1137]") {
+    // A long double with a 64-bit significand holds 2^53 + 1; through double
+    // it would round to 2^53, an angle one radian off.
+    if constexpr (std::numeric_limits<long double>::digits > 53) {
+        const std::size_t pos = (std::size_t{1} << 53) + 1;
+        mat::dense2D<long double> X(1, 2);
+        X(0, 0) = 1.0L;
+        X(0, 1) = 0.0L;
+        rope(X, 2, pos, 1.0);
+        const long double t = static_cast<long double>(pos);
+        CHECK(X(0, 0) == std::cos(t));
+        CHECK(X(0, 1) == std::sin(t));
+    } else {
+        SUCCEED("long double is double here: nothing past 2^53 to keep");
+    }
 }
