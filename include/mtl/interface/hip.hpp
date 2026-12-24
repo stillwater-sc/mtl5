@@ -1044,8 +1044,10 @@ void rope(MX& X, const VF* f, const ::mtl::rope_params& p) {
     const unsigned long long pairs = m * (n / 2);
     const unsigned long long blocks64 = (pairs + interface::detail::row_reduce_threads - 1) / interface::detail::row_reduce_threads;
     const unsigned blocks = static_cast<unsigned>(blocks64 < (1ull << 20) ? blocks64 : (1ull << 20));
-    detail::launch(std::is_same_v<T, float> ? "mtl5_srope" : "mtl5_drope", blocks, interface::detail::row_reduce_threads,
-                   args);
+    const hipFunction_t kf = detail::kernel(std::is_same_v<T, float> ? "mtl5_srope" : "mtl5_drope");
+    runtime::hip::check(hipModuleLaunchKernel(kf, blocks, 1, 1, interface::detail::row_reduce_threads, 1, 1, 0, nullptr,
+                                              args, nullptr),
+                        "rope");
     detail::finish("rope");
 }
 
