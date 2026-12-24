@@ -119,6 +119,9 @@ std::atomic<double> dispatch_budget_flops{4.0e9};
 /// Inside a factorization they are dispatches, which its recorder batches.
 std::atomic<std::size_t> sgemm_submissions{0};
 std::atomic<std::size_t> sgemm_staged_submissions{0};
+/// The sgemv submissions completed so far, a one-column (or one-row) gemm's
+/// among them (#1139), for tests of the shader choice.
+std::atomic<std::size_t> sgemv_submissions{0};
 /// Every submission to the queue so far, for tests of the factorizations'
 /// batching.
 std::atomic<std::size_t> queue_submissions{0};
@@ -2270,6 +2273,10 @@ std::size_t mtl5_vulkan_sgemm_submissions() { return sgemm_submissions.load(); }
 /// sgemm_staged.comp, the shader for a B whose columns are not adjacent.
 std::size_t mtl5_vulkan_sgemm_staged_submissions() { return sgemm_staged_submissions.load(); }
 
+/// For tests: the submissions since the process started that ran sgemv.comp,
+/// a one-column (or one-row) gemm's included (#1139).
+std::size_t mtl5_vulkan_sgemv_submissions() { return sgemv_submissions.load(); }
+
 int mtl5_vulkan_available() { return ready() ? 1 : 0; }
 
 const char* mtl5_vulkan_device_name() { return ready() ? ctx().props.deviceName : ""; }
@@ -2365,10 +2372,26 @@ int mtl5_vulkan_fill_zero(void* buf, std::size_t off, std::size_t bytes) {
     return zero_locked(alloc_of(buf), off, bytes, "mtl5_vulkan_fill_zero");
 }
 
+int mtl5_vulkan_sgemv(int trans_a, std::size_t m, std::size_t n, const void* a, std::size_t a_off, std::size_t a_rows,
+                      std::size_t a_cols, const void* x, std::size_t x_off, void* y, std::size_t y_off);
+
 /// C (m x n, row-major) = op(A) * op(B), with op(A) m x k and op(B) k x n.
 /// A is stored row-major as a_rows x a_cols (k x m when trans_a, else m x k),
 /// and likewise B: the same contract as mtl5_metal_sgemm. Offsets are in bytes,
 /// multiples of four.
+///
+/// A product with one column or one row runs sgemv.comp, not the gemm
+/// shaders (#1139), when sgemv reads its matrix by rows: the gemm's 64 x 128
+/// tiles would each compute a whole tile to keep one column of it, 0.2-0.5
+/// GFLOP/s for one token's products on the Adreno 623. With n = 1, B's column
+/// and C are contiguous in either orientation, so C = op(A) b, which is by
+/// rows when A is not transposed. With m = 1, C^T = op(B)^T a, A's one row
+/// contiguous, which is by rows when B is transposed (op(B)^T is B as
+/// stored). sgemv reading by columns, a transposed operand, is slower than
+/// the gemm on the Adreno at 2048 (27 ms against 14), so those stay on it.
+/// So does a product whose matrix or vectors exceed one binding
+/// (maxStorageBufferRange, 128 MiB on the Adreno): sgemv binds each whole, the
+/// gemm only a block of rows and a part of the inner index.
 int mtl5_vulkan_sgemm(int trans_a, int trans_b, std::size_t m, std::size_t n, std::size_t k,
                       const void* a, std::size_t a_off, std::size_t a_rows, std::size_t a_cols,
                       const void* b, std::size_t b_off, std::size_t b_rows, std::size_t b_cols,
@@ -2378,6 +2401,19 @@ int mtl5_vulkan_sgemm(int trans_a, int trans_b, std::size_t m, std::size_t n, st
     // An empty inner dimension: C = 0, without reading A or B, whose handles
     // may name no storage.
     if (k == 0) return mtl5_vulkan_fill_zero(c, c_off, m * n * sizeof(float));
+    // Whether sgemv can bind its operands, as dispatch_locked will check: a
+    // rows x k row-major matrix with row stride `cols` at element `at`, the
+    // k elements of x at x_at and the rows of y at y_at.
+    const auto fits = [](std::size_t at, std::size_t rows, std::size_t cols, std::size_t x_at, std::size_t y_at,
+                         std::size_t kk) {
+        const std::size_t limit = ctx().props.limits.maxStorageBufferRange;
+        return bound_bytes(at, at + (rows - 1) * cols + kk) <= limit && bound_bytes(x_at, x_at + kk) <= limit &&
+               bound_bytes(y_at, y_at + rows) <= limit;
+    };
+    if (n == 1 && trans_a == 0 && fits(a_off / 4, m, a_cols, b_off / 4, c_off / 4, k))
+        return mtl5_vulkan_sgemv(0, m, k, a, a_off, a_rows, a_cols, b, b_off, c, c_off);
+    if (m == 1 && trans_b != 0 && fits(b_off / 4, n, b_cols, a_off / 4, c_off / 4, k))
+        return mtl5_vulkan_sgemv(0, n, k, b, b_off, b_rows, b_cols, a, a_off, c, c_off);
     static_cast<void>(a_rows);
     static_cast<void>(b_rows);
     std::size_t a_rs, a_cs, b_rs, b_cs;
@@ -2418,8 +2454,10 @@ int mtl5_vulkan_sgemv(int trans_a, std::size_t m, std::size_t n,
     const operand ops[3] = {operand_of({alloc_of(a), a_off / 4, a_rs, a_cs}, m, n, &shape.a_off),
                             {alloc_of(x), x_off / 4, x_off / 4 + n, &shape.x_off},
                             {alloc_of(y), y_off / 4, y_off / 4 + m, &shape.y_off}};
-    return dispatch_locked(ctx().gemv_pipeline, ctx().gemv_layout, ops, &shape, sizeof shape,
-                           static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy), "mtl5_vulkan_sgemv");
+    const int rc = dispatch_locked(ctx().gemv_pipeline, ctx().gemv_layout, ops, &shape, sizeof shape,
+                                   static_cast<std::uint32_t>(gx), static_cast<std::uint32_t>(gy), "mtl5_vulkan_sgemv");
+    if (rc == 0) sgemv_submissions.fetch_add(1);
+    return rc;
 }
 
 /// r (m) = the reduction of each row of the m x n matrix A (#1123): op 0 the
@@ -2938,7 +2976,10 @@ int mtl5_vulkan_sblock_gather(int scheme, std::size_t rows, std::size_t cols, st
 /// a row of 32 x 32 tiles costs 2 * 32 * (n rounded up to 32) FLOPs per step
 /// of k, the inner index is split into the fewest parts of whole 32-steps
 /// that fit (each later part continues the sums in Y), and the rows into
-/// blocks of whole tiles, as many as fit one part.
+/// blocks of whole tiles, as many as fit one part. A product with one column
+/// stays here: on the Adreno 623, sblockgemv.comp is no faster for it (Q4_K
+/// at 2048: 14.3 ms against 13.6; at 768, 4.7 against 2.8), unlike sgemv.comp
+/// against the dense gemm (#1139).
 int mtl5_vulkan_sblock_gemm(int scheme, std::size_t m, std::size_t n, std::size_t k, std::size_t row_bytes,
                             const void* w, std::size_t w_off, int x_col_major, const void* x, std::size_t x_off,
                             int y_col_major, void* y, std::size_t y_off) {

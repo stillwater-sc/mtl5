@@ -8,6 +8,7 @@
 #define MTL5_DISPATCH_TRACE 1
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -15,6 +16,7 @@
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <mtl/mtl.hpp>
@@ -280,6 +282,49 @@ TEST_CASE("vulkan: each orientation of mult takes the shader meant for it", "[vu
     CHECK(staged([] { check_gemm<dev, C, R, C>(70, 33, 45); }) == 0);
     CHECK(staged([] { check_gemm<dev, R, R, C>(70, 33, 45); }) == 0);   // C^T, swapped back to C = A B
     CHECK(staged([] { check_gemm<dev, R, C, C>(70, 33, 45); }) == 1);
+}
+
+TEST_CASE("vulkan: a one-column or one-row product runs sgemv.comp when it reads by rows (#1139)",
+          "[vulkan][1139]") {
+    // The gemm shaders' 64 x 128 tiles would compute a whole tile for one
+    // column of C. sgemv reads its matrix by rows fast and by columns slowly,
+    // so C = A b runs it for a row-major A, and C = a^T B for a column-major
+    // B (whose stored rows are B's columns); the other two stay on the gemm.
+    // A column-major C is computed as C^T = B^T A^T, which swaps the two
+    // cases and the operands' orientations with them: the rule is the same.
+    require_vulkan();
+    using R = tag::row_major;
+    using C = tag::col_major;
+    // The sgemv submissions a product makes, and its sgemm submissions.
+    auto shaders = [](auto&& run) {
+        const std::size_t v = mtl5_vulkan_sgemv_submissions(), g = mtl5_vulkan_sgemm_submissions();
+        run();
+        return std::pair{mtl5_vulkan_sgemv_submissions() - v, mtl5_vulkan_sgemm_submissions() - g};
+    };
+    const std::pair<std::size_t, std::size_t> gemv{1, 0};
+    for (const auto [m, k, n] : {std::array<std::size_t, 3>{70, 45, 1}, {1, 45, 70}, {1, 300, 1}, {129, 1, 1}}) {
+        INFO("m = " << m << ", k = " << k << ", n = " << n);
+        // Whether the product runs sgemv, for A and B row-major or not.
+        auto expect = [&](bool a_row, bool b_row) { return (n == 1 && a_row) || (m == 1 && !b_row); };
+        // sgemv alone, or the gemm alone: never sgemv and then the gemm.
+        auto ran_gemv = [&](auto&& run) {
+            const auto [v, g] = shaders(run);
+            if (v == 1 && g == 0) return true;
+            CHECK(v == 0);
+            CHECK(g > 0);
+            return false;
+        };
+        CHECK(ran_gemv([&] { check_gemm<dev, R, R, R>(m, k, n); }) == expect(true, true));
+        CHECK(ran_gemv([&] { check_gemm<dev, C, R, R>(m, k, n); }) == expect(false, true));
+        CHECK(ran_gemv([&] { check_gemm<dev, R, C, R>(m, k, n); }) == expect(true, false));
+        CHECK(ran_gemv([&] { check_gemm<dev, C, C, R>(m, k, n); }) == expect(false, false));
+        CHECK(ran_gemv([&] { check_gemm<dev, R, R, C>(m, k, n); }) == expect(true, true));
+        CHECK(ran_gemv([&] { check_gemm<dev, C, R, C>(m, k, n); }) == expect(false, true));
+        CHECK(ran_gemv([&] { check_gemm<dev, R, C, C>(m, k, n); }) == expect(true, false));
+        CHECK(ran_gemv([&] { check_gemm<dev, C, C, C>(m, k, n); }) == expect(false, false));
+    }
+    // Two columns stay on the gemm shaders.
+    CHECK(shaders([] { check_gemm<dev, R, R, R>(70, 45, 2); }).first == 0);
 }
 
 TEST_CASE("vulkan: operands at offsets inside larger buffers", "[vulkan][1022]") {
@@ -1744,7 +1789,8 @@ TEST_CASE("vulkan: operands at an offset in a buffer larger than the shaders can
 TEST_CASE("vulkan: an operand larger than the shaders can bind is refused (#1104)", "[vulkan][1104]") {
     // The limit applies to an operand's own range: gemv binds all of A in
     // one dispatch, so a matrix of more than maxStorageBufferRange bytes
-    // cannot run. (mult can: each submission binds only its block of rows.)
+    // cannot run. (mult can: each submission binds only its block of rows,
+    // so a one-column product of it stays on the gemm, not sgemv, #1139.)
     require_vulkan();
     const std::size_t limit = vulkan::max_buffer_bytes();
     if (limit > (std::size_t{1} << 28))
@@ -1753,6 +1799,29 @@ TEST_CASE("vulkan: an operand larger than the shaders can bind is refused (#1104
     mat_in<dev> dA(m, 64);
     vec_in<dev> dx(64), dy(m);
     CHECK_THROWS_AS(mult(dA, dx, dy), std::runtime_error);
+    mat_in<dev> dB(64, 1), dC(m, 1);
+    const std::size_t gemvs = mtl5_vulkan_sgemv_submissions();
+    CHECK_NOTHROW(mult(dA, dB, dC));
+    CHECK(mtl5_vulkan_sgemv_submissions() == gemvs);
+}
+
+TEST_CASE("vulkan: a one-column product whose vector exceeds one binding stays on the gemm (#1139)",
+          "[vulkan][1139]") {
+    // A 1 x k matrix of exactly maxStorageBufferRange bytes at the start of
+    // its buffer fits one binding; b, k elements one element into another
+    // buffer, does not when the binding must start at an aligned offset
+    // below it (minStorageBufferOffsetAlignment above 4). sgemv binds all of
+    // b; the gemm binds a part of the inner index at a time.
+    require_vulkan();
+    const std::size_t limit = vulkan::max_buffer_bytes();
+    if (limit > (std::size_t{1} << 28))
+        SKIP("maxStorageBufferRange is " << limit << " bytes: too large a buffer to allocate for this test");
+    const std::size_t k = limit / sizeof(float);
+    mat_in<dev> dA(1, k);
+    vec_in<dev> pool(k + 1);
+    mat_in<dev> dB(k, 1, vulkan::offset(pool.data(), 1));
+    mat_in<dev> dC(1, 1);
+    CHECK_NOTHROW(mult(dA, dB, dC));
 }
 
 TEST_CASE("vulkan: a product taller than the device's workgroup grid runs in blocks of rows (#1104)", "[vulkan][1104]") {

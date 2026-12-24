@@ -242,6 +242,45 @@ problem gemv(std::size_t n) {
     return on_device(std::move(p), S);
 }
 
+// -- gemm with one column ----------------------------------------------------------
+
+/// C = A B with B and C n x 1 dense2Ds (#1139): one token's projection, as a
+/// decoder writes it. A library may run it as a gemv (Vulkan does since
+/// #1139; cuBLAS and MPS choose for themselves), so the row shows whether a
+/// one-column gemm costs what gemv does.
+template <typename T, space S>
+problem gemm_col(std::size_t n) {
+    using M = mat::dense2D<T>;
+    using MO = operand_t<S, M>;
+    struct St { M A, B, C; MO dA, dB, dC; };
+    M A = mat_of<T>(n, n, 4), B = mat_of<T>(n, 1, 5), C(n, 1);
+    auto s = std::make_shared<St>(St{A, B, C, place<S>(A), place<S>(B), place<S>(C)});
+    problem p{vshape(n), 2.0 * n * n, (1.0 * n * n + 2.0 * n) * sizeof(T), [] {}, {}, {}};
+    if constexpr (S == space::copy)
+        p.run = [s] {
+            copy(s->A, s->dA);
+            copy(s->B, s->dB);
+            mtl::mult(s->dA, s->dB, s->dC);
+            copy(s->dC, s->C);
+        };
+    else
+        p.run = [s] { mtl::mult(s->dA, s->dB, s->dC); };
+    p.check = [s, n] {
+        const M Cres = S == space::copy ? s->C : M(to_host(s->dC));
+        error_tracker e(tol<T>(n), "componentwise rel err vs |A||b|");
+        for (std::size_t i = 0; i < n; ++i) {
+            long double ref = 0, abs = 0;
+            for (std::size_t j = 0; j < n; ++j) {
+                const long double t = (long double)s->A(i, j) * s->B(j, 0);
+                ref += t; abs += std::fabs(t);
+            }
+            e.add(Cres(i, 0), ref, abs);
+        }
+        return e.result();
+    };
+    return on_device(std::move(p), S);
+}
+
 // -- factorizations ---------------------------------------------------------------
 //
 // setup() restores the operand from the original (an untimed copy into the
@@ -335,10 +374,14 @@ inline std::string too_large_for_device([[maybe_unused]] std::size_t n) {
 template <typename T, space S>
 void add_space(registry& r, size_class cls, bool device_ok, const std::string& why_not) {
     const char* dt = dtype_name<T>();
-    const auto add = [&](const char* kernel, std::size_t n, problem (*make)(std::size_t)) {
+    // binds_whole: the kernel binds its matrix in one range on the device, so
+    // a matrix past the device's largest binding cannot run. gemm_col does
+    // not: Vulkan runs such a product on the gemm, a block of rows at a time
+    // (#1139), so its rows time that fallback.
+    const auto add = [&](const char* kernel, std::size_t n, problem (*make)(std::size_t), bool binds_whole = true) {
         const std::string op = op_name(kernel, n, S);
         if (S != space::host && !device_ok) { r.skip("accel", op, dt, why_not); return; }
-        if (S != space::host) {
+        if (S != space::host && binds_whole) {
             if (const std::string why = too_large_for_device<T>(n); !why.empty()) {
                 r.skip("accel", op, dt, why);
                 return;
@@ -348,6 +391,7 @@ void add_space(registry& r, size_class cls, bool device_ok, const std::string& w
     };
     for (const std::size_t n : sizes_mm(cls)) add("gemm", n, &gemm<T, S>);
     for (const std::size_t n : sizes_mv(cls)) add("gemv", n, &gemv<T, S>);
+    for (const std::size_t n : sizes_mv(cls)) add("gemm_col", n, &gemm_col<T, S>, false);
     if constexpr (S == space::host || factors_on_device_v<T>) {
         for (const std::size_t n : sizes_mm(cls)) add("lu", n, &factor<T, S, false>);
         for (const std::size_t n : sizes_mm(cls)) add("cholesky", n, &factor<T, S, true>);
@@ -376,6 +420,8 @@ void add_type(registry& r, size_class cls, bool available) {
         for (const space s : {space::device, space::shared, space::copy}) {
             for (const std::size_t n : sizes_mm(cls)) r.skip("accel", op_name("gemm", n, s), dtype_name<T>(), why);
             for (const std::size_t n : sizes_mv(cls)) r.skip("accel", op_name("gemv", n, s), dtype_name<T>(), why);
+            for (const std::size_t n : sizes_mv(cls))
+                r.skip("accel", op_name("gemm_col", n, s), dtype_name<T>(), why);
             for (const std::size_t n : sizes_mm(cls)) r.skip("accel", op_name("lu", n, s), dtype_name<T>(), why);
             for (const std::size_t n : sizes_mm(cls))
                 r.skip("accel", op_name("cholesky", n, s), dtype_name<T>(), why);

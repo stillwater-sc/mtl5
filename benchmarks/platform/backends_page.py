@@ -39,6 +39,7 @@ DEVICE_LABELS = ("cuda", "metal", "hip", "vulkan")
 REFERENCE_LABEL = "cpu"
 REFERENCE_MACHINE = "i7-12700k"
 KERNELS = (("gemm", "gemm (`mult`, C = A B)"), ("gemv", "gemv (`mult`, y = A x)"),
+           ("gemm_col", "gemm with one column (`mult`, C = A B, B and C n x 1)"),
            ("lu", "LU factorization (`lu_factor`)"), ("cholesky", "Cholesky factorization (`cholesky_factor`)"))
 DTYPES = ("f32", "f64")
 SPACES = ("host", "device", "shared", "copy")
