@@ -1354,11 +1354,12 @@ void mult(const MA& A, const MB& B, MC& C) {
     // or C^T = B^T a^T. The gemm kernels have little to work with there: the
     // generic i-k-j loop updates one element of C at every k, a chain of loads
     // and stores, and ran 10 to 40 times slower than mult(A, x, y) at 4096.
-    // Each element is the same sum, in the same order, as in the generic
-    // gemm, so the bits agree where the compiler does not contract (see
-    // docs/performance/ikj-gemm-and-crs-dense.md). The BLAS and SIMD builds
-    // take their gemv rather than their gemm. Only host memory: a dense2D in
-    // a device space keeps its own path.
+    // Without BLAS or the native-fast GEMM, the generic gemv sums each
+    // element in the generic gemm's order, so the bits agree where the
+    // compiler does not contract (see docs/performance/ikj-gemm-and-crs-dense.md).
+    // The BLAS and SIMD builds take their gemv rather than their gemm, each
+    // summing in its own order. Only host memory: a dense2D in a device
+    // space keeps its own path.
     if constexpr (detail::host_dense2D_v<MB> && detail::host_dense2D_v<MC>) {
         if (C.num_cols() == 1) {
             auto y = detail::as_vector(C);
