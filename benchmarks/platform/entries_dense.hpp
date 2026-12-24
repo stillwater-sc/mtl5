@@ -819,17 +819,18 @@ problem epilogue(size_class c) {
 
 /// rope over a square matrix (#1137): heads of 128, Llama's theta base and
 /// positions from 1000, checked against the angle formula pair by pair.
-/// Per pair: cos and sin, the four products and two sums of the rotation,
-/// mscale's two products and the factor's division (10 flops), plus the
-/// average 31.5 products of the power theta_scale^k.
+/// Counted as the host computes it: once per row and frequency, the factor's
+/// division, freq_scale's product, cos, sin, mscale's two products and the
+/// next power's product (7 flops, reused by every head); per pair, the four
+/// products and two sums of the rotation (6).
 template <typename T>
 problem rope(size_class c) {
     const std::size_t n = n_mv(c), head_dim = 128, half = head_dim / 2, pos0 = 1000;
     const double ts = mtl::rope_theta_scale(10000.0f, head_dim);
     struct S { mat::dense2D<T> X0, X; };
     auto s = std::make_shared<S>(S{mat_of<T>(n, n, 154), mat::dense2D<T>(n, n)});
-    const double pairs = 0.5 * n * n;
-    problem p{sq(n), pairs * (10.0 + 0.5 * (half - 1)), 2.0 * n * n * sizeof(T), [s] { s->X = s->X0; },
+    const double pairs = 0.5 * n * n, angles = double(n) * double(half);
+    problem p{sq(n), 6.0 * pairs + 7.0 * angles, 2.0 * n * n * sizeof(T), [s] { s->X = s->X0; },
               [s, ts] { mtl::rope(s->X, 128, 1000, ts); }, {}};
     p.check = [s, n, ts] {
         // An angle's rounding grows with k: about (k + 2) ulps of t.
