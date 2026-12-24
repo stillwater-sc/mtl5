@@ -7,6 +7,12 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Changed
 
+- **Vulkan: a product with a few columns or rows runs `sgemmfew.comp`, not the gemm's full tile** (issue 1160, a follow-up of issue 1139).
+  - **The shader:** `sgemmfew.comp` computes `C = A B` for a `B` of up to 8 columns, reading `A` once and keeping a sum per column. By rows, a workgroup computes 4 rows of `C`; its `TRANSPOSED` variant, for an `A` with adjacent columns, computes 64. A few rows run as `Cᵀ = Bᵀ Aᵀ`.
+  - **Where it runs:** `mtl5_vulkan_sgemm` routes a product whose fewer dimension is 2 to 8, in every orientation, when each operand fits one binding, as for sgemv. `mtl5_vulkan_set_few_columns` changes the bound, for tests; `mtl5_vulkan_sgemmfew_submissions` counts the dispatches.
+  - **Adreno 623, at 2048, 2 to 8 columns:** 3.4 to 7.2 ms by rows and 3.5 to 3.9 for a column-major `A`, against 14.4 to 15.1 for the gemm; a few rows, 3.5 to 4.0 against 7.5. At 4096, 9.5 to 26.6 ms against 56 to 58. At 12 columns the two are about even, and at 768 the gemm won by rows, so the bound is 8.
+  - **Profiling:** the GPU profile counts it as a 17th kernel, `sgemmfew`.
+
 - **Vulkan: a transposed gemv that reads by rows, so every one-column or one-row product runs sgemv** (issue 1159, a follow-up of issue 1139).
   - **The variant:** `sgemv.comp` gains a `TRANSPOSED` variant for an `A` whose rows are its stored columns. A workgroup computes 64 consecutive elements of `y`, one per invocation, in two slices of the inner index, so neighbouring invocations read neighbouring elements of a stored row. The default variant would read such an `A` a stored row's length apart.
   - **Where it runs:** `mtl5_vulkan_sgemv` runs the variant for `trans_a`, which covers `mult(A, x, y)` with a column-major `A`. `mtl5_vulkan_sgemm` now routes the two layouts that issue 1139 left on the gemm: A b with `A` column-major, and a^T B with `B` row-major. The binding checks stay.

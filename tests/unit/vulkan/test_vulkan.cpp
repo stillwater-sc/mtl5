@@ -323,10 +323,52 @@ TEST_CASE("vulkan: a one-column or one-row product runs sgemv.comp, in every ori
                 CHECK(mtl5_vulkan_sgemv(trans, huge, 1, h.object, h.offset, 1, 1, h.object, h.offset, h.object,
                                         h.offset) != 0);
     }
-    // Two columns stay on the gemm shaders.
+    // Two columns do not run sgemv.comp.
     const std::size_t v = mtl5_vulkan_sgemv_submissions();
     check_gemm<dev, R, R, R>(70, 45, 2);
     CHECK(mtl5_vulkan_sgemv_submissions() == v);
+}
+
+TEST_CASE("vulkan: a product with a few columns or rows runs sgemmfew.comp, in every orientation (#1160)",
+          "[vulkan][1160]") {
+    // Up to the bound, sgemmfew.comp reads A once for every column of B, in
+    // groups of eight columns, one dispatch each: by A's rows when they are
+    // contiguous, through its TRANSPOSED variant otherwise. A few rows run
+    // as C^T = op(B)^T op(A)^T. Above the bound, the gemm shaders run.
+    require_vulkan();
+    using R = tag::row_major;
+    using C = tag::col_major;
+    const std::size_t bound = mtl5_vulkan_set_few_columns(16);
+    // `groups` sgemmfew dispatches and no sgemm or sgemv one.
+    auto ran_few = [](std::size_t groups, auto&& run) {
+        const std::size_t f = mtl5_vulkan_sgemmfew_submissions(), g = mtl5_vulkan_sgemm_submissions(),
+                          v = mtl5_vulkan_sgemv_submissions();
+        run();
+        return mtl5_vulkan_sgemmfew_submissions() - f == groups && mtl5_vulkan_sgemm_submissions() == g &&
+               mtl5_vulkan_sgemv_submissions() == v;
+    };
+    // Partial groups of 8 columns (3, 13) and of 64 rows (70, 129), whole
+    // ones (8, 16, 64), and k shorter than a workgroup (1, 5).
+    for (const auto [m, k, n] : {std::array<std::size_t, 3>{70, 45, 2}, {3, 45, 70}, {129, 300, 8}, {16, 5, 200},
+                                 {64, 1, 13}, {13, 333, 64}, {200, 64, 16}}) {
+        INFO("m = " << m << ", k = " << k << ", n = " << n);
+        const std::size_t groups = (std::min(m, n) + 7) / 8;
+        CHECK(ran_few(groups, [&] { check_gemm<dev, R, R, R>(m, k, n); }));
+        CHECK(ran_few(groups, [&] { check_gemm<dev, C, R, R>(m, k, n); }));
+        CHECK(ran_few(groups, [&] { check_gemm<dev, R, C, R>(m, k, n); }));
+        CHECK(ran_few(groups, [&] { check_gemm<dev, C, C, R>(m, k, n); }));
+        CHECK(ran_few(groups, [&] { check_gemm<dev, R, R, C>(m, k, n); }));
+        CHECK(ran_few(groups, [&] { check_gemm<dev, C, R, C>(m, k, n); }));
+        CHECK(ran_few(groups, [&] { check_gemm<dev, R, C, C>(m, k, n); }));
+        CHECK(ran_few(groups, [&] { check_gemm<dev, C, C, C>(m, k, n); }));
+    }
+    // Past the bound, the gemm shaders; with the bound at 1, none of this.
+    const std::size_t f = mtl5_vulkan_sgemmfew_submissions();
+    check_gemm<dev, R, R, R>(70, 45, 17);
+    mtl5_vulkan_set_few_columns(1);
+    check_gemm<dev, R, R, R>(70, 45, 2);
+    CHECK(mtl5_vulkan_sgemmfew_submissions() == f);
+    mtl5_vulkan_set_few_columns(bound);
 }
 
 TEST_CASE("vulkan: operands at offsets inside larger buffers", "[vulkan][1022]") {
@@ -1807,6 +1849,11 @@ TEST_CASE("vulkan: an operand larger than the shaders can bind is refused (#1104
     const std::size_t gemvs = mtl5_vulkan_sgemv_submissions();
     CHECK_NOTHROW(mult(dA, dB, dC));
     CHECK(mtl5_vulkan_sgemv_submissions() == gemvs);
+    // Nor sgemmfew.comp, which also binds all of A, for a few columns (#1160).
+    mat_in<dev> dB2(64, 2), dC2(m, 2);
+    const std::size_t few = mtl5_vulkan_sgemmfew_submissions();
+    CHECK_NOTHROW(mult(dA, dB2, dC2));
+    CHECK(mtl5_vulkan_sgemmfew_submissions() == few);
 }
 
 TEST_CASE("vulkan: a one-column product whose vector exceeds one binding stays on the gemm (#1139)",
