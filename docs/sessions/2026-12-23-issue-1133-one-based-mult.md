@@ -50,4 +50,4 @@ Resolve #1133: `mult` threw `std::out_of_range` for any one-based (`f_index`) de
 ## Still open
 
 - **Elementwise expressions over mixed bases** (`A + B`, one one-based) are refused, not supported. Supporting them would need per-operand index translation.
-- **Assigning an expression over a one-based matrix** is still broken. dense2D's expression constructor and its expression `operator=` read `expr(r, c)` and write `(*this)(r, c)` from index 0. So `dense2D C = 2.0 * A` with a one-based `A`, and any expression assigned into a one-based dense2D, hit `to_internal(0)`. `mult` and `A * x` now handle such expressions; this assignment path is not filed as an issue yet.
+- **Assigning an expression over a one-based matrix** is still broken. dense2D's expression constructor and its expression `operator=` read `expr(r, c)` and write `(*this)(r, c)` from index 0. So `dense2D C = 2.0 * A` with a one-based `A`, and any expression assigned into a one-based dense2D, hit `to_internal(0)`. `mult` and `A * x` now handle such expressions. Filed as #1142, and fixed later the same day by #1144 (see `2026-12-23-issue-1142-one-based-expr-assign.md`).
