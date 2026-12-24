@@ -189,6 +189,23 @@ What the table shows:
 
 **What is left: building the CSR operand.** Building the `compressed2D` with `mat::inserter` from a dense 81×81 matrix takes 13.1 µs for F and 130 µs for I − KH (3 clones), on every call. For F that is 3.7× the product it enables. `compressed2D` copies the arrays it is given, so a caller that builds its operator every frame pays that each time. The kernel pays off when the CSR operand is built once and reused, or built directly from known structure. A non-owning CSR view over caller-owned arrays would remove the copy; it is not part of #552.
 
+## One column or one row (#1161)
+
+With one column, the i-k-j loop has a row of C one element long, so each step of k loads that element, adds one product and stores it back: one chain of dependent loads and stores, which neither vectorizes nor hides the add latency. `mtl5_bench` measured `accel/gemm_col` at 287 ms on the Arduino Ventuno at n = 8192, against 19.9 ms for `mult(A, x, y)`.
+
+`mult(A, B, C)` therefore runs a product of host `dense2D`s with one column of C as `C = A b`, and one with one row as `Cᵀ = Bᵀ aᵀ`, through the matrix-vector kernels: B's and C's storage seen as vectors, and for one row, B's storage seen in the other orientation, which is Bᵀ. The matrix-vector kernels sum each element in ascending k from zero, as the generic gemm does, so with contraction off the results are the same bits. A BLAS build calls `?gemv` instead of `?gemm`, and the native-fast build its SIMD gemv instead of the blocked gemm. Measured on an x86 desktop at n = 4096, `float`, the default thread pool:
+
+| product | before | after |
+|---|---:|---|
+| `mult(A, x, y)`, A row-major (reference) | 2.7 ms | |
+| one column, A, B and C row-major | 26.9 ms | 2.7 ms |
+| one column, A column-major, B and C row-major | 109.2 ms | 2.8 ms |
+| one column, all column-major | 106.1 ms | 2.8 ms |
+| one row, all row-major | 4.6 ms | 2.8 ms |
+| one row, B column-major, A and C row-major | 6.8 ms | 2.7 ms |
+
+`tests/unit/operation/test_mult_dispatch_generic.cpp` checks the path through the dispatch trace, in every orientation.
+
 ## Bit-identity and FP contraction
 
 The PR states that both kernels are **bit-identical** to the dense i-j-k loop, and `tests/unit/operation/test_mult_ikj.cpp` checks this bit for bit. The argument, that each element's sequence of roundings is unchanged, holds at the source level. But it rests on one assumption: that `acc + a * b` is rounded twice in every loop, once for the multiply and once for the add.

@@ -13,6 +13,7 @@
 #include <mtl/operation/mult.hpp>
 #include <mtl/vec/dense_vector.hpp>
 
+#include <array>
 #include <cstddef>
 
 namespace {
@@ -45,4 +46,89 @@ TEMPLATE_TEST_CASE("mult without the native-fast GEMM: BLAS or the generic kerne
     CHECK(dt::count(dt::path::gemv_blas) == (blas ? 1u : 0u));
     CHECK(dt::count(dt::path::gemv_generic) == (blas ? 0u : 1u));
     CHECK(dt::count(dt::path::gemv_simd) == 0u);
+}
+
+namespace {
+// Small integers, so every product and sum is exact and the gemv's result
+// equals the generic gemm's whichever kernel runs.
+template <typename O, typename T = double>
+mtl::mat::dense2D<T, mtl::mat::parameters<O>> filled(std::size_t r, std::size_t c, int seed) {
+    mtl::mat::dense2D<T, mtl::mat::parameters<O>> M(r, c);
+    for (std::size_t i = 0; i < r; ++i)
+        for (std::size_t j = 0; j < c; ++j) M(i, j) = T(int((i * 3 + j * 5 + std::size_t(seed)) % 7) - 3);
+    return M;
+}
+
+// mult(A, B, C) through a gemv: one gemv hit (BLAS or generic) and no gemm
+// one, with C equal to the reference loop's.
+template <typename OA, typename OB, typename OC, typename TA = double, typename TB = double>
+bool runs_gemv(std::size_t m, std::size_t k, std::size_t n) {
+    const auto A = filled<OA, TA>(m, k, 1);
+    const auto B = filled<OB, TB>(k, n, 2);
+    mtl::mat::dense2D<double, mtl::mat::parameters<OC>> C(m, n), ref(m, n);
+    mtl::detail::mult_generic(A, B, ref);
+    dt::reset();
+    mtl::mult(A, B, C);
+    const bool gemv = dt::count(dt::path::gemv_blas) + dt::count(dt::path::gemv_generic) +
+                          dt::count(dt::path::gemv_simd) == 1 &&
+                      dt::count(dt::path::gemm_blas) + dt::count(dt::path::gemm_generic) +
+                          dt::count(dt::path::gemm_blocked) == 0;
+    bool same = true;
+    for (std::size_t i = 0; i < m; ++i)
+        for (std::size_t j = 0; j < n; ++j)
+            if (C(i, j) != ref(i, j)) same = false;
+    return gemv && same;
+}
+} // namespace
+
+TEST_CASE("mult: a one-column or one-row dense2D product runs as a gemv (#1161)", "[mult][dispatch][1161]") {
+    // The generic gemm updated one element of C at every k for a one-column
+    // C, and ran 10 to 40 times slower than the gemv at 4096. C = A b and
+    // C^T = B^T a^T now take the matrix-vector kernels, in every orientation.
+    using R = mtl::tag::row_major;
+    using C = mtl::tag::col_major;
+    for (const auto [m, k, n] : {std::array<std::size_t, 3>{70, 45, 1}, {1, 45, 70}, {1, 1, 1}, {300, 1, 1}, {1, 300, 1}}) {
+        INFO("m = " << m << ", k = " << k << ", n = " << n);
+        CHECK(runs_gemv<R, R, R>(m, k, n));
+        CHECK(runs_gemv<C, R, R>(m, k, n));
+        CHECK(runs_gemv<R, C, R>(m, k, n));
+        CHECK(runs_gemv<C, C, R>(m, k, n));
+        CHECK(runs_gemv<R, R, C>(m, k, n));
+        CHECK(runs_gemv<C, R, C>(m, k, n));
+        CHECK(runs_gemv<R, C, C>(m, k, n));
+        CHECK(runs_gemv<C, C, C>(m, k, n));
+    }
+    // Mixed element types take the generic gemv.
+    CHECK(runs_gemv<R, R, R, float, double>(70, 45, 1));
+    CHECK(runs_gemv<R, C, R, float, double>(1, 45, 70));
+    // An empty inner dimension gives zeros.
+    {
+        const auto A = filled<R>(4, 0, 1);
+        const auto B = filled<R>(0, 1, 2);
+        mtl::mat::dense2D<double> Cz(4, 1);
+        for (std::size_t i = 0; i < 4; ++i) Cz(i, 0) = 7.0;
+        mtl::mult(A, B, Cz);
+        for (std::size_t i = 0; i < 4; ++i) CHECK(Cz(i, 0) == 0.0);
+    }
+    // A C that is B still goes through a temporary: mult(A, b, b).
+    {
+        const auto A = filled<R>(5, 5, 1);
+        auto b = filled<R>(5, 1, 2);
+        const auto b0 = b;
+        mtl::mat::dense2D<double> ref(5, 1);
+        mtl::detail::mult_generic(A, b0, ref);
+        mtl::mult(A, b, b);
+        for (std::size_t i = 0; i < 5; ++i) CHECK(b(i, 0) == ref(i, 0));
+    }
+    // Two columns and two rows stay on the gemm.
+    {
+        const auto A = filled<R>(6, 5, 1);
+        const auto B = filled<R>(5, 2, 2);
+        const auto W = filled<R>(2, 6, 3);
+        mtl::mat::dense2D<double> C2(6, 2), R2(2, 5);
+        dt::reset();
+        mtl::mult(A, B, C2);
+        mtl::mult(W, A, R2);
+        CHECK(dt::count(dt::path::gemv_blas) + dt::count(dt::path::gemv_generic) == 0u);
+    }
 }

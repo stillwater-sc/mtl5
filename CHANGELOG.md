@@ -7,6 +7,11 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Changed
 
+- **Host: a one-column or one-row `dense2D` product runs as a gemv** (issue 1161, a follow-up of issue 1139).
+  - **The cause:** with one column, the generic gemm's i-k-j loop updates one element of C at every k, a chain of loads and stores. At n = 8192 on the Arduino Ventuno, `accel/gemm_col` took 287 ms against 19.9 for `mult(A, x, y)`.
+  - **The change:** `mult(A, B, C)` on host `dense2D`s computes one column of C as `C = A b`, and one row as `Cᵀ = Bᵀ aᵀ`, through the matrix-vector kernels, over the operands' own storage. The sums run in the same order as the generic gemm's. A BLAS build calls `?gemv`, and the native-fast build its SIMD gemv.
+  - **x86 desktop, n = 4096, `float`:** one column 27 to 109 ms before, depending on the orientations, and 2.7 to 2.8 after, the gemv's time; one row 4.6 to 6.8 ms before, 2.7 to 2.8 after.
+
 - **Vulkan: a product with a few columns or rows runs `sgemmfew.comp`, not the gemm's full tile** (issue 1160, a follow-up of issue 1139).
   - **The shader:** `sgemmfew.comp` computes `C = A B` for a `B` of up to 8 columns, reading `A` once and keeping a sum per column. By rows, a workgroup computes 4 rows of `C`; its `TRANSPOSED` variant, for an `A` with adjacent columns, computes 64. A few rows run as `Cᵀ = Bᵀ Aᵀ`.
   - **Where it runs:** `mtl5_vulkan_sgemm` routes a product whose fewer dimension is 2 to 8, in every orientation, when each operand fits one binding, as for sgemv. `mtl5_vulkan_set_few_columns` changes the bound, for tests; `mtl5_vulkan_sgemmfew_submissions` counts the dispatches.
