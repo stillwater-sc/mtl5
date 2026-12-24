@@ -268,6 +268,50 @@ __device__ void mtl5_norm_moments(const T* xr, unsigned long long n, unsigned lo
 MTL5_EPILOGUE(mtl5_sepilogue, float, expf, erfcf, logf)
 MTL5_EPILOGUE(mtl5_depilogue, double, exp, erfc, log)
 
+// Rotary position embedding over the rows of x (mtl::rope, #1137): row r, at
+// position pos0 + r, holds n / head_dim heads; pair i of each head, (x[2i],
+// x[2i + 1]) or with neox (x[i], x[i + head_dim / 2]), turns by theta_i =
+// (pos0 + r) theta_scale^i / f[i] (f[i] = 1 without has_f). The power is
+// built by repeated multiplication, as the host and ggml build it, so the
+// angle is the host's; YaRN (ext_factor != 0) as operation/rope.hpp gives it.
+// One thread a pair, in a grid-stride loop over the m * n / 2 pairs.
+#define MTL5_ROPE(NAME, T, COS, SIN, LOG)                                                              \
+    extern "C" __global__ void NAME(T* x, const T* f, unsigned long long m, unsigned long long n,      \
+                                    unsigned long long xrs, unsigned long long xcs,                    \
+                                    unsigned long long head_dim, unsigned long long pos0,              \
+                                    T theta_scale, unsigned has_f, unsigned neox, T freq_scale,        \
+                                    T ext_factor, T attn_factor, T corr_low, T corr_high) {            \
+        const unsigned long long half = head_dim / 2, row_pairs = n / 2, total = m * row_pairs;        \
+        const unsigned long long step = (unsigned long long)gridDim.x * blockDim.x;                    \
+        for (unsigned long long k = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;         \
+             k < total; k += step) {                                                                   \
+            const unsigned long long r = k / row_pairs, q = k % row_pairs;                             \
+            const unsigned long long h = q / half, i = q % half;                                       \
+            T theta = T(pos0 + r);                                                                     \
+            for (unsigned long long j = 0; j < i; ++j) theta *= theta_scale;                           \
+            const T te = theta / (has_f ? f[i] : T(1));                                                \
+            const T ti = freq_scale * te;                                                              \
+            T t = ti, ms = attn_factor;                                                                \
+            if (ext_factor != T(0)) {                                                                  \
+                T span = corr_high - corr_low;                                                         \
+                if (span < T(0.001)) span = T(0.001);                                                  \
+                T y = (T(i) - corr_low) / span;                                                        \
+                y = y < T(0) ? T(0) : (y > T(1) ? T(1) : y);                                           \
+                const T ramp = (T(1) - y) * ext_factor;                                                \
+                t = ti * (T(1) - ramp) + te * ramp;                                                    \
+                ms *= T(1) + T(0.1) * LOG(T(1) / freq_scale);                                          \
+            }                                                                                          \
+            const T c = COS(t) * ms, s = SIN(t) * ms;                                                  \
+            const unsigned long long a = h * head_dim + (neox ? i : 2 * i), o = a + (neox ? half : 1); \
+            const T x0 = x[r * xrs + a * xcs], x1 = x[r * xrs + o * xcs];                              \
+            x[r * xrs + a * xcs] = x0 * c - x1 * s;                                                    \
+            x[r * xrs + o * xcs] = x0 * s + x1 * c;                                                    \
+        }                                                                                              \
+    }
+
+MTL5_ROPE(mtl5_srope, float, cosf, sinf, logf)
+MTL5_ROPE(mtl5_drope, double, cos, sin, log)
+
 MTL5_ROW_NORM(mtl5_srow_norm, float, sqrtf, fabsf, frexpf, ldexpf, 3.402823466e+38f, 9.86076132e-32f, 126)
 MTL5_ROW_NORM(mtl5_drow_norm, double, sqrt, fabs, frexp, ldexp, 1.7976931348623157e+308, 1.0020841800044864e-292,
               1022)

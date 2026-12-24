@@ -62,6 +62,10 @@ int         mtl5_metal_sepilogue(std::size_t m, std::size_t n, int act, int c_co
                                  std::size_t c_off, std::size_t c_cols, const void* b, std::size_t b_off,
                                  int r_col_major, const void* r, std::size_t r_off, std::size_t r_cols,
                                  int r_mul, int has_t, std::size_t t_pos0, std::size_t t_len, float t_scale);
+int         mtl5_metal_srope(std::size_t m, std::size_t n, int x_col_major, void* x, std::size_t x_off,
+                             std::size_t x_cols, const void* f, std::size_t f_off, std::size_t head_dim,
+                             std::size_t pos0, float theta_scale, int neox, float freq_scale, float ext_factor,
+                             float attn_factor, float corr_low, float corr_high);
 int         mtl5_metal_srow_norm(int layer, std::size_t m, std::size_t n, float eps,
                                  int x_col_major, const void* x, std::size_t x_off, std::size_t x_cols,
                                  const void* g, std::size_t g_off, const void* b, std::size_t b_off,

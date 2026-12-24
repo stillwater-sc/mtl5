@@ -95,6 +95,10 @@ enum class path : std::size_t {
     block_gather_cuda,            ///< interface::cuda::block_gather, MTL5's row gather kernel, NVRTC (#1137)
     block_gather_hip,             ///< interface::hip::block_gather, MTL5's row gather kernel, hipRTC (#1137)
     block_gather_vulkan,          ///< interface::vulkan::block_gather, MTL5's row gather shader (#1137)
+    rope_metal,                   ///< interface::metal::rope, MTL5's RoPE kernel (#1137)
+    rope_cuda,                    ///< interface::cuda::rope, MTL5's RoPE kernel, NVRTC (#1137)
+    rope_hip,                     ///< interface::hip::rope, MTL5's RoPE kernel, hipRTC (#1137)
+    rope_vulkan,                  ///< interface::vulkan::rope, MTL5's RoPE shader (#1137)
     count_
 };
 

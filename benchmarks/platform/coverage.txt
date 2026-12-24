@@ -81,6 +81,7 @@ operation/gemmt.hpp                 bench   blas3/gemmt/
 operation/mult_batched.hpp          bench   blas3/gemm_strided_batched/   # the ranges form shares its code
 operation/block_mult.hpp            bench   blas2/block_gemv/    # GGML Q4_K and Q8_0 weights, decoded as read; the gemm is blas3/block_gemm
 operation/gather_rows.hpp           class   blas2/block_gemv/    # an embedding lookup: rows decoded as the block gemv decodes them, with no products
+operation/rope.hpp                  class   elementwise/epilogue/  # one pass over X, each pair rotated: the epilogue's loop and roofline
 operation/symm.hpp                  bench   blas3/symm/
 operation/syrk.hpp                  bench   blas3/syrk/
 operation/syr2k.hpp                 bench   blas3/syr2k/

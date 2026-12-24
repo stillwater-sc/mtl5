@@ -521,6 +521,49 @@ kernel void sepilogue(device float* c [[buffer(0)]], device const float* b [[buf
     }
 }
 
+struct rope_shape {
+    uint m, n, x_off, x_rs, x_cs, f_off, head_dim, pos0, has_f, neox;
+    float theta_scale, freq_scale, ext_factor, attn_factor, corr_low, corr_high;
+};
+
+// Rotary position embedding over the rows of x (mtl::rope, #1137): row r, at
+// position pos0 + r, holds n / head_dim heads; pair i of each head, (x[2i],
+// x[2i + 1]) or with neox (x[i], x[i + head_dim / 2]), turns by theta_i =
+// (pos0 + r) theta_scale^i / f[i] (f[i] = 1 without has_f). The power is
+// built by repeated multiplication, as the host and ggml build it; YaRN
+// (ext_factor != 0) as operation/rope.hpp gives it. The library compiles in
+// safe math mode, so cos, sin and / are the precise ones. One thread a pair,
+// in a grid-stride loop over the m * n / 2 pairs.
+kernel void srope(device float* x [[buffer(0)]], device const float* f [[buffer(1)]],
+                  constant rope_shape& p [[buffer(2)]],
+                  uint gid [[thread_position_in_grid]], uint threads [[threads_per_grid]]) {
+    const uint half_dim = p.head_dim / 2, row_pairs = p.n / 2, total = p.m * row_pairs;
+    for (uint k = gid; k < total; k += threads) {
+        const uint r = k / row_pairs, q = k % row_pairs;
+        const uint h = q / half_dim, i = q % half_dim;
+        float theta = float(p.pos0 + r);
+        for (uint j = 0; j < i; ++j) theta *= p.theta_scale;
+        const float te = theta / (p.has_f != 0u ? f[p.f_off + i] : 1.0f);
+        const float ti = p.freq_scale * te;
+        float t = ti, ms = p.attn_factor;
+        if (p.ext_factor != 0.0f) {
+            float span = p.corr_high - p.corr_low;
+            if (span < 0.001f) span = 0.001f;
+            float y = (float(i) - p.corr_low) / span;
+            y = y < 0.0f ? 0.0f : (y > 1.0f ? 1.0f : y);
+            const float ramp = (1.0f - y) * p.ext_factor;
+            t = ti * (1.0f - ramp) + te * ramp;
+            ms *= 1.0f + 0.1f * log(1.0f / p.freq_scale);
+        }
+        const float c = cos(t) * ms, s = sin(t) * ms;
+        const uint a = h * p.head_dim + (p.neox != 0u ? i : 2 * i), o = a + (p.neox != 0u ? half_dim : 1);
+        const uint ia = p.x_off + r * p.x_rs + a * p.x_cs, io = p.x_off + r * p.x_rs + o * p.x_cs;
+        const float x0 = x[ia], x1 = x[io];
+        x[ia] = x0 * c - x1 * s;
+        x[io] = x0 * s + x1 * c;
+    }
+}
+
 kernel void srownorm(device const float* x [[buffer(0)]], device float* y [[buffer(1)]],
                      constant rownorm_shape& p [[buffer(2)]], device const float* g [[buffer(3)]],
                      device const float* b [[buffer(4)]],
@@ -726,6 +769,10 @@ struct epilogue_shape {
     std::uint32_t m, n, c_off, c_rs, c_cs, r_off, r_rs, r_cs, b_off, c_col_major, act, has_b, has_r, has_t, t_pos0,
         t_len;
     float t_scale;
+};
+struct rope_shape {
+    std::uint32_t m, n, x_off, x_rs, x_cs, f_off, head_dim, pos0, has_f, neox;
+    float         theta_scale, freq_scale, ext_factor, attn_factor, corr_low, corr_high;
 };
 
 /// The pipeline of a kernel in kernels_msl, compiled at its first use; nil,
@@ -1289,6 +1336,52 @@ int mtl5_metal_sepilogue(std::size_t m, std::size_t n, int act, int c_col_major,
         [enc setBuffer:buffer_of(b != nullptr ? b : c) offset:0 atIndex:1];
         [enc setBuffer:buffer_of(r != nullptr ? r : c) offset:0 atIndex:2];
         [enc setBytes:&shape length:sizeof shape atIndex:3];
+        [enc dispatchThreadgroups:MTLSizeMake(threads / 256, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        [enc endEncoding];
+        return run(cb, what);
+    }
+}
+
+/// Rotary position embedding over the rows of x (#1137): x is m x n, stored
+/// as in mtl5_metal_srow_softmax; row r is at position pos0 + r; f has
+/// head_dim / 2 factors, or is null (every factor 1). Offsets are in bytes.
+/// f over x's storage is the caller's to avoid.
+int mtl5_metal_srope(std::size_t m, std::size_t n, int x_col_major, void* x, std::size_t x_off, std::size_t x_cols,
+                     const void* f, std::size_t f_off, std::size_t head_dim, std::size_t pos0, float theta_scale,
+                     int neox, float freq_scale, float ext_factor, float attn_factor, float corr_low,
+                     float corr_high) {
+    @autoreleasepool {
+        const char* what = "mtl5_metal_srope";
+        if (m == 0 || n == 0) return 0;
+        if (head_dim == 0 || head_dim % 2 != 0 || n % head_dim != 0)
+            return fail(4, "mtl5_metal_srope: head_dim must be even, not 0, and divide n");
+        constexpr std::size_t u32 = 0xffffffffu;
+        const std::size_t x_rs = x_col_major ? 1 : x_cols, x_cs = x_col_major ? x_cols : 1;
+        const std::size_t pairs = m * (n / 2);
+        const std::size_t threads = std::min<std::size_t>((pairs + 255) / 256, 65535) * 256;
+        // The kernel's indices and positions are 32-bit: the pair count plus
+        // a grid's step, x's last element and the last position must fit.
+        if (m > u32 || n > u32 || pairs / (n / 2) != m || pairs > u32 - threads || x_cols > u32 ||
+            x_off / 4 > u32 || (m - 1) * x_rs + (n - 1) * x_cs > u32 - x_off / 4 ||
+            (f != nullptr && f_off / 4 > u32 - head_dim / 2) || pos0 > u32 - (m - 1))
+            return fail(4, "mtl5_metal_srope: a size, offset or position exceeds 32 bits");
+        id<MTLComputePipelineState> p = pipeline("srope");
+        if (p == nil) return 4;
+        const rope_shape shape{static_cast<std::uint32_t>(m),          static_cast<std::uint32_t>(n),
+                               static_cast<std::uint32_t>(x_off / 4),  static_cast<std::uint32_t>(x_rs),
+                               static_cast<std::uint32_t>(x_cs),       static_cast<std::uint32_t>(f_off / 4),
+                               static_cast<std::uint32_t>(head_dim),   static_cast<std::uint32_t>(pos0),
+                               static_cast<std::uint32_t>(f != nullptr), static_cast<std::uint32_t>(neox != 0),
+                               theta_scale, freq_scale, ext_factor, attn_factor, corr_low, corr_high};
+        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        if (cb == nil) return fail(5, what);
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        if (enc == nil) return fail(5, what);
+        [enc setComputePipelineState:p];
+        // Absent f: x is bound in its place and not read.
+        [enc setBuffer:buffer_of(x) offset:0 atIndex:0];
+        [enc setBuffer:buffer_of(f != nullptr ? f : x) offset:0 atIndex:1];
+        [enc setBytes:&shape length:sizeof shape atIndex:2];
         [enc dispatchThreadgroups:MTLSizeMake(threads / 256, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
         [enc endEncoding];
         return run(cb, what);
