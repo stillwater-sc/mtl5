@@ -1140,6 +1140,100 @@ void rope(MX& X, const VF* f, const ::mtl::rope_params& p) {
     detail::finish("rope");
 }
 
+namespace detail {
+template <typename M>
+inline constexpr bool cuda_float_dense2D_v = [] {
+    if constexpr (is_cuda_dense2D<M>::value)
+        return std::is_same_v<typename M::value_type, float>;
+    else
+        return false;
+}();
+
+/// A binary16 KV cache in CUDA memory: a row-major dense2D<std::uint16_t>.
+template <typename M>
+struct is_cuda_half_cache : std::false_type {};
+template <typename P>
+struct is_cuda_half_cache<mat::dense2D<std::uint16_t, P>>
+    : std::bool_constant<cuda_space_v<::mtl::detail::memory_space_of_t<P>> && std::is_same_v<typename P::orientation, tag::row_major>> {};
+} // namespace detail
+
+/// Whether kv_append runs on CUDA (#1137): K and V dense2D<float>, the caches
+/// row-major dense2D<std::uint16_t>, all in CUDA memory.
+template <typename MK, typename MV, typename MKc, typename MVc>
+inline constexpr bool kv_append_dispatches_v = detail::cuda_float_dense2D_v<MK> && detail::cuda_float_dense2D_v<MV>
+                                               && detail::is_cuda_half_cache<MKc>::value && detail::is_cuda_half_cache<MVc>::value;
+
+/// Whether causal_attention runs on CUDA (#1137): Q and O dense2D<float>, the
+/// caches row-major dense2D<std::uint16_t>, all in CUDA memory.
+template <typename MQ, typename MKc, typename MVc, typename MO>
+inline constexpr bool attention_dispatches_v = detail::cuda_float_dense2D_v<MQ> && detail::cuda_float_dense2D_v<MO>
+                                               && detail::is_cuda_half_cache<MKc>::value && detail::is_cuda_half_cache<MVc>::value;
+
+/// Rows pos0 .. of the caches = K and V, rounded to binary16, through MTL5's
+/// kernel (device_kernel_source.hpp). The caller (mtl::kv_append) has checked
+/// the sizes, and that K has rows and columns. K or V over a cache's storage
+/// is copied first.
+template <typename MK, typename MV, typename MKc, typename MVc>
+void kv_append(const MK& K, const MV& V, MKc& Kc, MVc& Vc, std::size_t pos0) {
+    if (detail::shares_storage(Kc, Vc))
+        throw std::invalid_argument("mtl::kv_append on CUDA: the K and V caches overlap");
+    if (detail::shares_storage(Kc, K) || detail::shares_storage(Kc, V) || detail::shares_storage(Vc, K)
+        || detail::shares_storage(Vc, V)) {
+        detail::temporary_of_t<MK> k(K.num_rows(), K.num_cols());
+        detail::temporary_of_t<MV> v(V.num_rows(), V.num_cols());
+        ::mtl::copy(K, k);
+        ::mtl::copy(V, v);
+        ::mtl::interface::cuda::kv_append(k, v, Kc, Vc, pos0);   // qualified: ADL finds mtl::kv_append
+        return;
+    }
+    unsigned long long m = static_cast<std::size_t>(K.num_rows()), c = static_cast<std::size_t>(K.num_cols());
+    unsigned long long k_rs = detail::row_major_v<MK> ? c : 1, k_cs = detail::row_major_v<MK> ? 1 : m;
+    unsigned long long v_rs = detail::row_major_v<MV> ? c : 1, v_cs = detail::row_major_v<MV> ? 1 : m;
+    unsigned long long p0 = pos0;
+    const float* kp = K.data();
+    const float* vp = V.data();
+    auto* kcp = reinterpret_cast<unsigned short*>(Kc.data());
+    auto* vcp = reinterpret_cast<unsigned short*>(Vc.data());
+    void* args[] = {&kp, &vp, &kcp, &vcp, &m, &c, &k_rs, &k_cs, &v_rs, &v_cs, &p0};
+    const unsigned long long blocks64 = (m * c + interface::detail::row_reduce_threads - 1) / interface::detail::row_reduce_threads;
+    const unsigned blocks = static_cast<unsigned>(blocks64 < (1ull << 20) ? blocks64 : (1ull << 20));
+    detail::launch("mtl5_kv_append", blocks, interface::detail::row_reduce_threads, args);
+    detail::finish("kv_append");
+}
+
+/// Causal grouped-query attention over the binary16 caches, through MTL5's
+/// kernel: one block a (row, head). The caller (mtl::causal_attention) has
+/// checked the sizes, and that Q has rows and columns. An O over Q's or a
+/// cache's storage is computed into a temporary first.
+template <typename MQ, typename MKc, typename MVc, typename MO>
+void attention(const MQ& Q, const MKc& Kc, const MVc& Vc, std::size_t head_dim, std::size_t pos0, double scale,
+               MO& O) {
+    if (head_dim > 256)
+        throw std::invalid_argument("mtl::causal_attention on CUDA: head_dim " + std::to_string(head_dim) +
+                                    " exceeds the kernel's 256");
+    if (detail::shares_storage(O, Q) || detail::shares_storage(O, Kc) || detail::shares_storage(O, Vc)) {
+        detail::temporary_of_t<MO> t(O.num_rows(), O.num_cols());
+        ::mtl::interface::cuda::attention(Q, Kc, Vc, head_dim, pos0, scale, t);
+        ::mtl::copy(t, O);
+        return;
+    }
+    unsigned long long m = static_cast<std::size_t>(Q.num_rows()), qc = static_cast<std::size_t>(Q.num_cols());
+    unsigned long long hd = head_dim, n_heads = qc / head_dim, n_kv = static_cast<std::size_t>(Kc.num_cols()) / head_dim;
+    unsigned long long p0 = pos0;
+    unsigned long long q_rs = detail::row_major_v<MQ> ? qc : 1, q_cs = detail::row_major_v<MQ> ? 1 : m;
+    unsigned long long o_rs = detail::row_major_v<MO> ? qc : 1, o_cs = detail::row_major_v<MO> ? 1 : m;
+    const float* qp = Q.data();
+    float*       op = O.data();
+    const auto* kcp = reinterpret_cast<const unsigned short*>(Kc.data());
+    const auto* vcp = reinterpret_cast<const unsigned short*>(Vc.data());
+    float sc = static_cast<float>(scale);
+    void* args[] = {&qp, &kcp, &vcp, &op, &m, &n_heads, &n_kv, &hd, &p0, &q_rs, &q_cs, &o_rs, &o_cs, &sc};
+    const unsigned long long work = m * n_heads;
+    const unsigned blocks = static_cast<unsigned>(work < (1ull << 20) ? work : (1ull << 20));
+    detail::launch("mtl5_attention", blocks, interface::detail::row_reduce_threads, args);
+    detail::finish("attention");
+}
+
 
 /// lu_factor on the GPU: P*A = L*U, with L (unit diagonal) below the diagonal
 /// of A and U on and above it. host_factor(H, pivot) is the host lu_factor,

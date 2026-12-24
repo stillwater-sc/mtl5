@@ -565,6 +565,132 @@ kernel void srope(device float* x [[buffer(0)]], device const float* f [[buffer(
     }
 }
 
+// float to binary16 bits, nearest, ties to even, and binary16 bits to
+// float, exactly: ggml::float_to_fp16 and fp16_to_float (#1137), in integer
+// arithmetic, so subnormals are kept whatever the GPU's half arithmetic does.
+inline ushort to_fp16(float f) {
+    const uint x = as_type<uint>(f);
+    const uint sign = (x >> 16) & 0x8000u, mag = x & 0x7fffffffu;
+    if (mag >= 0x7f800000u) return ushort(sign | 0x7c00u | (mag > 0x7f800000u ? 0x200u | ((mag >> 13) & 0x3ffu) : 0u));
+    if (mag >= 0x477ff000u) return ushort(sign | 0x7c00u);
+    if (mag < 0x38800000u) {
+        if (mag <= 0x33000000u) return ushort(sign);
+        const uint e = mag >> 23, m = (mag & 0x7fffffu) | 0x800000u, shift = 126u - e;
+        uint h = m >> shift;
+        const uint rem = m & ((1u << shift) - 1u), halfway = 1u << (shift - 1u);
+        if (rem > halfway || (rem == halfway && (h & 1u) != 0u)) ++h;
+        return ushort(sign | h);
+    }
+    const uint r = mag - 0x38000000u;
+    uint h = r >> 13;
+    const uint rem = r & 0x1fffu;
+    if (rem > 0x1000u || (rem == 0x1000u && (h & 1u) != 0u)) ++h;
+    return ushort(sign | h);
+}
+inline float from_fp16(ushort hb) {
+    const uint h = hb, sign = (h & 0x8000u) << 16, e = (h >> 10) & 0x1fu;
+    uint f = h & 0x3ffu;
+    if (e == 0x1fu) return as_type<float>(sign | 0x7f800000u | (f << 13));
+    if (e != 0u) return as_type<float>(sign | ((e + 112u) << 23) | (f << 13));
+    if (f == 0u) return as_type<float>(sign);
+    uint b = 113u;
+    while ((f & 0x400u) == 0u) { f <<= 1; --b; }
+    return as_type<float>(sign | (b << 23) | ((f & 0x3ffu) << 13));
+}
+
+struct kvappend_shape {
+    uint m, c, k_off, k_rs, k_cs, v_off, v_rs, v_cs, kc_off, vc_off, pos0;
+};
+
+// Rows pos0 .. pos0 + m - 1 of the binary16 caches kc and vc (row-major,
+// rows of c) = k and v, rounded (#1137). One thread an element, in a
+// grid-stride loop.
+kernel void skvappend(device const float* k [[buffer(0)]], device const float* v [[buffer(1)]],
+                      device ushort* kc [[buffer(2)]], device ushort* vc [[buffer(3)]],
+                      constant kvappend_shape& p [[buffer(4)]],
+                      uint gid [[thread_position_in_grid]], uint threads [[threads_per_grid]]) {
+    const uint total = p.m * p.c;
+    for (uint e = gid; e < total; e += threads) {
+        const uint i = e / p.c, j = e % p.c, dst = (p.pos0 + i) * p.c + j;
+        kc[p.kc_off + dst] = to_fp16(k[p.k_off + i * p.k_rs + j * p.k_cs]);
+        vc[p.vc_off + dst] = to_fp16(v[p.v_off + i * p.v_rs + j * p.v_cs]);
+    }
+}
+
+struct attention_shape {
+    uint  m, n_heads, n_kv, hd, pos0, q_off, q_rs, q_cs, o_off, o_rs, o_cs, kc_off, vc_off;
+    float scale;
+};
+
+inline float attention_score(threadgroup const float* qs, device const ushort* kh, uint hd, float scale) {
+    float dot = 0.0f;
+    for (uint d = 0; d < hd; ++d) dot += qs[d] * from_fp16(kh[d]);
+    return dot * scale;
+}
+
+// The reduction (op as in combine) of one value from each of 128 threads,
+// returned to every thread; partial is free again on return.
+inline float reduce128(threadgroup float* partial, uint op, float v, uint t) {
+    partial[t] = v;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint s = 64u; s > 0u; s >>= 1) {
+        if (t < s) partial[t] = combine(op, partial[t], partial[t + s]);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    const float r = partial[0];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    return r;
+}
+
+// O(i, head h) = softmax_t(scale q . K_t) V_t over the cache rows t <= pos0
+// + i, query head h on KV head h / (n_heads / n_kv) (#1137), as
+// operation/attention.hpp gives it: q rounded to binary16, the
+// probabilities rounded to binary16 before they weight V. One threadgroup of
+// 128 a (row, head), in three passes over the positions: the maximum score,
+// the sum of exp(score - max), then 128 positions at a time, their
+// probabilities in threadgroup memory and each thread's two output elements
+// (hd <= 256) accumulated over them. The library's precise exp.
+kernel void sattention(device const float* q [[buffer(0)]], device const ushort* kc [[buffer(1)]],
+                       device const ushort* vc [[buffer(2)]], device float* o [[buffer(3)]],
+                       constant attention_shape& p [[buffer(4)]],
+                       uint t [[thread_position_in_threadgroup]], uint g [[threadgroup_position_in_grid]],
+                       uint groups [[threadgroups_per_grid]]) {
+    threadgroup float qs[256];
+    threadgroup float partial[128];
+    threadgroup float ps[128];
+    const uint group = p.n_heads / p.n_kv, row = p.n_kv * p.hd;
+    for (uint b = g; b < p.m * p.n_heads; b += groups) {
+        const uint i = b / p.n_heads, h = b % p.n_heads, ko = h / group * p.hd, n_pos = p.pos0 + i + 1u;
+        device const ushort* kb = kc + p.kc_off + ko;
+        device const ushort* vb = vc + p.vc_off + ko;
+        for (uint d = t; d < p.hd; d += 128u) qs[d] = from_fp16(to_fp16(q[p.q_off + i * p.q_rs + (h * p.hd + d) * p.q_cs]));
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float mx = -INFINITY;
+        for (uint s = t; s < n_pos; s += 128u) mx = combine(0u, mx, attention_score(qs, kb + s * row, p.hd, p.scale));
+        mx = reduce128(partial, 0u, mx, t);
+        float sum = 0.0f;
+        for (uint s = t; s < n_pos; s += 128u) sum += exp(attention_score(qs, kb + s * row, p.hd, p.scale) - mx);
+        sum = reduce128(partial, 1u, sum, t);
+        const float inv = 1.0f / sum;
+        float acc0 = 0.0f, acc1 = 0.0f;
+        for (uint s0 = 0; s0 < n_pos; s0 += 128u) {
+            const uint s = s0 + t;
+            ps[t] = s < n_pos ? from_fp16(to_fp16(exp(attention_score(qs, kb + s * row, p.hd, p.scale) - mx) * inv)) : 0.0f;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            const uint cnt = min(n_pos - s0, 128u);
+            for (uint j = 0; j < cnt; ++j) {
+                device const ushort* vh = vb + (s0 + j) * row;
+                if (t < p.hd) acc0 += ps[j] * from_fp16(vh[t]);
+                if (t + 128u < p.hd) acc1 += ps[j] * from_fp16(vh[t + 128u]);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        if (t < p.hd) o[p.o_off + i * p.o_rs + (h * p.hd + t) * p.o_cs] = acc0;
+        if (t + 128u < p.hd) o[p.o_off + i * p.o_rs + (h * p.hd + t + 128u) * p.o_cs] = acc1;
+        threadgroup_barrier(mem_flags::mem_threadgroup);   // qs is the next (row, head)'s
+    }
+}
+
 kernel void srownorm(device const float* x [[buffer(0)]], device float* y [[buffer(1)]],
                      constant rownorm_shape& p [[buffer(2)]], device const float* g [[buffer(3)]],
                      device const float* b [[buffer(4)]],
@@ -774,6 +900,13 @@ struct epilogue_shape {
 struct rope_shape {
     std::uint32_t m, n, x_off, x_rs, x_cs, f_off, head_dim, pos0, has_f, neox;
     float         theta_scale, freq_scale, ext_factor, attn_factor, corr_low, corr_high;
+};
+struct kvappend_shape {
+    std::uint32_t m, c, k_off, k_rs, k_cs, v_off, v_rs, v_cs, kc_off, vc_off, pos0;
+};
+struct attention_shape {
+    std::uint32_t m, n_heads, n_kv, hd, pos0, q_off, q_rs, q_cs, o_off, o_rs, o_cs, kc_off, vc_off;
+    float         scale;
 };
 
 /// The pipeline of a kernel in kernels_msl, compiled at its first use; nil,
@@ -1387,6 +1520,84 @@ int mtl5_metal_srope(std::size_t m, std::size_t n, int x_col_major, void* x, std
         [enc setBuffer:buffer_of(f != nullptr ? f : x) offset:0 atIndex:1];
         [enc setBytes:&shape length:sizeof shape atIndex:2];
         [enc dispatchThreadgroups:MTLSizeMake(threads / 256, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        [enc endEncoding];
+        return run(cb, what);
+    }
+}
+
+int mtl5_metal_skv_append(std::size_t m, std::size_t c, int k_col_major, const void* k, std::size_t k_off,
+                          int v_col_major, const void* v, std::size_t v_off, void* kc, std::size_t kc_off, void* vc,
+                          std::size_t vc_off, std::size_t pos0) {
+    @autoreleasepool {
+        const char* what = "mtl5_metal_skv_append";
+        if (m == 0 || c == 0) return 0;
+        constexpr std::size_t u32 = 0xffffffffu;
+        const std::size_t total = m * c, threads = std::min<std::size_t>((total + 255) / 256, 65535) * 256;
+        // The kernel's indices are 32-bit: the element count plus a grid's
+        // step, each operand's last element and the caches' last row.
+        if (m > u32 || c > u32 || total / c != m || total > u32 - threads || k_off / 4 > u32 - total ||
+            v_off / 4 > u32 - total || pos0 > u32 / c - m || kc_off / 2 > u32 - (pos0 + m) * c ||
+            vc_off / 2 > u32 - (pos0 + m) * c)
+            return fail(4, "mtl5_metal_skv_append: a size, offset or position exceeds 32 bits");
+        id<MTLComputePipelineState> p = pipeline("skvappend");
+        if (p == nil) return 4;
+        const auto u = [](std::size_t x) { return static_cast<std::uint32_t>(x); };
+        const kvappend_shape shape{u(m), u(c), u(k_off / 4), u(k_col_major ? 1 : c), u(k_col_major ? m : 1),
+                                   u(v_off / 4), u(v_col_major ? 1 : c), u(v_col_major ? m : 1), u(kc_off / 2),
+                                   u(vc_off / 2), u(pos0)};
+        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        if (cb == nil) return fail(5, what);
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        if (enc == nil) return fail(5, what);
+        [enc setComputePipelineState:p];
+        [enc setBuffer:buffer_of(k) offset:0 atIndex:0];
+        [enc setBuffer:buffer_of(v) offset:0 atIndex:1];
+        [enc setBuffer:buffer_of(kc) offset:0 atIndex:2];
+        [enc setBuffer:buffer_of(vc) offset:0 atIndex:3];
+        [enc setBytes:&shape length:sizeof shape atIndex:4];
+        [enc dispatchThreadgroups:MTLSizeMake(threads / 256, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        [enc endEncoding];
+        return run(cb, what);
+    }
+}
+
+int mtl5_metal_sattention(std::size_t m, std::size_t n_heads, std::size_t n_kv, std::size_t hd, std::size_t pos0,
+                          std::size_t max_ctx, int q_col_major, const void* q, std::size_t q_off, const void* kc,
+                          std::size_t kc_off, const void* vc, std::size_t vc_off, int o_col_major, void* o,
+                          std::size_t o_off, float scale) {
+    @autoreleasepool {
+        const char* what = "mtl5_metal_sattention";
+        if (m == 0 || n_heads == 0) return 0;
+        if (hd == 0 || hd > 256 || n_kv == 0 || n_heads % n_kv != 0)
+            return fail(4, "mtl5_metal_sattention: head_dim must be 1 .. 256, and n_kv divide n_heads");
+        constexpr std::size_t u32 = 0xffffffffu;
+        const std::size_t qc = n_heads * hd, row = n_kv * hd, work = m * n_heads;
+        // 32-bit indices: Q's and O's last elements, the caches' last row, the
+        // (row, head) count plus a grid's step, and the positions plus the
+        // kernel's step of 128, so no loop over them wraps.
+        if (m > u32 || qc / hd != n_heads || qc > u32 / m || row / hd != n_kv || max_ctx > u32 / row ||
+            q_off / 4 > u32 - m * qc || o_off / 4 > u32 - m * qc || kc_off / 2 > u32 - max_ctx * row ||
+            vc_off / 2 > u32 - max_ctx * row || work > u32 - 65535 || m > u32 - 128 || pos0 > u32 - 128 - m)
+            return fail(4, "mtl5_metal_sattention: a size, offset or position exceeds 32 bits");
+        id<MTLComputePipelineState> p = pipeline("sattention");
+        if (p == nil) return 4;
+        const auto u = [](std::size_t x) { return static_cast<std::uint32_t>(x); };
+        const attention_shape shape{u(m), u(n_heads), u(n_kv), u(hd), u(pos0),
+                                    u(q_off / 4), u(q_col_major ? 1 : qc), u(q_col_major ? m : 1),
+                                    u(o_off / 4), u(o_col_major ? 1 : qc), u(o_col_major ? m : 1),
+                                    u(kc_off / 2), u(vc_off / 2), scale};
+        const std::size_t groups = std::min<std::size_t>(work, 65535);
+        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        if (cb == nil) return fail(5, what);
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        if (enc == nil) return fail(5, what);
+        [enc setComputePipelineState:p];
+        [enc setBuffer:buffer_of(q) offset:0 atIndex:0];
+        [enc setBuffer:buffer_of(kc) offset:0 atIndex:1];
+        [enc setBuffer:buffer_of(vc) offset:0 atIndex:2];
+        [enc setBuffer:buffer_of(o) offset:0 atIndex:3];
+        [enc setBytes:&shape length:sizeof shape atIndex:4];
+        [enc dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
         [enc endEncoding];
         return run(cb, what);
     }

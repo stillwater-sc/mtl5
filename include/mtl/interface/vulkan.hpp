@@ -76,6 +76,7 @@
 #include <limits>
 #include <ranges>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -168,8 +169,9 @@ using temporary_of_t = typename temporary_of<M>::type;
 
 template <typename M1, typename M2>
 bool shares_storage(const M1& a, const M2& b) {
-    const std::size_t a_bytes = static_cast<std::size_t>(a.size()) * sizeof(float);
-    const std::size_t b_bytes = static_cast<std::size_t>(b.size()) * sizeof(float);
+    // Each range in its own elements: binary16 caches are 2 bytes (#1137).
+    const std::size_t a_bytes = static_cast<std::size_t>(a.size()) * sizeof(typename M1::value_type);
+    const std::size_t b_bytes = static_cast<std::size_t>(b.size()) * sizeof(typename M2::value_type);
     const auto ha = a.data();
     const auto hb = b.data();
     // An empty range overlaps nothing, wherever its handle points.
@@ -694,6 +696,81 @@ void rope(MX& X, const VF* f, const ::mtl::rope_params& p) {
                                            p.mode == ::mtl::rope_mode::neox ? 1 : 0, static_cast<float>(s.freq_scale),
                                            static_cast<float>(s.ext_factor), static_cast<float>(s.attn_factor),
                                            static_cast<float>(s.corr_low), static_cast<float>(s.corr_high)));
+}
+
+namespace detail {
+/// A binary16 KV cache in Vulkan memory: a row-major dense2D<std::uint16_t>.
+template <typename M>
+struct is_vulkan_half_cache : std::false_type {};
+template <typename P>
+struct is_vulkan_half_cache<mat::dense2D<std::uint16_t, P>>
+    : std::bool_constant<vulkan_space_v<::mtl::detail::memory_space_of_t<P>> && std::is_same_v<typename P::orientation, tag::row_major>> {};
+} // namespace detail
+
+/// Whether kv_append runs on Vulkan (#1137): K and V dense2D<float>, the caches
+/// row-major dense2D<std::uint16_t>, all in Vulkan memory.
+template <typename MK, typename MV, typename MKc, typename MVc>
+inline constexpr bool kv_append_dispatches_v = detail::is_vulkan_dense2D_float<MK>::value && detail::is_vulkan_dense2D_float<MV>::value
+                                               && detail::is_vulkan_half_cache<MKc>::value && detail::is_vulkan_half_cache<MVc>::value;
+
+/// Whether causal_attention runs on Vulkan (#1137): Q and O dense2D<float>, the
+/// caches row-major dense2D<std::uint16_t>, all in Vulkan memory.
+template <typename MQ, typename MKc, typename MVc, typename MO>
+inline constexpr bool attention_dispatches_v = detail::is_vulkan_dense2D_float<MQ>::value && detail::is_vulkan_dense2D_float<MO>::value
+                                               && detail::is_vulkan_half_cache<MKc>::value && detail::is_vulkan_half_cache<MVc>::value;
+
+/// Rows pos0 .. of the caches = K and V, rounded to binary16, through MTL5's
+/// kernel. The caller (mtl::kv_append) has checked the sizes, and that K has
+/// rows and columns. K or V over a cache's storage is copied first.
+template <typename MK, typename MV, typename MKc, typename MVc>
+void kv_append(const MK& K, const MV& V, MKc& Kc, MVc& Vc, std::size_t pos0) {
+    if (detail::shares_storage(Kc, Vc))
+        throw std::invalid_argument("mtl::kv_append on Vulkan: the K and V caches overlap");
+    if (detail::shares_storage(Kc, K) || detail::shares_storage(Kc, V) || detail::shares_storage(Vc, K)
+        || detail::shares_storage(Vc, V)) {
+        detail::temporary_of_t<MK> k(K.num_rows(), K.num_cols());
+        detail::temporary_of_t<MV> v(V.num_rows(), V.num_cols());
+        ::mtl::copy(K, k);
+        ::mtl::copy(V, v);
+        ::mtl::interface::vulkan::kv_append(k, v, Kc, Vc, pos0);   // qualified: ADL finds mtl::kv_append
+        return;
+    }
+    const auto hk = K.data(), hv = V.data();
+    const auto hkc = Kc.data(), hvc = Vc.data();
+    runtime::vulkan::check(mtl5_vulkan_skv_append(static_cast<std::size_t>(K.num_rows()), static_cast<std::size_t>(K.num_cols()),
+                                               std::is_same_v<typename MK::orientation, tag::col_major> ? 1 : 0,
+                                               hk.object, hk.offset,
+                                               std::is_same_v<typename MV::orientation, tag::col_major> ? 1 : 0,
+                                               hv.object, hv.offset, hkc.object, hkc.offset, hvc.object, hvc.offset,
+                                               pos0));
+}
+
+/// Causal grouped-query attention over the binary16 caches, through MTL5's
+/// kernel: one workgroup a (row, head). The caller (mtl::causal_attention)
+/// has checked the sizes, and that Q has rows and columns. An O over Q's or a
+/// cache's storage is computed into a temporary first.
+template <typename MQ, typename MKc, typename MVc, typename MO>
+void attention(const MQ& Q, const MKc& Kc, const MVc& Vc, std::size_t head_dim, std::size_t pos0, double scale,
+               MO& O) {
+    if (head_dim > 256)
+        throw std::invalid_argument("mtl::causal_attention on Vulkan: head_dim " + std::to_string(head_dim) +
+                                    " exceeds the kernel's 256");
+    if (detail::shares_storage(O, Q) || detail::shares_storage(O, Kc) || detail::shares_storage(O, Vc)) {
+        detail::temporary_of_t<MO> t(O.num_rows(), O.num_cols());
+        ::mtl::interface::vulkan::attention(Q, Kc, Vc, head_dim, pos0, scale, t);
+        ::mtl::copy(t, O);
+        return;
+    }
+    const auto hq = Q.data(), ho = O.data();
+    const auto hkc = Kc.data(), hvc = Vc.data();
+    const auto qc = static_cast<std::size_t>(Q.num_cols());
+    runtime::vulkan::check(mtl5_vulkan_sattention(static_cast<std::size_t>(Q.num_rows()), qc / head_dim,
+                                               static_cast<std::size_t>(Kc.num_cols()) / head_dim, head_dim, pos0,
+                                               static_cast<std::size_t>(Kc.num_rows()),
+                                               std::is_same_v<typename MQ::orientation, tag::col_major> ? 1 : 0,
+                                               hq.object, hq.offset, hkc.object, hkc.offset, hvc.object, hvc.offset,
+                                               std::is_same_v<typename MO::orientation, tag::col_major> ? 1 : 0,
+                                               ho.object, ho.offset, static_cast<float>(scale)));
 }
 
 /// Whether lu_factor<Accumulator>(A, pivot) and cholesky_factor<Accumulator>(A)

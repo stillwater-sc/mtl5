@@ -50,6 +50,34 @@ constexpr float fp16_to_float(std::uint16_t h) noexcept {
     return std::bit_cast<float>(sign | (biased << 23) | ((fraction & 0x3ffu) << 13));
 }
 
+/// float to IEEE binary16 bits, rounded to nearest, ties to even (#1137):
+/// overflow to infinity, gradual underflow to subnormals and signed zero, NaN
+/// kept quiet with the top of its payload.
+constexpr std::uint16_t float_to_fp16(float f) noexcept {
+    const std::uint32_t x    = std::bit_cast<std::uint32_t>(f);
+    const auto          sign = static_cast<std::uint16_t>((x >> 16) & 0x8000u);
+    const std::uint32_t mag  = x & 0x7fffffffu;
+    if (mag >= 0x7f800000u)   // infinity, or NaN: quiet, the payload's top bits
+        return static_cast<std::uint16_t>(sign | 0x7c00u | (mag > 0x7f800000u ? 0x200u | ((mag >> 13) & 0x3ffu) : 0u));
+    if (mag >= 0x477ff000u) return static_cast<std::uint16_t>(sign | 0x7c00u);   // rounds past 65504
+    if (mag < 0x38800000u) {                                                    // below 2^-14: subnormal
+        if (mag <= 0x33000000u) return sign;   // at most 2^-25, which ties to the even 0
+        const std::uint32_t e = mag >> 23, m = (mag & 0x7fffffu) | 0x800000u;
+        const std::uint32_t shift = 126u - e;   // 14..23: m * 2^(e - 150) in units of 2^-24
+        std::uint32_t       h = m >> shift;
+        const std::uint32_t rem = m & ((1u << shift) - 1u), halfway = 1u << (shift - 1u);
+        if (rem > halfway || (rem == halfway && (h & 1u) != 0)) ++h;   // a carry makes the smallest normal
+        return static_cast<std::uint16_t>(sign | h);
+    }
+    // Normal: rebias 127 to 15 and round the 13 bits dropped; a carry out of
+    // the fraction raises the exponent, to infinity at the top.
+    const std::uint32_t r = mag - 0x38000000u;
+    std::uint32_t       h = r >> 13;
+    const std::uint32_t rem = r & 0x1fffu;
+    if (rem > 0x1000u || (rem == 0x1000u && (h & 1u) != 0)) ++h;
+    return static_cast<std::uint16_t>(sign | h);
+}
+
 namespace detail {
 inline std::uint8_t byte_at(const std::byte* p, std::size_t i) noexcept { return static_cast<std::uint8_t>(p[i]); }
 inline std::int8_t  int8_at(const std::byte* p, std::size_t i) noexcept {

@@ -187,6 +187,7 @@
 #include <mtl/operation/block_mult.hpp>
 #include <mtl/operation/gather_rows.hpp>
 #include <mtl/operation/rope.hpp>
+#include <mtl/operation/attention.hpp>
 #include <mtl/operation/min.hpp>
 #include <mtl/operation/trans.hpp>
 #include <mtl/operation/mult.hpp>

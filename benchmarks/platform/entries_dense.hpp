@@ -79,6 +79,7 @@
 #include <mtl/operation/lu_iterative_refine.hpp>
 #include <mtl/operation/qr.hpp>
 #include <mtl/operation/rope.hpp>
+#include <mtl/operation/attention.hpp>
 #include <mtl/operation/schur.hpp>
 #include <mtl/operation/sin.hpp>
 #include <mtl/operation/sqrt.hpp>
@@ -850,6 +851,56 @@ problem rope(size_class c) {
     return p;
 }
 
+/// One decode step of causal attention (#1137) over a binary16 KV cache of n
+/// positions, in Llama 3 8B's shape: 32 query heads of 128 over 8 KV heads.
+/// Counted per (head, position): the score's dot product and scale (2 hd +
+/// 1), the shift, exp, sum and normalization (4), and the weighted sum into
+/// the output (2 hd). Checked against the same computation in long double,
+/// with q and the probabilities rounded to binary16 as the operation defines
+/// them: a probability near a rounding boundary may round the other way, by
+/// 2^-11 of it, so the error is relative to sum_t p_t |V_t|.
+template <typename T>
+problem attention(size_class c) {
+    const std::size_t n = n_mv(c), hd = 128, n_heads = 32, n_kv = 8, kc = n_kv * hd, qc = n_heads * hd;
+    const double scale = 1.0 / std::sqrt(double(hd));
+    struct S { mat::dense2D<std::uint16_t> K, V; mat::dense2D<T> Q, O; };
+    auto s = std::make_shared<S>(S{mat::dense2D<std::uint16_t>(n, kc), mat::dense2D<std::uint16_t>(n, kc),
+                                   mat_of<T>(1, qc, 156), mat::dense2D<T>(1, qc)});
+    mtl::kv_append(mat_of<T>(n, kc, 157), mat_of<T>(n, kc, 158), s->K, s->V, 0);
+    const double positions = double(n) * double(n_heads);
+    problem p{vshape(n), positions * (4.0 * double(hd) + 5.0), 2.0 * double(n) * double(kc) * 2.0, [] {},
+              [s, n, hd, scale] { mtl::causal_attention(s->Q, s->K, s->V, hd, n - 1, scale, s->O); }, {}};
+    p.check = [s, n, hd, n_heads, n_kv, scale] {
+        error_tracker e(tol<float>(n) + std::ldexp(1.0, -10), "error vs long double, per sum_t p_t |V_t|");
+        const auto half = [](long double x) { return (long double)ggml::fp16_to_float(ggml::float_to_fp16(float(x))); };
+        std::vector<long double> sc(n);
+        for (std::size_t h = 0; h < n_heads; ++h) {
+            const std::size_t ko = h / (n_heads / n_kv) * hd;
+            long double mx = -std::numeric_limits<long double>::infinity(), sum = 0;
+            for (std::size_t t = 0; t < n; ++t) {
+                long double dot = 0;
+                for (std::size_t d = 0; d < hd; ++d)
+                    dot += half(s->Q(0, h * hd + d)) * (long double)ggml::fp16_to_float(s->K(t, ko + d));
+                sc[t] = dot * scale;
+                mx    = std::max(mx, sc[t]);
+            }
+            for (std::size_t t = 0; t < n; ++t) sum += std::exp(sc[t] - mx);
+            for (std::size_t t = 0; t < n; ++t) sc[t] = half(std::exp(sc[t] - mx) / sum);
+            for (std::size_t d = 0; d < hd; ++d) {
+                long double want = 0, terms = 0;
+                for (std::size_t t = 0; t < n; ++t) {
+                    const long double v = ggml::fp16_to_float(s->V(t, ko + d));
+                    want += sc[t] * v;
+                    terms += sc[t] * std::fabs(v);
+                }
+                e.add(s->O(0, h * hd + d), want, terms);
+            }
+        }
+        return e.result();
+    };
+    return p;
+}
+
 inline void register_all(registry& r) {
     r.add("factor", "lu", "f64", lu<double>);
     r.add("factor", "lu", "f32", lu<float>);
@@ -890,6 +941,7 @@ inline void register_all(registry& r) {
     r.add("elementwise", "epilogue", "f32", epilogue<float>);
     r.add("elementwise", "rope", "f64", rope<double>);
     r.add("elementwise", "rope", "f32", rope<float>);
+    r.add("elementwise", "attention", "f32", attention<float>);
 }
 
 } // namespace mtl::bench::platform::dense

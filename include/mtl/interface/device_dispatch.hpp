@@ -211,6 +211,42 @@ inline constexpr bool epilogue_dispatches_v = epilogue_writable<MC>() && (false
 #endif
     );
 
+/// Whether kv_append(K, V, Kc, Vc, pos0) runs on a device backend (#1137): the
+/// caches must be writable.
+template <typename MK, typename MV, typename MKc, typename MVc>
+inline constexpr bool kv_append_dispatches_v = epilogue_writable<MKc>() && epilogue_writable<MVc>() && (false
+#if defined(MTL5_HAS_METAL)
+    || metal::kv_append_dispatches_v<MK, MV, MKc, MVc>
+#endif
+#if defined(MTL5_HAS_CUDA)
+    || cuda::kv_append_dispatches_v<MK, MV, MKc, MVc>
+#endif
+#if defined(MTL5_HAS_HIP)
+    || hip::kv_append_dispatches_v<MK, MV, MKc, MVc>
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    || vulkan::kv_append_dispatches_v<MK, MV, MKc, MVc>
+#endif
+    );
+
+/// Whether causal_attention(Q, Kc, Vc, ..., O) runs on a device backend
+/// (#1137): O must be writable.
+template <typename MQ, typename MKc, typename MVc, typename MO>
+inline constexpr bool attention_dispatches_v = epilogue_writable<MO>() && (false
+#if defined(MTL5_HAS_METAL)
+    || metal::attention_dispatches_v<MQ, MKc, MVc, MO>
+#endif
+#if defined(MTL5_HAS_CUDA)
+    || cuda::attention_dispatches_v<MQ, MKc, MVc, MO>
+#endif
+#if defined(MTL5_HAS_HIP)
+    || hip::attention_dispatches_v<MQ, MKc, MVc, MO>
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    || vulkan::attention_dispatches_v<MQ, MKc, MVc, MO>
+#endif
+    );
+
 /// Whether rope(X, ...) runs on a device backend (#1137): VF is void without
 /// frequency factors. X must be writable, as an epilogue's C.
 template <typename MX, typename VF>
@@ -640,6 +676,64 @@ void rope(MX& X, const VF* f, const ::mtl::rope_params& p) {
     if constexpr (vulkan::rope_dispatches_v<MX, VF>) {
         MTL5_DISPATCH_HIT(rope_vulkan);
         return vulkan::rope(X, f, p);
+    }
+#endif
+}
+
+/// Rows pos0 .. of the binary16 caches = K and V, rounded, on the device (#1137).
+template <typename MK, typename MV, typename MKc, typename MVc>
+void kv_append(const MK& K, const MV& V, MKc& Kc, MVc& Vc, std::size_t pos0) {
+#if defined(MTL5_HAS_METAL)
+    if constexpr (metal::kv_append_dispatches_v<MK, MV, MKc, MVc>) {
+        MTL5_DISPATCH_HIT(kv_append_metal);
+        return metal::kv_append(K, V, Kc, Vc, pos0);
+    }
+#endif
+#if defined(MTL5_HAS_CUDA)
+    if constexpr (cuda::kv_append_dispatches_v<MK, MV, MKc, MVc>) {
+        MTL5_DISPATCH_HIT(kv_append_cuda);
+        return cuda::kv_append(K, V, Kc, Vc, pos0);
+    }
+#endif
+#if defined(MTL5_HAS_HIP)
+    if constexpr (hip::kv_append_dispatches_v<MK, MV, MKc, MVc>) {
+        MTL5_DISPATCH_HIT(kv_append_hip);
+        return hip::kv_append(K, V, Kc, Vc, pos0);
+    }
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    if constexpr (vulkan::kv_append_dispatches_v<MK, MV, MKc, MVc>) {
+        MTL5_DISPATCH_HIT(kv_append_vulkan);
+        return vulkan::kv_append(K, V, Kc, Vc, pos0);
+    }
+#endif
+}
+
+/// Causal grouped-query attention over the binary16 caches on the device (#1137).
+template <typename MQ, typename MKc, typename MVc, typename MO>
+void attention(const MQ& Q, const MKc& Kc, const MVc& Vc, std::size_t head_dim, std::size_t pos0, double scale, MO& O) {
+#if defined(MTL5_HAS_METAL)
+    if constexpr (metal::attention_dispatches_v<MQ, MKc, MVc, MO>) {
+        MTL5_DISPATCH_HIT(attention_metal);
+        return metal::attention(Q, Kc, Vc, head_dim, pos0, scale, O);
+    }
+#endif
+#if defined(MTL5_HAS_CUDA)
+    if constexpr (cuda::attention_dispatches_v<MQ, MKc, MVc, MO>) {
+        MTL5_DISPATCH_HIT(attention_cuda);
+        return cuda::attention(Q, Kc, Vc, head_dim, pos0, scale, O);
+    }
+#endif
+#if defined(MTL5_HAS_HIP)
+    if constexpr (hip::attention_dispatches_v<MQ, MKc, MVc, MO>) {
+        MTL5_DISPATCH_HIT(attention_hip);
+        return hip::attention(Q, Kc, Vc, head_dim, pos0, scale, O);
+    }
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    if constexpr (vulkan::attention_dispatches_v<MQ, MKc, MVc, MO>) {
+        MTL5_DISPATCH_HIT(attention_vulkan);
+        return vulkan::attention(Q, Kc, Vc, head_dim, pos0, scale, O);
     }
 #endif
 }
