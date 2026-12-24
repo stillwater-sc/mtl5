@@ -34,6 +34,29 @@ template <typename V, typename Space, typename Orientation = tag::row_major>
 using mat_in = mat::dense2D<V, mat::parameters<Orientation, ::mtl::detail::c_index, mat::non_fixed::dimensions,
                                                tag::on_heap, std::size_t, Space>>;
 
+// Device memory the caller owns: the backend's runtime with no allocator, as
+// caches over one buffer another library allocated are.
+struct borrowed {
+    using runtime = rt;
+    static constexpr bool host_accessible   = false;
+    static constexpr bool device_accessible = true;
+    static constexpr const char* name = "borrowed";
+    template <typename T>
+    using handle_type = typename dev::template handle_type<T>;
+    template <typename H>
+        requires requires(H h, std::size_t i) { dev::offset(h, i); }
+    [[nodiscard]] static H offset(H h, std::size_t i) { return dev::offset(h, i); }
+};
+
+// Handle h, i elements on: an offset handle (Metal, Vulkan) or a pointer.
+template <typename H>
+H elements_on(H h, std::size_t i) {
+    if constexpr (requires { dev::offset(h, i); })
+        return dev::offset(h, i);
+    else
+        return h + i;
+}
+
 // Entries in [-1, 1].
 template <typename Orientation>
 mat_in<float, memory_space::host, Orientation> filled(std::size_t m, std::size_t n, unsigned seed) {
@@ -156,4 +179,51 @@ TEST_CASE("causal_attention on the device: head_dim past 256, O over Q, and empt
     kv_append(Z0, Z0, EK, EV, 1);
     CHECK(dt::count(attention_backend::attention_path) == 0);
     CHECK(dt::count(attention_backend::kv_path) == 0);
+}
+
+TEST_CASE("kv_append and causal_attention on the device: caches back to back in one buffer (#1137)",
+          "[attention][1137]" ATTENTION_TAG) {
+    using namespace attention_cases;
+    namespace dt = ::mtl::detail::dispatch_trace;
+    attention_backend::require_device();
+    // Rows of 3 halves and 5 rows: V's cache starts at half 15 of the buffer,
+    // inside the word that holds K's last half. Adjacent caches do not
+    // overlap, and each append leaves the other cache's halves alone.
+    const std::size_t hd = 3, n_kv = 1, n_heads = 2, max_ctx = 5, kc = n_kv * hd;
+    const auto HK = filled<tag::row_major>(max_ctx, kc, 51), HV = filled<tag::row_major>(max_ctx, kc, 52);
+    const auto HQ = filled<tag::row_major>(3, n_heads * hd, 53);
+    mat_in<std::uint16_t, memory_space::host> WK(max_ctx, kc), WV(max_ctx, kc);
+    kv_append(HK, HV, WK, WV, 0);
+    mat_in<float, memory_space::host> WO(3, n_heads * hd);
+    causal_attention(HQ, WK, WV, hd, 2, 0.5, WO);
+
+    auto pool = copy_to<dev>(mat_in<std::uint16_t, memory_space::host>(2 * max_ctx, kc));
+    mat_in<std::uint16_t, borrowed> DK(max_ctx, kc, pool.data());
+    mat_in<std::uint16_t, borrowed> DV(max_ctx, kc, elements_on(pool.data(), max_ctx * kc));
+    const auto rows_of = [&](const auto& H, std::size_t r0, std::size_t r) {
+        mat_in<float, memory_space::host> T(r, kc);
+        for (std::size_t i = 0; i < r; ++i)
+            for (std::size_t j = 0; j < kc; ++j) T(i, j) = H(r0 + i, j);
+        return copy_to<dev>(T);
+    };
+    dt::reset();
+    kv_append(rows_of(HK, 0, 2), rows_of(HV, 0, 2), DK, DV, 0);
+    kv_append(rows_of(HK, 2, 3), rows_of(HV, 2, 3), DK, DV, 2);
+    CHECK(dt::count(attention_backend::kv_path) == 2);
+    const auto both = to_host(pool);
+    std::size_t bad = 0;
+    for (std::size_t t = 0; t < max_ctx; ++t)
+        for (std::size_t j = 0; j < kc; ++j) {
+            bad += both(t, j) != WK(t, j) ? 1 : 0;
+            bad += both(max_ctx + t, j) != WV(t, j) ? 1 : 0;
+        }
+    CHECK(bad == 0);
+    auto DO = copy_to<dev>(mat_in<float, memory_space::host>(3, n_heads * hd));
+    causal_attention(copy_to<dev>(HQ), DK, DV, hd, 2, 0.5, DO);
+    CHECK(dt::count(attention_backend::attention_path) == 1);
+    check_close(to_host(DO), WO, 3, n_heads * hd, 2e-3);
+    // The same buffer as both caches does overlap: refused, nothing written.
+    mat_in<std::uint16_t, borrowed> DK2(max_ctx, kc, elements_on(pool.data(), 1));
+    CHECK_THROWS_AS(kv_append(rows_of(HK, 0, 1), rows_of(HV, 0, 1), DK, DK2, 0), std::invalid_argument);
+    CHECK(mismatches(to_host(pool), both, 2 * max_ctx, kc) == 0);
 }

@@ -126,8 +126,9 @@ mps_operand operand(const M& A) {
 
 template <typename M1, typename M2>
 bool shares_storage(const M1& a, const M2& b) {
-    const std::size_t a_bytes = static_cast<std::size_t>(a.size()) * sizeof(float);
-    const std::size_t b_bytes = static_cast<std::size_t>(b.size()) * sizeof(float);
+    // Each range in its own elements: binary16 caches are 2 bytes (#1137).
+    const std::size_t a_bytes = static_cast<std::size_t>(a.size()) * sizeof(typename M1::value_type);
+    const std::size_t b_bytes = static_cast<std::size_t>(b.size()) * sizeof(typename M2::value_type);
     const auto ha = a.data();
     const auto hb = b.data();
     return ha.object != nullptr && ha.object == hb.object
