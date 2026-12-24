@@ -20,7 +20,7 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
     | Q4_0 | 11.4 ms | 4.6 ms | 43.9 ms | 15.3 ms |
     | F16 | 11.8 ms | 4.2 ms | 45.6 ms | 13.1 ms |
 
-    The vector product `mult(W, x, y)`, already on `sblockgemv.comp`, went from 14.0 to 6.8 ms for Q4_K at 2048 (5.7 to 3.2 for Q8_0). The other schemes (Q5_0, BF16, MXINT8, MXFP4) gained alike.
+    The table's speed-ups at 2048 run from 2.0 (Q4_K) to 3.4 (Q8_0); BF16, MXINT8 and MXFP4 gained 2.9 to 3.1, Q5_0 2.3. The vector product `mult(W, x, y)`, already on `sblockgemv.comp`, went from 14.0 to 6.8 ms for Q4_K at 2048 and from 5.7 to 3.2 for Q8_0; the schemes gained 1.1 times (MXFP4, 3.9 to 3.6 ms) to 3.6 (F16, 15.3 to 4.2).
   - **Still slow:** Q4_K reads its weights at about 0.4 GB/s, against about 12 GB/s for the dense f32 `sgemv.comp`; the per-weight decode of its scales is the likely cost. Four weights per invocation, to share that decode, ran slower for most schemes.
 
 - **Host: a one-column or one-row `dense2D` product runs as a gemv** (issue 1161, a follow-up of issue 1139).

@@ -20,8 +20,9 @@
 // at a time (#1162): they read neighbouring bytes, and the unit's scale is
 // one address for all of them. With one invocation per unit, as before, each
 // read its 32 weights alone, a unit's length apart from its neighbours, and
-// the shader ran 2 to 4 times slower on the Adreno 623 (Q4_K at 2048: 14.0
-// ms against 6.5). Four weights per invocation, eight units at a time, ran
+// the shader ran up to 3.6 times slower on the Adreno 623 at 2048 (Q4_K:
+// 14.0 ms against 6.8; F16: 15.3 against 4.2; MXFP4 alone gained little,
+// 3.9 against 3.6). Four weights per invocation, eight units at a time, ran
 // slower for most schemes, by up to 25% (Q6_K at 2048), and faster only for
 // MXINT8 at 2048 and F16 at 4096, by a few percent. A tree in shared memory sums their shares. The grid is two-dimensional, so
 // rows may exceed the device's limit on workgroups in one dimension. The

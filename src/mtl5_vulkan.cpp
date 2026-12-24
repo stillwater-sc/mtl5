@@ -3119,8 +3119,8 @@ int mtl5_vulkan_sblock_gather(int scheme, std::size_t rows, std::size_t cols, st
 /// that fit (each later part continues the sums in Y), and the rows into
 /// blocks of whole tiles, as many as fit one part. A product with one column
 /// runs sblockgemv.comp instead (#1162), when W, x and y each fit one binding
-/// (sblockgemv binds each whole): 3 to 4.5 times faster on the Adreno 623,
-/// for every scheme (Q4_K at 2048: 6.5 ms against 13.5).
+/// (sblockgemv binds each whole): 2.0 to 3.4 times faster at 2048 on the
+/// Adreno 623 (Q4_K: 6.5 ms against 13.3; Q8_0: 3.3 against 11.1).
 int mtl5_vulkan_sblock_gemm(int scheme, std::size_t m, std::size_t n, std::size_t k, std::size_t row_bytes,
                             const void* w, std::size_t w_off, int x_col_major, const void* x, std::size_t x_off,
                             int y_col_major, void* y, std::size_t y_off) {
