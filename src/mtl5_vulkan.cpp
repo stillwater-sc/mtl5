@@ -2389,6 +2389,8 @@ int mtl5_vulkan_sgemv(int trans_a, std::size_t m, std::size_t n, const void* a, 
 /// contiguous, which is by rows when B is transposed (op(B)^T is B as
 /// stored). sgemv reading by columns, a transposed operand, is slower than
 /// the gemm on the Adreno at 2048 (27 ms against 14), so those stay on it.
+/// So does a matrix larger than one binding (maxStorageBufferRange, 128 MiB
+/// on the Adreno): sgemv binds all of it, the gemm only a block of rows.
 int mtl5_vulkan_sgemm(int trans_a, int trans_b, std::size_t m, std::size_t n, std::size_t k,
                       const void* a, std::size_t a_off, std::size_t a_rows, std::size_t a_cols,
                       const void* b, std::size_t b_off, std::size_t b_rows, std::size_t b_cols,
@@ -2398,8 +2400,15 @@ int mtl5_vulkan_sgemm(int trans_a, int trans_b, std::size_t m, std::size_t n, st
     // An empty inner dimension: C = 0, without reading A or B, whose handles
     // may name no storage.
     if (k == 0) return mtl5_vulkan_fill_zero(c, c_off, m * n * sizeof(float));
-    if (n == 1 && trans_a == 0) return mtl5_vulkan_sgemv(0, m, k, a, a_off, a_rows, a_cols, b, b_off, c, c_off);
-    if (m == 1 && trans_b != 0) return mtl5_vulkan_sgemv(0, n, k, b, b_off, b_rows, b_cols, a, a_off, c, c_off);
+    // Whether sgemv can bind a rows x k row-major matrix with row stride
+    // `cols` at element `at`, as dispatch_locked will check.
+    const auto fits = [](std::size_t at, std::size_t rows, std::size_t cols, std::size_t kk) {
+        return bound_bytes(at, at + (rows - 1) * cols + kk) <= ctx().props.limits.maxStorageBufferRange;
+    };
+    if (n == 1 && trans_a == 0 && fits(a_off / 4, m, a_cols, k))
+        return mtl5_vulkan_sgemv(0, m, k, a, a_off, a_rows, a_cols, b, b_off, c, c_off);
+    if (m == 1 && trans_b != 0 && fits(b_off / 4, n, b_cols, k))
+        return mtl5_vulkan_sgemv(0, n, k, b, b_off, b_rows, b_cols, a, a_off, c, c_off);
     static_cast<void>(a_rows);
     static_cast<void>(b_rows);
     std::size_t a_rs, a_cs, b_rs, b_cs;

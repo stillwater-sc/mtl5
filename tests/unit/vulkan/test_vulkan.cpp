@@ -1782,7 +1782,8 @@ TEST_CASE("vulkan: operands at an offset in a buffer larger than the shaders can
 TEST_CASE("vulkan: an operand larger than the shaders can bind is refused (#1104)", "[vulkan][1104]") {
     // The limit applies to an operand's own range: gemv binds all of A in
     // one dispatch, so a matrix of more than maxStorageBufferRange bytes
-    // cannot run. (mult can: each submission binds only its block of rows.)
+    // cannot run. (mult can: each submission binds only its block of rows,
+    // so a one-column product of it stays on the gemm, not sgemv, #1139.)
     require_vulkan();
     const std::size_t limit = vulkan::max_buffer_bytes();
     if (limit > (std::size_t{1} << 28))
@@ -1791,6 +1792,10 @@ TEST_CASE("vulkan: an operand larger than the shaders can bind is refused (#1104
     mat_in<dev> dA(m, 64);
     vec_in<dev> dx(64), dy(m);
     CHECK_THROWS_AS(mult(dA, dx, dy), std::runtime_error);
+    mat_in<dev> dB(64, 1), dC(m, 1);
+    const std::size_t gemvs = mtl5_vulkan_sgemv_submissions();
+    CHECK_NOTHROW(mult(dA, dB, dC));
+    CHECK(mtl5_vulkan_sgemv_submissions() == gemvs);
 }
 
 TEST_CASE("vulkan: a product taller than the device's workgroup grid runs in blocks of rows (#1104)", "[vulkan][1104]") {
