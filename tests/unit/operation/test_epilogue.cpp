@@ -448,8 +448,10 @@ TEST_CASE("attention_temperature: a last position past std::size_t throws, befor
     CHECK(X(1, 0) == 1.0);
     attention_temperature(X, top - 1, 0.0, 1);   // rows at top - 1 and top: representable
     CHECK(X(1, 0) == 1.0);
-    mat::dense2D<double> E(0, 1);
+    mat::dense2D<double> E(0, 1), Z(2, 0);
     attention_temperature(E, top, 1.0, 1);   // no rows, no last position
+    attention_temperature(Z, top, 1.0, 1);   // rows but no elements: nothing to scale
+    CHECK_THROWS_AS(attention_temperature(Z, top, 1.0, 0), std::invalid_argument);   // floor_len still checked
 }
 
 // + and * returning different proxy types, each converting to the field:

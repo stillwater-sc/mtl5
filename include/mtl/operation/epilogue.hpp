@@ -283,9 +283,10 @@ template <typename MX>
 void attention_temperature(MX& X, std::size_t pos0, double scale, std::size_t floor_len) {
     if (floor_len == 0)
         detail::throw_or_abort(std::invalid_argument("mtl::attention_temperature: floor_len must be at least 1"));
-    // The last row's position, pos0 + rows - 1, must not wrap.
+    // The last row's position, pos0 + rows - 1, must not wrap. A matrix with
+    // no elements (either dimension 0) has no position to scale.
     const auto rows = static_cast<std::size_t>(X.num_rows());
-    if (rows > 0 && pos0 > std::numeric_limits<std::size_t>::max() - (rows - 1))
+    if (rows > 0 && X.num_cols() > 0 && pos0 > std::numeric_limits<std::size_t>::max() - (rows - 1))
         detail::throw_or_abort(std::invalid_argument("mtl::attention_temperature: pos0 + " + std::to_string(rows - 1) +
                                                      " exceeds std::size_t"));
     const row_temperature t{pos0, floor_len, scale};
