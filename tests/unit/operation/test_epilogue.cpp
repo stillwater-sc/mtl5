@@ -436,3 +436,58 @@ TEST_CASE("epilogue: the activations take a type with no log, the temperature on
     CHECK(std::abs(X(0, 0).v - 2.0 * (1 + 0.5 * std::log(2.0))) <= 1e-12);
     CHECK(std::abs(X(1, 0).v - 2.0 * (1 + 0.5 * std::log(3.0))) <= 1e-12);
 }
+
+TEST_CASE("attention_temperature: a last position past std::size_t throws, before anything is written (#1137)",
+          "[epilogue][1137]") {
+    constexpr std::size_t top = std::numeric_limits<std::size_t>::max();
+    mat::dense2D<double> X(2, 1);
+    X(0, 0) = 1.0;
+    X(1, 0) = 1.0;
+    CHECK_THROWS_AS(attention_temperature(X, top, 1.0, 1), std::invalid_argument);
+    CHECK(X(0, 0) == 1.0);
+    CHECK(X(1, 0) == 1.0);
+    attention_temperature(X, top - 1, 0.0, 1);   // rows at top - 1 and top: representable
+    CHECK(X(1, 0) == 1.0);
+    mat::dense2D<double> E(0, 1);
+    attention_temperature(E, top, 1.0, 1);   // no rows, no last position
+}
+
+// + and * returning different proxy types, each converting to the field:
+// the residual step assigns each to T on its own (#1137).
+namespace proxy {
+struct field;
+struct sum { double v; };
+struct product { double v; };
+struct field {
+    double v = 0;
+    constexpr field() = default;
+    constexpr field(int x) : v(x) {}
+    constexpr explicit field(double x) : v(x) {}
+    constexpr field(sum s) : v(s.v) {}
+    constexpr field(product p) : v(p.v) {}
+    friend constexpr sum operator+(field a, field b) { return {a.v + b.v}; }
+    friend constexpr field operator-(field a, field b) { return field(a.v - b.v); }
+    friend constexpr product operator*(field a, field b) { return {a.v * b.v}; }
+    friend constexpr field operator/(field a, field b) { return field(a.v / b.v); }
+    friend constexpr field operator-(field a) { return field(-a.v); }
+    friend constexpr auto operator<=>(field a, field b) = default;
+};
+} // namespace proxy
+template <>
+struct std::numeric_limits<proxy::field> : std::numeric_limits<double> {
+    static constexpr bool is_specialized = true;
+};
+
+TEST_CASE("epilogue: residual_add and residual_mul on a type whose + and * return different types (#1137)",
+          "[epilogue][1137]") {
+    static_assert(Field<proxy::field>);
+    mat::dense2D<proxy::field> C(1, 2), R(1, 2);
+    C(0, 0) = proxy::field(2.0);
+    C(0, 1) = proxy::field(3.0);
+    R(0, 0) = proxy::field(5.0);
+    R(0, 1) = proxy::field(7.0);
+    residual_add(C, R);
+    CHECK(C(0, 0).v == 7.0);
+    residual_mul(C, R);
+    CHECK(C(0, 1).v == 70.0);
+}

@@ -39,6 +39,7 @@
 #include <cmath>
 #include <concepts>
 #include <cstddef>
+#include <limits>
 #include <numbers>
 #include <stdexcept>
 #include <string>
@@ -139,7 +140,12 @@ void epilogue_host(MC& C, const VB* b, activation act, const MR* R, residual_op 
                 if (R != nullptr) {
                     constexpr std::size_t br = index_base_of<MR>();
                     const T r = static_cast<T>((*R)(i + SR(br), j + SC(br)));
-                    v = rop == residual_op::mul ? v * r : v + r;
+                    // Two assignments: + and * may return different types,
+                    // each converting to T, with no common type for ?:.
+                    if (rop == residual_op::mul)
+                        v = v * r;
+                    else
+                        v = v + r;
                 }
             if constexpr (Tempers)
                 if (temp != nullptr) v = v * t;
@@ -277,6 +283,11 @@ template <typename MX>
 void attention_temperature(MX& X, std::size_t pos0, double scale, std::size_t floor_len) {
     if (floor_len == 0)
         detail::throw_or_abort(std::invalid_argument("mtl::attention_temperature: floor_len must be at least 1"));
+    // The last row's position, pos0 + rows - 1, must not wrap.
+    const auto rows = static_cast<std::size_t>(X.num_rows());
+    if (rows > 0 && pos0 > std::numeric_limits<std::size_t>::max() - (rows - 1))
+        detail::throw_or_abort(std::invalid_argument("mtl::attention_temperature: pos0 + " + std::to_string(rows - 1) +
+                                                     " exceeds std::size_t"));
     const row_temperature t{pos0, floor_len, scale};
     detail::epilogue<false, true>(X, static_cast<const void*>(nullptr), activation::identity,
                            static_cast<const void*>(nullptr), "mtl::attention_temperature", residual_op::add, &t);
