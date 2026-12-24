@@ -8,7 +8,7 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 ### Changed
 
 - **Vulkan: a one-column or one-row `mult(A, B, C)` runs `sgemv.comp`, not the gemm shaders** (issue 1139). The gemm shaders compute C in 64 x 128 tiles, so with n = 1 each workgroup did a whole tile's work to keep one column. This is the decoder's one-token product, which ran at 0.2 to 0.5 GFLOP/s on the Adreno 623.
-  - **Which products:** `mtl5_vulkan_sgemm` hands the product to `mtl5_vulkan_sgemv` when sgemv reads the matrix by rows: one column with `A` row-major (C = A b), or one row with `B` column-major (C = a^T B). A column-major C is computed as C^T, which keeps the same rule.
+  - **Which products:** `mtl5_vulkan_sgemm` hands the product to `mtl5_vulkan_sgemv` when sgemv reads the matrix by rows: one column with `A` row-major (C = A b), or one row with `B` column-major (C = a^T B). A column-major C is computed as C^T, which keeps the same rule. This holds only when the matrix and both vectors each fit one binding (`maxStorageBufferRange`, 128 MiB on the Adreno 623). sgemv binds each one whole, so a larger product, such as one with an 8192 x 8192 float matrix there, stays on the gemm, which binds a block of rows and a part of the inner index at a time.
   - **Which stay on the gemm:** the two transposed cases, because sgemv reading by columns is slower than the gemm on the Adreno (27 ms against 14 at 2048). The quantized `block_matrix` product also stays on `sblockgemm.comp`, because `sblockgemv.comp` is no faster for one column there (Q4_K at 2048: 14.3 ms against 13.6).
   - **Adreno 623 timings** (best of 15, before and after):
 

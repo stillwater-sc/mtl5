@@ -374,10 +374,14 @@ inline std::string too_large_for_device([[maybe_unused]] std::size_t n) {
 template <typename T, space S>
 void add_space(registry& r, size_class cls, bool device_ok, const std::string& why_not) {
     const char* dt = dtype_name<T>();
-    const auto add = [&](const char* kernel, std::size_t n, problem (*make)(std::size_t)) {
+    // binds_whole: the kernel binds its matrix in one range on the device, so
+    // a matrix past the device's largest binding cannot run. gemm_col does
+    // not: Vulkan runs such a product on the gemm, a block of rows at a time
+    // (#1139), so its rows time that fallback.
+    const auto add = [&](const char* kernel, std::size_t n, problem (*make)(std::size_t), bool binds_whole = true) {
         const std::string op = op_name(kernel, n, S);
         if (S != space::host && !device_ok) { r.skip("accel", op, dt, why_not); return; }
-        if (S != space::host) {
+        if (S != space::host && binds_whole) {
             if (const std::string why = too_large_for_device<T>(n); !why.empty()) {
                 r.skip("accel", op, dt, why);
                 return;
@@ -387,7 +391,7 @@ void add_space(registry& r, size_class cls, bool device_ok, const std::string& w
     };
     for (const std::size_t n : sizes_mm(cls)) add("gemm", n, &gemm<T, S>);
     for (const std::size_t n : sizes_mv(cls)) add("gemv", n, &gemv<T, S>);
-    for (const std::size_t n : sizes_mv(cls)) add("gemm_col", n, &gemm_col<T, S>);
+    for (const std::size_t n : sizes_mv(cls)) add("gemm_col", n, &gemm_col<T, S>, false);
     if constexpr (S == space::host || factors_on_device_v<T>) {
         for (const std::size_t n : sizes_mm(cls)) add("lu", n, &factor<T, S, false>);
         for (const std::size_t n : sizes_mm(cls)) add("cholesky", n, &factor<T, S, true>);
