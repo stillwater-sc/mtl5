@@ -801,13 +801,15 @@ if(MTL5_WITH_VULKAN)
     # activation and residual on a gemm's result (#1122), and sblockgemv the
     # quantized gemv and sblockgemm the quantized gemm over block_matrix
     # weights (#1124), sblockgather the row gather (embedding lookup) from
-    # them, and srope rotary position embedding (#1137).
+    # them, srope rotary position embedding, and skvappend and sattention the
+    # binary16 KV append and causal attention over it (#1137).
     foreach(entry sgemm:sgemm sgemm_acc:sgemm:ACCUMULATE sgemm_staged:sgemm_staged
                   sgemm_staged_acc:sgemm_staged:ACCUMULATE sgemm_upd:sgemm:UPDATE
                   sgemm_staged_upd:sgemm_staged:UPDATE sgemv:sgemv saxpy2d:saxpy2d srowperm:srowperm strsm:strsm
                   srowreduce:srowreduce srowsoftmax:srowsoftmax
                   srowsoftmax_inplace:srowsoftmax:INPLACE srownorm:srownorm srownorm_inplace:srownorm:INPLACE
-                  sepilogue:sepilogue sblockgemv:sblockgemv sblockgemm:sblockgemm sblockgather:sblockgather srope:srope)
+                  sepilogue:sepilogue sblockgemv:sblockgemv sblockgemm:sblockgemm sblockgather:sblockgather srope:srope
+                  skvappend:skvappend sattention:sattention)
         string(REPLACE ":" ";" _parts "${entry}")
         list(GET _parts 0 _name)
         list(GET _parts 1 shader)

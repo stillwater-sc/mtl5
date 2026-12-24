@@ -498,6 +498,103 @@ extern "C" __global__ void mtl5_block_gather(unsigned scheme, const unsigned cha
     const unsigned char* row = w + (unsigned long long)tokens[i] * row_bytes;
     for (unsigned long long j = threadIdx.x; j < cols; j += blockDim.x) y[i * y_rs + j * y_cs] = mtl5_block_weight(scheme, row, j);
 }
+
+// float to binary16 bits, nearest, ties to even: ggml::float_to_fp16 (#1137).
+__device__ unsigned short mtl5_to_fp16(float f) {
+    const unsigned x = (unsigned)__float_as_int(f);
+    const unsigned sign = (x >> 16) & 0x8000u, mag = x & 0x7fffffffu;
+    if (mag >= 0x7f800000u) return (unsigned short)(sign | 0x7c00u | (mag > 0x7f800000u ? 0x200u | ((mag >> 13) & 0x3ffu) : 0u));
+    if (mag >= 0x477ff000u) return (unsigned short)(sign | 0x7c00u);
+    if (mag < 0x38800000u) {
+        if (mag <= 0x33000000u) return (unsigned short)sign;
+        const unsigned e = mag >> 23, m = (mag & 0x7fffffu) | 0x800000u, shift = 126u - e;
+        unsigned h = m >> shift;
+        const unsigned rem = m & ((1u << shift) - 1u), halfway = 1u << (shift - 1u);
+        if (rem > halfway || (rem == halfway && (h & 1u) != 0u)) ++h;
+        return (unsigned short)(sign | h);
+    }
+    const unsigned r = mag - 0x38000000u;
+    unsigned h = r >> 13;
+    const unsigned rem = r & 0x1fffu;
+    if (rem > 0x1000u || (rem == 0x1000u && (h & 1u) != 0u)) ++h;
+    return (unsigned short)(sign | h);
+}
+__device__ float mtl5_half(unsigned short h) { return mtl5_fp16((const unsigned char*)&h); }
+
+// Rows pos0 .. pos0 + m - 1 of the binary16 caches kc and vc (row-major, rows
+// of c) = k and v (m x c, addressed by row and column strides), rounded
+// (#1137). One thread an element, in a grid-stride loop.
+extern "C" __global__ void mtl5_kv_append(const float* k, const float* v, unsigned short* kc, unsigned short* vc,
+                                          unsigned long long m, unsigned long long c, unsigned long long k_rs,
+                                          unsigned long long k_cs, unsigned long long v_rs, unsigned long long v_cs,
+                                          unsigned long long pos0) {
+    const unsigned long long total = m * c, step = (unsigned long long)gridDim.x * blockDim.x;
+    for (unsigned long long e = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x; e < total; e += step) {
+        const unsigned long long i = e / c, j = e % c;
+        kc[(pos0 + i) * c + j] = mtl5_to_fp16(k[i * k_rs + j * k_cs]);
+        vc[(pos0 + i) * c + j] = mtl5_to_fp16(v[i * v_rs + j * v_cs]);
+    }
+}
+
+// The score of position p: scale times the dot of the rounded query head qs
+// with the cached K head at kh (#1137).
+__device__ float mtl5_attention_score(const float* qs, const unsigned short* kh, unsigned long long hd, float scale) {
+    float dot = 0.0f;
+    for (unsigned long long d = 0; d < hd; ++d) dot += qs[d] * mtl5_half(kh[d]);
+    return dot * scale;
+}
+
+// O(i, head h) = softmax_t(scale q . K_t) V_t over the cache rows t <= pos0
+// + i, query head h on KV head h / (n_heads / n_kv) (#1137), as
+// operation/attention.hpp gives it: q rounded to binary16, the
+// probabilities rounded to binary16 before they weight V. Q is m x n_heads *
+// hd and O the same, by row and column strides; the caches are row-major,
+// rows of n_kv * hd. One block of 128 threads a (row, head), in three passes
+// over the positions, each thread a strided share: the maximum score; the
+// sum of exp(score - max); then, 128 positions at a time, their
+// probabilities into shared memory and each thread's output elements (hd <=
+// 256: two each) accumulated over them.
+extern "C" __global__ void mtl5_attention(const float* q, const unsigned short* kc, const unsigned short* vc,
+                                          float* o, unsigned long long m, unsigned long long n_heads,
+                                          unsigned long long n_kv, unsigned long long hd, unsigned long long pos0,
+                                          unsigned long long q_rs, unsigned long long q_cs,
+                                          unsigned long long o_rs, unsigned long long o_cs, float scale) {
+    __shared__ float qs[256];
+    __shared__ float partial[128];
+    __shared__ float ps[128];
+    const unsigned t = threadIdx.x;
+    const unsigned long long group = n_heads / n_kv, row = n_kv * hd;
+    for (unsigned long long b = blockIdx.x; b < m * n_heads; b += gridDim.x) {
+        const unsigned long long i = b / n_heads, h = b % n_heads, ko = h / group * hd, n_pos = pos0 + i + 1;
+        for (unsigned long long d = t; d < hd; d += 128)
+            qs[d] = mtl5_half(mtl5_to_fp16(q[i * q_rs + (h * hd + d) * q_cs]));
+        __syncthreads();
+        float mx = __int_as_float((int)0xff800000u);
+        for (unsigned long long p = t; p < n_pos; p += 128)
+            mx = mtl5_combine(0u, mx, mtl5_attention_score(qs, kc + p * row + ko, hd, scale));
+        mx = mtl5_block_reduce(partial, 0u, mx);
+        float sum = 0.0f;
+        for (unsigned long long p = t; p < n_pos; p += 128) sum += expf(mtl5_attention_score(qs, kc + p * row + ko, hd, scale) - mx);
+        sum = mtl5_block_reduce(partial, 1u, sum);
+        const float inv = 1.0f / sum;
+        float acc0 = 0.0f, acc1 = 0.0f;
+        for (unsigned long long p0 = 0; p0 < n_pos; p0 += 128) {
+            const unsigned long long p = p0 + t;
+            ps[t] = p < n_pos ? mtl5_half(mtl5_to_fp16(expf(mtl5_attention_score(qs, kc + p * row + ko, hd, scale) - mx) * inv)) : 0.0f;
+            __syncthreads();
+            const unsigned long long cnt = n_pos - p0 < 128ull ? n_pos - p0 : 128ull;
+            for (unsigned long long j = 0; j < cnt; ++j) {
+                const unsigned short* vh = vc + (p0 + j) * row + ko;
+                if (t < hd) acc0 += ps[j] * mtl5_half(vh[t]);
+                if (t + 128 < hd) acc1 += ps[j] * mtl5_half(vh[t + 128]);
+            }
+            __syncthreads();
+        }
+        if (t < hd) o[i * o_rs + (h * hd + t) * o_cs] = acc0;
+        if (t + 128 < hd) o[i * o_rs + (h * hd + t + 128) * o_cs] = acc1;
+        __syncthreads();   // qs is the next (row, head)'s
+    }
+}
 )KERNELS";
 
 /// The threads in one block of the row reductions, the softmax and the norms.

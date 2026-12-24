@@ -66,6 +66,13 @@ int         mtl5_metal_srope(std::size_t m, std::size_t n, int x_col_major, void
                              std::size_t x_cols, const void* f, std::size_t f_off, std::size_t head_dim,
                              std::size_t pos0, float theta_scale, int neox, float freq_scale, float ext_factor,
                              float attn_factor, float corr_low, float corr_high);
+int         mtl5_metal_skv_append(std::size_t m, std::size_t c, int k_col_major, const void* k,
+                                  std::size_t k_off, int v_col_major, const void* v, std::size_t v_off, void* kc,
+                                  std::size_t kc_off, void* vc, std::size_t vc_off, std::size_t pos0);
+int         mtl5_metal_sattention(std::size_t m, std::size_t n_heads, std::size_t n_kv, std::size_t hd,
+                                  std::size_t pos0, std::size_t max_ctx, int q_col_major, const void* q,
+                                  std::size_t q_off, const void* kc, std::size_t kc_off, const void* vc,
+                                  std::size_t vc_off, int o_col_major, void* o, std::size_t o_off, float scale);
 int         mtl5_metal_srow_norm(int layer, std::size_t m, std::size_t n, float eps,
                                  int x_col_major, const void* x, std::size_t x_off, std::size_t x_cols,
                                  const void* g, std::size_t g_off, const void* b, std::size_t b_off,

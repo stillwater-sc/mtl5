@@ -1,0 +1,136 @@
+#version 450
+// MTL5 -- causal grouped-query attention over a binary16 KV cache, for the
+// Vulkan backend (mtl::causal_attention, #1137)
+//
+// O(i, head h) = softmax_t(scale q . K_t) V_t over the cache rows t <= pos0
+// + i, query head h on KV head h / (n_heads / n_kv), as
+// operation/attention.hpp gives it: q rounded to binary16, the
+// probabilities rounded to binary16 before they weight V. Q and O are m x
+// n_heads * hd floats, by row and column strides; the caches are row-major,
+// rows of n_kv * hd halves, bound as words of two halves (the lower first),
+// a cache starting at half 2 * kc_off + kc_odd. Q is binding 0, Kc binding
+// 1, O binding 2, Vc binding 3.
+//
+// One workgroup of 128 a (row, head), in a grid-stride loop, in three passes
+// over the positions, each invocation a strided share: the maximum score, the
+// sum of exp(score - max), then 128 positions at a time, their probabilities
+// in shared memory and each invocation's two output elements (hd <= 256)
+// accumulated over them. The conversions are integer arithmetic, so
+// subnormal halves are kept whatever the device's half support.
+layout(local_size_x = 128) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer Q_ { float qv[]; };
+layout(std430, set = 0, binding = 1) readonly buffer KC_ { uint kcv[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer O_ { float ov[]; };
+layout(std430, set = 0, binding = 3) readonly buffer VC_ { uint vcv[]; };
+
+layout(push_constant) uniform Shape {
+    uint m, n_heads, n_kv, hd, pos0;
+    uint q_off, q_rs, q_cs;
+    uint o_off, o_rs, o_cs;
+    uint kc_off, kc_odd, vc_off, vc_odd;
+    float scale;
+} p;
+
+shared float qs[256];
+shared float partial[128];
+shared float ps[128];
+
+uint to_fp16(float f) {
+    const uint x = floatBitsToUint(f);
+    const uint sign = (x >> 16) & 0x8000u, mag = x & 0x7fffffffu;
+    if (mag >= 0x7f800000u) return sign | 0x7c00u | (mag > 0x7f800000u ? 0x200u | ((mag >> 13) & 0x3ffu) : 0u);
+    if (mag >= 0x477ff000u) return sign | 0x7c00u;
+    if (mag < 0x38800000u) {
+        if (mag <= 0x33000000u) return sign;
+        const uint e = mag >> 23, mt = (mag & 0x7fffffu) | 0x800000u, shift = 126u - e;
+        uint h = mt >> shift;
+        const uint rem = mt & ((1u << shift) - 1u), halfway = 1u << (shift - 1u);
+        if (rem > halfway || (rem == halfway && (h & 1u) != 0u)) ++h;
+        return sign | h;
+    }
+    const uint r = mag - 0x38000000u;
+    uint h = r >> 13;
+    const uint rem = r & 0x1fffu;
+    if (rem > 0x1000u || (rem == 0x1000u && (h & 1u) != 0u)) ++h;
+    return sign | h;
+}
+
+float from_fp16(uint h) {
+    const uint sign = (h & 0x8000u) << 16, e = (h >> 10) & 0x1fu;
+    uint f = h & 0x3ffu;
+    if (e == 0x1fu) return uintBitsToFloat(sign | 0x7f800000u | (f << 13));
+    if (e != 0u) return uintBitsToFloat(sign | ((e + 112u) << 23) | (f << 13));
+    if (f == 0u) return uintBitsToFloat(sign);
+    uint b = 113u;
+    while ((f & 0x400u) == 0u) {
+        f <<= 1;
+        --b;
+    }
+    return uintBitsToFloat(sign | (b << 23) | ((f & 0x3ffu) << 13));
+}
+
+float k_at(uint h) { return from_fp16((kcv[h >> 1] >> ((h & 1u) * 16u)) & 0xffffu); }
+float v_at(uint h) { return from_fp16((vcv[h >> 1] >> ((h & 1u) * 16u)) & 0xffffu); }
+
+// The score of position s: scale times q's dot with K head kh (a half index).
+float score(uint kh) {
+    float dot = 0.0;
+    for (uint d = 0u; d < p.hd; ++d) dot += qs[d] * k_at(kh + d);
+    return dot * p.scale;
+}
+
+// The maximum keeps a NaN, as the host's std::max chain does not: a NaN
+// score makes the row NaN either way.
+float combine(uint op, float x, float y) {
+    if (op != 0u) return x + y;
+    if (isnan(x)) return x;
+    if (isnan(y)) return y;
+    return max(x, y);
+}
+
+float reduce128(uint op, float v, uint t) {
+    partial[t] = v;
+    barrier();
+    for (uint s = 64u; s > 0u; s >>= 1) {
+        if (t < s) partial[t] = combine(op, partial[t], partial[t + s]);
+        barrier();
+    }
+    const float r = partial[0];
+    barrier();
+    return r;
+}
+
+void main() {
+    const uint t = gl_LocalInvocationID.x;
+    const uint group = p.n_heads / p.n_kv, row = p.n_kv * p.hd;
+    for (uint b = gl_WorkGroupID.x; b < p.m * p.n_heads; b += gl_NumWorkGroups.x) {
+        const uint i = b / p.n_heads, h = b % p.n_heads, ko = h / group * p.hd, n_pos = p.pos0 + i + 1u;
+        const uint kb = 2u * p.kc_off + p.kc_odd + ko, vb = 2u * p.vc_off + p.vc_odd + ko;
+        for (uint d = t; d < p.hd; d += 128u) qs[d] = from_fp16(to_fp16(qv[p.q_off + i * p.q_rs + (h * p.hd + d) * p.q_cs]));
+        barrier();
+        float mx = uintBitsToFloat(0xff800000u);
+        for (uint s = t; s < n_pos; s += 128u) mx = combine(0u, mx, score(kb + s * row));
+        mx = reduce128(0u, mx, t);
+        float sum = 0.0;
+        for (uint s = t; s < n_pos; s += 128u) sum += exp(score(kb + s * row) - mx);
+        sum = reduce128(1u, sum, t);
+        const float inv = 1.0 / sum;
+        float acc0 = 0.0, acc1 = 0.0;
+        for (uint s0 = 0u; s0 < n_pos; s0 += 128u) {
+            const uint s = s0 + t;
+            ps[t] = s < n_pos ? from_fp16(to_fp16(exp(score(kb + s * row) - mx) * inv)) : 0.0;
+            barrier();
+            const uint cnt = min(n_pos - s0, 128u);
+            for (uint j = 0u; j < cnt; ++j) {
+                const uint vh = vb + (s0 + j) * row;
+                if (t < p.hd) acc0 += ps[j] * v_at(vh + t);
+                if (t + 128u < p.hd) acc1 += ps[j] * v_at(vh + t + 128u);
+            }
+            barrier();
+        }
+        if (t < p.hd) ov[p.o_off + i * p.o_rs + (h * p.hd + t) * p.o_cs] = acc0;
+        if (t + 128u < p.hd) ov[p.o_off + i * p.o_rs + (h * p.hd + t + 128u) * p.o_cs] = acc1;
+        barrier();   // qs is the next (row, head)'s
+    }
+}

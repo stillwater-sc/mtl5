@@ -99,6 +99,14 @@ enum class path : std::size_t {
     rope_cuda,                    ///< interface::cuda::rope, MTL5's RoPE kernel, NVRTC (#1137)
     rope_hip,                     ///< interface::hip::rope, MTL5's RoPE kernel, hipRTC (#1137)
     rope_vulkan,                  ///< interface::vulkan::rope, MTL5's RoPE shader (#1137)
+    kv_append_metal,              ///< interface::metal::kv_append, MTL5's binary16 KV append (#1137)
+    kv_append_cuda,               ///< interface::cuda::kv_append, MTL5's kernel, NVRTC (#1137)
+    kv_append_hip,                ///< interface::hip::kv_append, MTL5's kernel, hipRTC (#1137)
+    kv_append_vulkan,             ///< interface::vulkan::kv_append, MTL5's shader (#1137)
+    attention_metal,              ///< interface::metal::attention, MTL5's causal attention kernel (#1137)
+    attention_cuda,               ///< interface::cuda::attention, MTL5's kernel, NVRTC (#1137)
+    attention_hip,                ///< interface::hip::attention, MTL5's kernel, hipRTC (#1137)
+    attention_vulkan,             ///< interface::vulkan::attention, MTL5's shader (#1137)
     count_
 };
 
