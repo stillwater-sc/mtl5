@@ -7,6 +7,12 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Fixed
 
+- **Assigning a matrix expression works when either side is one-based (`f_index`)** (issue 1142). `dense2D`'s expression constructor, `operator=`, `+=` and `-=` read the expression and wrote the matrix from index 0, which for `f_index` is `to_internal(0) = SIZE_MAX`. So `dense2D<double> C = 2.0 * A` with a one-based `A`, or `D = 2.0 * Z` with a one-based `D`, threw `std::out_of_range` with bounds checking on and was undefined behaviour without it.
+  - **Each side is addressed from its own base**, by position: the (r, c)-th element counted from 0 is read from the expression at its operands' base (`detail::index_base_of`) and written to the matrix at its own. So an expression can go into a matrix of the other base.
+  - **The aliased path** (`A = A + trans(A)`, issue 824) and its temporary copy back by position too. The alias test compares storage, not indices, so the base does not hide an alias.
+  - **`fused_assign`, `fused_plus_assign` and `evaluate`** (`operation/fuse.hpp`, `operation/lazy.hpp`) had the same loops and take both bases as well. `evaluate` still returns a zero-based `dense2D`.
+  - Vector expressions are not affected: `dense_vector` has no index base.
+  - Tests: `tests/unit/mat/test_expr_assign_one_based.cpp`, in both orientations. It covers the constructor, `=`, `+=` and `-=` across bases, `2.0 * trans(A)`, the aliased `A = A + trans(A)`, `+=` and `-=`, and the fused and `evaluate` paths. Every case fails without the fix.
 - **`mult` and `A * x` take one-based (`f_index`) dense operands** (issue 1133). Every gemm and gemv kernel addressed its operands from index 0, which for `f_index` is `to_internal(0) = SIZE_MAX`. A one-based `A`, `B` or `C`, or a view of one (`trans`, `upper`, `lower`, `strict_upper`, `hermitian`, `banded`), threw `std::out_of_range` with bounds checking on and was undefined behaviour without it.
   - **A one-based dense2D** goes into `mult(A, B, C)` and `mult(A, x, y)` as a zero-based, non-owning view of its elements, before any dispatch. So the generic, threaded, BLAS, SIMD and device paths all take it. The view shares the operand's storage, so a `C` over `A` still goes through a temporary.
   - **A view of one** is read through an adaptor that shifts its indices by the base, on the generic path.
