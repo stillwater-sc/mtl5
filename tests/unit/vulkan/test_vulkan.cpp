@@ -306,7 +306,14 @@ TEST_CASE("vulkan: a one-column or one-row product runs sgemv.comp when it reads
         INFO("m = " << m << ", k = " << k << ", n = " << n);
         // Whether the product runs sgemv, for A and B row-major or not.
         auto expect = [&](bool a_row, bool b_row) { return (n == 1 && a_row) || (m == 1 && !b_row); };
-        auto ran_gemv = [&](auto&& run) { return shaders(run) == gemv; };
+        // sgemv alone, or the gemm alone: never sgemv and then the gemm.
+        auto ran_gemv = [&](auto&& run) {
+            const auto [v, g] = shaders(run);
+            if (v == 1 && g == 0) return true;
+            CHECK(v == 0);
+            CHECK(g > 0);
+            return false;
+        };
         CHECK(ran_gemv([&] { check_gemm<dev, R, R, R>(m, k, n); }) == expect(true, true));
         CHECK(ran_gemv([&] { check_gemm<dev, C, R, R>(m, k, n); }) == expect(false, true));
         CHECK(ran_gemv([&] { check_gemm<dev, R, C, R>(m, k, n); }) == expect(true, false));
@@ -1796,6 +1803,25 @@ TEST_CASE("vulkan: an operand larger than the shaders can bind is refused (#1104
     const std::size_t gemvs = mtl5_vulkan_sgemv_submissions();
     CHECK_NOTHROW(mult(dA, dB, dC));
     CHECK(mtl5_vulkan_sgemv_submissions() == gemvs);
+}
+
+TEST_CASE("vulkan: a one-column product whose vector exceeds one binding stays on the gemm (#1139)",
+          "[vulkan][1139]") {
+    // A 1 x k matrix of exactly maxStorageBufferRange bytes at the start of
+    // its buffer fits one binding; b, k elements one element into another
+    // buffer, does not when the binding must start at an aligned offset
+    // below it (minStorageBufferOffsetAlignment above 4). sgemv binds all of
+    // b; the gemm binds a part of the inner index at a time.
+    require_vulkan();
+    const std::size_t limit = vulkan::max_buffer_bytes();
+    if (limit > (std::size_t{1} << 28))
+        SKIP("maxStorageBufferRange is " << limit << " bytes: too large a buffer to allocate for this test");
+    const std::size_t k = limit / sizeof(float);
+    mat_in<dev> dA(1, k);
+    vec_in<dev> pool(k + 1);
+    mat_in<dev> dB(k, 1, vulkan::offset(pool.data(), 1));
+    mat_in<dev> dC(1, 1);
+    CHECK_NOTHROW(mult(dA, dB, dC));
 }
 
 TEST_CASE("vulkan: a product taller than the device's workgroup grid runs in blocks of rows (#1104)", "[vulkan][1104]") {
