@@ -284,47 +284,49 @@ TEST_CASE("vulkan: each orientation of mult takes the shader meant for it", "[vu
     CHECK(staged([] { check_gemm<dev, R, C, C>(70, 33, 45); }) == 1);
 }
 
-TEST_CASE("vulkan: a one-column or one-row product runs sgemv.comp when it reads by rows (#1139)",
-          "[vulkan][1139]") {
+TEST_CASE("vulkan: a one-column or one-row product runs sgemv.comp, in every orientation (#1139, #1159)",
+          "[vulkan][1139][1159]") {
     // The gemm shaders' 64 x 128 tiles would compute a whole tile for one
-    // column of C. sgemv reads its matrix by rows fast and by columns slowly,
-    // so C = A b runs it for a row-major A, and C = a^T B for a column-major
-    // B (whose stored rows are B's columns); the other two stay on the gemm.
-    // A column-major C is computed as C^T = B^T A^T, which swaps the two
-    // cases and the operands' orientations with them: the rule is the same.
+    // column of C. C = op(A) b and C = a^T op(B) run sgemv.comp: by rows for
+    // a row-major A or a column-major B, through its TRANSPOSED variant
+    // otherwise (#1159). A column-major C is computed as C^T = B^T A^T, which
+    // swaps the two cases. The shapes give the variant's groups of 64 rows a
+    // partial last group (70, 129) and several groups (200).
     require_vulkan();
     using R = tag::row_major;
     using C = tag::col_major;
-    // The sgemv submissions a product makes, and its sgemm submissions.
-    auto shaders = [](auto&& run) {
+    // sgemv alone: one sgemv submission and no sgemm one.
+    auto ran_gemv = [](auto&& run) {
         const std::size_t v = mtl5_vulkan_sgemv_submissions(), g = mtl5_vulkan_sgemm_submissions();
         run();
-        return std::pair{mtl5_vulkan_sgemv_submissions() - v, mtl5_vulkan_sgemm_submissions() - g};
+        return mtl5_vulkan_sgemv_submissions() - v == 1 && mtl5_vulkan_sgemm_submissions() - g == 0;
     };
-    const std::pair<std::size_t, std::size_t> gemv{1, 0};
-    for (const auto [m, k, n] : {std::array<std::size_t, 3>{70, 45, 1}, {1, 45, 70}, {1, 300, 1}, {129, 1, 1}}) {
+    for (const auto [m, k, n] : {std::array<std::size_t, 3>{70, 45, 1}, {1, 45, 70}, {1, 300, 1}, {129, 1, 1},
+                                 {200, 333, 1}, {1, 333, 200}}) {
         INFO("m = " << m << ", k = " << k << ", n = " << n);
-        // Whether the product runs sgemv, for A and B row-major or not.
-        auto expect = [&](bool a_row, bool b_row) { return (n == 1 && a_row) || (m == 1 && !b_row); };
-        // sgemv alone, or the gemm alone: never sgemv and then the gemm.
-        auto ran_gemv = [&](auto&& run) {
-            const auto [v, g] = shaders(run);
-            if (v == 1 && g == 0) return true;
-            CHECK(v == 0);
-            CHECK(g > 0);
-            return false;
-        };
-        CHECK(ran_gemv([&] { check_gemm<dev, R, R, R>(m, k, n); }) == expect(true, true));
-        CHECK(ran_gemv([&] { check_gemm<dev, C, R, R>(m, k, n); }) == expect(false, true));
-        CHECK(ran_gemv([&] { check_gemm<dev, R, C, R>(m, k, n); }) == expect(true, false));
-        CHECK(ran_gemv([&] { check_gemm<dev, C, C, R>(m, k, n); }) == expect(false, false));
-        CHECK(ran_gemv([&] { check_gemm<dev, R, R, C>(m, k, n); }) == expect(true, true));
-        CHECK(ran_gemv([&] { check_gemm<dev, C, R, C>(m, k, n); }) == expect(false, true));
-        CHECK(ran_gemv([&] { check_gemm<dev, R, C, C>(m, k, n); }) == expect(true, false));
-        CHECK(ran_gemv([&] { check_gemm<dev, C, C, C>(m, k, n); }) == expect(false, false));
+        CHECK(ran_gemv([&] { check_gemm<dev, R, R, R>(m, k, n); }));
+        CHECK(ran_gemv([&] { check_gemm<dev, C, R, R>(m, k, n); }));
+        CHECK(ran_gemv([&] { check_gemm<dev, R, C, R>(m, k, n); }));
+        CHECK(ran_gemv([&] { check_gemm<dev, C, C, R>(m, k, n); }));
+        CHECK(ran_gemv([&] { check_gemm<dev, R, R, C>(m, k, n); }));
+        CHECK(ran_gemv([&] { check_gemm<dev, C, R, C>(m, k, n); }));
+        CHECK(ran_gemv([&] { check_gemm<dev, R, C, C>(m, k, n); }));
+        CHECK(ran_gemv([&] { check_gemm<dev, C, C, C>(m, k, n); }));
+    }
+    // An m past 32 bits is refused, not wrapped: with trans_a, m + 64 once
+    // wrapped to a small value and the grid divided by zero (#1159).
+    {
+        vec_in<dev> buf(64);
+        const auto h = buf.data();
+        for (const std::size_t huge : {std::numeric_limits<std::size_t>::max(), std::size_t{0xffffffffu} - 10})
+            for (const int trans : {0, 1})
+                CHECK(mtl5_vulkan_sgemv(trans, huge, 1, h.object, h.offset, 1, 1, h.object, h.offset, h.object,
+                                        h.offset) != 0);
     }
     // Two columns stay on the gemm shaders.
-    CHECK(shaders([] { check_gemm<dev, R, R, R>(70, 45, 2); }).first == 0);
+    const std::size_t v = mtl5_vulkan_sgemv_submissions();
+    check_gemm<dev, R, R, R>(70, 45, 2);
+    CHECK(mtl5_vulkan_sgemv_submissions() == v);
 }
 
 TEST_CASE("vulkan: operands at offsets inside larger buffers", "[vulkan][1022]") {
@@ -415,6 +417,8 @@ TEST_CASE("vulkan: mult of a matrix and a vector runs on the GPU", "[vulkan][102
     // Rows longer than the 64-wide workgroup, and many rows.
     check_gemv<tag::row_major, dev>(300, 200);
     check_gemv<tag::col_major, dev>(1000, 70);
+    check_gemv<tag::col_major, dev>(64, 500);    // the transposed variant: one whole group (#1159)
+    check_gemv<tag::col_major, dev>(65, 1);      // a group of one row after it
     SECTION("an empty inner dimension gives zeros") {
         mat_in<dev> A(2, 0);
         vec_in<dev> e(0);

@@ -4,11 +4,26 @@
 // A is m x n, addressed by an element offset and a row and a column stride
 // (see sgemm.comp), x has n elements and y has m.
 //
-// One workgroup of 64 invocations computes one element of y: each invocation
-// sums a strided share of the row, and the 64 partial sums are added in
-// shared memory as a tree. The grid is two-dimensional, so m may exceed the
-// device's limit on workgroups in one dimension.
+// By rows (the default): one workgroup of 64 invocations computes one element
+// of y. Each invocation sums a strided share of the row, and the 64 partial
+// sums are added in shared memory as a tree, so neighbouring invocations read
+// neighbouring elements of a row (column stride 1).
+//
+// TRANSPOSED (#1159), for an A whose rows are its stored columns (row stride
+// 1): a workgroup computes OUT consecutive elements of y, one per column of
+// invocations, and each of its SLICES rows of invocations sums every
+// SLICES-th term of those rows, added in shared memory at the end. Neighbouring
+// invocations then read neighbouring elements of a stored row; the default
+// layout would read A by columns, a stored row's length apart.
+//
+// The grid is two-dimensional, so m may exceed the device's limit on
+// workgroups in one dimension.
+#ifdef TRANSPOSED
+const uint OUT = 64, SLICES = 2;
+layout(local_size_x = 64, local_size_y = 2) in;
+#else
 layout(local_size_x = 64) in;
+#endif
 
 layout(std430, set = 0, binding = 0) readonly buffer A_ { float a[]; };
 layout(std430, set = 0, binding = 1) readonly buffer X_ { float x[]; };
@@ -20,6 +35,25 @@ layout(push_constant) uniform Shape {
     uint x_off, y_off;
 } p;
 
+#ifdef TRANSPOSED
+shared float partial[SLICES][OUT];
+
+void main() {
+    const uint group = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    const uint o = gl_LocalInvocationID.x, s = gl_LocalInvocationID.y;
+    const uint row = group * OUT + o;
+    float acc = 0.0;
+    if (row < p.m)
+        for (uint j = s; j < p.n; j += SLICES) acc += a[p.a_off + row * p.a_rs + j * p.a_cs] * x[p.x_off + j];
+    partial[s][o] = acc;
+    barrier();
+    if (s == 0 && row < p.m) {
+        float sum = partial[0][o];
+        for (uint q = 1u; q < SLICES; ++q) sum += partial[q][o];
+        y[p.y_off + row] = sum;
+    }
+}
+#else
 const uint WG = 64;
 shared float partial[WG];
 
@@ -37,3 +71,4 @@ void main() {
     }
     if (t == 0 && row < p.m) y[p.y_off + row] = partial[0];
 }
+#endif
