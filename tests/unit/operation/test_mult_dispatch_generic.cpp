@@ -14,6 +14,7 @@
 #include <mtl/vec/dense_vector.hpp>
 
 #include <array>
+#include <complex>
 #include <cstddef>
 
 namespace {
@@ -119,6 +120,30 @@ TEST_CASE("mult: a one-column or one-row dense2D product runs as a gemv (#1161)"
         mtl::detail::mult_generic(A, b0, ref);
         mtl::mult(A, b, b);
         for (std::size_t i = 0; i < 5; ++i) CHECK(b(i, 0) == ref(i, 0));
+    }
+    // One row of a type other than the built-in arithmetic ones stays on
+    // the gemm, whose terms are A(0, k) * B(k, c): the gemv would swap the
+    // factors, which a product that does not commute would notice. One
+    // column keeps the gemm's order, and takes the gemv.
+    {
+        using Z = std::complex<double>;
+        mtl::mat::dense2D<Z> a(1, 3), B(3, 2), c(1, 2), A(2, 3), b(3, 1), y(2, 1);
+        for (std::size_t k = 0; k < 3; ++k) {
+            a(0, k) = Z(double(k), 1.0);
+            b(k, 0) = Z(1.0, double(k));
+            for (std::size_t j = 0; j < 2; ++j) {
+                B(k, j) = Z(double(j), double(k));
+                A(j, k) = Z(double(k + j), -1.0);
+            }
+        }
+        dt::reset();
+        mtl::mult(a, B, c);
+        CHECK(dt::count(dt::path::gemm_generic) == 1u);
+        CHECK(dt::count(dt::path::gemv_generic) == 0u);
+        dt::reset();
+        mtl::mult(A, b, y);
+        CHECK(dt::count(dt::path::gemv_generic) == 1u);
+        CHECK(dt::count(dt::path::gemm_generic) == 0u);
     }
     // Two columns and two rows stay on the gemm.
     {

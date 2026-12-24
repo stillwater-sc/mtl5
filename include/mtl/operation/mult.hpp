@@ -1365,7 +1365,12 @@ void mult(const MA& A, const MB& B, MC& C) {
             mult(A, detail::as_vector(B), y);
             return;
         }
-        if constexpr (detail::host_dense2D_v<MA>) {
+        // One row only for built-in arithmetic types: the matrix-vector
+        // kernels form B(k, c) * a(k), the gemm's terms with the factors
+        // swapped, which a scalar type whose product does not commute
+        // would compute differently.
+        if constexpr (detail::host_dense2D_v<MA> && std::is_arithmetic_v<typename MA::value_type> &&
+                      std::is_arithmetic_v<typename MB::value_type>) {
             if (C.num_rows() == 1) {
                 auto y = detail::as_vector(C);
                 mult(detail::transposed_storage(B), detail::as_vector(A), y);

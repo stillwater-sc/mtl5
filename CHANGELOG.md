@@ -9,7 +9,7 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 - **Host: a one-column or one-row `dense2D` product runs as a gemv** (issue 1161, a follow-up of issue 1139).
   - **The cause:** with one column, the generic gemm's i-k-j loop updates one element of C at every k, a chain of loads and stores. At n = 8192 on the Arduino Ventuno, `accel/gemm_col` took 287 ms against 19.9 for `mult(A, x, y)`.
-  - **The change:** `mult(A, B, C)` on host `dense2D`s computes one column of C as `C = A b`, and one row as `Cᵀ = Bᵀ aᵀ`, through the matrix-vector kernels, over the operands' own storage. The sums run in the same order as the generic gemm's. A BLAS build calls `?gemv`, and the native-fast build its SIMD gemv.
+  - **The change:** `mult(A, B, C)` on host `dense2D`s computes one column of C as `C = A b`, and one row as `Cᵀ = Bᵀ aᵀ`, through the matrix-vector kernels, over the operands' own storage. The sums run in the same order as the generic gemm's. A BLAS build calls `?gemv`, and the native-fast build its SIMD gemv. One row takes the route only for built-in arithmetic types, since the gemv swaps the factors of each term.
   - **x86 desktop, n = 4096, `float`:** one column 27 to 109 ms before, depending on the orientations, and 2.7 to 2.8 after, the gemv's time; one row 4.6 to 6.8 ms before, 2.7 to 2.8 after.
 
 - **Vulkan: a product with a few columns or rows runs `sgemmfew.comp`, not the gemm's full tile** (issue 1160, a follow-up of issue 1139).
