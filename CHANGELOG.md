@@ -9,7 +9,7 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 - **Vulkan: a faster `sblockgemv.comp`, and a one-column block product runs it** (issue 1162, a follow-up of issue 1139).
   - **The shader:** 32 invocations now decode a unit of 32 weights together, one weight each, two units at a time per workgroup of 64. They read neighbouring bytes, and the unit's scale bytes are one address for all of them. Before, each invocation decoded a whole unit alone, a unit's length away from its neighbours. Each weight is still decoded and multiplied as before; only the order of the sum changes.
-  - **The route:** `mtl5_vulkan_sblock_gemm` with one column of `Y` calls `mtl5_vulkan_sblock_gemv`, when `W`, `X` and `Y` each fit one binding. `mtl5_vulkan_sblockgemv_submissions` counts the shader's dispatches, for tests.
+  - **The route:** `mtl5_vulkan_sblock_gemm` with one column of `Y` calls `mtl5_vulkan_sblock_gemv`, when `W`, `X` and `Y` each fit one binding and the inner index is at most 2^21. One workgroup sums a row in one dispatch: a Q4_K row of 2^21 took 60 ms on the Adreno, so 2^25, which fits a binding, would near the second after which its driver loses the device. The gemm splits a longer inner index into parts. `mtl5_vulkan_sblockgemv_submissions` counts the shader's dispatches, for tests.
   - **Adreno 623, best of 15, `mult(W, X, Y)` with one column:**
 
     | scheme | 2048 before | 2048 after | 4096 before | 4096 after |

@@ -3133,7 +3133,11 @@ int mtl5_vulkan_sblock_gemm(int scheme, std::size_t m, std::size_t n, std::size_
     if ((scheme < 7 && k % 32 != 0) || w_off % 4 != 0)
         return fail(unsupported, std::string(what) + ": k is not a multiple of 32, or W's offset of 4");
     // One column: X's column and Y are contiguous in either orientation.
-    if (n == 1 && m * row_bytes / m == row_bytes) {
+    // Not past an inner index of 2^21 (review of #1162): one workgroup sums
+    // a row in one dispatch, 60 ms for a Q4_K row of 2^21 on the Adreno 623,
+    // so 2^25, which fits one binding, would near the second after which its
+    // driver loses the device. The gemm splits a long inner index into parts.
+    if (n == 1 && k <= (std::size_t{1} << 21) && m * row_bytes / m == row_bytes) {
         const std::size_t limit = ctx().props.limits.maxStorageBufferRange;
         if (bound_bytes(w_off / 4, w_off / 4 + (m * row_bytes + 3) / 4) <= limit &&
             bound_bytes(x_off / 4, x_off / 4 + k) <= limit && bound_bytes(y_off / 4, y_off / 4 + m) <= limit)

@@ -105,3 +105,28 @@ TEMPLATE_LIST_TEST_CASE("block gemm on Vulkan: one column runs sblockgemv.comp, 
     CHECK(mtl5_vulkan_sblockgemv_submissions() == g);
     CHECK(mismatches(V, hx2, back(Y2)) == 0);
 }
+
+TEST_CASE("block gemm on Vulkan: one column with a long inner index stays on sblockgemm.comp (review of #1162)",
+          "[block_gemm][1162][vulkan]") {
+    // sblockgemv.comp sums a row in one workgroup and one dispatch: a Q4_K
+    // row of 2^21 took 60 ms on the Adreno 623, so 2^25 would near the second
+    // after which its driver loses the device. Past 2^21 the gemm, which
+    // splits the inner index, runs.
+    using namespace block_gemm_cases;
+    block_gemm_backend::require_device();
+    using S = mtl::ggml::q4_k;
+    for (const std::size_t k : {std::size_t{1} << 21, (std::size_t{1} << 21) + S::block_size}) {
+        INFO("k = " << k);
+        const std::size_t blocks = k / S::block_size;
+        const auto bytes = random_blocks<S>(blocks, 41);
+        const mat::block_matrix_view<S> V(1, k, bytes);
+        const mat::block_matrix<S, dev> W(V);
+        const auto hx = random_floats(k, 1, 42);
+        const auto X = on<dev>(hx);
+        fmat<dev> Y(1, 1);
+        const std::size_t g = mtl5_vulkan_sblockgemv_submissions();
+        mtl::mult(W, X, Y);
+        CHECK(mtl5_vulkan_sblockgemv_submissions() - g == (k <= (std::size_t{1} << 21) ? 1u : 0u));
+        CHECK(mismatches(V, hx, back(Y)) == 0);
+    }
+}
