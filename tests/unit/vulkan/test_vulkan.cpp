@@ -8,6 +8,7 @@
 #define MTL5_DISPATCH_TRACE 1
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -15,6 +16,7 @@
 #include <limits>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include <mtl/mtl.hpp>
@@ -280,6 +282,42 @@ TEST_CASE("vulkan: each orientation of mult takes the shader meant for it", "[vu
     CHECK(staged([] { check_gemm<dev, C, R, C>(70, 33, 45); }) == 0);
     CHECK(staged([] { check_gemm<dev, R, R, C>(70, 33, 45); }) == 0);   // C^T, swapped back to C = A B
     CHECK(staged([] { check_gemm<dev, R, C, C>(70, 33, 45); }) == 1);
+}
+
+TEST_CASE("vulkan: a one-column or one-row product runs sgemv.comp when it reads by rows (#1139)",
+          "[vulkan][1139]") {
+    // The gemm shaders' 64 x 128 tiles would compute a whole tile for one
+    // column of C. sgemv reads its matrix by rows fast and by columns slowly,
+    // so C = A b runs it for a row-major A, and C = a^T B for a column-major
+    // B (whose stored rows are B's columns); the other two stay on the gemm.
+    // A column-major C is computed as C^T = B^T A^T, which swaps the two
+    // cases and the operands' orientations with them: the rule is the same.
+    require_vulkan();
+    using R = tag::row_major;
+    using C = tag::col_major;
+    // The sgemv submissions a product makes, and its sgemm submissions.
+    auto shaders = [](auto&& run) {
+        const std::size_t v = mtl5_vulkan_sgemv_submissions(), g = mtl5_vulkan_sgemm_submissions();
+        run();
+        return std::pair{mtl5_vulkan_sgemv_submissions() - v, mtl5_vulkan_sgemm_submissions() - g};
+    };
+    const std::pair<std::size_t, std::size_t> gemv{1, 0};
+    for (const auto [m, k, n] : {std::array<std::size_t, 3>{70, 45, 1}, {1, 45, 70}, {1, 300, 1}, {129, 1, 1}}) {
+        INFO("m = " << m << ", k = " << k << ", n = " << n);
+        // Whether the product runs sgemv, for A and B row-major or not.
+        auto expect = [&](bool a_row, bool b_row) { return (n == 1 && a_row) || (m == 1 && !b_row); };
+        auto ran_gemv = [&](auto&& run) { return shaders(run) == gemv; };
+        CHECK(ran_gemv([&] { check_gemm<dev, R, R, R>(m, k, n); }) == expect(true, true));
+        CHECK(ran_gemv([&] { check_gemm<dev, C, R, R>(m, k, n); }) == expect(false, true));
+        CHECK(ran_gemv([&] { check_gemm<dev, R, C, R>(m, k, n); }) == expect(true, false));
+        CHECK(ran_gemv([&] { check_gemm<dev, C, C, R>(m, k, n); }) == expect(false, false));
+        CHECK(ran_gemv([&] { check_gemm<dev, R, R, C>(m, k, n); }) == expect(true, true));
+        CHECK(ran_gemv([&] { check_gemm<dev, C, R, C>(m, k, n); }) == expect(false, true));
+        CHECK(ran_gemv([&] { check_gemm<dev, R, C, C>(m, k, n); }) == expect(true, false));
+        CHECK(ran_gemv([&] { check_gemm<dev, C, C, C>(m, k, n); }) == expect(false, false));
+    }
+    // Two columns stay on the gemm shaders.
+    CHECK(shaders([] { check_gemm<dev, R, R, R>(70, 45, 2); }).first == 0);
 }
 
 TEST_CASE("vulkan: operands at offsets inside larger buffers", "[vulkan][1022]") {

@@ -27,6 +27,7 @@ std::size_t mtl5_vulkan_submissions();
 double      mtl5_vulkan_set_dispatch_budget(double flops);
 std::size_t mtl5_vulkan_sgemm_submissions();
 std::size_t mtl5_vulkan_sgemm_staged_submissions();
+std::size_t mtl5_vulkan_sgemv_submissions();
 int         mtl5_vulkan_profile(int on);
 int         mtl5_vulkan_profile_supported();
 void        mtl5_vulkan_profile_read(double* gpu_ms, std::size_t* dispatches, double* host_ms);

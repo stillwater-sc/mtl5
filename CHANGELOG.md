@@ -5,6 +5,22 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **Vulkan: a one-column or one-row `mult(A, B, C)` runs `sgemv.comp`, not the gemm shaders** (issue 1139). The gemm shaders compute C in 64 x 128 tiles, so with n = 1 each workgroup did a whole tile's work to keep one column. This is the decoder's one-token product, which ran at 0.2 to 0.5 GFLOP/s on the Adreno 623.
+  - **Which products:** `mtl5_vulkan_sgemm` hands the product to `mtl5_vulkan_sgemv` when sgemv reads the matrix by rows: one column with `A` row-major (C = A b), or one row with `B` column-major (C = a^T B). A column-major C is computed as C^T, which keeps the same rule.
+  - **Which stay on the gemm:** the two transposed cases, because sgemv reading by columns is slower than the gemm on the Adreno (27 ms against 14 at 2048). The quantized `block_matrix` product also stays on `sblockgemm.comp`, because `sblockgemv.comp` is no faster for one column there (Q4_K at 2048: 14.3 ms against 13.6).
+  - **Adreno 623 timings** (best of 15, before and after):
+
+    | product | d = 768 | d = 2048 |
+    |---|---|---|
+    | A b, A row-major | 2.51 → 0.44 ms | 13.7 → 1.33 ms |
+    | a^T B, B column-major | 3.65 → 0.58 ms | 11.4 → 1.81 ms |
+
+    `mtl5_bench`'s `accel/gemm_col` at 4096: 55.4 → 5.9 ms, the same as `gemv`.
+  - **Two columns** still take the full tile: 14.4 ms at 2048. Separate gemvs would win up to about ten columns, but only when B's columns are contiguous, so this PR leaves it.
+  - **Tests and benchmarks:** `mtl5_vulkan_sgemv_submissions()` counts sgemv submissions, so a test checks which shader each orientation runs. `mtl5_bench` has a new `accel/gemm_col` kernel (C = A B with B and C n x 1) on every backend, and the backends page has a section for it.
+
 ### Added
 
 - **Q4_0, Q5_0, F16 and BF16 weights in the GPU block gemv, gemm and row gather** (issue 1138, for the decoder of branes-ai/synapse#100, which ships GGUF weights in these formats).
