@@ -93,3 +93,29 @@ TEST_CASE("gather_rows into a Y over the view's own bytes goes through a tempora
         CHECK(Y(1, j) == weight(0, j));
     }
 }
+
+TEST_CASE("gather_rows into a Y over the tokens reads every token first (#1137)", "[block_gather][1137]") {
+    // A q8_0 table whose row r holds the constant r + 1 (d = 1), and a
+    // dense2D<std::uint32_t> Y whose first elements are the tokens {2, 0}:
+    // row 0 of Y (all 3s) written over tokens[1] would make the second
+    // token read row 3 (all 4s) instead of row 0 (all 1s).
+    const std::size_t rows = 4, cols = 32;
+    std::vector<std::byte> bytes(rows * ggml::q8_0::block_bytes);
+    for (std::size_t r = 0; r < rows; ++r) {
+        const std::size_t o = r * ggml::q8_0::block_bytes;
+        bytes[o]     = std::byte(0x00);   // binary16 1.0 = 0x3c00
+        bytes[o + 1] = std::byte(0x3c);
+        for (std::size_t t = 0; t < 32; ++t) bytes[o + 2 + t] = std::byte(static_cast<unsigned char>(r + 1));
+    }
+    const mat::block_matrix_view<ggml::q8_0> V(rows, cols, bytes);
+    std::vector<std::uint32_t> buf(2 * cols, 0);
+    buf[0] = 2;
+    buf[1] = 0;
+    const std::span<const std::uint32_t> tokens(buf.data(), 2);
+    mat::dense2D<std::uint32_t> Y(2, cols, buf.data());
+    gather_rows(V, tokens, Y);
+    for (std::size_t j = 0; j < cols; ++j) {
+        CHECK(Y(0, j) == 3u);
+        CHECK(Y(1, j) == 1u);
+    }
+}

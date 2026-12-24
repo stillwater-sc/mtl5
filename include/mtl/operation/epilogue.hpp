@@ -108,8 +108,10 @@ void check_epilogue(const MC& C, const VB* b, const MR* R, const char* who) {
 // element of C is read and then written once, so C in place is safe; b or R
 // over C's storage goes through a copy first (see epilogue). Without
 // Activates, act is identity and the activations are not instantiated, so
-// bias_add and residual_add take a type with no exp or erfc.
-template <bool Activates, typename MC, typename VB, typename MR>
+// bias_add and residual_add take a type with no exp or erfc. Only with Tempers
+// is temp read and the logarithm instantiated, so an activation takes a type
+// with no log, and attention_temperature one with no exp or erfc.
+template <bool Activates, bool Tempers, typename MC, typename VB, typename MR>
 void epilogue_host(MC& C, const VB* b, activation act, const MR* R, residual_op rop, const row_temperature* temp) {
     using T  = typename MC::value_type;
     using SR = decltype(C.num_rows());
@@ -119,11 +121,14 @@ void epilogue_host(MC& C, const VB* b, activation act, const MR* R, residual_op 
         // Row i's attention temperature, applied last: the integer quotient
         // floor((pos0 + i) / floor_len), then the logarithm in T.
         T t = math::one<T>();
-        if constexpr (Activates)
+        if constexpr (Tempers)
             if (temp != nullptr) {
                 using std::log;
                 const std::size_t q = (temp->pos0 + static_cast<std::size_t>(i)) / temp->floor_len;
-                t = math::one<T>() + static_cast<T>(temp->scale) * log(static_cast<T>(q) + math::one<T>());
+                // q reaches T through double, as the scale does: a T need
+                // not be constructible from std::size_t.
+                const T tq = static_cast<T>(static_cast<double>(q));
+                t = math::one<T>() + static_cast<T>(temp->scale) * log(tq + math::one<T>());
             }
         for (SC j = 0; j < C.num_cols(); ++j) {
             T v = static_cast<T>(C(i + SR(bc), j + SC(bc)));
@@ -136,14 +141,14 @@ void epilogue_host(MC& C, const VB* b, activation act, const MR* R, residual_op 
                     const T r = static_cast<T>((*R)(i + SR(br), j + SC(br)));
                     v = rop == residual_op::mul ? v * r : v + r;
                 }
-            if constexpr (Activates)
+            if constexpr (Tempers)
                 if (temp != nullptr) v = v * t;
             C(i + SR(bc), j + SC(bc)) = v;
         }
     }
 }
 
-template <bool Activates, typename MC, typename VB, typename MR>
+template <bool Activates, bool Tempers = false, typename MC, typename VB, typename MR>
 void epilogue(MC& C, const VB* b, activation act, const MR* R, const char* who,
               residual_op rop = residual_op::add, const row_temperature* temp = nullptr) {
     check_epilogue(C, b, R, who);
@@ -174,10 +179,10 @@ void epilogue(MC& C, const VB* b, activation act, const MR* R, const char* who,
                         using SB = decltype(b->size());
                         vec::dense_vector<typename VB::value_type> v(b->size());
                         for (SB j = 0; j < b->size(); ++j) v(std::size_t(j)) = (*b)(j);
-                        epilogue_host<Activates>(C, static_cast<const decltype(v)*>(&v), act, r, rop, temp);
+                        epilogue_host<Activates, Tempers>(C, static_cast<const decltype(v)*>(&v), act, r, rop, temp);
                         return;
                     }
-                epilogue_host<Activates>(C, b, act, r, rop, temp);
+                epilogue_host<Activates, Tempers>(C, b, act, r, rop, temp);
             };
             if constexpr (!std::is_void_v<MR>)
                 if (R != nullptr && fused_reads_dest_elsewhere(C, *R)) {
@@ -273,7 +278,7 @@ void attention_temperature(MX& X, std::size_t pos0, double scale, std::size_t fl
     if (floor_len == 0)
         detail::throw_or_abort(std::invalid_argument("mtl::attention_temperature: floor_len must be at least 1"));
     const row_temperature t{pos0, floor_len, scale};
-    detail::epilogue<true>(X, static_cast<const void*>(nullptr), activation::identity,
+    detail::epilogue<false, true>(X, static_cast<const void*>(nullptr), activation::identity,
                            static_cast<const void*>(nullptr), "mtl::attention_temperature", residual_op::add, &t);
 }
 

@@ -44,6 +44,51 @@ struct std::numeric_limits<plain::field> : std::numeric_limits<double> {
     static constexpr bool is_specialized = true;
 };
 
+// An ordered field with exp, erfc, sqrt and tanh but no log (activations, not
+// the temperature), and one with log but no exp or erfc (the temperature,
+// not the activations), for #1137: each path instantiates only its own.
+namespace nolog {
+struct field {
+    double v = 0;
+    constexpr field() = default;
+    constexpr field(int x) : v(x) {}
+    constexpr explicit field(double x) : v(x) {}
+    friend constexpr field operator+(field a, field b) { return field(a.v + b.v); }
+    friend constexpr field operator-(field a, field b) { return field(a.v - b.v); }
+    friend constexpr field operator*(field a, field b) { return field(a.v * b.v); }
+    friend constexpr field operator/(field a, field b) { return field(a.v / b.v); }
+    friend constexpr field operator-(field a) { return field(-a.v); }
+    friend constexpr auto operator<=>(field a, field b) = default;
+    friend field exp(field a) { return field(std::exp(a.v)); }
+    friend field erfc(field a) { return field(std::erfc(a.v)); }
+    friend field sqrt(field a) { return field(std::sqrt(a.v)); }
+    friend field tanh(field a) { return field(std::tanh(a.v)); }
+};
+} // namespace nolog
+template <>
+struct std::numeric_limits<nolog::field> : std::numeric_limits<double> {
+    static constexpr bool is_specialized = true;
+};
+namespace logonly {
+struct field {
+    double v = 0;
+    constexpr field() = default;
+    constexpr field(int x) : v(x) {}
+    constexpr explicit field(double x) : v(x) {}
+    friend constexpr field operator+(field a, field b) { return field(a.v + b.v); }
+    friend constexpr field operator-(field a, field b) { return field(a.v - b.v); }
+    friend constexpr field operator*(field a, field b) { return field(a.v * b.v); }
+    friend constexpr field operator/(field a, field b) { return field(a.v / b.v); }
+    friend constexpr field operator-(field a) { return field(-a.v); }
+    friend constexpr auto operator<=>(field a, field b) = default;
+    friend field log(field a) { return field(std::log(a.v)); }
+};
+} // namespace logonly
+template <>
+struct std::numeric_limits<logonly::field> : std::numeric_limits<double> {
+    static constexpr bool is_specialized = true;
+};
+
 // A writable matrix whose rows are stored apart: no contiguous storage, so
 // every alias check on it answers "may overlap".
 struct row_lists {
@@ -370,4 +415,24 @@ TEST_CASE("attention_temperature scales row i by 1 + scale ln(floor((pos0 + i) /
     mat::dense2D<double> E(0, 3);
     attention_temperature(E, 0, 1.0, 1);
     CHECK_THROWS_AS(attention_temperature(Y, 0, 1.0, 0), std::invalid_argument);
+}
+
+TEST_CASE("epilogue: the activations take a type with no log, the temperature one with no exp (#1137)",
+          "[epilogue][1137]") {
+    mat::dense2D<nolog::field> A(1, 2), R(1, 2);
+    A(0, 0) = nolog::field(1.0);
+    A(0, 1) = nolog::field(-2.0);
+    R(0, 0) = nolog::field(3.0);
+    R(0, 1) = nolog::field(0.5);
+    mat::dense2D<nolog::field> G = A;
+    silu(A);
+    CHECK(std::abs(A(0, 0).v - 1.0 / (1.0 + std::exp(-1.0))) <= 1e-12);
+    gelu(G);
+    glu(G, activation::silu, R);
+    mat::dense2D<logonly::field> X(2, 1);
+    X(0, 0) = logonly::field(2.0);
+    X(1, 0) = logonly::field(2.0);
+    attention_temperature(X, 3, 0.5, 2);   // q = 1, then 2
+    CHECK(std::abs(X(0, 0).v - 2.0 * (1 + 0.5 * std::log(2.0))) <= 1e-12);
+    CHECK(std::abs(X(1, 0).v - 2.0 * (1 + 0.5 * std::log(3.0))) <= 1e-12);
 }

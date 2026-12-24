@@ -1079,7 +1079,7 @@ int mtl5_metal_sblock_gather(int scheme, std::size_t rows, std::size_t cols, std
         // elements from y_off on.
         const std::size_t bytes = rows * row_bytes, y_rs = y_col_major ? 1 : cols, y_cs = y_col_major ? count : 1;
         if (bytes / rows != row_bytes || rows > u32 || cols > u32 - 64 || count > u32 || w_off > u32 ||
-            bytes > u32 - w_off || count * cols / cols != count || y_off / 4 > u32 - count * cols)
+            bytes > u32 - w_off || count > u32 / cols || y_off / 4 > u32 - count * cols)
             return fail(4, "mtl5_metal_sblock_gather: a size or offset exceeds 32 bits");
         id<MTLComputePipelineState> p = pipeline("sblockgather");
         if (p == nil) return 4;

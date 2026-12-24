@@ -20,6 +20,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -62,8 +63,21 @@ inline void check_gather_rows(std::size_t rows, std::size_t cols, std::span<cons
 }
 
 /// The rows decoded into Y, from its own index base; the sizes are checked.
+/// Tokens over Y's storage (a Y of std::uint32_t over them) are copied first,
+/// or a row written would change a token not yet read.
 template <BlockScheme S, typename MY>
 void gather_rows_host(const mat::block_matrix_view<S>& W, std::span<const std::uint32_t> tokens, MY& Y) {
+    if constexpr (contiguous_storage<MY>) {
+        const auto [lo, hi] = storage_bytes(Y);
+        const auto* tlo = reinterpret_cast<const unsigned char*>(tokens.data());
+        const auto* thi = tlo + tokens.size_bytes();
+        const std::less<const unsigned char*> lt;   // a total order, unlike < across objects
+        if (lt(lo, thi) && lt(tlo, hi)) {
+            const std::vector<std::uint32_t> copy(tokens.begin(), tokens.end());
+            gather_rows_host(W, std::span<const std::uint32_t>(copy), Y);
+            return;
+        }
+    }
     using V  = typename MY::value_type;
     using SY = typename MY::size_type;
     constexpr std::size_t b = index_base_of<MY>();
@@ -89,7 +103,8 @@ void gather_rows(const mat::block_matrix_view<S>& W, std::span<const std::uint32
         const auto [lo, hi] = detail::storage_bytes(Y);
         const auto* wlo = reinterpret_cast<const unsigned char*>(W.bytes().data());
         const auto* whi = wlo + W.bytes().size();
-        if (lo < whi && wlo < hi) {
+        const std::less<const unsigned char*> lt;
+        if (lt(lo, whi) && lt(wlo, hi)) {
             mat::dense2D<typename MY::value_type> t(tokens.size(), W.num_cols());
             detail::gather_rows_host(W, tokens, t);
             constexpr std::size_t b = detail::index_base_of<MY>();
@@ -117,7 +132,7 @@ void gather_rows(const mat::block_matrix<S, Space>& W, std::span<const std::uint
         interface::device::block_gather(W, tokens, Y);
     else
 #endif
-        // A block_matrix owns its bytes, so no Y is over them.
+        // A block_matrix owns its bytes, so no Y is over them; tokens may be.
         detail::gather_rows_host(W.view(), tokens, Y);
 }
 
