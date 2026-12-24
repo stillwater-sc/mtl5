@@ -294,6 +294,21 @@ TEST_CASE("causal_attention with O over Q, in double, and its checks (#1137)", "
         for (std::size_t i = 0; i < 2; ++i)
             for (std::size_t j = 0; j < qc; ++j) CHECK(Q(i, j) == O(i, j));
     }
+    SECTION("O under an expression of Q: computed through a temporary") {
+        // 1 * trans(T) reads T lazily; with O = T, a row written first would
+        // change the rows read after it.
+        mat::dense2D<float> T(qc, 2);
+        for (std::size_t i = 0; i < 2; ++i)
+            for (std::size_t j = 0; j < qc; ++j) T(j, i) = Q(i, j);
+        mat::dense2D<float> Want(2, qc);
+        causal_attention(1.0f * trans(T), Kc, Vc, hd, 1, 0.5, Want);
+        // O must be 2 x qc: the expression is over a qc x 2 matrix, so the
+        // output overlays a 2 x qc matrix over T's buffer.
+        mat::dense2D<float> Over(2, qc, T.data());
+        causal_attention(1.0f * trans(T), Kc, Vc, hd, 1, 0.5, Over);
+        for (std::size_t i = 0; i < 2; ++i)
+            for (std::size_t j = 0; j < qc; ++j) CHECK(Over(i, j) == Want(i, j));
+    }
     SECTION("in double, within the binary16 roundings of float's") {
         mat::dense2D<double> Qd(2, qc), Od(2, qc);
         fill(Qd, qv);

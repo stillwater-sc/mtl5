@@ -1572,11 +1572,12 @@ int mtl5_metal_sattention(std::size_t m, std::size_t n_heads, std::size_t n_kv, 
             return fail(4, "mtl5_metal_sattention: head_dim must be 1 .. 256, and n_kv divide n_heads");
         constexpr std::size_t u32 = 0xffffffffu;
         const std::size_t qc = n_heads * hd, row = n_kv * hd, work = m * n_heads;
-        // 32-bit indices: Q's and O's last elements, the caches' last row, and
-        // the (row, head) count plus a grid's step.
+        // 32-bit indices: Q's and O's last elements, the caches' last row, the
+        // (row, head) count plus a grid's step, and the positions plus the
+        // kernel's step of 128, so no loop over them wraps.
         if (m > u32 || qc / hd != n_heads || qc > u32 / m || row / hd != n_kv || max_ctx > u32 / row ||
             q_off / 4 > u32 - m * qc || o_off / 4 > u32 - m * qc || kc_off / 2 > u32 - max_ctx * row ||
-            vc_off / 2 > u32 - max_ctx * row || work > u32 - 65535 || pos0 > u32 - m)
+            vc_off / 2 > u32 - max_ctx * row || work > u32 - 65535 || m > u32 - 128 || pos0 > u32 - 128 - m)
             return fail(4, "mtl5_metal_sattention: a size, offset or position exceeds 32 bits");
         id<MTLComputePipelineState> p = pipeline("sattention");
         if (p == nil) return 4;

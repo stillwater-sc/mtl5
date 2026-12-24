@@ -674,7 +674,8 @@ std::string context::init() {
         !e.empty())
         return e;
     if (std::string e = make_pipeline(mtl5_vulkan_skvappend_spv, sizeof(mtl5_vulkan_skvappend_spv),
-                                      sizeof(kvappend_shape), kvappend_layout, kvappend_pipeline);
+                                      sizeof(kvappend_shape), kvappend_layout, kvappend_pipeline,
+                                      /*c_aliased=*/true);   // caches back to back share a word
         !e.empty())
         return e;
     if (std::string e = make_pipeline(mtl5_vulkan_sattention_spv, sizeof(mtl5_vulkan_sattention_spv),
@@ -2726,9 +2727,10 @@ int mtl5_vulkan_sattention(std::size_t m, std::size_t n_heads, std::size_t n_kv,
     if (ctx().lost.load()) return not_ready(what);   // lost while waiting for the lock
     const std::size_t groups = std::min<std::size_t>(work, ctx().props.limits.maxComputeWorkGroupCount[0]);
     // 32-bit indices: Q's and O's elements, the caches' half index of the
-    // last row read, the (row, head) count plus a grid's step.
+    // last row read, the (row, head) count plus a grid's step, and the
+    // positions plus the shader's step of 128, so no loop over them wraps.
     if (qc / hd != n_heads || row / hd != n_kv || work / m != n_heads || end < pos0 || end > max_ctx ||
-        qc > 0xffffffffu / m || end > 0xffffffffu / row ||
+        qc > 0xffffffffu / m || end > 0xffffffffu / row || end > 0xffffffffu - 128u ||
         !fits_u32({work + groups, q_off / 4, o_off / 4, kc_off / 2 + end * row, vc_off / 2 + end * row}))
         return fail(unsupported, std::string(what) + ": a size, offset or position exceeds 32 bits");
     const auto u32 = [](std::size_t x) { return static_cast<std::uint32_t>(x); };

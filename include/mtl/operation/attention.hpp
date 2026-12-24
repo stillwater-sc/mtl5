@@ -34,7 +34,8 @@
 // head_dim is not 0 and divides the column counts of Q and the caches,
 // n_kv_heads is at least 1 and divides n_heads, and O has Q's shape. An O
 // over Q's or a cache's storage, and caches over K's or V's, are computed
-// through a temporary.
+// through a temporary; so are an O and caches after an input that is an
+// expression, which may read their storage lazily.
 
 #include <algorithm>
 #include <cmath>
@@ -232,9 +233,11 @@ void kv_append(const MK& K, const MV& V, MKc& Kc, MVc& Vc, std::size_t pos0) {
     else
 #endif
     {
-        // A cache over K or V would overwrite values not yet read.
-        if (detail::storage_overlaps(Kc, K) || detail::storage_overlaps(Kc, V) || detail::storage_overlaps(Vc, K)
-            || detail::storage_overlaps(Vc, V)) {
+        // A cache over K or V would overwrite values not yet read. An input
+        // with no storage of its own (an expression) may read a cache lazily,
+        // which storage_overlaps cannot see: it is copied as well.
+        if (!detail::contiguous_storage<MK> || !detail::contiguous_storage<MV> || detail::storage_overlaps(Kc, K)
+            || detail::storage_overlaps(Kc, V) || detail::storage_overlaps(Vc, K) || detail::storage_overlaps(Vc, V)) {
             const auto k = detail::values_of(K);
             const auto v = detail::values_of(V);
             detail::kv_append_host(k, v, Kc, Vc, pos0);
@@ -259,8 +262,12 @@ void causal_attention(const MQ& Q, const MKc& Kc, const MVc& Vc, std::size_t hea
     else
 #endif
     {
-        // An O over an operand would overwrite values not yet read.
-        if (detail::storage_overlaps(O, Q) || detail::storage_overlaps(O, Kc) || detail::storage_overlaps(O, Vc)) {
+        // An O over an operand would overwrite values not yet read. An input
+        // with no storage of its own (an expression such as 2 * trans(A)) may
+        // read O's storage lazily, which storage_overlaps cannot see: O is
+        // computed through the temporary then too.
+        if (!detail::contiguous_storage<MQ> || !detail::contiguous_storage<MKc> || !detail::contiguous_storage<MVc>
+            || detail::storage_overlaps(O, Q) || detail::storage_overlaps(O, Kc) || detail::storage_overlaps(O, Vc)) {
             mat::dense2D<typename MO::value_type> t(Q.num_rows(), Q.num_cols());
             detail::attention_host(Q, Kc, Vc, head_dim, pos0, scale, t);
             constexpr std::size_t bo = detail::index_base_of<MO>();
