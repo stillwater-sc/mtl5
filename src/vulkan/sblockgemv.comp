@@ -5,8 +5,8 @@
 // W is rows x cols, each row row_bytes bytes of encoded blocks from byte
 // 4 * w_off on, as block_matrix stores them; x has cols elements and y rows.
 // scheme is device_block_scheme_v (detail/device_block_schemes.hpp):
-//   0 mxint8, 1 mxfp4 (mat/mx_schemes.hpp), 2 q8_0, 3 q4_k, 4 q6_k
-//   (mat/ggml_schemes.hpp).
+//   0 mxint8, 1 mxfp4 (mat/mx_schemes.hpp), 2 q8_0, 3 q4_k, 4 q6_k,
+//   5 q4_0, 6 q5_0, 7 f16, 8 bf16 (mat/ggml_schemes.hpp).
 // Each weight is decoded as the scheme's host decoder decodes it, inside the
 // shader; the weights are never expanded in memory. W is read as 32-bit
 // words, and a byte taken from its word: the blocks (33, 17, 34, 144 and 210
@@ -15,7 +15,8 @@
 //
 // One workgroup of 64 invocations takes one row, as srowreduce.comp does, a
 // unit of 32 consecutive weights at a time: every scheme's blocks split into
-// such units, which keeps the invocations busy on a row of few large blocks.
+// such units, which keeps the invocations busy on a row of few large blocks;
+// a row of one-element blocks (f16, bf16) may end in a shorter unit.
 // A tree in shared memory sums their shares. The grid is two-dimensional, so
 // rows may exceed the device's limit on workgroups in one dimension. The
 // power-of-two scales and the binary16 ones are built from their bits, as
@@ -64,9 +65,15 @@ float e2m1(uint code) {
     const float v = m[code & 7u];
     return (code & 8u) != 0u ? -v : v;
 }
+float bf16_at(uint i) { return uintBitsToFloat((byte_at(i) | (byte_at(i + 1u) << 8)) << 16); }
+// The 4-bit quant of weight t < 32 of a Q4_0 or Q5_0 block whose quants
+// start at byte qs: the low nibbles are weights 0-15, the high ones 16-31.
+uint nibble(uint qs, uint t) { return t < 16u ? (byte_at(qs + t) & 15u) : (byte_at(qs + t - 16u) >> 4); }
+uint word_at(uint i) { return byte_at(i) | (byte_at(i + 1u) << 8) | (byte_at(i + 2u) << 16) | (byte_at(i + 3u) << 24); }
 
-// The dot of unit u of row r (its weights 32 u to 32 u + 31) with x.
-float unit_dot(uint r, uint u) {
+// The dot of unit u of row r (its weights 32 u to 32 u + n - 1) with x: n is
+// 32, but for a one-element scheme the row's last unit may be shorter.
+float unit_dot(uint r, uint u, uint n) {
     const uint row = r * p.row_bytes;
     const uint xs = p.x_off + 32u * u;
     float acc = 0.0;
@@ -106,6 +113,22 @@ float unit_dot(uint r, uint u) {
             const uint v = (s % 2u == 0u) ? (byte_at(qs + t) & 15u) : (byte_at(qs + t) >> 4);
             acc += (d1 * float(v) - m1) * x[xs + t];
         }
+    } else if (p.scheme == 5u) {   // q4_0: 18-byte blocks of 32
+        const uint b = row + u * 18u;
+        const float d = fp16_at(b);
+        for (uint t = 0u; t < 32u; ++t) acc += (float(int(nibble(b + 2u, t)) - 8) * d) * x[xs + t];
+    } else if (p.scheme == 6u) {   // q5_0: 22-byte blocks of 32
+        const uint b = row + u * 22u;
+        const float d = fp16_at(b);
+        const uint qh = word_at(b + 2u);
+        for (uint t = 0u; t < 32u; ++t)
+            acc += (float(int(nibble(b + 6u, t) | (((qh >> t) & 1u) << 4)) - 16) * d) * x[xs + t];
+    } else if (p.scheme == 7u) {   // f16: one weight in 2 bytes
+        const uint b = row + u * 64u;
+        for (uint t = 0u; t < n; ++t) acc += fp16_at(b + 2u * t) * x[xs + t];
+    } else if (p.scheme == 8u) {   // bf16: one weight in 2 bytes
+        const uint b = row + u * 64u;
+        for (uint t = 0u; t < n; ++t) acc += bf16_at(b + 2u * t) * x[xs + t];
     } else {                       // q6_k: 210-byte blocks of 256, unit = (half h, k)
         const uint b = row + (u / 8u) * 210u;
         const uint rr = u % 8u, h = rr / 4u, k = rr % 4u;
@@ -125,7 +148,7 @@ void main() {
     const uint t = gl_LocalInvocationID.x;
     float acc = 0.0;
     if (r < p.rows)
-        for (uint u = t; u < p.cols / 32u; u += WG) acc += unit_dot(r, u);
+        for (uint u = t; u < (p.cols + 31u) / 32u; u += WG) acc += unit_dot(r, u, min(p.cols - 32u * u, 32u));
     partial[t] = acc;
     barrier();
     for (uint s = WG / 2u; s > 0u; s >>= 1) {

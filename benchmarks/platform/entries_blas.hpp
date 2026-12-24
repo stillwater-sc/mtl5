@@ -252,10 +252,12 @@ problem gemv(size_class c) {
     return p;
 }
 
-/// y = W x for a block-quantized n x n W (#1124): GGML's Q4_K or Q8_0
-/// blocks, decoded as the product reads them. The weights are random bytes
-/// with scales near 1 (no NaN, infinity or subnormal). Bytes are W's encoded
-/// size, about a quarter (Q4_K) or a half (Q8_0) of an f32 gemv's, so the rate
+/// y = W x for a block-quantized n x n W (#1124): GGML's Q4_K, Q8_0, Q4_0,
+/// Q5_0, F16 or BF16 blocks (#1138), decoded as the product reads them. The
+/// weights are random bytes with scales near 1 (no NaN, infinity or
+/// subnormal; F16 and BF16 weights are such values themselves). Bytes are W's
+/// encoded size, about a quarter (Q4_K, Q4_0) to a half (Q8_0, F16, BF16) of
+/// an f32 gemv's, so the rate
 /// shows what the decode costs against the bandwidth it saves. The result is
 /// checked against the decoded weights in long double, as gemv's is.
 template <typename S>
@@ -278,7 +280,11 @@ problem block_gemv(size_class c) {
     for (std::size_t k = 0; k * S::block_bytes < d->bytes.size(); ++k) {
         const std::size_t o = k * S::block_bytes;
         if constexpr (std::is_same_v<S, ggml::q4_k>) { put_scale(o, k); put_scale(o + 2, k + 1); }
-        else put_scale(o, k);
+        else if constexpr (std::is_same_v<S, ggml::bf16>) {   // bfloat16 in [0.25, 2), as the scales (#1138)
+            const auto h = static_cast<std::uint16_t>(((125 + k % 3) << 7) | (k * 37 % 128));
+            d->bytes[o] = std::byte(h & 0xff);
+            d->bytes[o + 1] = std::byte(h >> 8);
+        } else put_scale(o, k);   // the scale d, or an f16 weight itself
     }
     struct St { mat::block_matrix_view<S> V; mat::block_matrix<S> W; vec::dense_vector<float> x, y; };
     const mat::block_matrix_view<S> V(n, n, d->bytes);
@@ -325,7 +331,11 @@ problem block_gemm(size_class c) {
     for (std::size_t k = 0; k * S::block_bytes < d->bytes.size(); ++k) {
         const std::size_t o = k * S::block_bytes;
         if constexpr (std::is_same_v<S, ggml::q4_k>) { put_scale(o, k); put_scale(o + 2, k + 1); }
-        else put_scale(o, k);
+        else if constexpr (std::is_same_v<S, ggml::bf16>) {   // bfloat16 in [0.25, 2), as the scales (#1138)
+            const auto h = static_cast<std::uint16_t>(((125 + k % 3) << 7) | (k * 37 % 128));
+            d->bytes[o] = std::byte(h & 0xff);
+            d->bytes[o + 1] = std::byte(h >> 8);
+        } else put_scale(o, k);   // the scale d, or an f16 weight itself
     }
     struct St { mat::block_matrix_view<S> V; mat::dense2D<float> X, Y; };
     auto s = std::make_shared<St>(St{mat::block_matrix_view<S>(n, n, d->bytes), mat_of<float>(n, t, 4),
@@ -764,6 +774,10 @@ inline void register_all(registry& r) {
     r.add("blas2", "gemv_colmajor", "f32", gemv_colmajor<float>);
     r.add("blas2", "block_gemv", "q4_k", block_gemv<ggml::q4_k>);   // #1124
     r.add("blas2", "block_gemv", "q8_0", block_gemv<ggml::q8_0>);
+    r.add("blas2", "block_gemv", "q4_0", block_gemv<ggml::q4_0>);   // #1138
+    r.add("blas2", "block_gemv", "q5_0", block_gemv<ggml::q5_0>);
+    r.add("blas2", "block_gemv", "f16", block_gemv<ggml::f16>);
+    r.add("blas2", "block_gemv", "bf16", block_gemv<ggml::bf16>);
     r.add("blas2", "symv", "f64", symv<double>, 2);   // v2: one triangle of A in bytes (#745)
     r.add("blas2", "trmv", "f64", trmv<double>);
     r.add("blas2", "trmv", "f32", trmv<float>);
@@ -777,6 +791,8 @@ inline void register_all(registry& r) {
     r.add("blas3", "gemm_strided_batched", "f32", gemm_strided_batched<float>);
     r.add("blas3", "block_gemm", "q4_k", block_gemm<ggml::q4_k>);   // #1124
     r.add("blas3", "block_gemm", "q8_0", block_gemm<ggml::q8_0>);
+    r.add("blas3", "block_gemm", "q4_0", block_gemm<ggml::q4_0>);   // #1138
+    r.add("blas3", "block_gemm", "f16", block_gemm<ggml::f16>);
     r.add("blas3", "gemmt", "f64", gemmt<double>);
     r.add("blas3", "symm",  "f64", symm<double>);
     r.add("blas3", "syrk",  "f64", syrk<double>);

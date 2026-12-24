@@ -38,6 +38,10 @@ std::vector<std::byte> random_blocks(std::size_t blocks, unsigned seed) {
         if constexpr (std::is_same_v<S, ggml::q8_0>) put16(b, o, scale());
         if constexpr (std::is_same_v<S, ggml::q4_k>) { put16(b, o, scale()); put16(b, o + 2, scale()); }
         if constexpr (std::is_same_v<S, ggml::q6_k>) put16(b, o + 208, scale());
+        if constexpr (std::is_same_v<S, ggml::q4_0> || std::is_same_v<S, ggml::q5_0> || std::is_same_v<S, ggml::f16>)
+            put16(b, o, scale());   // d, or the f16 weight itself
+        if constexpr (std::is_same_v<S, ggml::bf16>)   // a normal bfloat16 in [2^-2, 4), either sign
+            put16(b, o, static_cast<std::uint16_t>(((byte(gen) & 1) << 15) | ((125 + byte(gen) % 4) << 7) | (byte(gen) & 0x7f)));
         if constexpr (std::is_same_v<S, mx::mxint8> || std::is_same_v<S, mx::mxfp4>)
             b[o] = std::byte(120 + byte(gen) % 15);
     }
@@ -59,7 +63,7 @@ TEST_CASE("ggml::fp16_to_float decodes binary16 exactly", "[ggml][1124]") {
     CHECK(ggml::fp16_to_float(0x8000) == 0.0f);
 }
 
-using schemes = std::tuple<ggml::q8_0, ggml::q4_k, ggml::q6_k>;
+using schemes = std::tuple<ggml::q8_0, ggml::q4_k, ggml::q6_k, ggml::q4_0, ggml::q5_0, ggml::f16, ggml::bf16>;
 
 TEMPLATE_LIST_TEST_CASE("ggml schemes: decode_element equals decode, bit for bit", "[ggml][1124]", schemes) {
     using S = TestType;
@@ -132,7 +136,56 @@ TEST_CASE("ggml::q6_k decodes a known block", "[ggml][1124]") {
     CHECK(ok);
 }
 
-using all_schemes = std::tuple<mx::mxint8, mx::mxfp4, ggml::q8_0, ggml::q4_k, ggml::q6_k>;
+TEST_CASE("ggml::q4_0 and q5_0 decode known blocks, as ggml's dequantize_row (#1138)", "[ggml][1138]") {
+    // Byte j of the quants holds j in its low nibble and 15 - j in its high.
+    SECTION("q4_0: x = d * (q - 8)") {
+        std::vector<std::byte> b(18);
+        put16(b, 0, 0x3800);   // d = 0.5
+        for (int j = 0; j < 16; ++j) b[2 + j] = std::byte(std::uint8_t(j | ((15 - j) << 4)));
+        std::array<float, 32> y{};
+        ggml::q4_0::decode(b.data(), y.data());
+        bool ok = true;
+        for (int j = 0; j < 16; ++j)
+            ok = ok && y[j] == float(j - 8) * 0.5f && y[j + 16] == float(15 - j - 8) * 0.5f;
+        CHECK(ok);
+    }
+    SECTION("q5_0: x = d * (q - 16), the fifth bits from qh as ggml extracts them") {
+        std::vector<std::byte> b(22);
+        put16(b, 0, 0x3400);   // d = 0.25
+        const std::uint32_t qh = 0xA5C3965Au;
+        for (int i = 0; i < 4; ++i) b[2 + i] = std::byte(std::uint8_t(qh >> (8 * i)));
+        for (int j = 0; j < 16; ++j) b[6 + j] = std::byte(std::uint8_t(j | ((15 - j) << 4)));
+        std::array<float, 32> y{};
+        ggml::q5_0::decode(b.data(), y.data());
+        bool ok = true;
+        for (int j = 0; j < 16; ++j) {
+            // ggml: xh_0 = ((qh >> (j + 0)) << 4) & 0x10, xh_1 = (qh >> (j + 12)) & 0x10.
+            const int xh0 = int(((qh >> j) << 4) & 0x10u), xh1 = int((qh >> (j + 12)) & 0x10u);
+            ok = ok && y[j] == float((j | xh0) - 16) * 0.25f && y[j + 16] == float(((15 - j) | xh1) - 16) * 0.25f;
+        }
+        CHECK(ok);
+    }
+}
+
+TEST_CASE("ggml::f16 and bf16 decode one weight each (#1138)", "[ggml][1138]") {
+    std::vector<std::byte> b(2);
+    put16(b, 0, 0xc000);
+    CHECK(ggml::f16::decode_element(b.data(), 0) == -2.0f);
+    put16(b, 0, 0x0001);   // the smallest binary16 subnormal, kept
+    CHECK(ggml::f16::decode_element(b.data(), 0) == std::ldexp(1.0f, -24));
+    put16(b, 0, 0x3fc0);   // bfloat16 1.5
+    CHECK(ggml::bf16::decode_element(b.data(), 0) == 1.5f);
+    float y = 0.0f;
+    put16(b, 0, 0xff80);   // -inf
+    ggml::bf16::decode(b.data(), &y);
+    CHECK(y == -std::numeric_limits<float>::infinity());
+    CHECK(ggml::bf16_to_float(0x0001) == std::bit_cast<float>(0x00010000u));   // a float subnormal
+    STATIC_REQUIRE(ggml::f16::block_size == 1);
+    STATIC_REQUIRE(ggml::bf16::block_bytes == 2);
+}
+
+using all_schemes = std::tuple<mx::mxint8, mx::mxfp4, ggml::q8_0, ggml::q4_k, ggml::q6_k, ggml::q4_0, ggml::q5_0, ggml::f16,
+                           ggml::bf16>;
 
 TEMPLATE_LIST_TEST_CASE("block_matrix on the host: mult equals the view's", "[block_matrix][1124]", all_schemes) {
     using S = TestType;

@@ -2,7 +2,8 @@
 // MTL5 -- GGML's block-quantization formats as BlockSchemes (#1124).
 //
 // Ported from ggml (MIT License, The ggml authors); see THIRD_PARTY_NOTICES.md.
-// The byte layouts are ggml's block_q8_0, block_q4_K and block_q6_K
+// The byte layouts are ggml's block_q8_0, block_q4_0, block_q5_0, block_q4_K,
+// block_q6_K and its F16 and BF16 element types
 // (ggml/src/ggml-common.h), so a GGUF tensor of these types is viewed in place
 // by block_matrix_view. The decoders follow ggml's dequantize_row_* in
 // ggml/src/ggml-quants.c, including the order of the float operations, so
@@ -10,6 +11,9 @@
 // an add.
 //
 //   q8_0  32 weights in 34 bytes:  x = d * q,                     q in [-128, 127]
+//   q4_0  32 weights in 18 bytes:  x = d * (q - 8),               q in [0, 15]
+//   q5_0  32 weights in 22 bytes:  x = d * (q - 16),              q in [0, 31]
+//   f16   one binary16 weight in 2 bytes, bf16 one bfloat16 weight in 2 bytes
 //   q4_k 256 weights in 144 bytes: x = d * sc[s] * q - dmin * m[s], q in [0, 15],
 //         8 sub-blocks of 32, sc and m 6-bit, packed into 12 bytes
 //   q6_k 256 weights in 210 bytes: x = d * sc[s] * (q - 32),       q 6-bit,
@@ -103,6 +107,97 @@ struct q8_0 {
         const float d = detail::fp16_at(src, 0);
         for (std::size_t j = 0; j < block_size; ++j) dst[j] = static_cast<float>(detail::int8_at(src, 2 + j)) * d;
     }
+};
+
+/// Q4_0: a binary16 scale d, then 16 bytes of 4-bit quants, weight j < 16
+/// the low nibble of byte j and weight j + 16 its high nibble: x = d * (q -
+/// 8). 18 bytes, 32 weights (#1138).
+struct q4_0 {
+    static constexpr std::size_t block_size  = 32;
+    static constexpr std::size_t block_bytes = 2 + 16;
+
+    /// Element j < block_size (asserted, #826).
+    static float decode_element(const std::byte* src, std::size_t j) noexcept {
+        assert(j < block_size);
+        const std::uint8_t byte = detail::byte_at(src, 2 + j % 16);
+        const int q = (j < 16 ? (byte & 0x0f) : (byte >> 4)) - 8;
+        return static_cast<float>(q) * detail::fp16_at(src, 0);
+    }
+    static void decode(const std::byte* src, float* dst) noexcept {
+        const float d = detail::fp16_at(src, 0);
+        for (std::size_t j = 0; j < 16; ++j) {
+            const std::uint8_t byte = detail::byte_at(src, 2 + j);
+            dst[j]      = static_cast<float>((byte & 0x0f) - 8) * d;
+            dst[j + 16] = static_cast<float>((byte >> 4) - 8) * d;
+        }
+    }
+};
+
+/// Q5_0: a binary16 scale d, 4 bytes qh of the quants' fifth bits (weight j's
+/// is bit j of qh, little-endian), then 16 bytes of their low 4 bits, laid out
+/// as Q4_0's: x = d * (q - 16). 22 bytes, 32 weights (#1138).
+struct q5_0 {
+    static constexpr std::size_t block_size  = 32;
+    static constexpr std::size_t block_bytes = 2 + 4 + 16;
+
+    static std::uint32_t high_bits(const std::byte* src) noexcept {
+        return static_cast<std::uint32_t>(detail::byte_at(src, 2)) | (static_cast<std::uint32_t>(detail::byte_at(src, 3)) << 8)
+             | (static_cast<std::uint32_t>(detail::byte_at(src, 4)) << 16)
+             | (static_cast<std::uint32_t>(detail::byte_at(src, 5)) << 24);
+    }
+    /// Element j < block_size (asserted, #826).
+    static float decode_element(const std::byte* src, std::size_t j) noexcept {
+        assert(j < block_size);
+        const std::uint8_t byte = detail::byte_at(src, 6 + j % 16);
+        const int low = j < 16 ? (byte & 0x0f) : (byte >> 4);
+        const int q   = (low | static_cast<int>(((high_bits(src) >> j) & 1u) << 4)) - 16;
+        return static_cast<float>(q) * detail::fp16_at(src, 0);
+    }
+    static void decode(const std::byte* src, float* dst) noexcept {
+        const float         d  = detail::fp16_at(src, 0);
+        const std::uint32_t qh = high_bits(src);
+        for (std::size_t j = 0; j < 16; ++j) {
+            const std::uint8_t byte = detail::byte_at(src, 6 + j);
+            const int x0 = ((byte & 0x0f) | static_cast<int>(((qh >> j) & 1u) << 4)) - 16;
+            const int x1 = ((byte >> 4) | static_cast<int>(((qh >> (j + 16)) & 1u) << 4)) - 16;
+            dst[j]      = static_cast<float>(x0) * d;
+            dst[j + 16] = static_cast<float>(x1) * d;
+        }
+    }
+};
+
+/// F16: one IEEE binary16 weight, little-endian, as GGUF's F16 tensors store
+/// them: a block scheme of one element (#1138).
+struct f16 {
+    static constexpr std::size_t block_size  = 1;
+    static constexpr std::size_t block_bytes = 2;
+
+    static float decode_element(const std::byte* src, std::size_t j) noexcept {
+        assert(j < block_size);
+        static_cast<void>(j);
+        return detail::fp16_at(src, 0);
+    }
+    static void decode(const std::byte* src, float* dst) noexcept { dst[0] = detail::fp16_at(src, 0); }
+};
+
+/// bfloat16 bits to float, exactly: the top half of a binary32, as ggml's
+/// ggml_bf16_to_fp32 widens them (NaN payloads kept).
+constexpr float bf16_to_float(std::uint16_t h) noexcept {
+    return std::bit_cast<float>(static_cast<std::uint32_t>(h) << 16);
+}
+
+/// BF16: one bfloat16 weight, little-endian, as GGUF's BF16 tensors store
+/// them: a block scheme of one element (#1138).
+struct bf16 {
+    static constexpr std::size_t block_size  = 1;
+    static constexpr std::size_t block_bytes = 2;
+
+    static float decode_element(const std::byte* src, std::size_t j) noexcept {
+        assert(j < block_size);
+        static_cast<void>(j);
+        return bf16_to_float(static_cast<std::uint16_t>(detail::byte_at(src, 0) | (detail::byte_at(src, 1) << 8)));
+    }
+    static void decode(const std::byte* src, float* dst) noexcept { dst[0] = decode_element(src, 0); }
 };
 
 /// Q4_K: binary16 d and dmin, 12 bytes of packed 6-bit scales and mins, then

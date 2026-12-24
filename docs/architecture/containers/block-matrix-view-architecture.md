@@ -46,9 +46,11 @@ format specifies them, with `memcpy` for multi-byte fields, never through a
 
 **Which schemes live in MTL5.** The OCP Microscaling (MX) formats are a
 vendor-neutral specification, so two of them ship in-tree as `mtl::mx::mxint8`
-and `mtl::mx::mxfp4`. Three of GGML's formats ship in-tree as well, as
-`mtl::ggml::q8_0`, `q4_k` and `q6_k` (#1124), ported from ggml and pinned to
-the GGUF byte layout. #629 had left GGML's formats with their consumer, since
+and `mtl::mx::mxfp4`. Seven of GGML's formats ship in-tree as well:
+`mtl::ggml::q8_0`, `q4_k` and `q6_k` (#1124), and `q4_0`, `q5_0`, `f16` and
+`bf16` (#1138), ported from ggml and pinned to the GGUF byte layout. `f16` and
+`bf16` are block schemes of one element, so a matrix of either has any column
+count, and the GPU kernels end such a row in a shorter unit of weights. #629 had left GGML's formats with their consumer, since
 llama.cpp defines them rather than a specification. #1124 reversed that so the
 GPU backends can decode the formats inside their own kernels, and a kernel can
 only decode a layout it knows. The other GGML formats stay with their consumer.
@@ -205,7 +207,8 @@ row of a few large Q4_K blocks keeps its threads busy. The kernels are
 `sblockgemv.comp` (Vulkan), the MSL kernel `sblockgemv` (Metal), and
 `mtl5_block_gemv` in the CUDA C++ source that NVRTC and hipRTC compile. They
 cover the schemes `device_block_scheme_v` numbers
-(`detail/device_block_schemes.hpp`): mxint8, mxfp4, q8_0, q4_k and q6_k. Each
+(`detail/device_block_schemes.hpp`): mxint8, mxfp4, q8_0, q4_k, q6_k, q4_0,
+q5_0, f16 and bf16. Each
 GPU sums the products in its own order, so its result agrees with the host's
 to rounding, not bit for bit. The dispatch trace counts
 `block_gemv_{metal,cuda,hip,vulkan}`.
@@ -232,7 +235,7 @@ dispatch budget, as it does `sgemm.comp`'s. The dispatch trace counts
 | `include/mtl/concepts/block_scheme.hpp` | `BlockScheme`, `ElementDecodableScheme` |
 | `include/mtl/mat/block_matrix_view.hpp` | the view, `block_kernels` and its scratch queries, `mult`, `convert`, `operator*` |
 | `include/mtl/mat/mx_schemes.hpp` | `mx::mxint8`, `mx::mxfp4`, `e8m0_to_float`, `e2m1_to_float` |
-| `include/mtl/mat/ggml_schemes.hpp` | `ggml::q8_0`, `ggml::q4_k`, `ggml::q6_k`, `ggml::fp16_to_float` |
+| `include/mtl/mat/ggml_schemes.hpp` | `ggml::q8_0`, `ggml::q4_0`, `ggml::q5_0`, `ggml::q4_k`, `ggml::q6_k`, `ggml::f16`, `ggml::bf16`, `ggml::fp16_to_float`, `ggml::float_to_fp16`, `ggml::bf16_to_float` |
 | `include/mtl/mat/block_matrix.hpp` | `block_matrix<S, Space>`, the owning matrix in a memory space |
 | `include/mtl/operation/block_mult.hpp` | `mult(block_matrix, x, y)`, and the gemm `mult(W, X, Y)` for a view or a `block_matrix`, on the host or a GPU backend |
 | `include/mtl/detail/device_block_schemes.hpp` | `device_block_scheme_v`, the schemes the GPU kernels decode |

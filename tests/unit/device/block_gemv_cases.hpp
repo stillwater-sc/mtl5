@@ -37,7 +37,8 @@ using shrd = memory_space::shared<rt>;
 template <typename Space>
 using fvec = vec::dense_vector<float, vec::parameters<tag::col_major, vec::non_fixed::dimension, tag::on_heap,
                                                       std::size_t, Space>>;
-using schemes = std::tuple<mx::mxint8, mx::mxfp4, ggml::q8_0, ggml::q4_k, ggml::q6_k>;
+using schemes = std::tuple<mx::mxint8, mx::mxfp4, ggml::q8_0, ggml::q4_k, ggml::q6_k, ggml::q4_0, ggml::q5_0, ggml::f16,
+                           ggml::bf16>;
 
 // Device memory the caller owns: the backend's runtime, with no allocator,
 // as a vector over memory another library allocated has. The backend must
@@ -75,6 +76,10 @@ std::vector<std::byte> random_blocks(std::size_t blocks, unsigned seed) {
         if constexpr (std::is_same_v<S, ggml::q8_0>) put16(b, o, scale());
         if constexpr (std::is_same_v<S, ggml::q4_k>) { put16(b, o, scale()); put16(b, o + 2, scale()); }
         if constexpr (std::is_same_v<S, ggml::q6_k>) put16(b, o + 208, scale());
+        if constexpr (std::is_same_v<S, ggml::q4_0> || std::is_same_v<S, ggml::q5_0> || std::is_same_v<S, ggml::f16>)
+            put16(b, o, scale());   // d, or the f16 weight itself
+        if constexpr (std::is_same_v<S, ggml::bf16>)   // a normal bfloat16 in [2^-2, 4), either sign
+            put16(b, o, static_cast<std::uint16_t>(((byte(gen) & 1) << 15) | ((125 + byte(gen) % 4) << 7) | (byte(gen) & 0x7f)));
         if constexpr (std::is_same_v<S, mx::mxint8> || std::is_same_v<S, mx::mxfp4>)
             b[o] = std::byte(120 + byte(gen) % 15);
     }
