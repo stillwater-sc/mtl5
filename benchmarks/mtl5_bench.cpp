@@ -347,6 +347,12 @@ std::string md_cell(const std::string& s) {
     return out;
 }
 
+/// Median of a sorted, non-empty list.
+double median_sorted(const std::vector<double>& v) {
+    const auto n = v.size();
+    return n % 2 ? v[n / 2] : 0.5 * (v[n / 2 - 1] + v[n / 2]);
+}
+
 /// A markdown capability card: one run's machine, build, ceilings and results,
 /// in the form docs/benchmarks/systems.md publishes. Area rows are grouped and
 /// summarized (median and best %roof), so a reader sees where the build reaches
@@ -400,12 +406,12 @@ bool write_card(const std::string& path, const std::string& label, const std::st
         std::sort(pct.begin(), pct.end());
         md << "| " << md_cell(a) << " | " << entries << " | " << std::setprecision(0);
         if (pct.empty()) md << "n/a | n/a";
-        else md << pct[pct.size() / 2] << "% | " << pct.back() << "%";
+        else md << median_sorted(pct) << "% | " << pct.back() << "%";
         md << " | " << failed << " |";
         if (scaled) {
             std::sort(eff.begin(), eff.end());
             if (eff.empty()) md << " n/a |";
-            else md << " " << eff[eff.size() / 2] * 100.0 << "% |";
+            else md << " " << median_sorted(eff) * 100.0 << "% |";
         }
         md << "\n";
     }
