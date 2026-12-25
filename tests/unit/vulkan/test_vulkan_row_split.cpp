@@ -139,18 +139,23 @@ TEST_CASE("row norms on Vulkan: a long row that overflows or underflows is summe
     const auto g = copy_to<dev>(hg);
     const auto b = copy_to<dev>(hb);
     const auto X = copy_to<dev>(H);
-    for (const bool layer : {true, false}) {
-        INFO("layer " << layer);
-        fmat<host> want(4, n);
-        if (layer) row_layer_norm(H, hg, hb, want, 1e-12f);
-        else row_rms_norm(H, hg, want, 1e-12f);
-        fmat<dev> Y(4, n);
-        if (layer) row_layer_norm(X, g, b, Y, 1e-12f);
-        else row_rms_norm(X, g, Y, 1e-12f);
-        const auto got = to_host(Y);
-        INFO("row 0: " << got(0, 0) << " want " << want(0, 0) << "; row 1: " << got(1, 0) << " want " << want(1, 0));
-        CHECK(max_diff(got, want) <= 2e-5);
-    }
+    // With eps = 1e-12, eps outweighs row 1's variance, rescanned or not:
+    // eps = 0 leaves its normalized values near 1, which only the rescan of
+    // its underflowing squares gives (review of #1172).
+    for (const float eps : {1e-12f, 0.0f})
+        for (const bool layer : {true, false}) {
+            INFO("layer " << layer << ", eps " << eps);
+            fmat<host> want(4, n);
+            if (layer) row_layer_norm(H, hg, hb, want, eps);
+            else row_rms_norm(H, hg, want, eps);
+            fmat<dev> Y(4, n);
+            if (layer) row_layer_norm(X, g, b, Y, eps);
+            else row_rms_norm(X, g, Y, eps);
+            const auto got = to_host(Y);
+            INFO("row 0: " << got(0, 0) << " want " << want(0, 0) << "; row 1: " << got(1, 0) << " want "
+                           << want(1, 0));
+            CHECK(max_diff(got, want) <= 2e-5);
+        }
 }
 
 TEST_CASE("row softmax on Vulkan: a long row shared by many workgroups matches the host (#1170)",
