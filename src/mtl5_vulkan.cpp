@@ -140,6 +140,16 @@ std::atomic<std::size_t> transposed_submissions{0};
 /// The sblockgemv.comp dispatches so far, a one-column block gemm's among
 /// them (#1162), for tests of the shader choice.
 std::atomic<std::size_t> sblockgemv_submissions{0};
+/// A row longer than row_block elements is cut into blocks of row_block,
+/// each its own workgroup, in the row norms, the row softmax and the row
+/// reductions (#1170; see srownorm_split.comp): one workgroup a row takes
+/// about 30 ns an element on the Adreno 623, so a row of 2^25 nears the
+/// second after which its driver loses the device. 64 * 1024, srownorm.comp's
+/// block, so that shorter rows keep their one-workgroup shaders and their
+/// results. mtl5_vulkan_set_row_block sets it, for tests.
+std::atomic<std::size_t> row_block{64 * 1024};
+/// The row operations that ran split so far (#1170), for tests of the choice.
+std::atomic<std::size_t> row_split_runs{0};
 /// The widest product (the fewer of its rows and columns) that
 /// mtl5_vulkan_sgemm runs through sgemmfew.comp rather than the gemm shaders
 /// (#1160): one dispatch of up to eight columns. On the Adreno 623 at 2048
@@ -270,6 +280,31 @@ struct rownorm_shape {
     std::uint32_t op;
     float         eps;
 };
+/// The push constants of srownorm_split.comp, srowsoftmax_split.comp and
+/// srowreduce_split.comp (#1170): a row cut into `blocks` blocks of `block`
+/// elements, and the pass to run.
+struct rownorm_split_shape {
+    std::uint32_t m, n;
+    std::uint32_t x_off, x_rs, x_cs;
+    std::uint32_t y_off, y_rs, y_cs;
+    std::uint32_t v_off;   // gamma, or beta in the last stage
+    std::uint32_t op;
+    float         eps;
+    std::uint32_t s_off, block, blocks, stage, round;
+};
+struct rowsoftmax_split_shape {
+    std::uint32_t m, n;
+    std::uint32_t x_off, x_rs, x_cs;
+    std::uint32_t y_off, y_rs, y_cs;
+    std::uint32_t masked, offset;
+    std::uint32_t s_off, block, blocks, stage;
+};
+struct rowreduce_split_shape {
+    std::uint32_t m, n;
+    std::uint32_t a_off, a_rs, a_cs;
+    std::uint32_t r_off, op;
+    std::uint32_t s_off, block, blocks, stage;
+};
 /// The push constants of saxpy2d.comp, srowperm.comp and strsm.comp, the
 /// factorizations' helpers.
 struct axpy_shape {
@@ -337,6 +372,13 @@ struct context {
     VkPipeline                       rownorm_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 rownorm_inplace_layout = VK_NULL_HANDLE;
     VkPipeline                       rownorm_inplace_pipeline = VK_NULL_HANDLE;
+    // A long row shared by many workgroups (#1170).
+    VkPipelineLayout                 rownorm_split_layout = VK_NULL_HANDLE;
+    VkPipeline                       rownorm_split_pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout                 rowsoftmax_split_layout = VK_NULL_HANDLE;
+    VkPipeline                       rowsoftmax_split_pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout                 rowreduce_split_layout = VK_NULL_HANDLE;
+    VkPipeline                       rowreduce_split_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 epilogue_layout = VK_NULL_HANDLE;
     VkPipelineLayout                 blockgemv_layout = VK_NULL_HANDLE;
     VkPipeline                       blockgemv_pipeline = VK_NULL_HANDLE;
@@ -698,6 +740,19 @@ std::string context::init() {
                                       sizeof(rownorm_shape), rownorm_inplace_layout, rownorm_inplace_pipeline);
         !e.empty())
         return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_srownorm_split_spv, sizeof(mtl5_vulkan_srownorm_split_spv),
+                                      sizeof(rownorm_split_shape), rownorm_split_layout, rownorm_split_pipeline);
+        !e.empty())
+        return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_srowsoftmax_split_spv, sizeof(mtl5_vulkan_srowsoftmax_split_spv),
+                                      sizeof(rowsoftmax_split_shape), rowsoftmax_split_layout,
+                                      rowsoftmax_split_pipeline);
+        !e.empty())
+        return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_srowreduce_split_spv, sizeof(mtl5_vulkan_srowreduce_split_spv),
+                                      sizeof(rowreduce_split_shape), rowreduce_split_layout, rowreduce_split_pipeline);
+        !e.empty())
+        return e;
     if (std::string e = make_pipeline(mtl5_vulkan_sepilogue_spv, sizeof(mtl5_vulkan_sepilogue_spv),
                                       sizeof(epilogue_shape), epilogue_layout, epilogue_pipeline);
         !e.empty())
@@ -746,6 +801,9 @@ void context::teardown() {
         vkDestroyPipeline(device, rowsoftmax_inplace_pipeline, nullptr);
         vkDestroyPipeline(device, rownorm_pipeline, nullptr);
         vkDestroyPipeline(device, rownorm_inplace_pipeline, nullptr);
+        vkDestroyPipeline(device, rownorm_split_pipeline, nullptr);
+        vkDestroyPipeline(device, rowsoftmax_split_pipeline, nullptr);
+        vkDestroyPipeline(device, rowreduce_split_pipeline, nullptr);
         vkDestroyPipeline(device, epilogue_pipeline, nullptr);
         vkDestroyPipeline(device, blockgemv_pipeline, nullptr);
         vkDestroyPipeline(device, blockgemm_pipeline, nullptr);
@@ -766,6 +824,9 @@ void context::teardown() {
         vkDestroyPipelineLayout(device, rowsoftmax_inplace_layout, nullptr);
         vkDestroyPipelineLayout(device, rownorm_layout, nullptr);
         vkDestroyPipelineLayout(device, rownorm_inplace_layout, nullptr);
+        vkDestroyPipelineLayout(device, rownorm_split_layout, nullptr);
+        vkDestroyPipelineLayout(device, rowsoftmax_split_layout, nullptr);
+        vkDestroyPipelineLayout(device, rowreduce_split_layout, nullptr);
         vkDestroyPipelineLayout(device, epilogue_layout, nullptr);
         vkDestroyPipelineLayout(device, blockgemv_layout, nullptr);
         vkDestroyPipelineLayout(device, blockgemm_layout, nullptr);
@@ -805,6 +866,12 @@ void context::teardown() {
     rownorm_layout           = VK_NULL_HANDLE;
     rownorm_inplace_pipeline = VK_NULL_HANDLE;
     rownorm_inplace_layout   = VK_NULL_HANDLE;
+    rownorm_split_pipeline    = VK_NULL_HANDLE;
+    rownorm_split_layout      = VK_NULL_HANDLE;
+    rowsoftmax_split_pipeline = VK_NULL_HANDLE;
+    rowsoftmax_split_layout   = VK_NULL_HANDLE;
+    rowreduce_split_pipeline  = VK_NULL_HANDLE;
+    rowreduce_split_layout    = VK_NULL_HANDLE;
     epilogue_pipeline        = VK_NULL_HANDLE;
     epilogue_layout          = VK_NULL_HANDLE;
     blockgemv_pipeline       = VK_NULL_HANDLE;
@@ -1627,9 +1694,13 @@ int kernel_of(VkPipeline pipeline) {
     if (pipeline == c.gemv_pipeline || pipeline == c.gemvt_pipeline) return 2;
     if (pipeline == c.axpy_pipeline) return 3;
     if (pipeline == c.rowperm_pipeline) return 4;
-    if (pipeline == c.rowreduce_pipeline) return 6;
-    if (pipeline == c.rowsoftmax_pipeline || pipeline == c.rowsoftmax_inplace_pipeline) return 7;
-    if (pipeline == c.rownorm_pipeline || pipeline == c.rownorm_inplace_pipeline) return 8;
+    if (pipeline == c.rowreduce_pipeline || pipeline == c.rowreduce_split_pipeline) return 6;
+    if (pipeline == c.rowsoftmax_pipeline || pipeline == c.rowsoftmax_inplace_pipeline ||
+        pipeline == c.rowsoftmax_split_pipeline)
+        return 7;
+    if (pipeline == c.rownorm_pipeline || pipeline == c.rownorm_inplace_pipeline ||
+        pipeline == c.rownorm_split_pipeline)
+        return 8;
     if (pipeline == c.epilogue_pipeline) return 9;
     if (pipeline == c.blockgemv_pipeline) return 10;
     if (pipeline == c.blockgemm_pipeline) return 11;
@@ -1818,6 +1889,146 @@ int axpy_locked(std::size_t m, std::size_t n, strided x, strided y, float alpha,
                 return rc;
         }
     }
+    return 0;
+}
+
+/// A grid of `groups` workgroups in two dimensions, numbered x + y * groups_x
+/// as the row shaders number them; false if the device allows fewer.
+bool row_grid(std::size_t groups, std::uint32_t& gx, std::uint32_t& gy) {
+    const auto&       limits = ctx().props.limits;
+    const std::size_t x = std::min<std::size_t>(groups, limits.maxComputeWorkGroupCount[0]);
+    const std::size_t y = (groups + x - 1) / x;
+    if (y > limits.maxComputeWorkGroupCount[1]) return false;
+    gx = static_cast<std::uint32_t>(x);
+    gy = static_cast<std::uint32_t>(y);
+    return true;
+}
+
+/// The grids of a split row operation (#1170): `blocks` blocks a row, one
+/// workgroup each, and one workgroup a row. Fails, as the one-workgroup
+/// shaders do, when the device has too few workgroups, and when a block index
+/// or the scratch's size exceeds the shaders' 32 bits.
+struct split_grids {
+    std::uint32_t bx = 0, by = 0, rx = 0, ry = 0;
+};
+int split_grids_of(std::size_t m, std::size_t blocks, std::size_t scratch_floats, split_grids& g, const char* what) {
+    if (!fits_u32({m * blocks, scratch_floats}) || !row_grid(m * blocks, g.bx, g.by) || !row_grid(m, g.rx, g.ry))
+        return fail(unsupported, std::string(what) + ": the matrix has more rows than the device has workgroups");
+    return 0;
+}
+
+/// The row norms of a row longer than `block` (#1170), through
+/// srownorm_split.comp: stages 0 to 3 in two rounds, then stage 4, and
+/// stage 5 for the layer norm, recorded together, with scratch for each row's
+/// statistics and each block's sums. X is read through a read-only binding
+/// (Y's elements in place) and Y written through another. The caller holds
+/// the mutex.
+int srow_norm_split_locked(bool layer, std::size_t m, std::size_t n, float eps, const strided& x, const strided& y,
+                           const strided& g, const strided& b, std::size_t block, const char* what) {
+    constexpr std::size_t stats = 8, per_block = 3;   // srownorm_split.comp's STATS and K
+    const std::size_t     blocks = (n + block - 1) / block;
+    const std::size_t     floats = m * stats + m * blocks * per_block;
+    split_grids           grid;
+    if (int rc = split_grids_of(m, blocks, floats, grid, what); rc != 0) return rc;
+    allocation* scratch = new_allocation(floats * sizeof(float), role::device, what);
+    if (scratch == nullptr) return last_code;
+    const allocation_owner scratch_owner{scratch};
+    // After the scratch, so that it waits for the GPU before the scratch is freed.
+    recorder              rec(what);
+    const recording_scope scope(rec);
+    const auto   u32  = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
+    const double work = 4.0 * static_cast<double>(m) * static_cast<double>(n);   // a pass, for the dispatch budget
+    // Stage 5 adds beta to stage 4's Y, which it reads as its X.
+    const auto run = [&](std::uint32_t stage, std::uint32_t round) {
+        const strided& in = stage == 5u ? y : x;
+        const strided& v  = stage == 5u ? b : g;
+        rownorm_split_shape shape{u32(m),     u32(n),      u32(in.off), u32(in.rs),      u32(in.cs), u32(y.off),
+                                  u32(y.rs),  u32(y.cs),   u32(v.off),  layer ? 0u : 1u, eps,        0u,
+                                  u32(block), u32(blocks), stage,       round};
+        const operand v_op   = operand_of(v, 1, n, &shape.v_off);
+        const operand ops[3] = {operand_of({scratch, 0, 0, 1}, 1, floats, &shape.s_off),
+                                operand_of(in, m, n, &shape.x_off), operand_of(y, m, n, &shape.y_off)};
+        const bool    per_row = stage == 1u || stage == 3u;
+        return dispatch_locked(ctx().rownorm_split_pipeline, ctx().rownorm_split_layout, ops, &shape, sizeof shape,
+                               per_row ? grid.rx : grid.bx, per_row ? grid.ry : grid.by, what, per_row ? 0.0 : work,
+                               &v_op);
+    };
+    for (std::uint32_t round = 0; round < 2; ++round)
+        for (std::uint32_t stage = 0; stage < 4; ++stage)
+            if (int rc = run(stage, round); rc != 0) return rc;
+    if (int rc = run(4, 0); rc != 0) return rc;
+    if (layer)
+        if (int rc = run(5, 0); rc != 0) return rc;
+    if (int rc = rec.wait(); rc != 0) return rc;
+    row_split_runs.fetch_add(1);
+    return 0;
+}
+
+/// The row softmax of a row longer than `block` (#1170), through
+/// srowsoftmax_split.comp: its five stages, X read through a read-only
+/// binding (Y's elements in place). The caller holds the mutex.
+int srow_softmax_split_locked(std::size_t m, std::size_t n, bool masked, std::size_t offset, const strided& x,
+                              const strided& y, std::size_t block, const char* what) {
+    constexpr std::size_t stats = 2;   // srowsoftmax_split.comp's STATS
+    const std::size_t     blocks = (n + block - 1) / block;
+    const std::size_t     floats = m * stats + m * blocks;
+    split_grids           grid;
+    if (int rc = split_grids_of(m, blocks, floats, grid, what); rc != 0) return rc;
+    allocation* scratch = new_allocation(floats * sizeof(float), role::device, what);
+    if (scratch == nullptr) return last_code;
+    const allocation_owner scratch_owner{scratch};
+    recorder               rec(what);
+    const recording_scope  scope(rec);
+    const auto   u32  = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
+    const double work = 4.0 * static_cast<double>(m) * static_cast<double>(n);
+    for (std::uint32_t stage = 0; stage < 5; ++stage) {
+        rowsoftmax_split_shape shape{u32(m),          u32(n),   u32(x.off), u32(x.rs), u32(x.cs),
+                                     u32(y.off),      u32(y.rs), u32(y.cs), masked ? 1u : 0u,
+                                     masked ? u32(offset) : 0u, 0u,         u32(block), u32(blocks), stage};
+        const operand ops[3] = {operand_of({scratch, 0, 0, 1}, 1, floats, &shape.s_off),
+                                operand_of(x, m, n, &shape.x_off), operand_of(y, m, n, &shape.y_off)};
+        const bool    per_row = stage == 1u || stage == 3u;
+        if (int rc = dispatch_locked(ctx().rowsoftmax_split_pipeline, ctx().rowsoftmax_split_layout, ops, &shape,
+                                     sizeof shape, per_row ? grid.rx : grid.bx, per_row ? grid.ry : grid.by, what,
+                                     per_row ? 0.0 : work);
+            rc != 0)
+            return rc;
+    }
+    if (int rc = rec.wait(); rc != 0) return rc;
+    row_split_runs.fetch_add(1);
+    return 0;
+}
+
+/// The row reductions of a row longer than `block` (#1170), through
+/// srowreduce_split.comp: each block's, then each row's. The caller holds
+/// the mutex.
+int srow_reduce_split_locked(int op, std::size_t m, std::size_t n, const strided& a, allocation* r, std::size_t r_off,
+                             std::size_t block, const char* what) {
+    const std::size_t blocks = (n + block - 1) / block;
+    const std::size_t floats = m * blocks;
+    split_grids       grid;
+    if (int rc = split_grids_of(m, blocks, floats, grid, what); rc != 0) return rc;
+    allocation* scratch = new_allocation(floats * sizeof(float), role::device, what);
+    if (scratch == nullptr) return last_code;
+    const allocation_owner scratch_owner{scratch};
+    recorder               rec(what);
+    const recording_scope  scope(rec);
+    const auto   u32  = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
+    const double work = 2.0 * static_cast<double>(m) * static_cast<double>(n);
+    for (std::uint32_t stage = 0; stage < 2; ++stage) {
+        rowreduce_split_shape shape{u32(m),     u32(n),          u32(a.off), u32(a.rs), u32(a.cs), u32(r_off),
+                                    u32(op),    0u,              u32(block), u32(blocks), stage};
+        const operand ops[3] = {operand_of(a, m, n, &shape.a_off),
+                                operand_of({scratch, 0, 0, 1}, 1, floats, &shape.s_off),
+                                {r, r_off, r_off + m, &shape.r_off}};
+        if (int rc = dispatch_locked(ctx().rowreduce_split_pipeline, ctx().rowreduce_split_layout, ops, &shape,
+                                     sizeof shape, stage == 0u ? grid.bx : grid.rx, stage == 0u ? grid.by : grid.ry,
+                                     what, stage == 0u ? work : 0.0);
+            rc != 0)
+            return rc;
+    }
+    if (int rc = rec.wait(); rc != 0) return rc;
+    row_split_runs.fetch_add(1);
     return 0;
 }
 
@@ -2393,6 +2604,19 @@ std::size_t mtl5_vulkan_transposed_submissions() { return transposed_submissions
 /// one-column block gemm's included (#1162).
 std::size_t mtl5_vulkan_sblockgemv_submissions() { return sblockgemv_submissions.load(); }
 
+/// For tests: the row norms, row softmaxes and row reductions since the
+/// process started that cut their rows into blocks (#1170).
+std::size_t mtl5_vulkan_row_split_runs() { return row_split_runs.load(); }
+
+/// For tests: rows longer than `block` elements are cut into blocks of
+/// `block`, each its own workgroup (#1170); returns the previous value. A
+/// block that is not a multiple of 64 from 64 to 64 * 1024 changes nothing
+/// and returns 0.
+std::size_t mtl5_vulkan_set_row_block(std::size_t block) {
+    if (block < 64 || block > 64 * 1024 || block % 64 != 0) return 0;
+    return row_block.exchange(block);
+}
+
 /// For tests and measurements: the widest product that runs sgemmfew.comp
 /// (see few_columns_bound); 0 or 1 turns it off. Returns the previous bound.
 std::size_t mtl5_vulkan_set_few_columns(std::size_t bound) { return few_columns_bound.exchange(bound); }
@@ -2620,6 +2844,10 @@ int mtl5_vulkan_srow_reduce(int op, std::size_t m, std::size_t n, int col_major,
         return fail(unsupported, "mtl5_vulkan_srow_reduce: a size or offset exceeds 32 bits");
     std::lock_guard<std::mutex> lock(ctx().mutex);
     if (ctx().lost.load()) return not_ready("mtl5_vulkan_srow_reduce");   // lost while waiting for the lock
+    // A long row: many workgroups (#1170).
+    if (const std::size_t block = row_block.load(); n > block)
+        return srow_reduce_split_locked(op, m, n, {alloc_of(a), a_off / 4, a_rs, a_cs}, alloc_of(r), r_off / 4, block,
+                                        "mtl5_vulkan_srow_reduce");
     // One workgroup per row, on a two-dimensional grid, as in sgemv.
     const std::size_t max_x = ctx().props.limits.maxComputeWorkGroupCount[0];
     const std::size_t gx = std::min(m, max_x), gy = (m + gx - 1) / gx;
@@ -2665,6 +2893,10 @@ int mtl5_vulkan_srow_softmax(std::size_t m, std::size_t n, int masked, std::size
         return fail(unsupported, "mtl5_vulkan_srow_softmax: a size or offset exceeds 32 bits");
     std::lock_guard<std::mutex> lock(ctx().mutex);
     if (ctx().lost.load()) return not_ready("mtl5_vulkan_srow_softmax");   // lost while waiting for the lock
+    // A long row: many workgroups (#1170).
+    if (const std::size_t block = row_block.load(); n > block)
+        return srow_softmax_split_locked(m, n, masked != 0, offset, {alloc_of(x), x_off / 4, x_rs, x_cs},
+                                         {alloc_of(y), y_off / 4, y_rs, y_cs}, block, "mtl5_vulkan_srow_softmax");
     // One workgroup per row, on a two-dimensional grid, as in srow_reduce.
     const std::size_t max_x = ctx().props.limits.maxComputeWorkGroupCount[0];
     const std::size_t gx = std::min(m, max_x), gy = (m + gx - 1) / gx;
@@ -2725,6 +2957,11 @@ int mtl5_vulkan_srow_norm(int layer, std::size_t m, std::size_t n, float eps,
         return fail(unsupported, "mtl5_vulkan_srow_norm: a size or offset exceeds 32 bits");
     std::lock_guard<std::mutex> lock(ctx().mutex);
     if (ctx().lost.load()) return not_ready("mtl5_vulkan_srow_norm");   // lost while waiting for the lock
+    // A long row: many workgroups (#1170).
+    if (const std::size_t block = row_block.load(); n > block)
+        return srow_norm_split_locked(layer != 0, m, n, eps, {alloc_of(x), x_off / 4, x_rs, x_cs},
+                                      {alloc_of(y), y_off / 4, y_rs, y_cs}, {alloc_of(g), g_off / 4, 0, 1},
+                                      {alloc_of(b), b_off / 4, 0, 1}, block, "mtl5_vulkan_srow_norm");
     const std::size_t max_x = ctx().props.limits.maxComputeWorkGroupCount[0];
     const std::size_t gx = std::min(m, max_x), gy = (m + gx - 1) / gx;
     if (gy > ctx().props.limits.maxComputeWorkGroupCount[1])

@@ -1,0 +1,114 @@
+#version 450
+// MTL5 -- the row softmax of srowsoftmax.comp, for a row longer than one
+// block, which many workgroups share (#1170)
+//
+// srowsoftmax.comp gives a row to one workgroup, which on the Adreno 623
+// takes about 25 ns an element: a row of 2^25 would near the second after
+// which the driver loses the device. Here a row is cut into blocks of p.block
+// elements (a multiple of 64, at most 64 * 1024), each its own workgroup,
+// and the passes run as separate dispatches with a barrier between them:
+//
+//   stage 0  each block: its maximum over the row's kept columns;
+//   stage 1  each row: the maximum, from its blocks';
+//   stage 2  each block: the sum of exp(x - max) over its kept columns;
+//   stage 3  each row: the sum, from its blocks';
+//   stage 4  each block: y = exp(x - max) / sum, and 0 past the mask.
+//
+// The arithmetic is srowsoftmax.comp's: the maximum keeps a NaN, and the
+// mask keeps row i's columns j <= i + offset. Only the order of the sum
+// differs.
+//
+// X is read through binding 1, read only, and Y written through binding 2.
+// In place, the host binds Y's elements at both: each element is read before
+// it is written, by the same invocation, and no other invocation of the
+// dispatch touches it. Reading through a read-write binding instead was
+// about 8 times slower on the Adreno 623. Binding 0 is the scratch: STATS
+// floats per row, then one per block of every row.
+layout(local_size_x = 64) in;
+
+layout(std430, set = 0, binding = 0) buffer S_ { float sv[]; };
+layout(std430, set = 0, binding = 1) readonly buffer X_ { float xv[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer Y_ { float yv[]; };
+
+layout(push_constant) uniform Shape {
+    uint m, n;
+    uint x_off, x_rs, x_cs;
+    uint y_off, y_rs, y_cs;
+    uint masked, offset;
+    uint s_off;   // the scratch's first element
+    uint block;   // elements per block
+    uint blocks;  // blocks per row
+    uint stage;
+} p;
+
+const uint WG = 64;
+shared float partial[WG];
+const uint STATS = 2;
+const uint MAX = 0, SUM = 1;
+
+float maxnan(float a, float b) {
+    if (isnan(a)) return a;
+    if (isnan(b)) return b;
+    return max(a, b);
+}
+
+float reduce(float v, bool is_max) {
+    const uint t = gl_LocalInvocationID.x;
+    partial[t] = v;
+    barrier();
+    for (uint s = WG / 2; s > 0; s >>= 1) {
+        if (t < s) partial[t] = is_max ? maxnan(partial[t], partial[t + s]) : partial[t] + partial[t + s];
+        barrier();
+    }
+    const float r = partial[0];
+    barrier();
+    return r;
+}
+
+uint stat(uint row, uint k) { return p.s_off + row * STATS + k; }
+uint part(uint row, uint w) { return p.s_off + p.m * STATS + row * p.blocks + w; }
+
+void main() {
+    const uint idx = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    const uint t = gl_LocalInvocationID.x;
+    const bool per_row = p.stage == 1u || p.stage == 3u;
+    const uint row = per_row ? idx : idx / p.blocks;
+    if (row >= p.m) return;   // the whole workgroup, before any barrier
+    const uint xb = p.x_off + row * p.x_rs;
+    // The kept columns [0, k), as srowsoftmax.comp.
+    const uint k = (p.masked == 0u || p.offset >= p.n || row >= p.n - 1u - p.offset) ? p.n : row + p.offset + 1u;
+
+    if (per_row) {
+        const bool is_max = p.stage == 1u;
+        // A row's first element is always kept: the start of its maximum.
+        float v = is_max ? xv[xb] : 0.0;
+        for (uint w = t; w < p.blocks; w += WG) v = is_max ? maxnan(v, sv[part(row, w)]) : v + sv[part(row, w)];
+        v = reduce(v, is_max);
+        if (t == 0) sv[stat(row, is_max ? MAX : SUM)] = v;
+        return;
+    }
+
+    const uint w = idx - row * p.blocks;
+    const uint j0 = w * p.block;
+    const uint j1 = p.n - j0 > p.block ? j0 + p.block : p.n;
+    const uint kb = min(j1, k);   // the block's kept columns end here
+    if (p.stage == 0u) {
+        float mx = xv[xb];
+        for (uint j = j0 + t; j < kb; j += WG) mx = maxnan(mx, xv[xb + j * p.x_cs]);
+        mx = reduce(mx, true);
+        if (t == 0) sv[part(row, w)] = mx;
+        return;
+    }
+    const float mx = sv[stat(row, MAX)];
+    if (p.stage == 2u) {
+        float s = 0.0;
+        for (uint j = j0 + t; j < kb; j += WG) s += exp(xv[xb + j * p.x_cs] - mx);
+        s = reduce(s, false);
+        if (t == 0) sv[part(row, w)] = s;
+        return;
+    }
+    // Stage 4.
+    const float sum = sv[stat(row, SUM)];
+    const uint yb = p.y_off + row * p.y_rs;
+    for (uint j = j0 + t; j < j1; j += WG) yv[yb + j * p.y_cs] = j < k ? exp(xv[xb + j * p.x_cs] - mx) / sum : 0.0;
+}
