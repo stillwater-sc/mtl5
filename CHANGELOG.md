@@ -92,6 +92,21 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Fixed
 
+- **Vulkan: a long row no longer loses the Adreno's device in the row norms, softmax and reductions** (issue 1170).
+  - **The cause:** `srownorm.comp`, `srowsoftmax.comp` and `srowreduce.comp` give a row to one workgroup of 64 invocations, in one dispatch. On the Adreno 623 the layer norm costs about 30 ns an element that way, so a row of 2^25, which fits one binding, took about a second. The `msm` driver loses the device after about a second, and `vulkan_test_vulkan_row_norm`'s row of 2^25 failed in 3 to 8 of 10 runs.
+  - **The change:** a row longer than 64 * 1024 elements runs new `_split` shaders. Each block of 64 * 1024 is its own workgroup, then one workgroup per row combines the blocks' results, and each pass is its own dispatch. The layer norm's rescan of a row that overflows or underflows also runs on the device: a second round of its passes does work only for the rows that need it. Shorter rows keep the one-workgroup shaders, and their results are unchanged. A long row's sums run in a different order, so its results may change in the last bits.
+  - **Read-only bindings:** every split pass reads its input through a read-only binding, Y's own elements in place, and writes Y through another. On the Adreno 623, reading through a read-write binding was several times slower: 370 ms for a softmax of 2^25 against 47.
+  - **Adreno 623, one row:**
+
+    | elements | layer norm | RMS norm | softmax | row sum |
+    |---|---:|---:|---:|---:|
+    | 2^20 | 31.7 → 3.7 ms | 18.3 → 2.5 ms | 26.1 → 2.4 ms | 7.6 → 0.5 ms |
+    | 2^22 | 126.6 → 11.2 ms | 72.6 → 6.8 ms | 105.1 → 6.1 ms | 30.5 → 1.1 ms |
+    | 2^24 | 506.6 → 43.7 ms | 288.4 → 26.4 ms | 420.8 → 24.0 ms | 121.3 → 4.2 ms |
+    | 2^25 | about 1 s → 86.0 ms | about 580 → 50.9 ms | about 840 → 47.1 ms | about 240 → 8.5 ms |
+
+  - **For tests:** `mtl5_vulkan_set_row_block` sets the block, and `mtl5_vulkan_row_split_runs` counts the operations that ran split. `tests/unit/vulkan/test_vulkan_row_split.cpp` compares every split operation with the host's, in both orientations, in and out of place, with the causal mask, the rescan, and many submissions.
+
 - **`convert`, `project_onto` and `embed_into` take one-based (`f_index`) matrices** (issue 1143).
   - **`convert(src, dst)`** read `src` and wrote `dst` from index 0, which for `f_index` is `to_internal(0) = SIZE_MAX`. With a one-based matrix on either side it threw `std::out_of_range` with bounds checking on, and was undefined behaviour without it. Each side is now addressed from its own index base, by position, as in issue 1142, so a one-based matrix converts into a zero-based one and back. A view of one (`trans(A)`) works too. The out-of-place `convert<T>(src)` still returns a zero-based `dense2D<T>`.
   - **`project_onto` and `embed_into`** (`operation/projection.hpp`): the matrix overloads, scaled and unscaled, took only `dense2D<Source>` with the default parameters. A one-based or column-major source found no overload. They now take any host `dense2D<Source, P>` and return a `dense2D<Target>` with `P`'s orientation and index base, owning its elements. A default `dense2D<Source>` still gives `dense2D<Target>`.
