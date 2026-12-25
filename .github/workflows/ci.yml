@@ -490,7 +490,7 @@ jobs:
           -DMTL5_WITH_VULKAN=ON
 
       - name: Build the Vulkan library and tests
-        run: cmake --build build --parallel 4 --target mtl5_vulkan vulkan_test_vulkan vulkan_test_vulkan_device_lost vulkan_test_vulkan_row_reduce vulkan_test_vulkan_row_softmax vulkan_test_vulkan_row_norm vulkan_test_vulkan_epilogue vulkan_test_vulkan_mult_batched vulkan_test_vulkan_block_gemv vulkan_test_vulkan_block_gemm vulkan_test_vulkan_block_gather vulkan_test_vulkan_rope vulkan_test_vulkan_attention
+        run: cmake --build build --parallel 4 --target mtl5_vulkan vulkan_test_vulkan vulkan_test_vulkan_device_lost vulkan_test_vulkan_row_reduce vulkan_test_vulkan_row_softmax vulkan_test_vulkan_row_norm vulkan_test_vulkan_epilogue vulkan_test_vulkan_mult_batched vulkan_test_vulkan_block_gemv vulkan_test_vulkan_block_gemm vulkan_test_vulkan_block_gather vulkan_test_vulkan_rope vulkan_test_vulkan_attention vulkan_test_vulkan_row_split
 
       - name: Test
         env:
