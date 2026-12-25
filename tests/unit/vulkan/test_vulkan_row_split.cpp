@@ -43,6 +43,15 @@ struct row_block_scope {
     row_block_scope& operator=(const row_block_scope&) = delete;
 };
 
+/// The dispatch budget for one scope, restored after it, a throw included.
+struct dispatch_budget_scope {
+    double previous;
+    explicit dispatch_budget_scope(double flops) : previous(mtl5_vulkan_set_dispatch_budget(flops)) {}
+    ~dispatch_budget_scope() { mtl5_vulkan_set_dispatch_budget(previous); }
+    dispatch_budget_scope(const dispatch_budget_scope&) = delete;
+    dispatch_budget_scope& operator=(const dispatch_budget_scope&) = delete;
+};
+
 /// Entries in about [-4, 4], different in every row.
 template <typename Orientation = tag::row_major>
 fmat<host, Orientation> filled(std::size_t m, std::size_t n, unsigned seed) {
@@ -248,13 +257,15 @@ TEST_CASE("row operations on Vulkan: the split passes give the same result in on
     fmat<dev> Y1(3, 1317), Y2(3, 1317), S1(3, 1317), S2(3, 1317);
     row_layer_norm(X, g, b, Y1, 1e-5f);
     row_softmax(X, S1);
-    // A budget below one pass: each dispatch is its own submission.
-    const double budget = mtl5_vulkan_set_dispatch_budget(1.0);
-    const std::size_t subs = mtl5_vulkan_submissions();
-    row_layer_norm(X, g, b, Y2, 1e-5f);
-    row_softmax(X, S2);
-    const std::size_t many = mtl5_vulkan_submissions() - subs;
-    mtl5_vulkan_set_dispatch_budget(budget);
+    std::size_t many = 0;
+    {
+        // A budget below one pass: each dispatch is its own submission.
+        const dispatch_budget_scope budget(1.0);
+        const std::size_t           subs = mtl5_vulkan_submissions();
+        row_layer_norm(X, g, b, Y2, 1e-5f);
+        row_softmax(X, S2);
+        many = mtl5_vulkan_submissions() - subs;
+    }
     CHECK(many >= 6);   // the norm's six block passes, at least
     CHECK(max_diff(to_host(Y2), to_host(Y1)) == 0.0);
     CHECK(max_diff(to_host(S2), to_host(S1)) == 0.0);
