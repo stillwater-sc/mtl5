@@ -108,6 +108,27 @@ TEST_CASE("self_attention on the device equals the host's (#1148)", "[self_atten
     check_case<shrd, R, R, R, R>(64, 4, 4, 65, 65);
 }
 
+TEST_CASE("self_attention on the device keeps the many small terms of a long weighted sum (#1148)",
+          "[self_attention][1148]" SELF_ATTENTION_TAG) {
+    using namespace self_attention_cases;
+    self_attention_backend::require_device();
+    // As on the host: one key at score 0 and 65536 with 2^-26 of its weight
+    // each, below half an ulp of a float sum near 1, and V all ones, so O is
+    // 1. Added one at a time in float, the small ones vanish and O is about
+    // 1 - 2^-10; in partial sums of 128 positions, only the first partial
+    // sum's 127 are lost, 2^-19 in all.
+    const std::size_t n = 65537;
+    mat_in<float, memory_space::host> HQ(1, 1), HK(n, 1), HV(n, 1);
+    HQ(0, 0) = 1.0f;
+    HK(0, 0) = 0.0f;
+    for (std::size_t j = 1; j < n; ++j) HK(j, 0) = float(-26.0 * std::log(2.0));
+    for (std::size_t j = 0; j < n; ++j) HV(j, 0) = 1.0f;
+    const auto Q = copy_to<dev>(HQ), K = copy_to<dev>(HK), V = copy_to<dev>(HV);
+    auto O = copy_to<dev>(mat_in<float, memory_space::host>(1, 1));
+    self_attention(Q, K, V, 1, 1.0, O);
+    CHECK(std::fabs(to_host(O)(0, 0) - 1.0f) < 1e-5f);
+}
+
 TEST_CASE("self_attention on the device: an O over an operand, and the refusals (#1148)",
           "[self_attention][1148]" SELF_ATTENTION_TAG) {
     using namespace self_attention_cases;

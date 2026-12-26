@@ -722,7 +722,9 @@ struct attention_rows_shape {
 // head), in three passes over the positions: the maximum score, the sum of
 // exp(score - max), then 128 positions at a time, their probabilities in
 // threadgroup memory and each thread's two output elements (hd <= 256)
-// accumulated over them. The library's precise exp.
+// accumulated over them, a partial sum each 128 added to the total, so that
+// a long sum near 1 keeps terms below half its ulp. The library's precise
+// exp.
 template <typename KV>
 inline void attention_rows(device const float* q, device const KV* k, device const KV* v, device float* o,
                            thread const attention_rows_shape& p, uint t, uint g, uint groups,
@@ -750,11 +752,14 @@ inline void attention_rows(device const float* q, device const KV* k, device con
                               : 0.0f;
             threadgroup_barrier(mem_flags::mem_threadgroup);
             const uint cnt = min(n_pos - s0, 128u);
+            float c0 = 0.0f, c1 = 0.0f;
             for (uint j = 0; j < cnt; ++j) {
                 device const KV* vh = vb + (s0 + j) * p.v_rs;
-                if (t < p.hd) acc0 += ps[j] * kv_load(vh, t * p.v_cs);
-                if (t + 128u < p.hd) acc1 += ps[j] * kv_load(vh, (t + 128u) * p.v_cs);
+                if (t < p.hd) c0 += ps[j] * kv_load(vh, t * p.v_cs);
+                if (t + 128u < p.hd) c1 += ps[j] * kv_load(vh, (t + 128u) * p.v_cs);
             }
+            acc0 += c0;
+            acc1 += c1;
             threadgroup_barrier(mem_flags::mem_threadgroup);
         }
         if (t < p.hd) o[p.o_off + i * p.o_rs + (h * p.hd + t) * p.o_cs] = acc0;

@@ -2,9 +2,12 @@
 // attention, checked against a long double reference.
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <random>
+#include <utility>
 #include <stdexcept>
 #include <vector>
 
@@ -75,7 +78,8 @@ double worst(const MO& O, const reference& r) {
     for (std::size_t i = 0; i < r.o.size(); ++i)
         for (std::size_t j = 0; j < r.o[i].size(); ++j) {
             const long double e = std::fabs((long double)O(i + b, j + b) - r.o[i][j]) / (r.mag[i][j] + 1.0L);
-            if (!(e <= w)) w = double(e);   // a NaN is the worst
+            if (std::isnan(e)) return double(e);   // the worst, and no later error may replace it
+            w = std::max(w, double(e));
         }
     return w;
 }
@@ -111,6 +115,36 @@ TEST_CASE("self_attention matches the long double reference (#1148)", "[self_att
         self_attention(Q, K, V, hd, 400.0, O);   // scores up to ~3200: exp alone overflows float
         CHECK(worst(O, attend(Q, K, V, hd, 400.0)) < 1e-5);
     }
+}
+
+TEST_CASE("the test's error measure reports a NaN wherever it is (#1148)", "[self_attention][1148]") {
+    mat::dense2D<float> Q(3, 2), K(3, 2), V(3, 2), O(3, 2);
+    random_fill(Q, 51);
+    random_fill(K, 52);
+    random_fill(V, 53);
+    self_attention(Q, K, V, 2, 1.0, O);
+    const auto r = attend(Q, K, V, 2, 1.0);
+    CHECK(worst(O, r) < 1e-6);
+    for (const auto [i, j] : {std::pair<std::size_t, std::size_t>{0, 0}, {1, 0}, {2, 1}}) {   // first, middle, last
+        mat::dense2D<float> P(O);
+        P(i, j) = std::numeric_limits<float>::quiet_NaN();
+        CHECK(std::isnan(worst(P, r)));
+    }
+}
+
+TEST_CASE("self_attention keeps the many small terms of a long weighted sum (#1148)", "[self_attention][1148]") {
+    // One key at score 0 and 65536 at -26 ln 2: each of those has 2^-26 of
+    // the first one's weight, below half an ulp of a float sum near 1. V is
+    // all ones, so O is the sum of the probabilities, 1. Added one at a time
+    // in float, the small ones vanish and O is about 1 - 2^-10.
+    const std::size_t n = 65537;
+    mat::dense2D<float> Q(1, 1), K(n, 1), V(n, 1), O(1, 1);
+    Q(0, 0) = 1.0f;
+    K(0, 0) = 0.0f;
+    for (std::size_t j = 1; j < n; ++j) K(j, 0) = float(-26.0 * std::log(2.0));
+    for (std::size_t j = 0; j < n; ++j) V(j, 0) = 1.0f;
+    self_attention(Q, K, V, 1, 1.0, O);
+    CHECK(std::fabs(O(0, 0) - 1.0f) < 1e-6f);
 }
 
 TEST_CASE("self_attention is bidirectional: the first query sees the last key (#1148)", "[self_attention][1148]") {

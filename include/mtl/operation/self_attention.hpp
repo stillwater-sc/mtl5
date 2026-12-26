@@ -13,9 +13,10 @@
 // other rows than K and V: each row's result depends on its own query only.
 //
 // The numbers follow llama.cpp's vision encoders without flash attention,
-// as branes-ai/synapse computes them: the scores are dot products in float,
-// ggml_soft_max_ext's softmax sums in double for float, and the
-// probabilities weight V unrounded. causal_attention (#1137) rounds q and
+// as branes-ai/synapse computes them: float products, the probabilities
+// weighting V unrounded. On the host the dot products, the softmax's sum and
+// the weighted sums of V accumulate in double for float, as ggml's scalar
+// paths do. causal_attention (#1137) rounds q and
 // the probabilities to binary16 and reads a binary16 cache; this does
 // neither.
 //
@@ -23,8 +24,9 @@
 // Q, K, V and O are dense2D<float> in its memory, one kernel per backend,
 // the same as causal_attention's built for float K and V and every
 // position; head_dim at most 256 there. Its dot products and sums run in
-// another order, and the sum is in float, so its outputs differ from the
-// host's by a few float roundings of sum_j |p_j V_j|.
+// another order and in float, each weighted sum in partial sums of 128
+// positions, so its outputs differ from the host's by a few float roundings
+// of sum_j |p_j V_j|.
 //
 // Checked in every build (std::invalid_argument): K and V have the same
 // shape, with at least one row; head_dim is not 0 and divides the column
@@ -48,7 +50,6 @@
 #include <mtl/detail/same_object.hpp>
 #include <mtl/interface/device_dispatch.hpp>
 #include <mtl/mat/dense2D.hpp>
-#include <mtl/math/identity.hpp>
 
 #ifdef MTL5_HAS_DEVICE_BACKEND
 #define MTL5_SELF_ATTENTION_DEVICE(...) || interface::device::self_attention_dispatches_v<__VA_ARGS__>
@@ -96,7 +97,10 @@ template <typename MQ, typename MK, typename MV, typename MO>
 void self_attention_host(const MQ& Q, const MK& K, const MV& V, std::size_t hd, double scale, MO& O) {
     using std::exp;
     using T   = typename MO::value_type;
-    using Acc = std::conditional_t<std::is_same_v<T, float>, double, T>;   // ggml's softmax sums float in double
+    // Float sums run in double, as ggml's scalar dot products and softmax
+    // do: a sum over many positions near 1 would lose terms below half its
+    // ulp, 2^-25, one at a time in float.
+    using Acc = std::conditional_t<std::is_same_v<T, float>, double, T>;
     constexpr std::size_t bq = index_base_of<MQ>(), bk = index_base_of<MK>(), bv = index_base_of<MV>();
     constexpr std::size_t bo = index_base_of<MO>();
     using SQ = typename MQ::size_type;
@@ -113,10 +117,10 @@ void self_attention_host(const MQ& Q, const MK& K, const MV& V, std::size_t hd, 
             const std::size_t qo = h * hd, ko = h / group * hd;
             for (std::size_t d = 0; d < hd; ++d) q[d] = T(Q(static_cast<SQ>(i + bq), static_cast<SQ>(qo + d + bq)));
             for (std::size_t j = 0; j < n; ++j) {
-                T dot = math::zero<T>();
+                Acc dot = Acc(0);
                 for (std::size_t d = 0; d < hd; ++d)
-                    dot = dot + q[d] * T(K(static_cast<SK>(j + bk), static_cast<SK>(ko + d + bk)));
-                s[j] = dot * sc;
+                    dot = dot + static_cast<Acc>(q[d] * T(K(static_cast<SK>(j + bk), static_cast<SK>(ko + d + bk))));
+                s[j] = static_cast<T>(dot) * sc;
             }
             T mx = s[0];
             for (std::size_t j = 1; j < n; ++j) mx = std::max(mx, s[j]);
@@ -128,10 +132,10 @@ void self_attention_host(const MQ& Q, const MK& K, const MV& V, std::size_t hd, 
             const T inv = static_cast<T>(Acc(1) / sum);
             for (std::size_t j = 0; j < n; ++j) s[j] = s[j] * inv;
             for (std::size_t d = 0; d < hd; ++d) {
-                T acc = math::zero<T>();
+                Acc acc = Acc(0);
                 for (std::size_t j = 0; j < n; ++j)
-                    acc = acc + s[j] * T(V(static_cast<SV>(j + bv), static_cast<SV>(ko + d + bv)));
-                O(static_cast<SO>(i + bo), static_cast<SO>(qo + d + bo)) = acc;
+                    acc = acc + static_cast<Acc>(s[j] * T(V(static_cast<SV>(j + bv), static_cast<SV>(ko + d + bv))));
+                O(static_cast<SO>(i + bo), static_cast<SO>(qo + d + bo)) = static_cast<T>(acc);
             }
         }
 }

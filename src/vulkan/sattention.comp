@@ -164,10 +164,13 @@ void main() {
             ps[t] = s < n_pos ? rounded(exp(score(s, ko) - mx) * inv) : 0.0;
             barrier();
             const uint cnt = min(n_pos - s0, 128u);
+            float c0 = 0.0, c1 = 0.0;   // a partial sum each 128: a long sum near 1 keeps its small terms
             for (uint j = 0u; j < cnt; ++j) {
-                if (t < p.hd) acc0 += ps[j] * v_at(s0 + j, ko, t);
-                if (t + 128u < p.hd) acc1 += ps[j] * v_at(s0 + j, ko, t + 128u);
+                if (t < p.hd) c0 += ps[j] * v_at(s0 + j, ko, t);
+                if (t + 128u < p.hd) c1 += ps[j] * v_at(s0 + j, ko, t + 128u);
             }
+            acc0 += c0;
+            acc1 += c1;
             barrier();
         }
         if (t < p.hd) ov[p.o_off + i * p.o_rs + (h * p.hd + t) * p.o_cs] = acc0;

@@ -980,7 +980,8 @@ __device__ float mtl5_attention_score(const float* qs, const KV* kh, unsigned lo
 // passes over the positions, each thread a strided share: the maximum
 // score; the sum of exp(score - max); then, 128 positions at a time, their
 // probabilities into shared memory and each thread's output elements (hd <=
-// 256: two each) accumulated over them.
+// 256: two each) accumulated over them, a partial sum each 128 added to the
+// total, so that a long sum near 1 keeps terms below half its ulp.
 template <typename KV>
 __device__ void mtl5_attention_rows(const float* q, const KV* k, const KV* v, float* o, unsigned long long m,
                                     unsigned long long n_heads, unsigned long long n_kv, unsigned long long hd,
@@ -1014,11 +1015,14 @@ __device__ void mtl5_attention_rows(const float* q, const KV* k, const KV* v, fl
                               : 0.0f;
             __syncthreads();
             const unsigned long long cnt = n_pos - p0 < 128ull ? n_pos - p0 : 128ull;
+            float c0 = 0.0f, c1 = 0.0f;
             for (unsigned long long j = 0; j < cnt; ++j) {
                 const KV* vh = vb + (p0 + j) * v_rs;
-                if (t < hd) acc0 += ps[j] * mtl5_kv_load(vh, t * v_cs);
-                if (t + 128 < hd) acc1 += ps[j] * mtl5_kv_load(vh, (t + 128) * v_cs);
+                if (t < hd) c0 += ps[j] * mtl5_kv_load(vh, t * v_cs);
+                if (t + 128 < hd) c1 += ps[j] * mtl5_kv_load(vh, (t + 128) * v_cs);
             }
+            acc0 += c0;
+            acc1 += c1;
             __syncthreads();
         }
         if (t < hd) o[i * o_rs + (h * hd + t) * o_cs] = acc0;
