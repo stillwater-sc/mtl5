@@ -639,6 +639,38 @@ kernel void spixelshuffle(device const float* x [[buffer(0)]], device float* y [
     }
 }
 
+struct addrows_shape {
+    uint m, n, x_off, x_rs, x_cs, t_off, t_rs, t_cs, y_off, y_rs, y_cs, y_col_major;
+};
+
+// y(i, j) = x(i, j) + t(i, j) for the m x n x and y (mtl::add_rows, #1148):
+// t is the table, of at least m rows. One thread an element of y, in a
+// grid-stride loop in y's storage order. Metal assumes that separate buffer
+// arguments do not alias (see srowsoftmax_inplace), so saddrows takes a y
+// that overlaps neither x nor t, and y the same elements as x or as t runs
+// saddrows_inplace on the one buffer: y = y + the other operand, at t's
+// offset and strides, read and then written by the same thread. The sum is
+// the same either way round.
+kernel void saddrows_inplace(device const float* o [[buffer(1)]], device float* y [[buffer(2)]],
+                             constant addrows_shape& p [[buffer(3)]],
+                             uint gid [[thread_position_in_grid]], uint threads [[threads_per_grid]]) {
+    const uint total = p.m * p.n;
+    for (uint k = gid; k < total; k += threads) {
+        const uint i = p.y_col_major != 0u ? k % p.m : k / p.n, j = p.y_col_major != 0u ? k / p.m : k % p.n;
+        const uint at = p.y_off + i * p.y_rs + j * p.y_cs;
+        y[at] = y[at] + o[p.t_off + i * p.t_rs + j * p.t_cs];
+    }
+}
+kernel void saddrows(device const float* x [[buffer(0)]], device const float* t [[buffer(1)]],
+                     device float* y [[buffer(2)]], constant addrows_shape& p [[buffer(3)]],
+                     uint gid [[thread_position_in_grid]], uint threads [[threads_per_grid]]) {
+    const uint total = p.m * p.n;
+    for (uint k = gid; k < total; k += threads) {
+        const uint i = p.y_col_major != 0u ? k % p.m : k / p.n, j = p.y_col_major != 0u ? k / p.m : k % p.n;
+        y[p.y_off + i * p.y_rs + j * p.y_cs] = x[p.x_off + i * p.x_rs + j * p.x_cs] + t[p.t_off + i * p.t_rs + j * p.t_cs];
+    }
+}
+
 struct attention_shape {
     uint  m, n_heads, n_kv, hd, pos0, q_off, q_rs, q_cs, o_off, o_rs, o_cs, kc_off, vc_off;
     float scale;
@@ -1192,6 +1224,33 @@ kernel void sblockgather(device const uchar* w [[buffer(0)]], device const uint*
     for (uint j = t; j < p.cols; j += 64u) y[p.y_off + g * p.y_rs + j * p.y_cs] = bg_weight(p.scheme, row, j);
 }
 
+// Y(i, :) = X(i, :) + row i of W, decoded (mtl::add_rows, #1148), as the
+// CUDA and HIP kernel mtl5_block_add_rows computes it. Each weight is decoded
+// by bg_weight, as sblockgather decodes it; one threadgroup a row. X and Y
+// are m x cols, addressed by an element offset and a row and a column
+// stride. Y may be X: each element is read before it is written, by its own
+// thread. Y the same elements as X runs sblockaddrows_inplace, on the one
+// buffer (Metal assumes that separate buffer arguments do not alias).
+struct blockaddrows_shape { uint scheme, m, cols, row_bytes, w_off, x_off, x_rs, x_cs, y_off, y_rs, y_cs; };
+kernel void sblockaddrows_inplace(device const uchar* w [[buffer(0)]], device float* y [[buffer(2)]],
+                                  constant blockaddrows_shape& p [[buffer(3)]],
+                                  uint g [[threadgroup_position_in_grid]], uint t [[thread_position_in_threadgroup]]) {
+    if (g >= p.m) return;
+    device const uchar* row = w + p.w_off + g * p.row_bytes;
+    for (uint j = t; j < p.cols; j += 64u) {
+        const uint at = p.y_off + g * p.y_rs + j * p.y_cs;
+        y[at] = y[at] + bg_weight(p.scheme, row, j);
+    }
+}
+kernel void sblockaddrows(device const uchar* w [[buffer(0)]], device const float* x [[buffer(1)]],
+                          device float* y [[buffer(2)]], constant blockaddrows_shape& p [[buffer(3)]],
+                          uint g [[threadgroup_position_in_grid]], uint t [[thread_position_in_threadgroup]]) {
+    if (g >= p.m) return;
+    device const uchar* row = w + p.w_off + g * p.row_bytes;
+    for (uint j = t; j < p.cols; j += 64u)
+        y[p.y_off + g * p.y_rs + j * p.y_cs] = x[p.x_off + g * p.x_rs + j * p.x_cs] + bg_weight(p.scheme, row, j);
+}
+
 // Y (m x n) = W (m x k) X (k x n) for block-quantized W (#1124), as the
 // CUDA and HIP kernel mtl5_block_gemm computes it: a threadgroup of 256
 // threads a 32 x 32 tile of Y, decoding the tile's weights into threadgroup
@@ -1299,6 +1358,12 @@ struct attention_shape {
 };
 struct pixelshuffle_shape {
     std::uint32_t m, n, x_off, x_rs, x_cs, y_off, y_rs, y_cs, grid_w, s, y_col_major;
+};
+struct addrows_shape {
+    std::uint32_t m, n, x_off, x_rs, x_cs, t_off, t_rs, t_cs, y_off, y_rs, y_cs, y_col_major;
+};
+struct blockaddrows_shape {
+    std::uint32_t scheme, m, cols, row_bytes, w_off, x_off, x_rs, x_cs, y_off, y_rs, y_cs;
 };
 
 /// The pipeline of a kernel in kernels_msl, compiled at its first use; nil,
@@ -2105,6 +2170,103 @@ int mtl5_metal_spixel_shuffle(std::size_t m, std::size_t n, int x_col_major, con
         [enc setBuffer:buffer_of(y) offset:0 atIndex:1];
         [enc setBytes:&shape length:sizeof shape atIndex:2];
         [enc dispatchThreadgroups:MTLSizeMake(threads / 256, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        [enc endEncoding];
+        return run(cb, what);
+    }
+}
+
+int mtl5_metal_sadd_rows(std::size_t m, std::size_t n, int x_col_major, const void* x, std::size_t x_off,
+                         std::size_t t_rows, int t_col_major, const void* t, std::size_t t_off, int y_col_major,
+                         void* y, std::size_t y_off) {
+    @autoreleasepool {
+        const char* what = "mtl5_metal_sadd_rows";
+        if (m == 0 || n == 0) return 0;
+        if (t_rows < m) return fail(4, "mtl5_metal_sadd_rows: the table has fewer rows than X");
+        constexpr std::size_t u32 = 0xffffffffu;
+        const std::size_t total = m * n, threads = std::min<std::size_t>((total + 255) / 256, 65535) * 256;
+        // The kernel's indices are 32-bit: the element count plus a grid's
+        // step, and each operand's last element.
+        if (m > u32 || n > u32 || total / n != m || total > u32 - threads || t_rows > u32 / n ||
+            x_off / 4 > u32 - total || y_off / 4 > u32 - total || t_off / 4 > u32 - t_rows * n)
+            return fail(4, "mtl5_metal_sadd_rows: a size or offset exceeds 32 bits");
+        // y the same elements as x, or as t: the in-place kernel, with the
+        // other operand in t's place.
+        const bool y_is_x = x == y && x_off == y_off && x_col_major == y_col_major;
+        const bool y_is_t = t == y && t_off == y_off && t_col_major == y_col_major && (t_col_major == 0 || t_rows == m);
+        if (y_is_x && y_is_t) return fail(4, "mtl5_metal_sadd_rows: y is both x and t");
+        id<MTLComputePipelineState> p = pipeline(y_is_x || y_is_t ? "saddrows_inplace" : "saddrows");
+        if (p == nil) return 4;
+        const auto u = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
+        const void*       o      = y_is_t ? x : t;   // the operand read through buffer 1 in place
+        const std::size_t o_off  = y_is_t ? x_off : t_off;
+        const std::size_t o_rs   = y_is_t ? (x_col_major ? 1 : n) : (t_col_major ? 1 : n);
+        const std::size_t o_cs   = y_is_t ? (x_col_major ? m : 1) : (t_col_major ? t_rows : 1);
+        const addrows_shape shape{u(m),
+                                  u(n),
+                                  u(x_off / 4),
+                                  u(x_col_major ? 1 : n),
+                                  u(x_col_major ? m : 1),
+                                  u(o_off / 4),
+                                  u(o_rs),
+                                  u(o_cs),
+                                  u(y_off / 4),
+                                  u(y_col_major ? 1 : n),
+                                  u(y_col_major ? m : 1),
+                                  u(y_col_major ? 1 : 0)};
+        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        if (cb == nil) return fail(5, what);
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        if (enc == nil) return fail(5, what);
+        [enc setComputePipelineState:p];
+        if (!y_is_x && !y_is_t) [enc setBuffer:buffer_of(x) offset:0 atIndex:0];
+        [enc setBuffer:buffer_of(o) offset:0 atIndex:1];
+        [enc setBuffer:buffer_of(y) offset:0 atIndex:2];
+        [enc setBytes:&shape length:sizeof shape atIndex:3];
+        [enc dispatchThreadgroups:MTLSizeMake(threads / 256, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        [enc endEncoding];
+        return run(cb, what);
+    }
+}
+
+int mtl5_metal_sblock_add_rows(int scheme, std::size_t m, std::size_t cols, std::size_t row_bytes, const void* w,
+                               std::size_t w_off, int x_col_major, const void* x, std::size_t x_off,
+                               int y_col_major, void* y, std::size_t y_off) {
+    @autoreleasepool {
+        const char* what = "mtl5_metal_sblock_add_rows";
+        if (scheme < 0 || scheme > 8) return fail(4, "mtl5_metal_sblock_add_rows: no kernel decodes the scheme");
+        if (m == 0 || cols == 0) return 0;
+        constexpr std::size_t u32 = 0xffffffffu;
+        // The kernel's indices are 32-bit: W's bytes from w_off on over the m
+        // rows read, and X's and Y's elements from their offsets on.
+        const std::size_t bytes = m * row_bytes, total = m * cols;
+        if (bytes / m != row_bytes || total / m != cols || m > u32 || cols > u32 - 64 || w_off > u32 ||
+            bytes > u32 - w_off || total > u32 || x_off / 4 > u32 - total || y_off / 4 > u32 - total)
+            return fail(4, "mtl5_metal_sblock_add_rows: a size or offset exceeds 32 bits");
+        const bool in_place = x == y && x_off == y_off && x_col_major == y_col_major;
+        id<MTLComputePipelineState> p = pipeline(in_place ? "sblockaddrows_inplace" : "sblockaddrows");
+        if (p == nil) return 4;
+        const auto u = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
+        const blockaddrows_shape shape{u(scheme),
+                                       u(m),
+                                       u(cols),
+                                       u(row_bytes),
+                                       u(w_off),
+                                       u(x_off / 4),
+                                       u(x_col_major ? 1 : cols),
+                                       u(x_col_major ? m : 1),
+                                       u(y_off / 4),
+                                       u(y_col_major ? 1 : cols),
+                                       u(y_col_major ? m : 1)};
+        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        if (cb == nil) return fail(5, what);
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        if (enc == nil) return fail(5, what);
+        [enc setComputePipelineState:p];
+        [enc setBuffer:buffer_of(w) offset:0 atIndex:0];
+        if (!in_place) [enc setBuffer:buffer_of(x) offset:0 atIndex:1];
+        [enc setBuffer:buffer_of(y) offset:0 atIndex:2];
+        [enc setBytes:&shape length:sizeof shape atIndex:3];
+        [enc dispatchThreadgroups:MTLSizeMake(m, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
         [enc endEncoding];
         return run(cb, what);
     }

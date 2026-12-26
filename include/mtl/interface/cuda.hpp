@@ -1230,6 +1230,95 @@ void pixel_shuffle(const MX& X, std::size_t grid_w, std::size_t s, MY& Y) {
     detail::finish("pixel shuffle");
 }
 
+/// Whether add_rows(X, T, Y) runs on CUDA for a dense table (#1148): X, T and
+/// Y dense2D of one value type, float or double, in CUDA memory the GPU
+/// reads.
+template <typename MX, typename MT, typename MY>
+inline constexpr bool add_rows_dispatches_v = [] {
+    if constexpr (detail::is_cuda_dense2D<MX>::value && detail::is_cuda_dense2D<MT>::value &&
+                  detail::is_cuda_dense2D<MY>::value)
+        return detail::same_value_v<MX, MT> && detail::same_value_v<MX, MY>;
+    else
+        return false;
+}();
+
+namespace detail {
+/// Whether a result Y must go through a temporary because it shares storage
+/// with operand A, other than by being A (#1148).
+template <typename MY, typename A>
+bool overlaps_other(const MY& Y, const A& a) {
+    return static_cast<const void*>(&Y) != static_cast<const void*>(&a) && shares_storage(Y, a);
+}
+} // namespace detail
+
+/// Y(i, :) = X(i, :) + T(i, :) on the GPU, through MTL5's kernel
+/// (device_kernel_source.hpp). The caller (mtl::add_rows) has checked the
+/// shapes, and that X has rows and columns. Y may be X or T; any other Y
+/// that shares storage with them is written to a temporary first.
+template <typename MX, typename MT, typename MY>
+void add_rows(const MX& X, const MT& T, MY& Y) {
+    using V = typename MY::value_type;
+    if (detail::overlaps_other(Y, X) || detail::overlaps_other(Y, T)) {
+        detail::temporary_of_t<MY> t(Y.num_rows(), Y.num_cols());
+        ::mtl::interface::cuda::add_rows(X, T, t);   // qualified: ADL finds mtl::add_rows
+        ::mtl::copy(t, Y);
+        return;
+    }
+    unsigned long long m = static_cast<std::size_t>(X.num_rows()), n = static_cast<std::size_t>(X.num_cols());
+    if (m == 0 || n == 0) return;
+    const unsigned long long tm = static_cast<std::size_t>(T.num_rows());
+    unsigned long long xrs = detail::row_major_v<MX> ? n : 1, xcs = detail::row_major_v<MX> ? 1 : m;
+    unsigned long long trs = detail::row_major_v<MT> ? n : 1, tcs = detail::row_major_v<MT> ? 1 : tm;
+    unsigned long long yrs = detail::row_major_v<MY> ? n : 1, ycs = detail::row_major_v<MY> ? 1 : m;
+    unsigned           y_col_major = detail::row_major_v<MY> ? 0u : 1u;
+    const V* x = X.data();
+    const V* t = T.data();
+    V*       y = Y.data();
+    void* args[] = {&x, &t, &y, &m, &n, &xrs, &xcs, &trs, &tcs, &yrs, &ycs, &y_col_major};
+    const unsigned long long total = m * n;
+    const unsigned long long blocks64 = (total + interface::detail::row_reduce_threads - 1) / interface::detail::row_reduce_threads;
+    const unsigned blocks = static_cast<unsigned>(blocks64 < (1ull << 20) ? blocks64 : (1ull << 20));
+    detail::launch(std::is_same_v<V, float> ? "mtl5_sadd_rows" : "mtl5_dadd_rows", blocks,
+                   interface::detail::row_reduce_threads, args);
+    detail::finish("add rows");
+}
+
+/// Whether add_rows(X, T, Y) runs on CUDA for a block-quantized table (#1148):
+/// T a block_matrix in CUDA memory in a scheme the kernels decode, X and Y
+/// dense2D<float> there, of either orientation.
+template <typename MX, typename W, typename MY>
+inline constexpr bool block_add_rows_dispatches_v =
+    detail::is_cuda_block_matrix<W>::value && detail::is_cuda_float_dense2D_v<MX> && detail::is_cuda_float_dense2D_v<MY>;
+
+/// Y(i, :) = X(i, :) + row i of T, decoded, on the GPU, through MTL5's kernel
+/// mtl5_block_add_rows (device_kernel_source.hpp), which decodes each weight
+/// as mtl5_block_gather does. The caller (mtl::add_rows) has checked the
+/// shapes. Y may be X; any other Y that shares storage with X or with the
+/// table's bytes is written to a temporary first.
+template <typename MX, typename W, typename MY>
+void block_add_rows(const MX& X, const W& T, MY& Y) {
+    // The table's bytes too: a row decoded after Y's writes would read them.
+    if (detail::overlaps_other(Y, X) || detail::shares_storage(Y, T.bytes())) {
+        detail::temporary_of_t<MY> t(Y.num_rows(), Y.num_cols());
+        ::mtl::interface::cuda::block_add_rows(X, T, t);
+        ::mtl::copy(t, Y);
+        return;
+    }
+    unsigned long long m = static_cast<std::size_t>(X.num_rows()), cols = static_cast<std::size_t>(X.num_cols());
+    if (m == 0 || cols == 0) return;
+    unsigned scheme = static_cast<unsigned>(::mtl::detail::device_block_scheme_v<typename W::scheme_type>);
+    unsigned long long row_bytes = T.blocks_per_row() * W::block_bytes;
+    unsigned long long x_rs = detail::row_major_v<MX> ? cols : 1, x_cs = detail::row_major_v<MX> ? 1 : m;
+    unsigned long long y_rs = detail::row_major_v<MY> ? cols : 1, y_cs = detail::row_major_v<MY> ? 1 : m;
+    const unsigned char* w = T.bytes().data();
+    const float* px = X.data();
+    float*       py = Y.data();
+    void* args[] = {&scheme, &w, &px, &py, &m, &cols, &row_bytes, &x_rs, &x_cs, &y_rs, &y_cs};
+    const unsigned blocks = static_cast<unsigned>(m < 65536ull ? m : 65536ull);
+    detail::launch("mtl5_block_add_rows", blocks, interface::detail::row_reduce_threads, args);
+    detail::finish("block add rows");
+}
+
 namespace detail {
 template <typename M>
 inline constexpr bool cuda_float_dense2D_v = [] {

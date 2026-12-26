@@ -87,6 +87,18 @@ int         mtl5_vulkan_skv_append(std::size_t m, std::size_t c, int k_col_major
 int         mtl5_vulkan_spixel_shuffle(std::size_t m, std::size_t n, int x_col_major, const void* x,
                                        std::size_t x_off, int y_col_major, void* y, std::size_t y_off,
                                        std::size_t grid_w, std::size_t s);
+// y(i, j) = x(i, j) + t(i, j) for the m x n x and y (mtl::add_rows, #1148):
+// t has t_rows >= m rows. Offsets are in bytes; y may be x or t, but not
+// both, and must not overlap them otherwise.
+int         mtl5_vulkan_sadd_rows(std::size_t m, std::size_t n, int x_col_major, const void* x, std::size_t x_off,
+                                  std::size_t t_rows, int t_col_major, const void* t, std::size_t t_off,
+                                  int y_col_major, void* y, std::size_t y_off);
+// y(i, :) = x(i, :) + row i of block-quantized w, decoded (mtl::add_rows,
+// #1148). Offsets are in bytes; W's is a multiple of 4. y may be x, and must
+// not overlap it otherwise.
+int         mtl5_vulkan_sblock_add_rows(int scheme, std::size_t m, std::size_t cols, std::size_t row_bytes,
+                                        const void* w, std::size_t w_off, int x_col_major, const void* x,
+                                        std::size_t x_off, int y_col_major, void* y, std::size_t y_off);
 int         mtl5_vulkan_sattention(std::size_t m, std::size_t n_heads, std::size_t n_kv, std::size_t hd,
                                    std::size_t pos0, std::size_t max_ctx, int q_col_major, const void* q,
                                    std::size_t q_off, const void* kc, std::size_t kc_off, const void* vc,
@@ -244,7 +256,7 @@ struct vulkan_profile {
     enum phase : int { call = 0, lead, first, second, tail, phases };
     /// The shader a dispatch ran: saxpy2d is the factorizations' copies of
     /// panels to and from the host, and of -L21 (and Cholesky's L21^T).
-    enum kernel : int { sgemm = 0, sgemm_staged, sgemv, saxpy2d, srowperm, strsm, srowreduce, srowsoftmax, srownorm, sepilogue, sblockgemv, sblockgemm, sblockgather, srope, skvappend, sattention, sgemmfew, spixelshuffle, kernels };
+    enum kernel : int { sgemm = 0, sgemm_staged, sgemv, saxpy2d, srowperm, strsm, srowreduce, srowsoftmax, srownorm, sepilogue, sblockgemv, sblockgemm, sblockgather, srope, skvappend, sattention, sgemmfew, spixelshuffle, saddrows, sblockaddrows, kernels };
     /// The host's time in a factorization: its panels (Cholesky's diagonal
     /// blocks); its waits after a first phase, after a panel (for the second
     /// phase), and the others (the first panel's copy, and the end); and the

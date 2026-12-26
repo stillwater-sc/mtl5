@@ -75,6 +75,19 @@ int         mtl5_metal_skv_append(std::size_t m, std::size_t c, int k_col_major,
 int         mtl5_metal_spixel_shuffle(std::size_t m, std::size_t n, int x_col_major, const void* x,
                                       std::size_t x_off, int y_col_major, void* y, std::size_t y_off,
                                       std::size_t grid_w, std::size_t s);
+// y(i, j) = x(i, j) + t(i, j) for the m x n x and y (mtl::add_rows, #1148):
+// t has t_rows >= m rows. Offsets are in bytes; y may be x or t, but not
+// both (in place, on one buffer), and must not overlap them otherwise.
+int         mtl5_metal_sadd_rows(std::size_t m, std::size_t n, int x_col_major, const void* x, std::size_t x_off,
+                                 std::size_t t_rows, int t_col_major, const void* t, std::size_t t_off,
+                                 int y_col_major, void* y, std::size_t y_off);
+// y(i, :) = x(i, :) + row i of block-quantized w, decoded (mtl::add_rows,
+// #1148): w has rows of row_bytes bytes of encoded blocks of `scheme`
+// (device_block_scheme_v), x and y are m x cols. Offsets are in bytes; y may
+// be x, and must not overlap it otherwise.
+int         mtl5_metal_sblock_add_rows(int scheme, std::size_t m, std::size_t cols, std::size_t row_bytes,
+                                       const void* w, std::size_t w_off, int x_col_major, const void* x,
+                                       std::size_t x_off, int y_col_major, void* y, std::size_t y_off);
 int         mtl5_metal_sattention(std::size_t m, std::size_t n_heads, std::size_t n_kv, std::size_t hd,
                                   std::size_t pos0, std::size_t max_ctx, int q_col_major, const void* q,
                                   std::size_t q_off, const void* kc, std::size_t kc_off, const void* vc,

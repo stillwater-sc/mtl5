@@ -51,6 +51,9 @@ TEST_CASE("hip: MTL5's kernels compile through hipRTC, with no device", "[hip][r
         CHECK(text.find("mtl5_drope") != std::string::npos);
         CHECK(text.find("mtl5_spixel_shuffle") != std::string::npos);
         CHECK(text.find("mtl5_dpixel_shuffle") != std::string::npos);
+        CHECK(text.find("mtl5_sadd_rows") != std::string::npos);
+        CHECK(text.find("mtl5_dadd_rows") != std::string::npos);
+        CHECK(text.find("mtl5_block_add_rows") != std::string::npos);
         CHECK(text.find("mtl5_kv_append") != std::string::npos);
         CHECK(text.find("mtl5_attention") != std::string::npos);
     }

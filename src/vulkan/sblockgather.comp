@@ -11,17 +11,35 @@
 // a copy of its own: GLSL files share nothing). A workgroup takes a row of Y
 // at a time, stepping by the grid's width. Every token is a row of W: the
 // host checks them before the dispatch.
+//
+// Built with ADD_ROWS (sblockaddrows, mtl::add_rows, #1148), it computes
+// Y(i, :) = X(i, :) + row i of W, decoded, instead: X takes binding 1 in
+// place of the tokens, m x cols at an element offset with a row and a
+// column stride; count is m. Y overlaps X only when built also with
+// INPLACE (sblockaddrows_inplace), for Y the same elements as X: SPIR-V
+// assumes that bindings do not alias, so X is not declared and Y = Y + W's
+// row, read and then written by the same invocation.
 layout(local_size_x = 128) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer W_ { uint w[]; };
+#ifdef ADD_ROWS
+#ifndef INPLACE
+layout(std430, set = 0, binding = 1) readonly buffer X_ { float x[]; };
+#endif
+layout(std430, set = 0, binding = 2) buffer Y_ { float y[]; };
+#else
 layout(std430, set = 0, binding = 1) readonly buffer T_ { uint tokens[]; };
 layout(std430, set = 0, binding = 2) writeonly buffer Y_ { float y[]; };
+#endif
 
 layout(push_constant) uniform Shape {
     uint scheme;
     uint count, cols, row_bytes, w_off;
     uint t_off;
     uint y_off, y_rs, y_cs;
+#ifdef ADD_ROWS
+    uint x_rs, x_cs;   // X's offset is t_off
+#endif
 } p;
 
 uint byte_at(uint i) {   // byte i of W, from its start
@@ -107,7 +125,20 @@ float weight(uint r, uint j) {
 
 void main() {
     for (uint i = gl_WorkGroupID.x; i < p.count; i += gl_NumWorkGroups.x) {
+#ifdef ADD_ROWS
+        for (uint j = gl_LocalInvocationID.x; j < p.cols; j += 128u) {
+#ifdef INPLACE
+            // X is Y: read at Y's offset, rebased to Y's binding (t_off is
+            // not rebased in place, binding 1 not being read).
+            const uint at = p.y_off + i * p.y_rs + j * p.y_cs;
+            y[at] = y[at] + weight(i, j);
+#else
+            y[p.y_off + i * p.y_rs + j * p.y_cs] = x[p.t_off + i * p.x_rs + j * p.x_cs] + weight(i, j);
+#endif
+        }
+#else
         const uint r = tokens[p.t_off + i];
         for (uint j = gl_LocalInvocationID.x; j < p.cols; j += 128u) y[p.y_off + i * p.y_rs + j * p.y_cs] = weight(r, j);
+#endif
     }
 }

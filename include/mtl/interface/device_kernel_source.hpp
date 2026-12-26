@@ -340,6 +340,30 @@ MTL5_ROPE(mtl5_drope, double, cos, sin, log)
 MTL5_PIXEL_SHUFFLE(mtl5_spixel_shuffle, float)
 MTL5_PIXEL_SHUFFLE(mtl5_dpixel_shuffle, double)
 
+// y(i, j) = x(i, j) + t(i, j) for the m x n x and y (mtl::add_rows, #1148):
+// t is the table, of at least m rows. Each is addressed by a row and a
+// column stride. One thread an element of y, in a grid-stride loop in y's
+// storage order (y_col_major). y may be x or t: each element is read
+// before it is written, by its own thread.
+#define MTL5_ADD_ROWS(NAME, T)                                                                         \
+    extern "C" __global__ void NAME(const T* x, const T* t, T* y, unsigned long long m,               \
+                                    unsigned long long n, unsigned long long xrs,                      \
+                                    unsigned long long xcs, unsigned long long trs,                    \
+                                    unsigned long long tcs, unsigned long long yrs,                    \
+                                    unsigned long long ycs, unsigned y_col_major) {                    \
+        const unsigned long long total = m * n;                                                        \
+        const unsigned long long step = (unsigned long long)gridDim.x * blockDim.x;                    \
+        for (unsigned long long k = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;         \
+             k < total; k += step) {                                                                   \
+            const unsigned long long i = y_col_major ? k % m : k / n;                                  \
+            const unsigned long long j = y_col_major ? k / m : k % n;                                  \
+            y[i * yrs + j * ycs] = x[i * xrs + j * xcs] + t[i * trs + j * tcs];                        \
+        }                                                                                              \
+    }
+
+MTL5_ADD_ROWS(mtl5_sadd_rows, float)
+MTL5_ADD_ROWS(mtl5_dadd_rows, double)
+
 MTL5_ROW_NORM(mtl5_srow_norm, float, sqrtf, fabsf, frexpf, ldexpf, 3.402823466e+38f, 9.86076132e-32f, 126)
 MTL5_ROW_NORM(mtl5_drow_norm, double, sqrt, fabs, frexp, ldexp, 1.7976931348623157e+308, 1.0020841800044864e-292,
               1022)
@@ -873,6 +897,24 @@ extern "C" __global__ void mtl5_block_gather(unsigned scheme, const unsigned cha
     if (i >= count) return;
     const unsigned char* row = w + (unsigned long long)tokens[i] * row_bytes;
     for (unsigned long long j = threadIdx.x; j < cols; j += blockDim.x) y[i * y_rs + j * y_cs] = mtl5_block_weight(scheme, row, j);
+}
+
+// y(i, :) = x(i, :) + row i of block-quantized w, decoded (mtl::add_rows,
+// #1148): position embeddings stored as GGUF stores them. x and y are m x
+// cols, addressed by a row and a column stride; each weight is decoded by
+// mtl5_block_weight, as mtl5_block_gather decodes it. One block of threads a
+// row at a time, stepping by the grid. y may be x: each element is read
+// before it is written, by its own thread.
+extern "C" __global__ void mtl5_block_add_rows(unsigned scheme, const unsigned char* w, const float* x, float* y,
+                                               unsigned long long m, unsigned long long cols,
+                                               unsigned long long row_bytes, unsigned long long x_rs,
+                                               unsigned long long x_cs, unsigned long long y_rs,
+                                               unsigned long long y_cs) {
+    for (unsigned long long i = blockIdx.x; i < m; i += gridDim.x) {
+        const unsigned char* row = w + i * row_bytes;
+        for (unsigned long long j = threadIdx.x; j < cols; j += blockDim.x)
+            y[i * y_rs + j * y_cs] = x[i * x_rs + j * x_cs] + mtl5_block_weight(scheme, row, j);
+    }
 }
 
 // float to binary16 bits, nearest, ties to even: ggml::float_to_fp16 (#1137).

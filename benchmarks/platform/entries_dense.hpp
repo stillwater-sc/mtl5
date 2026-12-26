@@ -818,6 +818,28 @@ problem epilogue(size_class c) {
     return p;
 }
 
+/// Y = X + T's first rows over a square X (#1148), add_rows with a dense
+/// table of one more row than X (a vision encoder's position embeddings),
+/// checked against the sum element by element. One add an element; the bytes
+/// are X's and T's rows read and Y's written.
+template <typename T>
+problem add_rows(size_class c) {
+    const std::size_t n = n_mv(c);
+    struct S { mat::dense2D<T> X, Tb, Y; };
+    auto s = std::make_shared<S>(S{mat_of<T>(n, n, 154), mat_of<T>(n + 1, n, 155), mat::dense2D<T>(n, n)});
+    problem p{sq(n), 1.0 * n * n, 3.0 * n * n * sizeof(T), [] {}, [s] { mtl::add_rows(s->X, s->Tb, s->Y); }, {}};
+    p.check = [s, n] {
+        error_tracker e(tol<T>(1), "error vs the sum per element");
+        for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j < n; ++j) {
+                const long double r = (long double)s->X(i, j) + s->Tb(i, j);
+                e.add(s->Y(i, j), r, std::fabs((long double)s->X(i, j)) + std::fabs((long double)s->Tb(i, j)));
+            }
+        return e.result();
+    };
+    return p;
+}
+
 /// rope over a square matrix (#1137): heads of 128, Llama's theta base and
 /// positions from 1000, checked against the angle formula pair by pair.
 /// Counted as the host computes it: once per row and frequency, the factor's
@@ -939,6 +961,8 @@ inline void register_all(registry& r) {
     r.add("elementwise", "row_rms_norm", "f32", row_norm<float, false>);
     r.add("elementwise", "epilogue", "f64", epilogue<double>);
     r.add("elementwise", "epilogue", "f32", epilogue<float>);
+    r.add("elementwise", "add_rows", "f64", add_rows<double>);   // #1148
+    r.add("elementwise", "add_rows", "f32", add_rows<float>);
     r.add("elementwise", "rope", "f64", rope<double>);
     r.add("elementwise", "rope", "f32", rope<float>);
     r.add("elementwise", "attention", "f32", attention<float>);
