@@ -25,9 +25,6 @@ layout(std430, set = 0, binding = 0) readonly buffer W_ { uint w[]; };
 #ifdef ADD_ROWS
 #ifndef INPLACE
 layout(std430, set = 0, binding = 1) readonly buffer X_ { float x[]; };
-#define X_AT(at) x[at]
-#else
-#define X_AT(at) y[at]
 #endif
 layout(std430, set = 0, binding = 2) buffer Y_ { float y[]; };
 #else
@@ -129,8 +126,16 @@ float weight(uint r, uint j) {
 void main() {
     for (uint i = gl_WorkGroupID.x; i < p.count; i += gl_NumWorkGroups.x) {
 #ifdef ADD_ROWS
-        for (uint j = gl_LocalInvocationID.x; j < p.cols; j += 128u)
-            y[p.y_off + i * p.y_rs + j * p.y_cs] = X_AT(p.t_off + i * p.x_rs + j * p.x_cs) + weight(i, j);
+        for (uint j = gl_LocalInvocationID.x; j < p.cols; j += 128u) {
+#ifdef INPLACE
+            // X is Y: read at Y's offset, rebased to Y's binding (t_off is
+            // not rebased in place, binding 1 not being read).
+            const uint at = p.y_off + i * p.y_rs + j * p.y_cs;
+            y[at] = y[at] + weight(i, j);
+#else
+            y[p.y_off + i * p.y_rs + j * p.y_cs] = x[p.t_off + i * p.x_rs + j * p.x_cs] + weight(i, j);
+#endif
+        }
 #else
         const uint r = tokens[p.t_off + i];
         for (uint j = gl_LocalInvocationID.x; j < p.cols; j += 128u) y[p.y_off + i * p.y_rs + j * p.y_cs] = weight(r, j);

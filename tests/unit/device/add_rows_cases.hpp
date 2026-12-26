@@ -175,6 +175,20 @@ TEMPLATE_LIST_TEST_CASE("add_rows on the device: Y = X, a Y over the table, and 
     mat_in<V, dev, tag::col_major> Y(m, n, T2.data());
     add_rows(X2, T2, Y);
     CHECK(mismatches(to_host(Y), want) == 0);
+    // In place at an offset inside a larger buffer (see the block case).
+    {
+        const std::size_t skip = 64;
+        const auto HB0 = filled<V, tag::row_major>(skip + m, n, 1);
+        auto big = copy_to<dev>(HB0);
+        mat_in<V, dev, tag::row_major> Z(m, n, dev::offset(big.data(), skip * n));
+        add_rows(Z, T, Z);
+        const auto HB = to_host(big);
+        std::size_t bad = 0;
+        for (std::size_t i = 0; i < skip + m; ++i)
+            for (std::size_t j = 0; j < n; ++j)
+                if (!(HB(i, j) == (i < skip ? HB0(i, j) : HB0(i, j) + HT(i - skip, j)))) ++bad;
+        CHECK(bad == 0);
+    }
     // Shapes are checked before the device is asked.
     mat_in<V, dev, tag::row_major> shorter(m - 1, n), wrong(m, n + 1);
     CHECK_THROWS_AS(add_rows(X2, shorter, wrong), std::invalid_argument);
@@ -234,6 +248,29 @@ TEMPLATE_LIST_TEST_CASE("add_rows with a block table on the device: a Y over X, 
     mat_in<float, dev, tag::col_major> Y(m, cols, X.data());
     add_rows(X, W, Y);
     CHECK(block_mismatches(V, HX, to_host(Y)) == 0);
+    // In place at an offset inside a larger buffer: Vulkan binds from an
+    // aligned base below the offset and rebases Y's offset to it, and the
+    // in-place read must use that rebased offset too.
+    {
+        const std::size_t skip = 64;
+        auto big = copy_to<dev>(filled<float, tag::row_major>(skip + m, cols, 2));
+        mat_in<float, dev, tag::row_major> Z(m, cols, dev::offset(big.data(), skip * cols));
+        add_rows(Z, W, Z);
+        const auto HB = to_host(big);
+        mat_in<float, memory_space::host, tag::row_major> got(m, cols), before(m, cols);
+        const auto HB0 = filled<float, tag::row_major>(skip + m, cols, 2);
+        for (std::size_t i = 0; i < m; ++i)
+            for (std::size_t j = 0; j < cols; ++j) {
+                got(i, j)    = HB(skip + i, j);
+                before(i, j) = HB0(skip + i, j);
+            }
+        CHECK(block_mismatches(V, before, got) == 0);
+        bool untouched = true;   // the rows before Z
+        for (std::size_t i = 0; i < skip; ++i)
+            for (std::size_t j = 0; j < cols; ++j)
+                if (HB(i, j) != HB0(i, j)) untouched = false;
+        CHECK(untouched);
+    }
     mat_in<float, dev, tag::row_major> X7(7, cols), Y7(7, cols), wrong(m, cols + 1);
     CHECK_THROWS_AS(add_rows(X7, W, Y7), std::invalid_argument);   // 6 table rows for 7
     CHECK_THROWS_AS(add_rows(X, W, wrong), std::invalid_argument);

@@ -308,6 +308,49 @@ problem block_gemv(size_class c) {
     return p;
 }
 
+/// Y = X + the first n rows of a Q8_0 table (#1148): add_rows with
+/// block-quantized position embeddings, each row decoded as gather_rows
+/// decodes it. The table is random bytes with binary16 scales in [0.25, 2),
+/// one more row than X. Bytes are the n rows of the table read, X read and Y
+/// written; one add an element. Checked against the decoded rows in long
+/// double.
+inline problem block_add_rows(size_class c) {
+    using S = ggml::q8_0;
+    const std::size_t n = n_mv(c);   // a multiple of 256, so of 32
+    struct D { std::vector<std::byte> bytes; };
+    auto d = std::make_shared<D>();
+    d->bytes.resize((n + 1) * (n / S::block_size) * S::block_bytes);
+    std::uint64_t state = 0x6a09e667f3bcc908ull;
+    for (auto& b : d->bytes) {
+        state = state * 6364136223846793005ull + 1442695040888963407ull;
+        b = std::byte(state >> 56);
+    }
+    for (std::size_t k = 0; k * S::block_bytes < d->bytes.size(); ++k) {
+        const auto h = static_cast<std::uint16_t>(((13 + k % 3) << 10) | (k * 37 % 1024));
+        d->bytes[k * S::block_bytes]     = std::byte(h & 0xff);
+        d->bytes[k * S::block_bytes + 1] = std::byte(h >> 8);
+    }
+    struct St { mat::block_matrix_view<S> V; mat::block_matrix<S> W; mat::dense2D<float> X, Y; };
+    const mat::block_matrix_view<S> V(n + 1, n, d->bytes);
+    auto s = std::make_shared<St>(St{V, mat::block_matrix<S>(V), mat_of<float>(n, n, 156), mat::dense2D<float>(n, n)});
+    const double table = double(n) * double(n / S::block_size) * S::block_bytes;
+    problem p{std::to_string(n) + "x" + std::to_string(n), 1.0 * n * n, table + 2.0 * n * n * sizeof(float), [] {},
+              [s] { mtl::add_rows(s->X, s->W, s->Y); }, {}};
+    p.check = [s, d, n] {
+        error_tracker e(tol<float>(n), "error vs X + the decoded table per element");
+        std::vector<float> row(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            s->V.decode_row(i, row.data());
+            for (std::size_t j = 0; j < n; ++j) {
+                const long double r = (long double)s->X(i, j) + row[j];
+                e.add(s->Y(i, j), r, std::fabs((long double)s->X(i, j)) + std::fabs((long double)row[j]));
+            }
+        }
+        return e.result();
+    };
+    return p;
+}
+
 /// Y = W X for a block-quantized n x n W and an n x 64 X (#1124): a prefill
 /// of 64 tokens through one projection, W decoded in tiles of 64 rows that
 /// the dense gemm multiplies. 64 sampled entries of Y are checked against the
@@ -772,6 +815,7 @@ inline void register_all(registry& r) {
     r.add("blas2", "gemv", "f32", gemv<float>);
     r.add("blas2", "gemv_colmajor", "f64", gemv_colmajor<double>);
     r.add("blas2", "gemv_colmajor", "f32", gemv_colmajor<float>);
+    r.add("elementwise", "add_rows", "q8_0", block_add_rows);       // #1148
     r.add("blas2", "block_gemv", "q4_k", block_gemv<ggml::q4_k>);   // #1124
     r.add("blas2", "block_gemv", "q8_0", block_gemv<ggml::q8_0>);
     r.add("blas2", "block_gemv", "q4_0", block_gemv<ggml::q4_0>);   // #1138
