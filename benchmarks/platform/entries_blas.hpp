@@ -337,7 +337,7 @@ inline problem block_add_rows(size_class c) {
     problem p{std::to_string(n) + "x" + std::to_string(n), 1.0 * n * n, table + 2.0 * n * n * sizeof(float), [] {},
               [s] { mtl::add_rows(s->X, s->W, s->Y); }, {}};
     p.check = [s, d, n] {
-        error_tracker e(tol<float>(n), "error vs X + the decoded table per element");
+        error_tracker e(tol<float>(1), "error vs X + the decoded table per element");
         std::vector<float> row(n);
         for (std::size_t i = 0; i < n; ++i) {
             s->V.decode_row(i, row.data());

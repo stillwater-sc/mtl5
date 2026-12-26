@@ -829,7 +829,7 @@ problem add_rows(size_class c) {
     auto s = std::make_shared<S>(S{mat_of<T>(n, n, 154), mat_of<T>(n + 1, n, 155), mat::dense2D<T>(n, n)});
     problem p{sq(n), 1.0 * n * n, 3.0 * n * n * sizeof(T), [] {}, [s] { mtl::add_rows(s->X, s->Tb, s->Y); }, {}};
     p.check = [s, n] {
-        error_tracker e(tol<T>(n), "error vs the sum per element");
+        error_tracker e(tol<T>(1), "error vs the sum per element");
         for (std::size_t i = 0; i < n; ++i)
             for (std::size_t j = 0; j < n; ++j) {
                 const long double r = (long double)s->X(i, j) + s->Tb(i, j);

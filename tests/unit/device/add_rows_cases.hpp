@@ -40,6 +40,14 @@ template <typename V, typename Space, typename Orientation>
 using mat_in = mat::dense2D<V, mat::parameters<Orientation, ::mtl::detail::c_index, mat::non_fixed::dimensions,
                                                tag::on_heap, std::size_t, Space>>;
 
+// The handle of element i of a device buffer: the space's offset where it has
+// one (Metal and Vulkan buffers), else pointer arithmetic (CUDA and HIP).
+template <typename H>
+H element(H h, std::size_t i) {
+    if constexpr (requires { dev::offset(h, i); }) return dev::offset(h, i);
+    else return h + i;
+}
+
 // Exact in float: x(i, j) = i + j / 8 + seed, a multiple of 1/8 below 2^12.
 template <typename V, typename Orientation>
 mat_in<V, memory_space::host, Orientation> filled(std::size_t m, std::size_t n, int seed) {
@@ -180,7 +188,7 @@ TEMPLATE_LIST_TEST_CASE("add_rows on the device: Y = X, a Y over the table, and 
         const std::size_t skip = 64;
         const auto HB0 = filled<V, tag::row_major>(skip + m, n, 1);
         auto big = copy_to<dev>(HB0);
-        mat_in<V, dev, tag::row_major> Z(m, n, dev::offset(big.data(), skip * n));
+        mat_in<V, dev, tag::row_major> Z(m, n, element(big.data(), skip * n));
         add_rows(Z, T, Z);
         const auto HB = to_host(big);
         std::size_t bad = 0;
@@ -254,7 +262,7 @@ TEMPLATE_LIST_TEST_CASE("add_rows with a block table on the device: a Y over X, 
     {
         const std::size_t skip = 64;
         auto big = copy_to<dev>(filled<float, tag::row_major>(skip + m, cols, 2));
-        mat_in<float, dev, tag::row_major> Z(m, cols, dev::offset(big.data(), skip * cols));
+        mat_in<float, dev, tag::row_major> Z(m, cols, element(big.data(), skip * cols));
         add_rows(Z, W, Z);
         const auto HB = to_host(big);
         mat_in<float, memory_space::host, tag::row_major> got(m, cols), before(m, cols);
