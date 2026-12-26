@@ -129,6 +129,47 @@ TEST_CASE("self_attention on the device keeps the many small terms of a long wei
     CHECK(std::fabs(to_host(O)(0, 0) - 1.0f) < 1e-5f);
 }
 
+namespace self_attention_cases {
+
+// One query of head_dim 1 over keys of the given scores and values, on the
+// device, against the host's double sums.
+template <typename Score, typename Value>
+void check_long(std::size_t n, Score score, Value value) {
+    mat_in<float, memory_space::host> HQ(1, 1), HK(n, 1), HV(n, 1), want(1, 1);
+    HQ(0, 0) = 1.0f;
+    for (std::size_t j = 0; j < n; ++j) {
+        HK(j, 0) = score(j);
+        HV(j, 0) = value(j);
+    }
+    self_attention(HQ, HK, HV, 1, 1.0, want);
+    const auto Q = copy_to<dev>(HQ), K = copy_to<dev>(HK), V = copy_to<dev>(HV);
+    auto O = copy_to<dev>(mat_in<float, memory_space::host>(1, 1));
+    self_attention(Q, K, V, 1, 1.0, O);
+    check_close(to_host(O), want, 3e-5);
+}
+
+} // namespace self_attention_cases
+
+TEST_CASE("self_attention on the device keeps the small terms of a long softmax sum and of the block totals (#1148)",
+          "[self_attention][1148]" SELF_ATTENTION_TAG) {
+    using namespace self_attention_cases;
+    self_attention_backend::require_device();
+    // The denominator: 128 keys at score 0, one a thread, then 524288 at
+    // -25 ln 2, 4096 a thread, each below half an ulp of the thread's sum of
+    // 1. Their values are 8192 and the first ones' 0, so O = 128 / (128 +
+    // 2^-6) = 0.999878. Dropped from the sums, O is about 1.
+    const float low25 = float(-25.0 * std::log(2.0));
+    check_long(128 + 524288, [&](std::size_t j) { return j < 128 ? 0.0f : low25; },
+               [](std::size_t j) { return j < 128 ? 0.0f : 8192.0f; });
+    // The weighted sum's total: one key at score 0 and 2^20 at -32 ln 2, V
+    // all ones, so O is 1. Each block of 128 small weights sums to about
+    // 2^-25, below half an ulp of the total near 1: added to it in float,
+    // every block is lost and O is about 1 - 2^-12.
+    const float low32 = float(-32.0 * std::log(2.0));
+    check_long(1 + (std::size_t(1) << 20), [&](std::size_t j) { return j == 0 ? 0.0f : low32; },
+               [](std::size_t) { return 1.0f; });
+}
+
 TEST_CASE("self_attention on the device: an O over an operand, and the refusals (#1148)",
           "[self_attention][1148]" SELF_ATTENTION_TAG) {
     using namespace self_attention_cases;

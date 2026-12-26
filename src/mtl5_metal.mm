@@ -698,6 +698,16 @@ inline float kv_load(device const float* p, uint e) { return p[e]; }
 inline float kv_round(device const ushort*, float x) { return from_fp16(to_fp16(x)); }
 inline float kv_round(device const float*, float x) { return x; }
 
+// s += x with Kahan's compensation c: a long sum near 1 keeps the terms below
+// half its ulp that a plain float sum drops one at a time. The library is
+// compiled in the safe math mode, so the additions are not reassociated.
+inline void kahan_add(thread float& s, thread float& c, float x) {
+    const float y = x - c;
+    const float t = s + y;
+    c = (t - s) - y;
+    s = t;
+}
+
 // The score of a position: scale times the dot of the query head qs with K's
 // head at kh, its elements kcs apart.
 template <typename KV>
@@ -722,9 +732,10 @@ struct attention_rows_shape {
 // head), in three passes over the positions: the maximum score, the sum of
 // exp(score - max), then 128 positions at a time, their probabilities in
 // threadgroup memory and each thread's two output elements (hd <= 256)
-// accumulated over them, a partial sum each 128 added to the total, so that
-// a long sum near 1 keeps terms below half its ulp. The library's precise
-// exp.
+// accumulated over them, a partial sum each 128 added to the total. Each
+// thread's share of the sum, and each total, is summed with Kahan's
+// compensation, so that a long sum near 1 keeps terms below half its ulp.
+// The library's precise exp.
 template <typename KV>
 inline void attention_rows(device const float* q, device const KV* k, device const KV* v, device float* o,
                            thread const attention_rows_shape& p, uint t, uint g, uint groups,
@@ -741,11 +752,12 @@ inline void attention_rows(device const float* q, device const KV* k, device con
         for (uint s = t; s < n_pos; s += 128u)
             mx = combine(0u, mx, attention_score(qs, kb + s * p.k_rs, p.k_cs, p.hd, p.scale));
         mx = reduce128(partial, 0u, mx, t);
-        float sum = 0.0f;
-        for (uint s = t; s < n_pos; s += 128u) sum += exp(attention_score(qs, kb + s * p.k_rs, p.k_cs, p.hd, p.scale) - mx);
+        float sum = 0.0f, sum_c = 0.0f;
+        for (uint s = t; s < n_pos; s += 128u)
+            kahan_add(sum, sum_c, exp(attention_score(qs, kb + s * p.k_rs, p.k_cs, p.hd, p.scale) - mx));
         sum = reduce128(partial, 1u, sum, t);
         const float inv = 1.0f / sum;
-        float acc0 = 0.0f, acc1 = 0.0f;
+        float acc0 = 0.0f, acc1 = 0.0f, acc0_c = 0.0f, acc1_c = 0.0f;
         for (uint s0 = 0; s0 < n_pos; s0 += 128u) {
             const uint s = s0 + t;
             ps[t] = s < n_pos ? kv_round(k, exp(attention_score(qs, kb + s * p.k_rs, p.k_cs, p.hd, p.scale) - mx) * inv)
@@ -758,8 +770,8 @@ inline void attention_rows(device const float* q, device const KV* k, device con
                 if (t < p.hd) c0 += ps[j] * kv_load(vh, t * p.v_cs);
                 if (t + 128u < p.hd) c1 += ps[j] * kv_load(vh, (t + 128u) * p.v_cs);
             }
-            acc0 += c0;
-            acc1 += c1;
+            kahan_add(acc0, acc0_c, c0);
+            kahan_add(acc1, acc1_c, c1);
             threadgroup_barrier(mem_flags::mem_threadgroup);
         }
         if (t < p.hd) o[p.o_off + i * p.o_rs + (h * p.hd + t) * p.o_cs] = acc0;

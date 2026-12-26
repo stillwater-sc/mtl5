@@ -111,6 +111,17 @@ float v_at(uint s, uint ko, uint d) {
 float rounded(float x) { return from_fp16(to_fp16(x)); }
 #endif
 
+// s += x with Kahan's compensation c: a long sum near 1 keeps the terms below
+// half its ulp that a plain float sum drops one at a time. precise keeps a
+// driver from reassociating the additions, which would cancel c.
+void kahan_add(inout float s, inout float c, float x) {
+    precise float y = x - c;
+    precise float t = s + y;
+    precise float d = (t - s) - y;
+    c = d;
+    s = t;
+}
+
 // The score of position s: scale times q's dot with K's head at ko.
 float score(uint s, uint ko) {
     float dot = 0.0;
@@ -154,11 +165,11 @@ void main() {
         float mx = uintBitsToFloat(0xff800000u);
         for (uint s = t; s < n_pos; s += 128u) mx = combine(0u, mx, score(s, ko));
         mx = reduce128(0u, mx, t);
-        float sum = 0.0;
-        for (uint s = t; s < n_pos; s += 128u) sum += exp(score(s, ko) - mx);
+        float sum = 0.0, sum_c = 0.0;
+        for (uint s = t; s < n_pos; s += 128u) kahan_add(sum, sum_c, exp(score(s, ko) - mx));
         sum = reduce128(1u, sum, t);
         const float inv = 1.0 / sum;
-        float acc0 = 0.0, acc1 = 0.0;
+        float acc0 = 0.0, acc1 = 0.0, acc0_c = 0.0, acc1_c = 0.0;
         for (uint s0 = 0u; s0 < n_pos; s0 += 128u) {
             const uint s = s0 + t;
             ps[t] = s < n_pos ? rounded(exp(score(s, ko) - mx) * inv) : 0.0;
@@ -169,8 +180,8 @@ void main() {
                 if (t < p.hd) c0 += ps[j] * v_at(s0 + j, ko, t);
                 if (t + 128u < p.hd) c1 += ps[j] * v_at(s0 + j, ko, t + 128u);
             }
-            acc0 += c0;
-            acc1 += c1;
+            kahan_add(acc0, acc0_c, c0);   // and Kahan's compensation over the partial sums
+            kahan_add(acc1, acc1_c, c1);
             barrier();
         }
         if (t < p.hd) ov[p.o_off + i * p.o_rs + (h * p.hd + t) * p.o_cs] = acc0;

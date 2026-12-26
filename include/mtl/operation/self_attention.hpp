@@ -24,9 +24,14 @@
 // Q, K, V and O are dense2D<float> in its memory, one kernel per backend,
 // the same as causal_attention's built for float K and V and every
 // position; head_dim at most 256 there. Its dot products and sums run in
-// another order and in float, each weighted sum in partial sums of 128
-// positions, so its outputs differ from the host's by a few float roundings
-// of sum_j |p_j V_j|.
+// another order and in float, the softmax's sum and each weighted sum with
+// Kahan's compensation (the weighted sums over partial sums of 128
+// positions), so its outputs differ from the host's by a few float roundings
+// of sum_j |p_j V_j|. That bound takes each score to within a few float
+// roundings of scale * sum_d |q_d K_jd|: a score whose products cancel, its
+// dot product far below that sum, is a float dot product's on the device and
+// can differ from the host's by more than its own size, and the outputs then
+// by more than the bound.
 //
 // Checked in every build (std::invalid_argument): K and V have the same
 // shape, with at least one row; head_dim is not 0 and divides the column

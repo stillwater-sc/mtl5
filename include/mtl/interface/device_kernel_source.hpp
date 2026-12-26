@@ -962,6 +962,16 @@ __device__ float mtl5_kv_load(const float* p, unsigned long long e) { return p[e
 __device__ float mtl5_kv_round(const unsigned short*, float x) { return mtl5_half(mtl5_to_fp16(x)); }
 __device__ float mtl5_kv_round(const float*, float x) { return x; }
 
+// s += x with Kahan's compensation c: a long sum near 1 keeps the terms below
+// half its ulp that a plain float sum drops one at a time. The kernels are
+// compiled without fast math, so the additions are not reassociated.
+__device__ void mtl5_kahan_add(float& s, float& c, float x) {
+    const float y = x - c;
+    const float t = s + y;
+    c = (t - s) - y;
+    s = t;
+}
+
 // The score of position s: scale times the dot of the query head qs with K's
 // head at kh, its elements kcs apart.
 template <typename KV>
@@ -981,7 +991,9 @@ __device__ float mtl5_attention_score(const float* qs, const KV* kh, unsigned lo
 // score; the sum of exp(score - max); then, 128 positions at a time, their
 // probabilities into shared memory and each thread's output elements (hd <=
 // 256: two each) accumulated over them, a partial sum each 128 added to the
-// total, so that a long sum near 1 keeps terms below half its ulp.
+// total. Each thread's share of the sum, and each total, is summed with
+// Kahan's compensation, so that a long sum near 1 keeps terms below half its
+// ulp.
 template <typename KV>
 __device__ void mtl5_attention_rows(const float* q, const KV* k, const KV* v, float* o, unsigned long long m,
                                     unsigned long long n_heads, unsigned long long n_kv, unsigned long long hd,
@@ -1003,12 +1015,12 @@ __device__ void mtl5_attention_rows(const float* q, const KV* k, const KV* v, fl
         for (unsigned long long p = t; p < n_pos; p += 128)
             mx = mtl5_combine(0u, mx, mtl5_attention_score(qs, kb + p * k_rs, k_cs, hd, scale));
         mx = mtl5_block_reduce(partial, 0u, mx);
-        float sum = 0.0f;
+        float sum = 0.0f, sum_c = 0.0f;
         for (unsigned long long p = t; p < n_pos; p += 128)
-            sum += expf(mtl5_attention_score(qs, kb + p * k_rs, k_cs, hd, scale) - mx);
+            mtl5_kahan_add(sum, sum_c, expf(mtl5_attention_score(qs, kb + p * k_rs, k_cs, hd, scale) - mx));
         sum = mtl5_block_reduce(partial, 1u, sum);
         const float inv = 1.0f / sum;
-        float acc0 = 0.0f, acc1 = 0.0f;
+        float acc0 = 0.0f, acc1 = 0.0f, acc0_c = 0.0f, acc1_c = 0.0f;
         for (unsigned long long p0 = 0; p0 < n_pos; p0 += 128) {
             const unsigned long long p = p0 + t;
             ps[t] = p < n_pos ? mtl5_kv_round(k, expf(mtl5_attention_score(qs, kb + p * k_rs, k_cs, hd, scale) - mx) * inv)
@@ -1021,8 +1033,8 @@ __device__ void mtl5_attention_rows(const float* q, const KV* k, const KV* v, fl
                 if (t < hd) c0 += ps[j] * mtl5_kv_load(vh, t * v_cs);
                 if (t + 128 < hd) c1 += ps[j] * mtl5_kv_load(vh, (t + 128) * v_cs);
             }
-            acc0 += c0;
-            acc1 += c1;
+            mtl5_kahan_add(acc0, acc0_c, c0);
+            mtl5_kahan_add(acc1, acc1_c, c1);
             __syncthreads();
         }
         if (t < hd) o[i * o_rs + (h * hd + t) * o_cs] = acc0;
