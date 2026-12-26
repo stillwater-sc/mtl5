@@ -34,6 +34,7 @@
 // The build is the backend (benchmarks/README.md): build this binary once per
 // configuration -- native, native-fast, BLAS -- and run each.
 
+#include <benchmarks/harness/stats.hpp>
 #include <benchmarks/platform/entries_accel.hpp>
 #include <benchmarks/platform/entries_blas.hpp>
 #include <benchmarks/platform/entries_dense.hpp>
@@ -400,12 +401,12 @@ bool write_card(const std::string& path, const std::string& label, const std::st
         std::sort(pct.begin(), pct.end());
         md << "| " << md_cell(a) << " | " << entries << " | " << std::setprecision(0);
         if (pct.empty()) md << "n/a | n/a";
-        else md << pct[pct.size() / 2] << "% | " << pct.back() << "%";
+        else md << mtl::bench::median_sorted(pct) << "% | " << pct.back() << "%";
         md << " | " << failed << " |";
         if (scaled) {
             std::sort(eff.begin(), eff.end());
             if (eff.empty()) md << " n/a |";
-            else md << " " << eff[eff.size() / 2] * 100.0 << "% |";
+            else md << " " << mtl::bench::median_sorted(eff) * 100.0 << "% |";
         }
         md << "\n";
     }

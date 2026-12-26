@@ -166,6 +166,7 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Fixed
 
+- **mtl5_bench capability card:** even-count medians now average the two middle values; cards written before this fix overstate them (issue 1011).
 - **Vulkan: a long row no longer loses the Adreno's device in the row norms, softmax and reductions** (issue 1170).
   - **The cause:** `srownorm.comp`, `srowsoftmax.comp` and `srowreduce.comp` give a row to one workgroup of 64 invocations, in one dispatch. On the Adreno 623 the layer norm costs about 30 ns an element that way, so a row of 2^25, which fits one binding, took about a second. The `msm` driver loses the device after about a second, and `vulkan_test_vulkan_row_norm`'s row of 2^25 failed in 3 to 8 of 10 runs.
   - **The change:** a row longer than 64 * 1024 elements runs new `_split` shaders. Each block of 64 * 1024 is its own workgroup, then one workgroup per row combines the blocks' results, and each pass is its own dispatch. The layer norm's rescan of a row that overflows or underflows also runs on the device: a second round of its passes does work only for the rows that need it. Shorter rows keep the one-workgroup shaders, and their results are unchanged. A long row's sums run in a different order, so its results may change in the last bits.
