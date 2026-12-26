@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -135,4 +136,69 @@ TEST_CASE("vulkan: a factorization inside a stream's scope waits for the stream 
     CHECK(p2 == p1);
     CHECK(d2 == d1);
     check_same(to_host(F2), to_host(F1), 0.0);
+}
+
+TEST_CASE("vulkan: a stream's wait inside its own scope frees what waited for it (#1136)", "[stream][1136][vulkan]") {
+    using namespace stream_cases;
+    stream_backend::require_device();
+    // An upload in the scope leaves its staging buffer to the stream's wait.
+    // A wait made inside the scope frees it, rather than deferring it again.
+    fmat<dev>         D(32, 32);
+    const hmat        H = filled(32, 32, 101);
+    const auto        d = D.data();
+    strm              s;
+    const std::size_t live = mtl5_vulkan_live_allocations();
+    {
+        const strm::scope on(s);
+        REQUIRE(mtl5_vulkan_copy_to_buffer(d.object, d.offset, &H(0, 0), 32 * 32 * sizeof(float)) == 0);
+        CHECK(s.pending_frees() == 1);
+        CHECK(mtl5_vulkan_live_allocations() == live + 1);
+        s.wait();
+        CHECK(s.pending_frees() == 0);
+        CHECK(mtl5_vulkan_live_allocations() == live);
+    }
+    check_same(to_host(D), H, 0.0);
+}
+
+TEST_CASE("vulkan: profiling a stream whose submission failed reports the failure (#1136)", "[stream][1136][vulkan]") {
+    using namespace stream_cases;
+    stream_backend::require_device();
+    if (mtl5_vulkan_profile_supported() == 0) SKIP("the queue cannot write timestamps");
+    // The submission at the end of the call fails (fault site 4), so the
+    // timestamps it would write never are: wait() reports the failure, and
+    // neither waits for those queries nor counts the dispatch that never ran.
+    using prof = mtl::runtime::vulkan_profile;
+    const auto softmaxes = [] {
+        std::size_t n = 0;
+        const prof  p = prof::read();
+        for (int ph = 0; ph < prof::phases; ++ph) n += p.dispatches[ph][prof::srowsoftmax];
+        return n;
+    };
+    const auto X = copy_to<dev>(filled(16, 16, 111));
+    fmat<dev>  Y(16, 16);
+    strm       s;
+    row_softmax(X, Y, s);
+    s.wait();   // the kernel compiled, the stream's first command buffers made
+    REQUIRE(mtl5_vulkan_profile(1) == 0);
+    struct profiling_off {
+        ~profiling_off() { mtl5_vulkan_profile(0); }
+    } const off;
+    const std::size_t before = softmaxes();
+    mtl5_vulkan_inject_fault(4);
+    row_softmax(X, Y, s);
+    std::string what;
+    try {
+        s.wait();
+    } catch (const std::runtime_error& e) {
+        what = e.what();
+    }
+    mtl5_vulkan_inject_fault(0);
+    INFO("wait() threw: " << what);
+    // The submission's own failure, VK_ERROR_UNKNOWN as fault site 4 makes
+    // it; reading the unwritten queries instead gave VK_NOT_READY on lavapipe.
+    CHECK(what.find("VkResult -13") != std::string::npos);
+    CHECK(softmaxes() == before);
+    row_softmax(X, Y, s);   // the stream works again, and is timed
+    CHECK_NOTHROW(s.wait());
+    CHECK(softmaxes() == before + 1);
 }

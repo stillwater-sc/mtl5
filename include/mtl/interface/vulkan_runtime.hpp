@@ -151,6 +151,7 @@ void*       mtl5_vulkan_stream_queue(const void* stream);
 std::size_t mtl5_vulkan_stream_commands(const void* stream);
 std::size_t mtl5_vulkan_stream_pending_frees(const void* stream);
 std::size_t mtl5_vulkan_off_stream_submissions();
+std::size_t mtl5_vulkan_live_allocations();
 void*       mtl5_vulkan_stream_hold(void* stream);
 void        mtl5_vulkan_stream_release(void* gate);
 }

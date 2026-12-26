@@ -1445,6 +1445,7 @@ struct recorder {
     std::vector<VkQueryPool>      queries;
     std::vector<timed>            dispatches;   // pending
     std::size_t                   next_query = 0;   // the next free pair, over all pools
+    std::size_t                   timed_before_open = 0;   // dispatches timed before the open command buffer
 
     explicit recorder(const char* w) : what(w) {}
     recorder(const recorder&) = delete;
@@ -1550,8 +1551,9 @@ struct recorder {
             VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
             begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
             if (VkResult r = vkBeginCommandBuffer(cb, &begin); r != VK_SUCCESS) return fail_vk(r, what);
-            open  = true;
-            flops = 0;
+            open              = true;
+            flops             = 0;
+            timed_before_open = dispatches.size();
         }
         flops += work;
         return 0;
@@ -1594,8 +1596,15 @@ struct recorder {
         if (ctx().lost.load()) return not_ready(what);
         open = false;
         broken = true;   // until the submission is made
-        if (VkResult r = vkEndCommandBuffer(cbs.back()); r != VK_SUCCESS) return fail_vk(r, what);
-        if (int rc = queue_submit_locked(cbs.back(), fences.back(), what); rc != 0) return rc;
+        // Should it fail, the command buffer's timestamps are never written,
+        // and wait() must not read them: Vulkan forbids reading a query that
+        // was not written, and VK_QUERY_RESULT_WAIT_BIT could wait forever.
+        const auto unsubmitted = [&](int rc) {
+            dispatches.resize(timed_before_open);
+            return rc;
+        };
+        if (VkResult r = vkEndCommandBuffer(cbs.back()); r != VK_SUCCESS) return unsubmitted(fail_vk(r, what));
+        if (int rc = queue_submit_locked(cbs.back(), fences.back(), what); rc != 0) return unsubmitted(rc);
         if (!on_stream) ++off_stream_submissions;
         broken = false;
         submitted = cbs.size();
@@ -1673,6 +1682,12 @@ int drain_locked(stream_impl& s) {
         return fail(vulkan_error, "stream::wait: out of host memory");
     }
     fresh->on_stream = true;
+    // The frees below are this wait's own, even inside the stream's scope.
+    struct no_deferral {
+        std::vector<allocation*>* saved = deferred_frees;
+        no_deferral() { deferred_frees = nullptr; }
+        ~no_deferral() { deferred_frees = saved; }
+    } const suspended;
     int rc = s.rec->wait();
     if (rc == 0 && s.error != 0) {
         rc = s.error;
@@ -1689,7 +1704,21 @@ int drain_locked(stream_impl& s) {
     return rc;
 }
 
-int current_stream_wait() { return current_stream->rec->wait(); }
+/// For a free that could not be deferred: waits for the current stream's
+/// work. A failure is kept for the stream's wait() to report, without
+/// throwing, since release runs from destructors.
+int current_stream_wait() {
+    stream_impl& s  = *current_stream;
+    const int    rc = s.rec->wait();
+    if (rc != 0 && s.error == 0) {
+        s.error = rc;
+        try {
+            s.error_message = last_error;
+        } catch (...) {   // the code alone, then
+        }
+    }
+    return rc;
+}
 
 /// Inside a stream's call: waits for the stream, then runs the rest of the
 /// call as without one. The caller holds the mutex.
@@ -2981,6 +3010,12 @@ void* mtl5_vulkan_stream_queue(const void*) { return ctx().queue; }
 /// The commands a stream has recorded: dispatches and copies, for tests.
 std::size_t mtl5_vulkan_stream_commands(const void* stream) {
     return static_cast<const stream_impl*>(stream)->commands;
+}
+
+/// The live Vulkan memory allocations, for tests.
+std::size_t mtl5_vulkan_live_allocations() {
+    std::lock_guard<std::mutex> lock(ctx().mutex);
+    return ctx().live_allocations;
 }
 
 /// Submissions made outside any stream, for tests.
