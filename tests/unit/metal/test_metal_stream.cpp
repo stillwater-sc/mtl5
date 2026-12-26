@@ -1,0 +1,61 @@
+// MTL5 -- device streams on Metal (#1136)
+//
+// The shared stream cases (tests/unit/device/stream_cases.hpp) on a Metal
+// stream. The test skips itself without a Metal device, unless
+// MTL5_REQUIRE_METAL is set.
+#include <atomic>
+#include <cstddef>
+#include <cstdlib>
+#include <stdexcept>
+#include <thread>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <mtl/mtl.hpp>
+#include <mtl/interface/metal.hpp>
+
+namespace stream_backend {
+using rt = mtl::runtime::metal;
+inline void require_device() {
+    if (rt::available()) return;
+    if (std::getenv("MTL5_REQUIRE_METAL") != nullptr) FAIL("MTL5_REQUIRE_METAL is set, but no Metal device with MPS support");
+    SKIP("no Metal device with MPS support");
+}
+
+/// Commits to s a command buffer that waits on a shared event, which a
+/// thread signals once open is true. The thread reads open only until then,
+/// and the gate outlives the stream's work, so it never reads a gone flag.
+template <typename S>
+void enqueue_gate(S& s, std::atomic<bool>& open) {
+    void* gate = mtl5_metal_stream_hold(s.state());
+    if (gate == nullptr) rt::check(5);
+    std::thread([gate, &open] {
+        while (!open.load()) std::this_thread::yield();
+        mtl5_metal_stream_release(gate);
+    }).detach();
+}
+
+/// The command buffers enqueue() commits to s. Metal has no stream capture:
+/// a command buffer committed to the shared queue meanwhile, which a call
+/// that ignored the stream would commit, throws instead.
+template <typename S, typename F>
+std::size_t captured_nodes(S& s, F&& enqueue) {
+    const std::size_t shared = mtl5_metal_shared_commits(), before = s.commits();
+    enqueue();
+    if (mtl5_metal_shared_commits() != shared) throw std::runtime_error("work went to the shared queue");
+    return s.commits() - before;
+}
+
+/// A command buffer keeps the buffers it uses, so no free waits for wait(),
+/// let alone for another stream.
+template <typename S>
+bool isolated_frees(const S&) { return true; }
+/// Host memory: Metal allocates no pinned memory, and a product with an
+/// operand in host memory runs on the host.
+using host_path_space = mtl::memory_space::host;
+/// An upload is staged at the call and blitted on the stream.
+inline constexpr bool uploads_enqueue = true;
+} // namespace stream_backend
+
+#define STREAM_TAG "[metal]"
+#include "../device/stream_cases.hpp"

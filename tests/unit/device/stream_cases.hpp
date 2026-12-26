@@ -19,14 +19,19 @@
 // holds it until the test opens it, or a watchdog does after 10 s. A call
 // that waited would return only after the watchdog. That work goes on the
 // stream, and not on the default stream, is seen by capturing the stream into
-// a graph: the capture holds the work, and a launch on the default stream
-// meanwhile fails it.
+// a graph, where the backend has graphs: the capture holds the work, and a
+// launch on the default stream meanwhile fails it. Metal counts the command
+// buffers committed to the stream and to the shared queue instead.
 //
-// The including file also defines, in stream_backend: native_stream, the
-// stream type; enqueue_gate(native_stream, std::atomic<bool>& open), a host
-// function that holds the stream until open; and captured_nodes(native_stream,
-// enqueue), the number of nodes enqueue() puts on the stream while it is
-// captured.
+// The including file also defines, in stream_backend, for a stream s:
+// enqueue_gate(s, std::atomic<bool>& open), work that holds the stream until
+// open; captured_nodes(s, enqueue), the number of nodes, or command buffers,
+// enqueue() puts on the stream, which throws when it puts work elsewhere; and
+// isolated_frees(s), whether freeing the stream's temporaries never waits for
+// another stream's work; and host_path_space, a memory space whose operand
+// keeps a product on the host (pinned memory where the backend allocates it);
+// and uploads_enqueue, whether a copy from pageable host memory is enqueued
+// without waiting for the stream's earlier work.
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
@@ -44,7 +49,7 @@ using namespace mtl;
 using stream_backend::rt;
 using dev  = memory_space::device<rt>;
 using shrd = memory_space::shared<rt>;
-using pin  = memory_space::pinned<rt>;
+using pin  = stream_backend::host_path_space;   // an operand there takes the host path
 using strm = device::stream<rt>;
 
 template <typename Space>
@@ -130,7 +135,7 @@ public:
             }
         });
         try {
-            stream_backend::enqueue_gate(s.native_handle(), open_);
+            stream_backend::enqueue_gate(s, open_);
         } catch (...) {
             open_ = true;
             watchdog_.join();
@@ -262,8 +267,9 @@ TEST_CASE("operations on one stream run in order, and each call returns before i
     row_rms_norm(P, g, Z, 1e-6f);
     const hmat want = to_host(Z);
 
-    fmat<dev> C2(n, n), P2(n, n), Z2(n, n);
+    fmat<dev> C2(n, n), P2(n, n), Z2(n, n), U(n, n);
     hmat      H(n, n);
+    const hmat up = filled(n, n, 24);
     strm s;
     mult(A, B, C2, s);
     s.wait();
@@ -274,7 +280,8 @@ TEST_CASE("operations on one stream run in order, and each call returns before i
         mult(A, B, C2, s);
         row_softmax(C2, P2, s);
         row_rms_norm(P2, g, Z2, 1e-6f, s);
-        CHECK_FALSE(held.fired());   // the three calls returned with the gate shut
+        if constexpr (stream_backend::uploads_enqueue) copy(up, U, s);
+        CHECK_FALSE(held.fired());   // the calls returned with the gate shut
         CHECK_FALSE(s.ready());
         held.open();
         copy(Z2, H, s);
@@ -282,6 +289,7 @@ TEST_CASE("operations on one stream run in order, and each call returns before i
     }
     CHECK(s.ready());
     check_same(H, want, 1e-5);
+    if constexpr (stream_backend::uploads_enqueue) check_same(to_host(U), up, 0.0);
 }
 
 TEST_CASE("MTL5's kernels and the vendor library's go on the stream, not on the default stream (#1136)",
@@ -297,7 +305,7 @@ TEST_CASE("MTL5's kernels and the vendor library's go on the stream, not on the 
     const auto on_stream = [&](auto&& enqueue) {
         enqueue();
         s.wait();
-        return stream_backend::captured_nodes(s.native_handle(), enqueue);
+        return stream_backend::captured_nodes(s, enqueue);
     };
     CHECK(on_stream([&] { row_softmax(X, Y, s); }) >= 1);             // an MTL5 kernel
     CHECK(on_stream([&] { row_rms_norm(X, g, Y, 1e-6f, s); }) >= 1);  // another
@@ -423,7 +431,7 @@ TEST_CASE("waiting for a stream does not wait for another stream's work (#1136)"
     mult(C1, B, C1);
     strm s2;
     strm s1;
-    if (!s1.stream_ordered_pool()) SKIP("the device has no stream-ordered pool");
+    if (!stream_backend::isolated_frees(s1)) SKIP("the device has no stream-ordered pool");
     {
         const gate held(s2);
         mult(C3, B, C3, s2);   // its temporary, freed on s2 behind the gate

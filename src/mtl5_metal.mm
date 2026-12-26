@@ -9,7 +9,10 @@
 //
 // Every function is synchronous: it commits its command buffer and waits for
 // it, which is what copy and the operations promise in phase 1 of the design
-// (docs/design/accelerator-backend-architecture.md). Each returns 0 on success
+// (docs/design/accelerator-backend-architecture.md). The exception is a call
+// made inside a stream's scope (mtl5_metal_stream_enter, #1136): its command
+// buffers go to the stream's own queue, committed and not waited for, and
+// mtl5_metal_stream_wait waits for them. Each returns 0 on success
 // and a nonzero code on failure; mtl5_metal_last_error() describes the last
 // failure on the calling thread.
 #import <Foundation/Foundation.h>
@@ -51,11 +54,76 @@ context& ctx() {
 
 id<MTLBuffer> buffer_of(const void* b) { return (__bridge id<MTLBuffer>)const_cast<void*>(b); }
 
+// ---- Streams (#1136) ---------------------------------------------------
+//
+// A stream is a command queue of its own. Command buffers on one queue run
+// in the order they were committed, so a stream's operations run in order,
+// and waiting for the last one waits for them all. A command buffer retains
+// the buffers it uses, so a temporary may be released as soon as its
+// operation is encoded. The calling thread's current stream (enter/leave)
+// receives the command buffers of the calls it makes.
+
+struct stream_impl {
+    id<MTLCommandQueue>                   queue     = nil;
+    NSMutableArray<id<MTLCommandBuffer>>* committed = nil;   // since the last wait
+    std::atomic<std::size_t>              commits{0};        // in all, for tests
+};
+
+thread_local stream_impl* current = nullptr;
+std::atomic<std::size_t>  shared_commits{0};   // on the shared queue, for tests
+
+id<MTLCommandQueue> queue() { return current != nullptr ? current->queue : ctx().queue; }
+
+/// Waits for the stream's committed command buffers, forgets them, and
+/// reports the first that failed (3), with its message.
+int drain(stream_impl* s, const char* what) {
+    if (s->committed.count == 0) return 0;
+    [s->committed.lastObject waitUntilCompleted];
+    int rc = 0;
+    for (id<MTLCommandBuffer> cb in s->committed) {
+        if (cb.status == MTLCommandBufferStatusError && rc == 0) {
+            last_error = std::string(what) + ": " +
+                         (cb.error != nil ? cb.error.localizedDescription.UTF8String : "command buffer failed");
+            rc = 3;
+        }
+    }
+    [s->committed removeAllObjects];
+    return rc;
+}
+
+/// Inside a stream's scope, a call that reads or writes a buffer from the
+/// host first waits for the stream, whose work may still use the buffer,
+/// then runs as without a stream: its blits, staging included, run and are
+/// waited for at once. Outside a scope it does nothing.
+struct host_section {
+    stream_impl* saved;
+    int          rc = 0;
+    explicit host_section(const char* what) : saved(current) {
+        if (saved != nullptr) {
+            rc      = drain(saved, what);
+            current = nullptr;
+        }
+    }
+    ~host_section() { current = saved; }
+    host_section(const host_section&)            = delete;
+    host_section& operator=(const host_section&) = delete;
+};
+
 /// Commit cb, wait for it, and report a failed command buffer. A message to
 /// nil does nothing and returns zero, so a nil buffer is an error here, not a
 /// silent success.
 int run(id<MTLCommandBuffer> cb, const char* what) {
     if (cb == nil) return fail(5, what);
+    if (current != nullptr) {   // a stream's: committed, waited for at the stream's wait
+        [cb commit];
+        [current->committed addObject:cb];
+        // Counted by the queue it went to, so a test sees a command buffer
+        // made from the shared queue inside a scope.
+        if (cb.commandQueue == current->queue) ++current->commits;
+        else ++shared_commits;
+        return 0;
+    }
+    ++shared_commits;
     [cb commit];
     [cb waitUntilCompleted];
     if (cb.status == MTLCommandBufferStatusError) {
@@ -70,7 +138,7 @@ int run(id<MTLCommandBuffer> cb, const char* what) {
 /// buffer or encoder is an error: work sent to nil is silently dropped.
 template <typename F>
 int with_blit(const char* what, F&& f) {
-    id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+    id<MTLCommandBuffer> cb = [queue() commandBuffer];
     if (cb == nil) return fail(5, what);
     id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
     if (blit == nil) return fail(5, what);
@@ -1522,7 +1590,7 @@ int srow_reduce_split(int op, std::size_t m, std::size_t n, std::size_t block, c
     if (p == nil) return 4;
     id<MTLBuffer> s = new_buffer(plan.floats * sizeof(float), false);
     if (s == nil) return fail(2, "mtl5_metal_srow_reduce: could not allocate a split row's scratch");
-    id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+    id<MTLCommandBuffer> cb = [queue() commandBuffer];
     if (cb == nil) return fail(5, what);
     id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
     if (enc == nil) return fail(5, what);
@@ -1551,7 +1619,7 @@ int srow_softmax_split(std::size_t m, std::size_t n, std::size_t block, bool in_
     if (p == nil) return 4;
     id<MTLBuffer> s = new_buffer(plan.floats * sizeof(float), false);
     if (s == nil) return fail(2, "mtl5_metal_srow_softmax: could not allocate a split row's scratch");
-    id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+    id<MTLCommandBuffer> cb = [queue() commandBuffer];
     if (cb == nil) return fail(5, what);
     id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
     if (enc == nil) return fail(5, what);
@@ -1581,7 +1649,7 @@ int srow_norm_split(std::size_t m, std::size_t n, std::size_t block, bool in_pla
     if (p == nil) return 4;
     id<MTLBuffer> s = new_buffer(plan.floats * sizeof(float), false);
     if (s == nil) return fail(2, "mtl5_metal_srow_norm: could not allocate a split row's scratch");
-    id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+    id<MTLCommandBuffer> cb = [queue() commandBuffer];
     if (cb == nil) return fail(5, what);
     id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
     if (enc == nil) return fail(5, what);
@@ -1656,7 +1724,89 @@ void* mtl5_metal_alloc(std::size_t bytes, int shared) {
 }
 
 void mtl5_metal_free(void* buf) {
-    if (buf != nullptr) CFBridgingRelease(buf);
+    if (buf != nullptr) CFBridgingRelease(buf);   // a command buffer using it keeps it until done
+}
+
+// ---- Streams (#1136) ---------------------------------------------------
+
+void* mtl5_metal_stream_create() {
+    @autoreleasepool {
+        if (!mtl5_metal_available()) { fail(1, "mtl5_metal_stream_create: no Metal device with MPS support"); return nullptr; }
+        auto* s = new (std::nothrow) stream_impl;
+        if (s == nullptr) { fail(2, "mtl5_metal_stream_create: out of memory"); return nullptr; }
+        s->queue     = [ctx().device newCommandQueue];
+        s->committed = [NSMutableArray array];
+        if (s->queue == nil || s->committed == nil) {
+            delete s;
+            fail(5, "mtl5_metal_stream_create: newCommandQueue failed");
+            return nullptr;
+        }
+        return s;
+    }
+}
+
+void mtl5_metal_stream_destroy(void* stream) {
+    if (stream == nullptr) return;
+    @autoreleasepool {
+        auto* s = static_cast<stream_impl*>(stream);
+        if (current == s) current = nullptr;
+        (void)drain(s, "mtl5_metal_stream_destroy");
+        delete s;
+    }
+}
+
+int mtl5_metal_stream_wait(void* stream) {
+    @autoreleasepool {
+        return drain(static_cast<stream_impl*>(stream), "stream::wait");
+    }
+}
+
+int mtl5_metal_stream_ready(const void* stream) {
+    @autoreleasepool {
+        id<MTLCommandBuffer> last = static_cast<const stream_impl*>(stream)->committed.lastObject;
+        return last == nil || last.status >= MTLCommandBufferStatusCompleted ? 1 : 0;
+    }
+}
+
+void* mtl5_metal_stream_enter(void* stream) {
+    void* previous = current;
+    current        = static_cast<stream_impl*>(stream);
+    return previous;
+}
+
+void mtl5_metal_stream_leave(void* previous) { current = static_cast<stream_impl*>(previous); }
+
+void* mtl5_metal_stream_queue(const void* stream) {
+    return (__bridge void*)static_cast<const stream_impl*>(stream)->queue;
+}
+
+std::size_t mtl5_metal_stream_commits(const void* stream) {
+    return static_cast<const stream_impl*>(stream)->commits.load();
+}
+
+std::size_t mtl5_metal_shared_commits() { return shared_commits.load(); }
+
+void* mtl5_metal_stream_hold(void* stream) {
+    @autoreleasepool {
+        auto* s = static_cast<stream_impl*>(stream);
+        id<MTLSharedEvent> event = [ctx().device newSharedEvent];
+        if (event == nil) { fail(5, "mtl5_metal_stream_hold: newSharedEvent failed"); return nullptr; }
+        id<MTLCommandBuffer> cb = [s->queue commandBuffer];
+        if (cb == nil) { fail(5, "mtl5_metal_stream_hold: no command buffer"); return nullptr; }
+        [cb encodeWaitForEvent:event value:1];
+        [cb commit];
+        [s->committed addObject:cb];
+        return (void*)CFBridgingRetain(event);
+    }
+}
+
+void mtl5_metal_stream_release(void* gate) {
+    if (gate == nullptr) return;
+    @autoreleasepool {
+        id<MTLSharedEvent> event = (__bridge id<MTLSharedEvent>)gate;
+        event.signaledValue = 1;
+        CFBridgingRelease(gate);
+    }
 }
 
 /// The host address of a shared buffer's contents; nullptr for private storage.
@@ -1667,12 +1817,26 @@ void* mtl5_metal_contents(const void* buf) {
 
 int mtl5_metal_copy_to_buffer(void* dst, std::size_t dst_off, const void* src, std::size_t bytes) {
     @autoreleasepool {
-        return write_bytes(buffer_of(dst), dst_off, src, bytes, "mtl5_metal_copy_to_buffer");
+        const char* what = "mtl5_metal_copy_to_buffer";
+        if (current != nullptr && aligned(dst_off) && aligned(bytes)) {
+            // On a stream: the host bytes are copied into a staging buffer now,
+            // so src is free when the call returns, and blitted in order.
+            if (bytes == 0) return 0;
+            id<MTLBuffer> staging = [ctx().device newBufferWithBytes:src length:bytes
+                                                             options:MTLResourceStorageModeShared];
+            if (staging == nil) return fail(2, what);
+            return blit_copy(staging, 0, buffer_of(dst), dst_off, bytes, what);
+        }
+        const host_section h(what);
+        if (h.rc != 0) return h.rc;
+        return write_bytes(buffer_of(dst), dst_off, src, bytes, what);
     }
 }
 
 int mtl5_metal_copy_from_buffer(void* dst, const void* src, std::size_t src_off, std::size_t bytes) {
     @autoreleasepool {
+        const host_section h("mtl5_metal_copy_from_buffer");
+        if (h.rc != 0) return h.rc;
         return read_bytes(buffer_of(src), src_off, dst, bytes, "mtl5_metal_copy_from_buffer");
     }
 }
@@ -1684,6 +1848,8 @@ int mtl5_metal_copy_buffer(void* dst, std::size_t dst_off, const void* src, std:
         if (aligned(dst_off) && aligned(src_off) && aligned(bytes))
             return blit_copy(s, src_off, d, dst_off, bytes, "mtl5_metal_copy_buffer");
         // Unaligned: through host memory, which keeps the bytes around the target.
+        const host_section h("mtl5_metal_copy_buffer");
+        if (h.rc != 0) return h.rc;
         std::string tmp(bytes, '\0');
         const int rc = read_bytes(s, src_off, tmp.data(), bytes, "mtl5_metal_copy_buffer");
         if (rc != 0) return rc;
@@ -1694,6 +1860,12 @@ int mtl5_metal_copy_buffer(void* dst, std::size_t dst_off, const void* src, std:
 int mtl5_metal_fill_zero(void* buf, std::size_t off, std::size_t bytes) {
     @autoreleasepool {
         id<MTLBuffer> b = buffer_of(buf);
+        if (current != nullptr && aligned(off) && aligned(bytes))   // on a stream: in order, on the GPU
+            return with_blit("mtl5_metal_fill_zero", [&](id<MTLBlitCommandEncoder> blit) {
+                [blit fillBuffer:b range:NSMakeRange(off, bytes) value:0];
+            });
+        const host_section h("mtl5_metal_fill_zero");
+        if (h.rc != 0) return h.rc;
         if (host_visible(b)) {
             std::memset(static_cast<unsigned char*>(b.contents) + off, 0, bytes);
             return 0;
@@ -1730,7 +1902,7 @@ int mtl5_metal_sgemm(int trans_a, int trans_b, std::size_t m, std::size_t n, std
         MPSMatrix* result = matrix(c, c_off, m, n);
         if (gemm == nil || left == nil || right == nil || result == nil)
             return fail(4, "mtl5_metal_sgemm: MPS could not create the multiplication or its matrices");
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, "mtl5_metal_sgemm: no command buffer");
         [gemm encodeToCommandBuffer:cb leftMatrix:left rightMatrix:right resultMatrix:result];
         return run(cb, "mtl5_metal_sgemm");
@@ -1759,7 +1931,7 @@ int mtl5_metal_sgemm_many(std::size_t count, int trans_a, int trans_b, std::size
                                                       alpha:alpha
                                                        beta:beta];
         if (gemm == nil) return fail(4, "mtl5_metal_sgemm_many: MPS could not create the multiplication");
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, what);
         for (std::size_t i = 0; i < count; ++i) {
             MPSMatrix* left   = strided(buffer_of(a[i].object), a[i].offset, a[i].rows, a[i].cols, a[i].stride);
@@ -1791,7 +1963,7 @@ int mtl5_metal_sgemv(int trans_a, std::size_t m, std::size_t n,
         MPSVector* out = vector(y, y_off, m);
         if (gemv == nil || mat == nil || in == nil || out == nil)
             return fail(4, "mtl5_metal_sgemv: MPS could not create the multiplication or its operands");
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, "mtl5_metal_sgemv: no command buffer");
         [gemv encodeToCommandBuffer:cb inputMatrix:mat inputVector:in resultVector:out];
         return run(cb, "mtl5_metal_sgemv");
@@ -1837,7 +2009,7 @@ int mtl5_metal_srow_reduce(int op, std::size_t m, std::size_t n, int col_major,
                                     static_cast<std::uint32_t>(col_major ? 1 : a_cols),
                                     static_cast<std::uint32_t>(col_major ? a_cols : 1),
                                     static_cast<std::uint32_t>(r_off / 4), static_cast<std::uint32_t>(op)};
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         if (enc == nil) return fail(5, what);
@@ -1877,7 +2049,7 @@ int mtl5_metal_sblock_gemv(int scheme, std::size_t rows, std::size_t cols, std::
                                     static_cast<std::uint32_t>(cols), static_cast<std::uint32_t>(row_bytes),
                                     static_cast<std::uint32_t>(w_off), static_cast<std::uint32_t>(x_off / 4),
                                     static_cast<std::uint32_t>(y_off / 4)};
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         if (enc == nil) return fail(5, what);
@@ -1922,7 +2094,7 @@ int mtl5_metal_sblock_gather(int scheme, std::size_t rows, std::size_t cols, std
                                       static_cast<std::uint32_t>(cols),      static_cast<std::uint32_t>(row_bytes),
                                       static_cast<std::uint32_t>(w_off),     static_cast<std::uint32_t>(y_off / 4),
                                       static_cast<std::uint32_t>(y_rs),      static_cast<std::uint32_t>(y_cs)};
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         if (enc == nil) return fail(5, what);
@@ -1964,7 +2136,7 @@ int mtl5_metal_sblock_gemm(int scheme, std::size_t m, std::size_t n, std::size_t
         const blockgemm_shape shape{c32(scheme), c32(m), c32(n), c32(k), c32(row_bytes), c32(w_off),
                                     c32(x_off / 4), c32(x_col_major ? 1 : n), c32(x_col_major ? k : 1),
                                     c32(y_off / 4), c32(y_col_major ? 1 : n), c32(y_col_major ? m : 1)};
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         if (enc == nil) return fail(5, what);
@@ -2013,7 +2185,7 @@ int mtl5_metal_srow_softmax(std::size_t m, std::size_t n, int masked, std::size_
             return srow_softmax_split(m, n, block, in_place, x, y, shape);
         id<MTLComputePipelineState> p = pipeline(in_place ? "srowsoftmax_inplace" : "srowsoftmax");
         if (p == nil) return 4;
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         if (enc == nil) return fail(5, what);
@@ -2063,7 +2235,7 @@ int mtl5_metal_srow_norm(int layer, std::size_t m, std::size_t n, float eps,
             return srow_norm_split(m, n, block, in_place, x, y, g, b, shape);
         id<MTLComputePipelineState> p = pipeline(in_place ? "srownorm_inplace" : "srownorm");
         if (p == nil) return 4;
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         if (enc == nil) return fail(5, what);
@@ -2116,7 +2288,7 @@ int mtl5_metal_sepilogue(std::size_t m, std::size_t n, int act, int c_col_major,
                                    static_cast<std::uint32_t>(has_t != 0 ? t_pos0 : 0),
                                    static_cast<std::uint32_t>(has_t != 0 ? t_len : 1),
                                    t_scale};
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         if (enc == nil) return fail(5, what);
@@ -2163,7 +2335,7 @@ int mtl5_metal_srope(std::size_t m, std::size_t n, int x_col_major, void* x, std
                                static_cast<std::uint32_t>(head_dim),   static_cast<std::uint32_t>(pos0),
                                static_cast<std::uint32_t>(f != nullptr), static_cast<std::uint32_t>(neox != 0),
                                theta_scale, freq_scale, ext_factor, attn_factor, corr_low, corr_high};
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         if (enc == nil) return fail(5, what);
@@ -2198,7 +2370,7 @@ int mtl5_metal_skv_append(std::size_t m, std::size_t c, int k_col_major, const v
         const kvappend_shape shape{u(m), u(c), u(k_off / 4), u(k_col_major ? 1 : c), u(k_col_major ? m : 1),
                                    u(v_off / 4), u(v_col_major ? 1 : c), u(v_col_major ? m : 1), u(kc_off / 2),
                                    u(vc_off / 2), u(pos0)};
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         if (enc == nil) return fail(5, what);
@@ -2235,7 +2407,7 @@ int mtl5_metal_spixel_shuffle(std::size_t m, std::size_t n, int x_col_major, con
         const pixelshuffle_shape shape{u(m), u(n), u(x_off / 4), u(x_col_major ? 1 : n), u(x_col_major ? m : 1),
                                        u(y_off / 4), u(y_col_major ? 1 : yn), u(y_col_major ? ym : 1), u(grid_w), u(s),
                                        u(y_col_major ? 1 : 0)};
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         if (enc == nil) return fail(5, what);
@@ -2287,7 +2459,7 @@ int mtl5_metal_sadd_rows(std::size_t m, std::size_t n, int x_col_major, const vo
                                   u(y_col_major ? 1 : n),
                                   u(y_col_major ? m : 1),
                                   u(y_col_major ? 1 : 0)};
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         if (enc == nil) return fail(5, what);
@@ -2331,7 +2503,7 @@ int mtl5_metal_sblock_add_rows(int scheme, std::size_t m, std::size_t cols, std:
                                        u(y_off / 4),
                                        u(y_col_major ? 1 : cols),
                                        u(y_col_major ? m : 1)};
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         if (enc == nil) return fail(5, what);
@@ -2372,7 +2544,7 @@ int mtl5_metal_sattention(std::size_t m, std::size_t n_heads, std::size_t n_kv, 
                                     u(o_off / 4), u(o_col_major ? 1 : qc), u(o_col_major ? m : 1),
                                     u(kc_off / 2), u(vc_off / 2), scale};
         const std::size_t groups = std::min<std::size_t>(work, 65535);
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         if (enc == nil) return fail(5, what);
@@ -2419,7 +2591,7 @@ int mtl5_metal_sself_attention(std::size_t m, std::size_t n, std::size_t n_heads
                                          u(v_off / 4), u(v_col_major ? 1 : kc), u(v_col_major ? n : 1),
                                          u(o_off / 4), u(o_col_major ? 1 : qc), u(o_col_major ? m : 1), scale};
         const std::size_t groups = std::min<std::size_t>(work, 65535);
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         if (enc == nil) return fail(5, what);
@@ -2466,7 +2638,7 @@ int mtl5_metal_sgetrf(int col_major, std::size_t n, const void* a, std::size_t a
         MPSMatrixDecompositionLU* lu = [[MPSMatrixDecompositionLU alloc] initWithDevice:ctx().device rows:n columns:n];
         if (src == nil || dst == nil || work == nil || pm == nil || lu == nil)
             return fail(4, "mtl5_metal_sgetrf: MPS could not create the decomposition or its matrices");
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, "mtl5_metal_sgetrf: no command buffer");
         if (col_major) {
             if (!encode_transpose(cb, src, work, n)) return fail(4, "mtl5_metal_sgetrf: no transposing copy");
@@ -2507,7 +2679,7 @@ int mtl5_metal_sgetrs(int col_major, std::size_t n, const void* f, std::size_t f
                                                     numberOfRightHandSides:1];
         if (fm == nil || fac == nil || pm == nil || rhs == nil || sol == nil || solve == nil)
             return fail(4, "mtl5_metal_sgetrs: MPS could not create the solve or its matrices");
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, "mtl5_metal_sgetrs: no command buffer");
         if (col_major && !encode_transpose(cb, fm, fac, n)) return fail(4, "mtl5_metal_sgetrs: no transposing copy");
         [solve encodeToCommandBuffer:cb sourceMatrix:fac rightHandSideMatrix:rhs pivotIndices:pm solutionMatrix:sol];
@@ -2554,7 +2726,7 @@ int mtl5_metal_spotrf(int col_major, std::size_t n, const void* a, std::size_t a
             return fail(2, "mtl5_metal_spotrf: could not allocate the status or scratch");
         id<MTLBuffer> fb = buffer_of(f);
         id<MTLDevice> dev = ctx().device;
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, "mtl5_metal_spotrf: no command buffer");
 
         // The rows x cols block at (r, c) of the n x n factor, and a rows x cols
@@ -2639,7 +2811,7 @@ int mtl5_metal_spotrs(int col_major, std::size_t n, const void* f, std::size_t f
                                                                 numberOfRightHandSides:1];
         if (fac == nil || rhs == nil || sol == nil || solve == nil)
             return fail(4, "mtl5_metal_spotrs: MPS could not create the solve or its matrices");
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, "mtl5_metal_spotrs: no command buffer");
         [solve encodeToCommandBuffer:cb sourceMatrix:fac rightHandSideMatrix:rhs solutionMatrix:sol];
         return run(cb, "mtl5_metal_spotrs");

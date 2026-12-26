@@ -16,6 +16,7 @@
 #include <string>
 #include <type_traits>
 
+#include <mtl/device/stream_fwd.hpp>
 #include <mtl/memory/zero_fill.hpp>
 
 extern "C" {
@@ -24,6 +25,25 @@ int         mtl5_metal_available();
 const char* mtl5_metal_device_name();
 void*       mtl5_metal_alloc(std::size_t bytes, int shared);
 void        mtl5_metal_free(void* buf);
+// Streams (#1136): a command queue of the stream's own. Inside enter/leave,
+// the calling thread's calls commit their command buffers to the stream's
+// queue without waiting; stream_wait waits for them and returns 3 for one
+// that failed. A call that reads or writes a buffer from the host waits for
+// the stream first. stream_commits and shared_commits count the command
+// buffers committed to a stream and to the shared queue; stream_hold commits
+// a command buffer that waits until stream_release is called on what it
+// returns. The last three are for tests.
+void*       mtl5_metal_stream_create();
+void        mtl5_metal_stream_destroy(void* stream);
+int         mtl5_metal_stream_wait(void* stream);
+int         mtl5_metal_stream_ready(const void* stream);
+void*       mtl5_metal_stream_enter(void* stream);
+void        mtl5_metal_stream_leave(void* previous);
+void*       mtl5_metal_stream_queue(const void* stream);
+std::size_t mtl5_metal_stream_commits(const void* stream);
+std::size_t mtl5_metal_shared_commits();
+void*       mtl5_metal_stream_hold(void* stream);
+void        mtl5_metal_stream_release(void* gate);
 void*       mtl5_metal_contents(const void* buf);
 int         mtl5_metal_copy_to_buffer(void* dst, std::size_t dst_off, const void* src, std::size_t bytes);
 int         mtl5_metal_copy_from_buffer(void* dst, const void* src, std::size_t src_off, std::size_t bytes);
@@ -210,5 +230,68 @@ private:
 };
 
 } // namespace mtl::runtime
+
+namespace mtl::device {
+
+/// A Metal stream (#1136): a command queue of its own, on the system's
+/// default device. The operations given it (mtl/device/stream.hpp) commit
+/// their command buffers to the queue and return; wait() waits for them.
+/// Command buffers on one queue run in the order they were committed, so the
+/// operations run in order. A command buffer retains the buffers it uses, so
+/// an operation's temporaries are released as it returns, and nothing waits
+/// for wait() to be freed. A copy to the host, and a transfer that is not a
+/// whole number of four-byte words, wait for the stream first, then run at
+/// once. A stream is used by one thread at a time. An error in the work
+/// throws from wait(), or from a later call that waits for the stream.
+template <>
+class stream<runtime::metal> {
+public:
+    stream() : s_(mtl5_metal_stream_create()) {
+        if (s_ == nullptr) runtime::metal::check(1);
+    }
+    stream(const stream&)            = delete;
+    stream& operator=(const stream&) = delete;
+    /// Waits for the stream's work. An error in it is not reported here: call
+    /// wait() to see it.
+    ~stream() { mtl5_metal_stream_destroy(s_); }
+
+    /// Waits for every operation enqueued on the stream. Throws
+    /// std::runtime_error with Metal's message for a command buffer that failed.
+    void wait() { runtime::metal::check(mtl5_metal_stream_wait(s_)); }
+
+    /// Whether wait() would return at once: the work is done, or has failed.
+    [[nodiscard]] bool ready() const noexcept { return mtl5_metal_stream_ready(s_) != 0; }
+
+    /// Frees waiting for wait(): none on Metal, whose command buffers keep
+    /// the buffers they use.
+    [[nodiscard]] std::size_t pending_frees() const noexcept { return 0; }
+
+    /// The id<MTLCommandQueue>, unretained, for the caller's own command
+    /// buffers, ordered with MTL5's.
+    [[nodiscard]] void* native_handle() const noexcept { return mtl5_metal_stream_queue(s_); }
+
+    /// The number of command buffers committed to the stream, for tests.
+    [[nodiscard]] std::size_t commits() const noexcept { return mtl5_metal_stream_commits(s_); }
+
+    /// The Metal layer's stream, for the mtl5_metal_stream_* functions.
+    [[nodiscard]] void* state() const noexcept { return s_; }
+
+    /// Makes the stream the calling thread's current one for its lifetime.
+    class scope {
+    public:
+        explicit scope(stream& s) noexcept : previous_(mtl5_metal_stream_enter(s.s_)) {}
+        ~scope() { mtl5_metal_stream_leave(previous_); }
+        scope(const scope&)            = delete;
+        scope& operator=(const scope&) = delete;
+
+    private:
+        void* previous_;
+    };
+
+private:
+    void* s_;
+};
+
+} // namespace mtl::device
 
 #endif // MTL5_HAS_METAL
