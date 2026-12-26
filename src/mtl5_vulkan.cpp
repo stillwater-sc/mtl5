@@ -1611,14 +1611,17 @@ struct recorder {
         return 0;
     }
 
-    /// Submit the open command buffer and wait for everything submitted.
+    /// Submit the open command buffer and wait for everything submitted,
+    /// also when that submission fails: the earlier submissions may still
+    /// use buffers the caller frees once this returns.
     int wait() {
-        if (int rc = submit(); rc != 0) return rc;
+        const int submit_rc = submit();
         for (; waited < submitted; ++waited)
             if (int rc = wait_fence_locked(fences[waited], what); rc != 0) {
                 ++waited;   // complete or lost: not waited for again
-                return rc;
+                return submit_rc != 0 ? submit_rc : rc;
             }
+        if (submit_rc != 0) return submit_rc;
         return dispatches.empty() ? 0 : read_timings();
     }
 };
@@ -1671,17 +1674,21 @@ int stream_command(VkCommandBuffer& cb, const char*) {
     return 0;
 }
 
-/// Waits for everything recorded on s, then frees what waited for it and
-/// starts a new recorder. The caller holds the mutex.
-int drain_locked(stream_impl& s) {
-    // The next recorder first: should it not be made, the stream is as it was.
+/// Waits for everything recorded on s, then frees what waited for it and,
+/// unless the stream is being destroyed, starts a new recorder. The caller
+/// holds the mutex.
+int drain_locked(stream_impl& s, bool destroying = false) {
+    // The next recorder first: should it not be made, the stream is as it
+    // was, for a later wait. Destruction makes none, so it always frees.
     std::unique_ptr<recorder> fresh;
-    try {
-        fresh = std::make_unique<recorder>("stream::wait");
-    } catch (const std::bad_alloc&) {
-        return fail(vulkan_error, "stream::wait: out of host memory");
+    if (!destroying) {
+        try {
+            fresh = std::make_unique<recorder>("stream::wait");
+        } catch (const std::bad_alloc&) {
+            return fail(vulkan_error, "stream::wait: out of host memory");
+        }
+        fresh->on_stream = true;
     }
-    fresh->on_stream = true;
     // The frees below are this wait's own, even inside the stream's scope.
     struct no_deferral {
         std::vector<allocation*>* saved = deferred_frees;
@@ -2959,10 +2966,9 @@ void mtl5_vulkan_stream_destroy(void* stream) {
     {
         std::lock_guard<std::mutex> lock(ctx().mutex);
         try {
-            (void)drain_locked(*s);
-        } catch (...) {   // its new recorder: nothing is left to wait for
+            (void)drain_locked(*s, true);   // waits, frees, and leaves no recorder
+        } catch (...) {   // a message that could not be built: the work is waited for
         }
-        s->rec.reset();
     }
     delete s;
 }
