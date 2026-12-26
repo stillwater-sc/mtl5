@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <stdexcept>
 #include <thread>
@@ -104,4 +105,40 @@ TEST_CASE("metal: a factorization inside a stream's scope waits for the stream f
     s.wait();
     CHECK(info == 0);
     CHECK(piv == ref_piv);
+
+    // The C function itself, where no host fallback hides a diagonal read
+    // too early: inside the scope, behind the gate, its pivots and diagonal
+    // are those it returns outside a stream.
+    const std::size_t m = 64;
+    auto              F1 = copy_to<shrd>(H), F2 = copy_to<shrd>(H);
+    const auto        h1 = F1.data();
+    const auto        h2 = F2.data();
+    const auto        S  = copy_to<shrd>(H);
+    const auto        hsrc = S.data();
+    std::vector<std::uint32_t> p1(m), p2(m);
+    std::vector<float>         d1(m), d2(m, -1.0f);
+    int                        st1 = -1, st2 = -1;
+    REQUIRE(mtl5_metal_sgetrf(0, m, hsrc.object, hsrc.offset, h1.object, h1.offset, p1.data(), d1.data(), &st1) == 0);
+    int rc = -1;
+    {
+        gate        held(s);
+        std::thread opener([&held] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            held.open();
+        });
+        try {
+            const strm::scope on(s);
+            rc = mtl5_metal_sgetrf(0, m, hsrc.object, hsrc.offset, h2.object, h2.offset, p2.data(), d2.data(), &st2);
+        } catch (...) {
+            opener.join();
+            throw;
+        }
+        opener.join();
+        CHECK_FALSE(held.fired());
+    }
+    s.wait();
+    CHECK(rc == 0);
+    CHECK(st2 == st1);
+    CHECK(p2 == p1);
+    CHECK(d2 == d1);
 }
