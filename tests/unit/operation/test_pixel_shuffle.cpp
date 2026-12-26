@@ -95,6 +95,20 @@ TEST_CASE("pixel_shuffle into a Y over X's own storage goes through a temporary 
     CHECK(merged(Y, grid_w, grid_h, s, n));
 }
 
+TEST_CASE("pixel_shuffle of an expression over Y's own storage goes through a temporary (#1148)", "[pixel_shuffle][1148]") {
+    // X = A + A reads A each time an element is asked for, and Y is over A's
+    // buffer: written in place, row 0 of Y (A(0..3) doubled) would change
+    // A(2) and A(3) before row 1 reads them. The expression shows no storage,
+    // so it is taken as overlapping.
+    mat::dense2D<float> A(8, 1);
+    for (std::size_t p = 0; p < 8; ++p) A(p, 0) = float(p + 1);
+    mat::dense2D<float> Y(2, 4, A.data());
+    pixel_shuffle(A + A, 4, 2, Y);
+    const float want[2][4] = {{2, 4, 10, 12}, {6, 8, 14, 16}};
+    for (std::size_t r = 0; r < 2; ++r)
+        for (std::size_t c = 0; c < 4; ++c) CHECK(Y(r, c) == want[r][c]);
+}
+
 TEST_CASE("pixel_shuffle refuses a grid not made of s x s blocks, or a wrong Y (#1148)", "[pixel_shuffle][1148]") {
     mat::dense2D<float> X(12, 2), Y(3, 8);   // a 4 x 3 grid
     CHECK_THROWS_AS(pixel_shuffle(X, 4, 2, Y), std::invalid_argument);   // grid_h 3 is odd

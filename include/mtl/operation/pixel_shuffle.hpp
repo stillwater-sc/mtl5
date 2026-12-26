@@ -12,7 +12,9 @@
 // grid_w and grid_h must be multiples of s >= 1, and Y must be
 // (grid_w / s) (grid_h / s) x s^2 n (std::invalid_argument), checked before
 // anything is written. A Y that shares storage with X is filled through a
-// temporary. The elements are copied, so the result is X's values exactly.
+// temporary, as is any Y when X is an expression, whose operands the
+// overlap check cannot see. The elements are copied, so the result is X's
+// values exactly.
 //
 // Where X and Y are dense2D of one value type in a GPU backend's memory (float
 // on every backend, double on CUDA and HIP), the copy runs on the GPU.
@@ -59,6 +61,16 @@ inline void check_pixel_shuffle(std::size_t rows, std::size_t cols, std::size_t 
              std::to_string(rows / ss) + " x " + std::to_string(cols * ss));
 }
 
+/// Whether X may read Y's storage while Y is written: their storage overlaps,
+/// or X shows none (an expression, or a view of one), which reads its
+/// operands each time an element is asked for.
+template <typename MX, typename MY>
+bool pixel_shuffle_may_alias(const MX& X, const MY& Y) {
+    bool visible = false;
+    for_each_storage_range(X, [&](const unsigned char*, const unsigned char*) { visible = true; });
+    return !visible || storage_overlaps(X, Y);
+}
+
 /// The host copy (see the header), each side from its own index base.
 template <typename MX, typename MY>
 void pixel_shuffle_host(const MX& X, std::size_t grid_w, std::size_t s, MY& Y) {
@@ -98,7 +110,7 @@ void pixel_shuffle(const MX& X, std::size_t grid_w, std::size_t s, MY& Y) {
     } else
 #endif
     {
-        if (detail::storage_overlaps(X, Y)) {   // a row written would change one not yet read
+        if (detail::pixel_shuffle_may_alias(X, Y)) {   // a row written would change one not yet read
             mat::dense2D<typename MY::value_type> t(Y.num_rows(), Y.num_cols());
             detail::pixel_shuffle_host(X, grid_w, s, t);
             using SY = typename MY::size_type;
