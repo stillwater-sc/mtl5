@@ -1,0 +1,276 @@
+#pragma once
+// Device operations on a stream (#1136): one set of cases for every backend
+// with device::stream<rt>. The including test file defines, before it
+// includes this header:
+//   - includes <mtl/mtl.hpp> and its backend;
+//   - namespace stream_backend { using rt = runtime::<backend>; void require_device(); }
+//   - STREAM_TAG, the Catch2 tag of its backend, such as "[cuda]".
+// require_device() skips a test where the backend has no device, or fails it
+// where the backend's MTL5_REQUIRE_* variable is set.
+//
+// Each operation runs twice on copies of the same operands: as it was, which
+// waits, and on a stream, waited for once at the end. MTL5's own kernels run
+// the same way on either, so their results agree exactly. The vendor
+// library's gemm may pick another kernel on another stream, so results that
+// pass through it are compared to 1e-5 of their size.
+#include <catch2/catch_test_macros.hpp>
+
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <random>
+#include <vector>
+
+namespace stream_cases {
+
+using namespace mtl;
+using stream_backend::rt;
+using dev  = memory_space::device<rt>;
+using strm = device::stream<rt>;
+
+template <typename Space>
+using fmat = mat::dense2D<float, mat::parameters<tag::row_major, ::mtl::detail::c_index, mat::non_fixed::dimensions,
+                                                 tag::on_heap, std::size_t, Space>>;
+template <typename Space>
+using fvec = vec::dense_vector<float, vec::parameters<tag::col_major, vec::non_fixed::dimension, tag::on_heap,
+                                                      std::size_t, Space>>;
+using hmat = fmat<memory_space::host>;
+using hvec = fvec<memory_space::host>;
+
+// Entries in [lo, hi].
+inline hmat filled(std::size_t m, std::size_t n, unsigned seed, float lo = -1.0f, float hi = 1.0f) {
+    std::mt19937 gen(seed);
+    std::uniform_real_distribution<float> d(lo, hi);
+    hmat A(m, n);
+    for (std::size_t i = 0; i < m; ++i)
+        for (std::size_t j = 0; j < n; ++j) A(i, j) = d(gen);
+    return A;
+}
+inline hvec filled_vec(std::size_t n, unsigned seed, float lo = -1.0f, float hi = 1.0f) {
+    std::mt19937 gen(seed);
+    std::uniform_real_distribution<float> d(lo, hi);
+    hvec x(n);
+    for (std::size_t i = 0; i < n; ++i) x[i] = d(gen);
+    return x;
+}
+
+// Whether got equals want, to rel of each element's size (0: exactly).
+inline void check_same(const hmat& got, const hmat& want, double rel) {
+    bool        same = got.num_rows() == want.num_rows() && got.num_cols() == want.num_cols();
+    std::size_t bi = 0, bj = 0;
+    for (std::size_t i = 0; i < std::size_t(want.num_rows()) && same; ++i)
+        for (std::size_t j = 0; j < std::size_t(want.num_cols()) && same; ++j) {
+            const double g = got(i, j), w = want(i, j);
+            if (!(std::fabs(g - w) <= rel * (1.0 + std::fabs(w)))) {
+                same = false;
+                bi   = i;
+                bj   = j;
+            }
+        }
+    INFO("first difference at (" << bi << ", " << bj << "): " << got(bi, bj) << " against " << want(bi, bj)
+                                 << ", relative tolerance " << rel);
+    CHECK(same);
+}
+inline void check_same(const hvec& got, const hvec& want, double rel) {
+    hmat g(got.size(), 1), w(want.size(), 1);
+    for (std::size_t i = 0; i < got.size(); ++i) g(i, 0) = got[i];
+    for (std::size_t i = 0; i < want.size(); ++i) w(i, 0) = want[i];
+    check_same(g, w, rel);
+}
+
+// Random q8_0 blocks with finite, normal binary16 scales near 1.
+inline std::vector<std::byte> q8_0_blocks(std::size_t blocks, unsigned seed) {
+    using S = ggml::q8_0;
+    std::mt19937 gen(seed);
+    std::uniform_int_distribution<int> byte(0, 255), mant(0, 1023), ex(13, 16);
+    std::vector<std::byte> b(blocks * S::block_bytes);
+    for (auto& v : b) v = std::byte(byte(gen));
+    for (std::size_t k = 0; k < blocks; ++k) {
+        const auto d = static_cast<std::uint16_t>((ex(gen) << 10) | mant(gen));
+        b[k * S::block_bytes]     = std::byte(d & 0xff);
+        b[k * S::block_bytes + 1] = std::byte(d >> 8);
+    }
+    return b;
+}
+
+} // namespace stream_cases
+
+TEST_CASE("each operation on a stream gives the result it gives without one (#1136)", "[stream][1136]" STREAM_TAG) {
+    using namespace stream_cases;
+    stream_backend::require_device();
+    const hmat HA = filled(96, 80, 1), HB = filled(80, 64, 2), HC = filled(96, 64, 3), HR = filled(96, 64, 4);
+    const hvec hx = filled_vec(80, 5), hb = filled_vec(64, 6), hg = filled_vec(64, 7, 0.5f, 1.5f), hbeta = filled_vec(64, 8);
+    const auto A = copy_to<dev>(HA), B = copy_to<dev>(HB), R = copy_to<dev>(HR);
+    const auto x = copy_to<dev>(hx), b = copy_to<dev>(hb), g = copy_to<dev>(hg), beta = copy_to<dev>(hbeta);
+    strm s;
+
+    SECTION("mult: gemm and gemv") {
+        fmat<dev> C1(96, 64), C2(96, 64);
+        fvec<dev> y1(96), y2(96);
+        mult(A, B, C1);
+        mult(A, x, y1);
+        mult(A, B, C2, s);
+        mult(A, x, y2, s);
+        s.wait();
+        check_same(to_host(C2), to_host(C1), 1e-5);
+        check_same(to_host(y2), to_host(y1), 1e-5);
+    }
+    SECTION("mult: a block matrix's gemm and gemv") {
+        const std::vector<std::byte> bytes = q8_0_blocks(64 * 160 / 32, 9);
+        const mat::block_matrix_view<ggml::q8_0> V(64, 160, bytes);
+        const mat::block_matrix<ggml::q8_0, dev> W(V);
+        const auto X  = copy_to<dev>(filled(160, 24, 10));
+        const auto xv = copy_to<dev>(filled_vec(160, 11));
+        fmat<dev> Y1(64, 24), Y2(64, 24);
+        fvec<dev> y1(64), y2(64);
+        mult(W, X, Y1);
+        mult(W, xv, y1);
+        mult(W, X, Y2, s);
+        mult(W, xv, y2, s);
+        s.wait();
+        check_same(to_host(Y2), to_host(Y1), 0.0);
+        check_same(to_host(y2), to_host(y1), 0.0);
+    }
+    SECTION("row_softmax, plain and causal") {
+        fmat<dev> Y1(96, 64), Y2(96, 64), Z1(96, 64), Z2(96, 64);
+        const auto X = copy_to<dev>(HC);
+        row_softmax(X, Y1);
+        row_softmax(X, Z1, causal{3});
+        row_softmax(X, Y2, s);
+        row_softmax(X, Z2, causal{3}, s);
+        s.wait();
+        check_same(to_host(Y2), to_host(Y1), 0.0);
+        check_same(to_host(Z2), to_host(Z1), 0.0);
+    }
+    SECTION("row_layer_norm and row_rms_norm") {
+        fmat<dev> Y1(96, 64), Y2(96, 64), Z1(96, 64), Z2(96, 64);
+        const auto X = copy_to<dev>(HC);
+        row_layer_norm(X, g, beta, Y1, 1e-5f);
+        row_rms_norm(X, g, Z1, 1e-5f);
+        row_layer_norm(X, g, beta, Y2, 1e-5f, s);
+        row_rms_norm(X, g, Z2, 1e-5f, s);
+        s.wait();
+        check_same(to_host(Y2), to_host(Y1), 0.0);
+        check_same(to_host(Z2), to_host(Z1), 0.0);
+    }
+    SECTION("the epilogues") {
+        // Each runs on its own copy of C, waiting, then on another, on s.
+        const auto run = [&](auto&& op_wait, auto&& op_stream) {
+            auto C1 = copy_to<dev>(HC);
+            auto C2 = copy_to<dev>(HC);
+            op_wait(C1);
+            op_stream(C2);
+            s.wait();
+            check_same(to_host(C2), to_host(C1), 0.0);
+        };
+        run([&](auto& C) { epilogue(C, b, activation::gelu, R); },
+            [&](auto& C) { epilogue(C, b, activation::gelu, R, s); });
+        run([&](auto& C) { epilogue(C, b, activation::silu, R, residual_op::mul); },
+            [&](auto& C) { epilogue(C, b, activation::silu, R, residual_op::mul, s); });
+        run([&](auto& C) { epilogue(C, b, activation::gelu_tanh); },
+            [&](auto& C) { epilogue(C, b, activation::gelu_tanh, s); });
+        run([&](auto& C) { glu(C, activation::silu, R); }, [&](auto& C) { glu(C, activation::silu, R, s); });
+        run([&](auto& C) { bias_add(C, b); }, [&](auto& C) { bias_add(C, b, s); });
+        run([&](auto& C) { residual_add(C, R); }, [&](auto& C) { residual_add(C, R, s); });
+        run([&](auto& C) { residual_mul(C, R); }, [&](auto& C) { residual_mul(C, R, s); });
+    }
+    SECTION("copies between the host and the device") {
+        fmat<dev> D(96, 64);
+        hmat      H(96, 64);
+        copy(HC, D, s);
+        copy(D, H, s);
+        s.wait();
+        check_same(H, HC, 0.0);
+    }
+}
+
+TEST_CASE("operations on one stream run in order, and the call returns before the work is done (#1136)",
+          "[stream][1136]" STREAM_TAG) {
+    using namespace stream_cases;
+    stream_backend::require_device();
+    // C = A B, a few milliseconds of work, then softmax(C) and its RMS norm,
+    // each reading the one before. First without a stream, which also
+    // compiles the kernels, so that the stream's calls only enqueue.
+    const std::size_t n = 2048;
+    const auto A = copy_to<dev>(filled(n, n, 21)), B = copy_to<dev>(filled(n, n, 22));
+    const auto g = copy_to<dev>(filled_vec(n, 23, 0.5f, 1.5f));
+    fmat<dev> C(n, n), P(n, n), Z(n, n);
+    mult(A, B, C);
+    row_softmax(C, P);
+    row_rms_norm(P, g, Z, 1e-6f);
+    const hmat want = to_host(Z);
+
+    fmat<dev> C2(n, n), P2(n, n), Z2(n, n);
+    hmat      H(n, n);
+    strm s;
+    mult(A, B, C2, s);
+    row_softmax(C2, P2, s);
+    row_rms_norm(P2, g, Z2, 1e-6f, s);
+    CHECK_FALSE(s.ready());   // the gemm alone outlasts the three calls
+    copy(Z2, H, s);
+    s.wait();
+    CHECK(s.ready());
+    check_same(H, want, 1e-5);
+}
+
+TEST_CASE("MTL5's kernels and the vendor library's run on the stream, not on the default stream (#1136)",
+          "[stream][1136]" STREAM_TAG) {
+    using namespace stream_cases;
+    stream_backend::require_device();
+    // Each alone on a stream, a few milliseconds of work, which the stream
+    // reports as unfinished only if it was enqueued there: work on the
+    // default stream would leave the stream empty, and ready. In a chain the
+    // next operation would wait for it on the stream, and hide that.
+    SECTION("a softmax of 2^25 elements, one MTL5 kernel") {
+        const auto X = copy_to<dev>(filled(4096, 8192, 41));
+        fmat<dev> Y(4096, 8192);
+        row_softmax(X, Y);   // compiles the kernel
+        const hmat want = to_host(Y);
+        fmat<dev> Y2(4096, 8192);
+        strm s;
+        row_softmax(X, Y2, s);
+        CHECK_FALSE(s.ready());
+        s.wait();
+        check_same(to_host(Y2), want, 0.0);
+    }
+    SECTION("a 2048 x 2048 gemm, the vendor library's") {
+        const std::size_t n = 2048;
+        const auto A = copy_to<dev>(filled(n, n, 42)), B = copy_to<dev>(filled(n, n, 43));
+        fmat<dev> C(n, n), C2(n, n);
+        mult(A, B, C);   // initializes the library
+        strm s;
+        mult(A, B, C2, s);
+        CHECK_FALSE(s.ready());
+        s.wait();
+        check_same(to_host(C2), to_host(C), 1e-5);
+    }
+}
+
+TEST_CASE("a temporary an operation on a stream needs lives until the stream's wait (#1136)",
+          "[stream][1136]" STREAM_TAG) {
+    using namespace stream_cases;
+    stream_backend::require_device();
+    // C = C * B goes through a temporary, as C shares storage with an
+    // operand; its device memory is freed by wait(), not by the call.
+    const hmat HA = filled(64, 64, 31), HB = filled(64, 64, 32);
+    const auto B = copy_to<dev>(HB);
+    auto       C1 = copy_to<dev>(HA);
+    auto       C2 = copy_to<dev>(HA);
+    mult(C1, B, C1);
+    strm s;
+    CHECK(s.pending_frees() == 0);
+    mult(C2, B, C2, s);
+    CHECK(s.pending_frees() >= 1);
+    s.wait();
+    CHECK(s.pending_frees() == 0);
+    check_same(to_host(C2), to_host(C1), 1e-5);
+}
+
+TEST_CASE("a stream with nothing on it is ready, and waits at once (#1136)", "[stream][1136]" STREAM_TAG) {
+    using namespace stream_cases;
+    stream_backend::require_device();
+    strm s;
+    CHECK(s.ready());
+    CHECK_NOTHROW(s.wait());
+    CHECK(s.native_handle() != nullptr);
+}

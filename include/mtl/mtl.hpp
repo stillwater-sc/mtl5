@@ -272,6 +272,9 @@
 #include <mtl/operation/lazy.hpp>
 #include <mtl/operation/fuse.hpp>
 
+// Device operations on a stream (#1136)
+#include <mtl/device/stream.hpp>
+
 // I/O
 #include <mtl/io/matrix_market.hpp>
 #include <mtl/io/read_el.hpp>

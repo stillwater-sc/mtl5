@@ -16,12 +16,14 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 #if !defined(__HIP_PLATFORM_AMD__) && !defined(__HIP_PLATFORM_NVIDIA__)
 #define __HIP_PLATFORM_AMD__ 1   // AMD GPUs: runtime::cuda is the NVIDIA backend
 #endif
 #include <hip/hip_runtime_api.h>
 
+#include <mtl/device/stream_fwd.hpp>
 #include <mtl/memory/zero_fill.hpp>
 
 namespace mtl::runtime {
@@ -80,12 +82,51 @@ struct hip {
         return v != 0;
     }
 
+    /// What a device::stream<hip> holds (#1136): the HIP stream, its device,
+    /// and the device and shared memory freed by operations on it, which
+    /// wait() releases once the work that used it is done.
+    struct stream_state {
+        hipStream_t       handle = nullptr;
+        int                device = 0;
+        std::vector<void*> pending;
+    };
+
+    /// The stream the calling thread's device operations enqueue on, or
+    /// nullptr: device::stream<hip>'s scope sets it for one operation. With
+    /// it set, launches, library calls, zero fills and copies go on that
+    /// stream without waiting, and frees wait for stream::wait().
+    static stream_state*& enqueue_target() noexcept {
+        thread_local stream_state* s = nullptr;
+        return s;
+    }
+    /// The HIP stream of enqueue_target(), or the default stream.
+    static hipStream_t current_stream() noexcept {
+        const stream_state* s = enqueue_target();
+        return s != nullptr ? s->handle : nullptr;
+    }
+
+    /// Frees device or shared memory: at once, or, inside a stream's scope,
+    /// once the stream's work is done. Without room to record it, the stream
+    /// is waited for and the memory freed now.
+    static void release(void* p) noexcept {
+        if (p == nullptr) return;
+        if (stream_state* s = enqueue_target()) {
+            try {
+                s->pending.push_back(p);
+                return;
+            } catch (...) {
+                (void)hipStreamSynchronize(s->handle);
+            }
+        }
+        (void)hipFree(p);
+    }
+
     template <typename T>
         requires ::mtl::detail::zero_fill_is_value_init_v<T>
     [[nodiscard]] static T* allocate_device(std::size_t n) {
         return allocate<T>(n, [](void** p, std::size_t b) { return hipMalloc(p, b); }, false);
     }
-    template <typename T> static void deallocate_device(T* p, std::size_t) noexcept { (void)hipFree(p); }
+    template <typename T> static void deallocate_device(T* p, std::size_t) noexcept { release(p); }
 
     template <typename T>
         requires ::mtl::detail::zero_fill_is_value_init_v<T>
@@ -93,7 +134,7 @@ struct hip {
         return allocate<T>(n, [](void** p, std::size_t b) { return hipMallocManaged(p, b, hipMemAttachGlobal); },
                            false);
     }
-    template <typename T> static void deallocate_shared(T* p, std::size_t) noexcept { (void)hipFree(p); }
+    template <typename T> static void deallocate_shared(T* p, std::size_t) noexcept { release(p); }
 
     template <typename T>
         requires ::mtl::detail::zero_fill_is_value_init_v<T>
@@ -104,10 +145,28 @@ struct hip {
 
     /// Copies between any two of host, device, shared and pinned memory, and
     /// returns when the copy is complete. hipMemcpy does not wait for a copy
-    /// within device memory, so the device is synchronized after it.
+    /// within device memory, so the device is synchronized after it. Inside a
+    /// stream's scope the copy is enqueued on the stream instead. A copy from
+    /// pageable host memory has read it when that returns, and one to
+    /// pageable host memory is complete; pinned memory is in use until the
+    /// stream's wait().
     static void copy_bytes(void* dst, const void* src, std::size_t bytes) {
+        if (const hipStream_t s = current_stream()) {
+            check(hipMemcpyAsync(dst, src, bytes, hipMemcpyDefault, s), "hipMemcpyAsync");
+            return;
+        }
         check(hipMemcpy(dst, src, bytes, hipMemcpyDefault), "hipMemcpy");
         check(hipDeviceSynchronize(), "hipMemcpy");
+    }
+
+    /// Zeroes bytes of device or shared memory: waiting for it, or, inside a
+    /// stream's scope, on the stream.
+    static void zero_bytes(void* p, std::size_t bytes, const char* what) {
+        if (const hipStream_t s = current_stream()) {
+            check(hipMemsetAsync(p, 0, bytes, s), what);
+            return;
+        }
+        check(hipMemset(p, 0, bytes), what);
     }
 
     /// Throws std::runtime_error naming the call and HIP's message for an
@@ -125,7 +184,9 @@ private:
     /// memory is std::bad_alloc; any other failure (no device, no driver) is
     /// std::runtime_error with HIP's message. Pinned memory is host memory and
     /// is zeroed on the host; the others through the device, which is then
-    /// synchronized so the host may read shared memory at once.
+    /// synchronized so the host may read shared memory at once. Inside a
+    /// stream's scope the zero fill is enqueued on the stream, ahead of the
+    /// work that uses the memory, and not waited for.
     template <typename T, typename Alloc>
     static T* allocate(std::size_t n, Alloc alloc, bool host) {
         if (n == 0) return nullptr;
@@ -142,8 +203,13 @@ private:
             std::memset(p, 0, bytes);
             return static_cast<T*>(p);
         }
-        hipError_t z = hipMemset(p, 0, bytes);
-        if (z == hipSuccess) z = hipDeviceSynchronize();
+        hipError_t z = hipSuccess;
+        if (const hipStream_t s = current_stream()) {
+            z = hipMemsetAsync(p, 0, bytes, s);
+        } else {
+            z = hipMemset(p, 0, bytes);
+            if (z == hipSuccess) z = hipDeviceSynchronize();
+        }
         if (z != hipSuccess) {
             (void)hipFree(p);
             check(z, "zero fill");
@@ -153,5 +219,98 @@ private:
 };
 
 } // namespace mtl::runtime
+
+namespace mtl::device {
+
+/// A HIP stream (#1136), on the device current when it is made. Operations
+/// given it enqueue their work and return; they run in order on the stream,
+/// and wait() waits for them. Until then the host must not touch their
+/// operands, and an operand must outlive the wait. The stream orders itself
+/// with HIP's null stream, as hipStreamCreate's streams do, so an
+/// operation without a stream, which waits, runs after the stream's work.
+///
+/// An error in enqueueing throws at the call. An error in the work, a
+/// kernel's or the device's, throws std::runtime_error from wait(). Neither
+/// copied nor moved: operations hold its address while they enqueue.
+template <>
+class stream<runtime::hip> {
+public:
+    using runtime_type = runtime::hip;
+
+    stream() {
+        runtime::hip::check(hipGetDevice(&s_.device), "hipGetDevice");
+        runtime::hip::check(hipStreamCreate(&s_.handle), "hipStreamCreate");
+    }
+    stream(const stream&)            = delete;
+    stream& operator=(const stream&) = delete;
+    /// Waits for the stream's work, then frees what it used. An error in that
+    /// work is not reported here: call wait() to see it.
+    ~stream() {
+        (void)hipStreamSynchronize(s_.handle);
+        free_pending();
+        (void)hipStreamDestroy(s_.handle);
+        (void)hipGetLastError();
+    }
+
+    /// Waits for every operation enqueued on the stream, then frees the
+    /// temporaries they used. Throws std::runtime_error with HIP's message
+    /// for an error in that work; the temporaries are freed first.
+    void wait() {
+        const hipError_t rc = hipStreamSynchronize(s_.handle);
+        free_pending();
+        runtime::hip::check(rc, "stream::wait");
+    }
+
+    /// Whether wait() would return at once: the work is done, or has failed.
+    [[nodiscard]] bool ready() const noexcept {
+        const hipError_t rc = hipStreamQuery(s_.handle);
+        if (rc == hipErrorNotReady) return false;
+        if (rc != hipSuccess) (void)hipGetLastError();
+        return true;
+    }
+
+    /// The temporaries that wait() will free.
+    [[nodiscard]] std::size_t pending_frees() const noexcept { return s_.pending.size(); }
+    /// The HIP stream, for the caller's own kernels, ordered with MTL5's.
+    [[nodiscard]] hipStream_t native_handle() const noexcept { return s_.handle; }
+    /// The device the stream belongs to.
+    [[nodiscard]] int device() const noexcept { return s_.device; }
+
+    /// For MTL5's operations that take a stream, not part of the API: while
+    /// it lives, the calling thread's device work goes on this stream, with
+    /// the stream's device current.
+    class scope {
+    public:
+        explicit scope(stream& s) : prev_(runtime::hip::enqueue_target()) {
+            int current = 0;
+            runtime::hip::check(hipGetDevice(&current), "hipGetDevice");
+            if (current != s.s_.device) {
+                runtime::hip::check(hipSetDevice(s.s_.device), "hipSetDevice");
+                restore_ = current;
+            }
+            runtime::hip::enqueue_target() = &s.s_;
+        }
+        scope(const scope&)            = delete;
+        scope& operator=(const scope&) = delete;
+        ~scope() {
+            runtime::hip::enqueue_target() = prev_;
+            if (restore_ >= 0) (void)hipSetDevice(restore_);
+        }
+
+    private:
+        runtime::hip::stream_state* prev_;
+        int                          restore_ = -1;
+    };
+
+private:
+    void free_pending() noexcept {
+        for (void* p : s_.pending) (void)hipFree(p);
+        s_.pending.clear();
+    }
+
+    runtime::hip::stream_state s_;
+};
+
+} // namespace mtl::device
 
 #endif // MTL5_HAS_HIP

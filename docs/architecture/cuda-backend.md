@@ -76,9 +76,32 @@ auto C = mtl::to_host(dC);
 - **`float` and `double`,** one value type across the operands of a call. Other element types, and custom number types, take the host routines in shared memory and do not compile in device memory. A non-default `Accumulator` (#585) never reaches the GPU either.
 - **Placement follows the operands.** Every operand in CUDA device or shared memory, mixed freely, runs on the GPU. A pinned operand keeps the call off the GPU: with shared and pinned operands it runs on the host, and with a device-memory operand it does not compile, since the host cannot read that operand. Copy it to device or shared memory first. The dispatch trace counts `gemm_cuda`, `gemv_cuda`, `getrf_cuda`, `getrs_cuda`, `potrf_cuda`, `potrs_cuda`, `syevd_cuda`, `gesvd_cuda` and `row_reduce_cuda`.
 - **Orientation is free.** cuBLAS and cuSOLVER read column-major storage, so a row-major matrix is its stored transpose. Products pass the transpose flags that give the right result, and a row-major `C` is computed as `C^T = B^T A^T`. A row-major LU is transposed into column-major scratch (`cublas<t>geam`) and back, as is the factor in each row-major solve. A row-major Cholesky needs no transpose: its stored transpose is the same symmetric matrix, whose upper factor `L^T` lies exactly where `L` lies.
-- **Synchronous.** Each call waits for the device, as phase 1 of the design promises, and reports a CUDA, cuBLAS or cuSOLVER error as `std::runtime_error`. Each thread has its own cuBLAS and cuSOLVER handles, one pair for each device it uses (`cudaSetDevice` picks the device). Operands live on the current device (`cudaSetDevice` picks it): phase 1 does not move work between GPUs, and an operand allocated on another device is not detected. Streams come later.
+- **Synchronous.** Each call waits for the device, as phase 1 of the design promises, and reports a CUDA, cuBLAS or cuSOLVER error as `std::runtime_error`. Each thread has its own cuBLAS and cuSOLVER handles, one pair for each device it uses (`cudaSetDevice` picks the device). Operands live on the current device (`cudaSetDevice` picks it): phase 1 does not move work between GPUs, and an operand allocated on another device is not detected. A call given a stream does not wait: see *Streams* below.
 - **Aliasing.** A product whose result shares memory with an operand goes through a temporary. A solve may take `x` and `b` as the same vector, and solves in place; an `x` that overlaps part of `b`, or the factor, goes through a temporary.
 - **A long row in the row norms, softmax and reductions** (#1174). One block of threads a row leaves most of the GPU idle when the rows are few: on the Jetson Orin Nano a layer norm of one row of 2^25 took 386 ms. With fewer than 64 rows, a row longer than 16 * 1024 now runs the `_split` kernels of `device_kernel_source.hpp`, whose host side is `device_row_split.hpp`: 13.6 ms for that layer norm, 10.3 for the softmax, 2.5 for the row sum. From 64 rows on, the rows alone fill the GPU, and splitting them was slower, so they keep the one-block kernels. `mtl::interface::cuda::set_row_block` sets the block and `row_split_runs` counts the split runs, for tests.
+
+## Streams
+
+A `mtl::device::stream<mtl::runtime::cuda>` (#1136) lets a sequence of operations wait once, at its end:
+
+```cpp
+#include <mtl/mtl.hpp>
+#include <mtl/interface/cuda.hpp>
+
+mtl::device::stream<mtl::runtime::cuda> s;   // a CUDA stream on the current device
+mtl::mult(W, X, Y, s);                       // enqueues, returns at once
+mtl::row_rms_norm(Y, gamma, Z, eps, s);      // runs after the mult
+mtl::copy(Z, host_z, s);
+s.wait();                                    // one synchronization
+```
+
+- **The operations that take one,** as their last argument (`include/mtl/device/stream.hpp`): `mult` (gemm and gemv, dense or block-quantized), `row_softmax`, `row_layer_norm`, `row_rms_norm`, `epilogue`, `glu`, `bias_add`, `residual_add`, `residual_mul`, and `copy`. Each runs the operation of the same name with its kernels, cuBLAS calls, zero fills and copies enqueued on the stream.
+- **Order and access.** Operations on one stream run in order. Until `wait()` returns, the host must not touch their operands, and every operand must outlive it. `ready()` says whether `wait()` would return at once.
+- **Temporaries.** An operation that needs one, such as a product whose result shares storage with an operand, frees it at `wait()`, not when it returns. `pending_frees()` counts them.
+- **Errors.** An error in enqueueing throws at the call. An error in the work, a kernel's or the device's, throws `std::runtime_error` from `wait()`.
+- **Copies.** A copy from pageable host memory has read it when the call returns, and one to pageable host memory is complete then. Pinned memory is in use until `wait()`.
+- **What still waits.** The overloads without a stream wait, as before. The factorizations, solves and eigensolvers have no stream overloads, since they read results back. The stream orders itself with CUDA's legacy default stream, so a waiting call after stream work runs after it. Operands on the host take the host path, which finishes before the call returns.
+- **Implementation.** Each overload opens a per-thread scope (`device::stream<R>::scope`) for the length of the call. Inside it, the backend launches on the stream, points the cuBLAS handle at it (`cublasSetStream`), skips its device synchronization, and defers frees to the stream's list. `wait()` is `cudaStreamSynchronize`, followed by those frees. `native_handle()` returns the CUDA stream, for the caller's own kernels.
 
 ## Factorizations
 
@@ -128,4 +151,4 @@ Tracked in issue 1087.
 - **A discrete NVIDIA card.** The Orin's shared memory is the same physical memory on both sides. On a discrete card the driver migrates pages between the card and the host, and that path has not run.
 - **Two or more GPUs**, for the skipped per-device handle test.
 - **Complex element types,** for every operation.
-- **Streams** (`stream<runtime::cuda>`), several right-hand sides per solve, and cuSPARSE for sparse matrices.
+- **Several right-hand sides per solve,** and cuSPARSE for sparse matrices.
