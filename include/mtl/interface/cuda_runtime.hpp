@@ -81,12 +81,19 @@ struct cuda {
     }
 
     /// What a device::stream<cuda> holds (#1136): the CUDA stream, its device,
-    /// and the device and shared memory freed by operations on it, which
-    /// wait() releases once the work that used it is done.
+    /// the device and shared memory freed by operations on it, which wait()
+    /// releases once the work that used it is done, and the stream's own
+    /// cuBLAS and cuSOLVER handles. A handle is never moved between streams while work
+    /// may be pending on one, which would share its workspace: each stream
+    /// has its own, made by cuda.hpp on first use and destroyed with the
+    /// stream through release_libraries.
     struct stream_state {
         cudaStream_t       handle = nullptr;
         int                device = 0;
         std::vector<void*> pending;
+        void*              blas   = nullptr;
+        void*              solver = nullptr;
+        void (*release_libraries)(stream_state&) noexcept = nullptr;
     };
 
     /// The stream the calling thread's device operations enqueue on, or
@@ -144,10 +151,9 @@ struct cuda {
     /// Copies between any two of host, device, shared and pinned memory, and
     /// returns when the copy is complete. cudaMemcpy does not wait for a copy
     /// within device memory, so the device is synchronized after it. Inside a
-    /// stream's scope the copy is enqueued on the stream instead. A copy from
-    /// pageable host memory has read it when that returns, and one to
-    /// pageable host memory is complete; pinned memory is in use until the
-    /// stream's wait().
+    /// stream's scope the copy is enqueued on the stream instead, and a host
+    /// operand, pinned or pageable, is in use until the stream's wait(): CUDA
+    /// may return before a pageable buffer is read or written.
     static void copy_bytes(void* dst, const void* src, std::size_t bytes) {
         if (const cudaStream_t s = current_stream()) {
             check(cudaMemcpyAsync(dst, src, bytes, cudaMemcpyDefault, s), "cudaMemcpyAsync");
@@ -225,11 +231,15 @@ namespace mtl::device {
 /// and wait() waits for them. Until then the host must not touch their
 /// operands, and an operand must outlive the wait. The stream orders itself
 /// with CUDA's legacy default stream, as cudaStreamCreate's streams do, so an
-/// operation without a stream, which waits, runs after the stream's work.
+/// operation without a stream, which waits, runs after the stream's work. A
+/// program built with CUDA_API_PER_THREAD_DEFAULT_STREAM has a per-thread
+/// default stream instead, which that ordering does not cover: there, wait()
+/// before an operation without a stream uses the stream's operands.
 ///
 /// An error in enqueueing throws at the call. An error in the work, a
 /// kernel's or the device's, throws std::runtime_error from wait(). Neither
-/// copied nor moved: operations hold its address while they enqueue.
+/// copied nor moved: operations hold its address while they enqueue. It is
+/// used by one thread at a time.
 template <>
 class stream<runtime::cuda> {
 public:
@@ -246,6 +256,13 @@ public:
     ~stream() {
         (void)cudaStreamSynchronize(s_.handle);
         free_pending();
+        if (s_.release_libraries != nullptr) {   // on the stream's device, where they were made
+            int current = 0;
+            const bool restore = cudaGetDevice(&current) == cudaSuccess;
+            (void)cudaSetDevice(s_.device);
+            s_.release_libraries(s_);
+            if (restore) (void)cudaSetDevice(current);
+        }
         (void)cudaStreamDestroy(s_.handle);
         (void)cudaGetLastError();
     }

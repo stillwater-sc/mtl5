@@ -169,18 +169,45 @@ inline library_handles& handles() {
     thread_local library_handles h;
     return h;
 }
-/// The handles run on the calling thread's current stream (#1136): a
-/// stream's inside its scope, else the default stream.
+/// Destroys a stream's handles (#1136), from its destructor.
+inline void release_stream_libraries(runtime::cuda::stream_state& st) noexcept {
+    if (st.solver != nullptr) (void)cusolverDnDestroy(static_cast<cusolverDnHandle_t>(st.solver));
+    if (st.blas != nullptr) (void)cublasDestroy(static_cast<cublasHandle_t>(st.blas));
+    st.solver = st.blas = nullptr;
+}
+
+/// The calling thread's handles for the current device, on the default
+/// stream; inside a stream's scope (#1136), the stream's own, on it. A
+/// handle never changes streams: one moved while work is pending on its
+/// stream would share its workspace with the next.
 inline cublasHandle_t blas() {
+    if (runtime::cuda::stream_state* st = runtime::cuda::enqueue_target()) {
+        if (st->blas == nullptr) {
+            cublasHandle_t h = nullptr;
+            check_blas(cublasCreate(&h), "cublasCreate");
+            st->blas              = h;
+            st->release_libraries = &release_stream_libraries;
+            check_blas(cublasSetStream(h, st->handle), "cublasSetStream");
+        }
+        return static_cast<cublasHandle_t>(st->blas);
+    }
     auto& p = handles().current();
     if (p.blas == nullptr) check_blas(cublasCreate(&p.blas), "cublasCreate");
-    check_blas(cublasSetStream(p.blas, runtime::cuda::current_stream()), "cublasSetStream");
     return p.blas;
 }
 inline cusolverDnHandle_t solver() {
+    if (runtime::cuda::stream_state* st = runtime::cuda::enqueue_target()) {
+        if (st->solver == nullptr) {
+            cusolverDnHandle_t h = nullptr;
+            check_solver(cusolverDnCreate(&h), "cusolverDnCreate");
+            st->solver            = h;
+            st->release_libraries = &release_stream_libraries;
+            check_solver(cusolverDnSetStream(h, st->handle), "cusolverDnSetStream");
+        }
+        return static_cast<cusolverDnHandle_t>(st->solver);
+    }
     auto& p = handles().current();
     if (p.solver == nullptr) check_solver(cusolverDnCreate(&p.solver), "cusolverDnCreate");
-    check_solver(cusolverDnSetStream(p.solver, runtime::cuda::current_stream()), "cusolverDnSetStream");
     return p.solver;
 }
 
@@ -363,11 +390,15 @@ bool shares_storage(const X& a, const Y& b) {
     return before(pa, pb + nb) && before(pb, pa + na);
 }
 
-/// Copies bytes of pageable host memory to the device, on the calling
-/// thread's current stream (#1136). It has read src when it returns.
+/// Copies bytes of pageable host memory, such as a local vector's, to the
+/// device, and has read them when it returns: on the default stream as
+/// cudaMemcpy does, or inside a stream's scope (#1136) on the stream, which
+/// is then waited for, since an asynchronous copy from pageable memory may
+/// read it after the call.
 inline void upload(void* dst, const void* src, std::size_t bytes, const char* what) {
-    runtime::cuda::check(cudaMemcpyAsync(dst, src, bytes, cudaMemcpyHostToDevice, runtime::cuda::current_stream()),
-                         what);
+    const cudaStream_t s = runtime::cuda::current_stream();
+    runtime::cuda::check(cudaMemcpyAsync(dst, src, bytes, cudaMemcpyHostToDevice, s), what);
+    if (s != nullptr) runtime::cuda::check(cudaStreamSynchronize(s), what);
 }
 
 template <typename T>

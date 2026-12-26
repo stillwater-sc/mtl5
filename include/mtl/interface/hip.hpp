@@ -143,9 +143,28 @@ struct library_handles {
         (void)hipGetLastError();
     }
 };
-/// The calling thread's handle for the current device, running on its
-/// current stream (#1136): a stream's inside its scope, else the null stream.
+
+/// Destroys a stream's handle (#1136), from its destructor.
+inline void release_stream_libraries(runtime::hip::stream_state& st) noexcept {
+    if (st.blas != nullptr) (void)rocblas_destroy_handle(static_cast<rocblas_handle>(st.blas));
+    st.blas = nullptr;
+}
+
+/// The calling thread's handle for the current device, on the null stream;
+/// inside a stream's scope (#1136), the stream's own, on it. A handle never
+/// changes streams: rocBLAS requires the old stream to be idle first, as one
+/// moved while work is pending would share its workspace with the next.
 inline rocblas_handle handle() {
+    if (runtime::hip::stream_state* st = runtime::hip::enqueue_target()) {
+        if (st->blas == nullptr) {
+            rocblas_handle r = nullptr;
+            check_lib(rocblas_create_handle(&r), "rocblas_create_handle");
+            st->blas              = r;
+            st->release_libraries = &release_stream_libraries;
+            check_lib(rocblas_set_stream(r, st->handle), "rocblas_set_stream");
+        }
+        return static_cast<rocblas_handle>(st->blas);
+    }
     thread_local library_handles h;
     int d = 0;
     runtime::hip::check(hipGetDevice(&d), "hipGetDevice");
@@ -162,7 +181,6 @@ inline rocblas_handle handle() {
         check_lib(rocblas_create_handle(&h.entries.back().handle), "rocblas_create_handle");
         found = h.entries.back().handle;
     }
-    check_lib(rocblas_set_stream(found, runtime::hip::current_stream()), "rocblas_set_stream");
     return found;
 }
 
@@ -287,10 +305,15 @@ bool shares_storage(const X& a, const Y& b) {
     return before(pa, pb + nb) && before(pb, pa + na);
 }
 
-/// Copies bytes of pageable host memory to the device, on the calling
-/// thread's current stream (#1136). It has read src when it returns.
+/// Copies bytes of pageable host memory, such as a local vector's, to the
+/// device, and has read them when it returns: on the null stream as
+/// hipMemcpy does, or inside a stream's scope (#1136) on the stream, which
+/// is then waited for, since an asynchronous copy from pageable memory may
+/// read it after the call.
 inline void upload(void* dst, const void* src, std::size_t bytes, const char* what) {
-    runtime::hip::check(hipMemcpyAsync(dst, src, bytes, hipMemcpyHostToDevice, runtime::hip::current_stream()), what);
+    const hipStream_t s = runtime::hip::current_stream();
+    runtime::hip::check(hipMemcpyAsync(dst, src, bytes, hipMemcpyHostToDevice, s), what);
+    if (s != nullptr) runtime::hip::check(hipStreamSynchronize(s), what);
 }
 
 template <typename T>

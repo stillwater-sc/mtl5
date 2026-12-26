@@ -13,6 +13,12 @@
 // the same way on either, so their results agree exactly. The vendor
 // library's gemm may pick another kernel on another stream, so results that
 // pass through it are compared to 1e-5 of their size.
+//
+// Whether work is on the stream is seen through ready(), right after a call
+// that enqueued milliseconds of it. A host thread descheduled for that long
+// would see it finished, so each such check is tried up to five times and
+// passes if the stream was busy once. Work that went to the default stream
+// leaves the stream empty, and ready, every time.
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
@@ -26,6 +32,8 @@ namespace stream_cases {
 using namespace mtl;
 using stream_backend::rt;
 using dev  = memory_space::device<rt>;
+using shrd = memory_space::shared<rt>;
+using pin  = memory_space::pinned<rt>;
 using strm = device::stream<rt>;
 
 template <typename Space>
@@ -91,6 +99,15 @@ inline std::vector<std::byte> q8_0_blocks(std::size_t blocks, unsigned seed) {
         b[k * S::block_bytes + 1] = std::byte(d >> 8);
     }
     return b;
+}
+
+// Runs attempt, which enqueues work on a new stream and returns whether the
+// stream was busy right after, up to five times: whether it ever was.
+template <typename F>
+bool busy_once(F&& attempt) {
+    for (int k = 0; k < 5; ++k)
+        if (attempt()) return true;
+    return false;
 }
 
 } // namespace stream_cases
@@ -202,15 +219,18 @@ TEST_CASE("operations on one stream run in order, and the call returns before th
 
     fmat<dev> C2(n, n), P2(n, n), Z2(n, n);
     hmat      H(n, n);
-    strm s;
-    mult(A, B, C2, s);
-    row_softmax(C2, P2, s);
-    row_rms_norm(P2, g, Z2, 1e-6f, s);
-    CHECK_FALSE(s.ready());   // the gemm alone outlasts the three calls
-    copy(Z2, H, s);
-    s.wait();
-    CHECK(s.ready());
-    check_same(H, want, 1e-5);
+    CHECK(busy_once([&] {
+        strm s;
+        mult(A, B, C2, s);
+        row_softmax(C2, P2, s);
+        row_rms_norm(P2, g, Z2, 1e-6f, s);
+        const bool busy = !s.ready();   // the gemm alone outlasts the three calls
+        copy(Z2, H, s);
+        s.wait();
+        CHECK(s.ready());
+        check_same(H, want, 1e-5);
+        return busy;
+    }));
 }
 
 TEST_CASE("MTL5's kernels and the vendor library's run on the stream, not on the default stream (#1136)",
@@ -227,23 +247,54 @@ TEST_CASE("MTL5's kernels and the vendor library's run on the stream, not on the
         row_softmax(X, Y);   // compiles the kernel
         const hmat want = to_host(Y);
         fmat<dev> Y2(4096, 8192);
-        strm s;
-        row_softmax(X, Y2, s);
-        CHECK_FALSE(s.ready());
-        s.wait();
-        check_same(to_host(Y2), want, 0.0);
+        CHECK(busy_once([&] {
+            strm s;
+            row_softmax(X, Y2, s);
+            const bool busy = !s.ready();
+            s.wait();
+            check_same(to_host(Y2), want, 0.0);
+            return busy;
+        }));
     }
     SECTION("a 2048 x 2048 gemm, the vendor library's") {
         const std::size_t n = 2048;
         const auto A = copy_to<dev>(filled(n, n, 42)), B = copy_to<dev>(filled(n, n, 43));
         fmat<dev> C(n, n), C2(n, n);
         mult(A, B, C);   // initializes the library
-        strm s;
-        mult(A, B, C2, s);
-        CHECK_FALSE(s.ready());
-        s.wait();
-        check_same(to_host(C2), to_host(C), 1e-5);
+        const hmat want = to_host(C);
+        CHECK(busy_once([&] {
+            strm s;
+            mult(A, B, C2, s);   // the stream's first gemm makes its handle, then enqueues
+            const bool busy = !s.ready();
+            s.wait();
+            check_same(to_host(C2), want, 1e-5);
+            return busy;
+        }));
     }
+}
+
+TEST_CASE("an operation on a stream that takes the host path waits for the stream's earlier work (#1136)",
+          "[stream][1136]" STREAM_TAG) {
+    using namespace stream_cases;
+    stream_backend::require_device();
+    // A long gemm, then a small one into shared memory, both on the GPU, then
+    // a product with a pinned operand, which runs on the host and reads the
+    // small one's result: it must wait for both first.
+    const std::size_t n = 2048;
+    const auto Ad = copy_to<dev>(filled(n, n, 51)), Bd = copy_to<dev>(filled(n, n, 52));
+    fmat<dev> Cd(n, n);
+    const auto As = copy_to<shrd>(filled(64, 64, 53)), Bs = copy_to<shrd>(filled(64, 64, 54));
+    const auto P  = copy_to<pin>(filled(64, 64, 55));
+    fmat<shrd> C1(64, 64), C2(64, 64);
+    hmat       D1(64, 64), D2(64, 64);
+    mult(As, Bs, C1);
+    mult(C1, P, D1);
+    strm s;
+    mult(Ad, Bd, Cd, s);
+    mult(As, Bs, C2, s);
+    mult(C2, P, D2, s);   // on the host: C2 is read after the stream's work
+    s.wait();
+    check_same(D2, D1, 1e-5);
 }
 
 TEST_CASE("a temporary an operation on a stream needs lives until the stream's wait (#1136)",
