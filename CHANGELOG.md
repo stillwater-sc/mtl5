@@ -92,6 +92,7 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Fixed
 
+- **mtl5_bench capability card:** even-count medians now average the two middle values; cards written before this fix overstate them (issue 1011).
 - **`convert`, `project_onto` and `embed_into` take one-based (`f_index`) matrices** (issue 1143).
   - **`convert(src, dst)`** read `src` and wrote `dst` from index 0, which for `f_index` is `to_internal(0) = SIZE_MAX`. With a one-based matrix on either side it threw `std::out_of_range` with bounds checking on, and was undefined behaviour without it. Each side is now addressed from its own index base, by position, as in issue 1142, so a one-based matrix converts into a zero-based one and back. A view of one (`trans(A)`) works too. The out-of-place `convert<T>(src)` still returns a zero-based `dense2D<T>`.
   - **`project_onto` and `embed_into`** (`operation/projection.hpp`): the matrix overloads, scaled and unscaled, took only `dense2D<Source>` with the default parameters. A one-based or column-major source found no overload. They now take any host `dense2D<Source, P>` and return a `dense2D<Target>` with `P`'s orientation and index base, owning its elements. A default `dense2D<Source>` still gives `dense2D<Target>`.
