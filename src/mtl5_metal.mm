@@ -17,6 +17,7 @@
 #import <MetalPerformanceShaders/MetalPerformanceShaders.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -705,6 +706,296 @@ kernel void srownorm_inplace(device float* y [[buffer(1)]], constant rownorm_sha
     threadgroup float partial[64];
     norm_row(y, p.y_off, y, g, b, p, row, t, partial);
 }
+
+// The row reductions, softmax and norms of a row longer than one block
+// (#1174), which many threadgroups share. srowreduce, srowsoftmax and
+// srownorm give a row to one threadgroup of 64 threads: on the M2 a row of
+// 2^25 took 640 ms for the layer norm, against 2.7 ms for 4096 rows of 4096.
+// Here a row is cut into blocks of p.block elements (a multiple of 64), each
+// its own threadgroup, and the passes are separate dispatches of one serial
+// encoder, which Metal runs in order. A block pass writes each block's
+// partial results to the scratch s; a row pass, one threadgroup a row,
+// combines them into the row's statistics, also in s. The arithmetic is the
+// one-threadgroup kernels'; only the order of the sums differs: a block's 64
+// shares are added as a tree, then a row's blocks, as each thread's share of
+// them, as a tree. Nothing is read back between the passes.
+
+// combine's reduction (op 0 the maximum, keeping a NaN; else the sum) of a
+// threadgroup's 64 values, to every thread.
+inline float group_combine(uint op, float v, uint t, threadgroup float* partial) {
+    partial[t] = v;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint h = 32u; h > 0u; h >>= 1) {
+        if (t < h) partial[t] = combine(op, partial[t], partial[t + h]);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    const float r = partial[0];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    return r;
+}
+
+struct rowreduce_split_shape { uint m, n, a_off, a_rs, a_cs, r_off, op, block, blocks, stage; };
+
+// Stage 0, a threadgroup a block: its reduction into s; stage 1, a
+// threadgroup a row: the reduction of its blocks' into r.
+kernel void srowreduce_split(device const float* a [[buffer(0)]], device float* r [[buffer(1)]],
+                             constant rowreduce_split_shape& p [[buffer(2)]], device float* s [[buffer(3)]],
+                             uint idx [[threadgroup_position_in_grid]], uint t [[thread_position_in_threadgroup]]) {
+    threadgroup float partial[64];
+    const uint row = p.stage == 1u ? idx : idx / p.blocks;
+    if (row >= p.m) return;   // the whole threadgroup, before any barrier
+    const uint base = p.a_off + row * p.a_rs;
+    // A maximum starts from the row's first element, a sum from 0.
+    float acc = p.op == 0u ? a[base] : 0.0f;
+    if (p.stage == 1u) {
+        for (uint w = t; w < p.blocks; w += 64u) acc = combine(p.op, acc, s[row * p.blocks + w]);
+    } else {
+        const uint w = idx - row * p.blocks, j0 = w * p.block;
+        const uint j1 = p.n - j0 > p.block ? j0 + p.block : p.n;
+        for (uint j = j0 + t; j < j1; j += 64u) {
+            const float v = a[base + j * p.a_cs];
+            acc = combine(p.op, acc, p.op == 2u ? v * v : v);
+        }
+    }
+    acc = group_combine(p.op, acc, t, partial);
+    if (t != 0u) return;
+    if (p.stage == 1u) r[p.r_off + row] = acc;
+    else s[idx] = acc;
+}
+
+struct rowsoftmax_split_shape { uint m, n, x_off, x_rs, x_cs, y_off, y_rs, y_cs, masked, offset, block, blocks, stage; };
+
+// The softmax of srowsoftmax, in five passes over s, which holds 2 floats a
+// row (the maximum, the sum), then one a block of every row:
+//   stage 0  each block: its maximum over the row's kept columns;
+//   stage 1  each row: the maximum, from its blocks';
+//   stage 2  each block: the sum of exp(x - max) over its kept columns;
+//   stage 3  each row: the sum, from its blocks';
+//   stage 4  each block: y = exp(x - max) / sum, and 0 past the mask.
+// In place, x is y at y's offset, as in srowsoftmax_inplace: each element is
+// read and then written by the same thread, in stage 4 alone.
+inline void softmax_split(device const float* x, uint x_off, device float* y, device float* s,
+                          constant rowsoftmax_split_shape& p, uint idx, uint t, threadgroup float* partial) {
+    const bool per_row = p.stage == 1u || p.stage == 3u;
+    const uint row = per_row ? idx : idx / p.blocks;
+    if (row >= p.m) return;   // the whole threadgroup, before any barrier
+    const uint xb = x_off + row * p.x_rs;
+    const uint k = (p.masked == 0u || p.offset >= p.n || row >= p.n - 1u - p.offset) ? p.n : row + p.offset + 1u;
+    device float* part = s + 2u * p.m + row * p.blocks;
+    if (per_row) {
+        const bool is_max = p.stage == 1u;
+        // A row's first element is always kept: the start of its maximum.
+        float v = is_max ? x[xb] : 0.0f;
+        for (uint w = t; w < p.blocks; w += 64u) v = combine(is_max ? 0u : 1u, v, part[w]);
+        v = group_combine(is_max ? 0u : 1u, v, t, partial);
+        if (t == 0u) s[2u * row + (is_max ? 0u : 1u)] = v;
+        return;
+    }
+    const uint w = idx - row * p.blocks, j0 = w * p.block;
+    const uint j1 = p.n - j0 > p.block ? j0 + p.block : p.n;
+    const uint kb = min(j1, k);   // the block's kept columns end here
+    if (p.stage == 0u) {
+        float mx = x[xb];
+        for (uint j = j0 + t; j < kb; j += 64u) mx = combine(0u, mx, x[xb + j * p.x_cs]);
+        mx = group_combine(0u, mx, t, partial);
+        if (t == 0u) part[w] = mx;
+        return;
+    }
+    const float mx = s[2u * row];
+    if (p.stage == 2u) {
+        float sum = 0.0f;
+        for (uint j = j0 + t; j < kb; j += 64u) sum += exp(x[xb + j * p.x_cs] - mx);
+        sum = group_sum(sum, t, partial);
+        if (t == 0u) part[w] = sum;
+        return;
+    }
+    const float sum = s[2u * row + 1u];
+    const uint yb = p.y_off + row * p.y_rs;
+    for (uint j = j0 + t; j < j1; j += 64u) y[yb + j * p.y_cs] = j < k ? exp(x[xb + j * p.x_cs] - mx) / sum : 0.0f;
+}
+
+kernel void srowsoftmax_split(device const float* x [[buffer(0)]], device float* y [[buffer(1)]],
+                              constant rowsoftmax_split_shape& p [[buffer(2)]], device float* s [[buffer(3)]],
+                              uint idx [[threadgroup_position_in_grid]], uint t [[thread_position_in_threadgroup]]) {
+    threadgroup float partial[64];
+    softmax_split(x, p.x_off, y, s, p, idx, t, partial);
+}
+
+kernel void srowsoftmax_split_inplace(device float* y [[buffer(1)]], constant rowsoftmax_split_shape& p [[buffer(2)]],
+                                      device float* s [[buffer(3)]], uint idx [[threadgroup_position_in_grid]],
+                                      uint t [[thread_position_in_threadgroup]]) {
+    threadgroup float partial[64];
+    softmax_split(y, p.y_off, y, s, p, idx, t, partial);
+}
+
+struct rownorm_split_shape {
+    uint m, n, x_off, x_rs, x_cs, y_off, y_rs, y_cs, g_off, b_off, op;
+    float eps;
+    uint block, blocks, stage, round;
+};
+
+// The layer norm (op 0) and RMS norm (op 1) of srownorm, in passes over s,
+// which holds NSTAT floats a row, then NPART a block of every row:
+//   stage 0  each block: the sum of x * sc - shift (layer norm), and in
+//            round 0 its largest finite magnitude and whether it holds a NaN
+//            or an infinity;
+//   stage 1  each row: the mean, from its blocks' sums;
+//   stage 2  each block: the sums of d and d^2, d = (x * sc - shift) - mean;
+//   stage 3  each row: q and the correction, as norm_moments does, and in
+//            round 0 whether the row is summed again, scaled, as norm_row
+//            decides;
+//   stage 4  each block: y = (((x * sc - shift) - mean) - corr) * inv * g (+ b).
+// The host encodes stages 0 to 3 twice, round 0 and round 1, then stage 4.
+// Round 1 does nothing for a row that round 0 did not mark. In place, x is y
+// at y's offset, as in srownorm_inplace: stage 4 alone writes, each element
+// after the same thread reads it.
+constant uint NSTAT = 8u, NPART = 3u;
+constant uint SC = 0u, EPS_S = 1u, SHIFT = 2u, MEAN = 3u, CORR = 4u, INV = 5u, AMAX = 6u, REDO = 7u;
+
+inline void norm_split(device const float* x, uint x_off, device float* y, device const float* g,
+                       device const float* b, device float* s, constant rownorm_split_shape& p, uint idx, uint t,
+                       threadgroup float* partial) {
+    const float big  = 3.402823466e+38f;
+    const float tiny = 9.86076132e-32f;   // as norm_row
+    const bool per_row = p.stage == 1u || p.stage == 3u;
+    const uint row = per_row ? idx : idx / p.blocks;
+    if (row >= p.m) return;   // the whole threadgroup, before any barrier
+    device float* st = s + row * NSTAT;
+    if (p.round == 1u && p.stage < 4u && st[REDO] == 0.0f) return;
+    const uint xb = x_off + row * p.x_rs;
+    device float* part = s + p.m * NSTAT + row * p.blocks * NPART;
+
+    if (p.stage == 1u) {
+        float sum = 0.0f, a = 0.0f, bad = 0.0f;
+        for (uint w = t; w < p.blocks; w += 64u) {
+            sum += part[w * NPART];
+            a = max(a, part[w * NPART + 1u]);
+            bad += part[w * NPART + 2u];
+        }
+        sum = group_sum(sum, t, partial);
+        if (p.round == 0u) {
+            a   = group_max(a, t, partial);
+            bad = group_sum(bad, t, partial);
+        }
+        if (t == 0u) {
+            if (p.round == 0u) {
+                st[SC]    = 1.0f;
+                st[EPS_S] = p.eps;
+                st[AMAX]  = bad == 0.0f ? a : -1.0f;   // -1: keep the unscaled sums
+                st[REDO]  = 0.0f;
+            }
+            st[SHIFT] = p.op == 0u ? x[xb] * st[SC] : 0.0f;
+            st[MEAN]  = p.op == 0u ? sum / float(p.n) : 0.0f;
+        }
+        return;
+    }
+    if (p.stage == 3u) {
+        float q = 0.0f, s1 = 0.0f;
+        for (uint w = t; w < p.blocks; w += 64u) {
+            q += part[w * NPART];
+            s1 += part[w * NPART + 1u];
+        }
+        q  = group_sum(q, t, partial);
+        s1 = group_sum(s1, t, partial);
+        if (t != 0u) return;
+        const float mean = st[MEAN];
+        float corr = 0.0f;
+        if (p.op == 0u) {   // the corrected two-pass algorithm (see mtl::row_layer_norm)
+            corr = s1 / float(p.n);
+            q    = max(q - s1 * (s1 / float(p.n)), 0.0f);
+        }
+        const float eps_s = st[EPS_S];
+        float redo = 0.0f;
+        if (p.round == 0u && (!(fabs(mean) <= big) || !(q <= big) || !(q / float(p.n) + p.eps <= big) || q < tiny)) {
+            const float a = st[AMAX];
+            if (a > 0.0f) {   // no NaN or infinity, and not all zeros
+                int e = 0;
+                frexp(a, e);
+                e = clamp(e, -126, 126);
+                const float sc = ldexp(1.0f, -e);
+                const float es = p.eps * sc * sc;
+                if (es <= big) {
+                    st[SC]    = sc;
+                    st[EPS_S] = es;
+                    redo      = 1.0f;
+                }
+            }
+        }
+        st[REDO] = redo;
+        const float r = sqrt(q / float(p.n) + eps_s);
+        st[CORR] = corr;
+        st[INV]  = r == 0.0f ? 0.0f : 1.0f / r;
+        return;
+    }
+
+    // Stages 0, 2 and 4: the block w of the row, columns [j0, j1).
+    const uint w = idx - row * p.blocks, j0 = w * p.block;
+    const uint j1 = p.n - j0 > p.block ? j0 + p.block : p.n;
+    const float sc = p.round == 0u && p.stage == 0u ? 1.0f : st[SC];
+    if (p.stage == 0u) {
+        const float shift = p.op == 0u ? x[xb] * sc : 0.0f;
+        float sum = 0.0f, a = 0.0f, bad = 0.0f;
+        for (uint j = j0 + t; j < j1; j += 64u) {
+            const float v = x[xb + j * p.x_cs];
+            if (p.op == 0u) sum += v * sc - shift;
+            if (p.round == 0u) {
+                const float av = fabs(v);
+                if (av <= big) a = max(a, av);
+                else bad = 1.0f;
+            }
+        }
+        sum = group_sum(sum, t, partial);
+        if (p.round == 0u) {
+            a   = group_max(a, t, partial);
+            bad = group_sum(bad, t, partial);
+        }
+        if (t == 0u) {
+            part[w * NPART]      = sum;
+            part[w * NPART + 1u] = a;
+            part[w * NPART + 2u] = bad;
+        }
+        return;
+    }
+    const float shift = st[SHIFT], mean = st[MEAN];
+    if (p.stage == 2u) {
+        float q = 0.0f, s1 = 0.0f;
+        for (uint j = j0 + t; j < j1; j += 64u) {
+            const float d = (x[xb + j * p.x_cs] * sc - shift) - mean;
+            q += d * d;
+            s1 += d;
+        }
+        q  = group_sum(q, t, partial);
+        s1 = group_sum(s1, t, partial);
+        if (t == 0u) {
+            part[w * NPART]      = q;
+            part[w * NPART + 1u] = s1;
+        }
+        return;
+    }
+    // Stage 4.
+    const float corr = st[CORR], inv = st[INV];
+    const uint yb = p.y_off + row * p.y_rs;
+    for (uint j = j0 + t; j < j1; j += 64u) {
+        const float v = (((x[xb + j * p.x_cs] * sc - shift) - mean) - corr) * inv * g[p.g_off + j];
+        y[yb + j * p.y_cs] = p.op == 0u ? v + b[p.b_off + j] : v;
+    }
+}
+
+kernel void srownorm_split(device const float* x [[buffer(0)]], device float* y [[buffer(1)]],
+                           constant rownorm_split_shape& p [[buffer(2)]], device const float* g [[buffer(3)]],
+                           device const float* b [[buffer(4)]], device float* s [[buffer(5)]],
+                           uint idx [[threadgroup_position_in_grid]], uint t [[thread_position_in_threadgroup]]) {
+    threadgroup float partial[64];
+    norm_split(x, p.x_off, y, g, b, s, p, idx, t, partial);
+}
+
+kernel void srownorm_split_inplace(device float* y [[buffer(1)]], constant rownorm_split_shape& p [[buffer(2)]],
+                                   device const float* g [[buffer(3)]], device const float* b [[buffer(4)]],
+                                   device float* s [[buffer(5)]], uint idx [[threadgroup_position_in_grid]],
+                                   uint t [[thread_position_in_threadgroup]]) {
+    threadgroup float partial[64];
+    norm_split(y, p.y_off, y, g, b, s, p, idx, t, partial);
+}
 struct blockgemv_shape { uint scheme, rows, cols, row_bytes, w_off, x_off, y_off; };
 
 // y = W x for block-quantized W (#1124): W is rows rows of row_bytes bytes of
@@ -927,6 +1218,48 @@ struct rownorm_shape {
     std::uint32_t m, n, x_off, x_rs, x_cs, y_off, y_rs, y_cs, g_off, b_off, op;
     float         eps;
 };
+struct rowreduce_split_shape { std::uint32_t m, n, a_off, a_rs, a_cs, r_off, op, block, blocks, stage; };
+struct rowsoftmax_split_shape {
+    std::uint32_t m, n, x_off, x_rs, x_cs, y_off, y_rs, y_cs, masked, offset, block, blocks, stage;
+};
+struct rownorm_split_shape {
+    std::uint32_t m, n, x_off, x_rs, x_cs, y_off, y_rs, y_cs, g_off, b_off, op;
+    float         eps;
+    std::uint32_t block, blocks, stage, round;
+};
+
+/// A row longer than row_block elements is split across threadgroups, a
+/// block each (#1174); row_split_runs counts the operations that ran split.
+/// Both are for tests, through mtl5_metal_set_row_block and
+/// mtl5_metal_row_split_runs. On the M2, 8 * 1024 was faster than 16, 32 and
+/// 64 * 1024 for one row of 2^14 to 2^25 elements, and for 8 to 512 rows of
+/// 2^14 to 2^16, apart from a few cases of 128 or 256 rows of 2^14 (at most
+/// 0.3 ms slower). 4 * 1024 was faster only for rows of 2^25 (up to 15%), and
+/// slower for 4096 rows of 2^13, which 8 * 1024 leaves unsplit.
+std::atomic<std::size_t> row_block{8 * 1024};
+std::atomic<std::size_t> row_split_runs{0};
+
+/// The blocks of a row of n elements, and the scratch floats of m such rows
+/// (stats a row, parts a block), or 0 if an index would exceed 32 bits.
+struct split_plan {
+    std::size_t blocks = 0, floats = 0;
+};
+split_plan split_plan_of(std::size_t m, std::size_t n, std::size_t block, std::size_t stats, std::size_t parts) {
+    constexpr std::size_t u32 = 0xffffffffu;
+    split_plan s;
+    s.blocks = (n + block - 1) / block;
+    if (m > u32 / s.blocks || m * s.blocks > u32 / parts) return {};
+    s.floats = m * stats + m * s.blocks * parts;
+    if (s.floats > u32) return {};
+    return s;
+}
+
+/// Encode one pass of a split kernel: groups threadgroups of 64.
+void encode_pass(id<MTLComputeCommandEncoder> enc, const void* shape, std::size_t bytes, std::size_t groups) {
+    [enc setBytes:shape length:bytes atIndex:2];
+    [enc dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+}
+
 struct epilogue_shape {
     std::uint32_t m, n, c_off, c_rs, c_cs, r_off, r_rs, r_cs, b_off, c_col_major, act, has_b, has_r, has_t, t_pos0,
         t_len;
@@ -1009,6 +1342,110 @@ struct mtl5_metal_block {
     const void* object;
     std::size_t offset, rows, cols, stride;
 };
+
+namespace {
+
+// The split forms of the row operations (#1174), for a row longer than
+// row_block: the kernels *_split in kernels_msl, their passes encoded in one
+// serial encoder, with a private scratch buffer that lives until run returns.
+// The arguments are the callers', checked by them.
+
+int srow_reduce_split(int op, std::size_t m, std::size_t n, std::size_t block, const void* a, std::uint32_t a_off,
+                      std::uint32_t a_rs, std::uint32_t a_cs, void* r, std::uint32_t r_off) {
+    const char* what = "mtl5_metal_srow_reduce";
+    const split_plan plan = split_plan_of(m, n, block, 0, 1);
+    if (plan.floats == 0) return fail(4, "mtl5_metal_srow_reduce: a split row's scratch exceeds 32 bits");
+    id<MTLComputePipelineState> p = pipeline("srowreduce_split");
+    if (p == nil) return 4;
+    id<MTLBuffer> s = new_buffer(plan.floats * sizeof(float), false);
+    if (s == nil) return fail(2, "mtl5_metal_srow_reduce: could not allocate a split row's scratch");
+    id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+    if (cb == nil) return fail(5, what);
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    if (enc == nil) return fail(5, what);
+    [enc setComputePipelineState:p];
+    [enc setBuffer:buffer_of(a) offset:0 atIndex:0];
+    [enc setBuffer:buffer_of(r) offset:0 atIndex:1];
+    [enc setBuffer:s offset:0 atIndex:3];
+    const auto c32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
+    for (std::uint32_t stage = 0; stage < 2; ++stage) {
+        const rowreduce_split_shape shape{c32(m), c32(n),     a_off,           a_rs,  a_cs, r_off, c32(op),
+                                          c32(block), c32(plan.blocks), stage};
+        encode_pass(enc, &shape, sizeof shape, stage == 1 ? m : m * plan.blocks);
+    }
+    [enc endEncoding];
+    const int rc = run(cb, what);
+    if (rc == 0) row_split_runs.fetch_add(1);
+    return rc;
+}
+
+int srow_softmax_split(std::size_t m, std::size_t n, std::size_t block, bool in_place, const void* x, void* y,
+                       rowsoftmax_shape base) {
+    const char* what = "mtl5_metal_srow_softmax";
+    const split_plan plan = split_plan_of(m, n, block, 2, 1);
+    if (plan.floats == 0) return fail(4, "mtl5_metal_srow_softmax: a split row's scratch exceeds 32 bits");
+    id<MTLComputePipelineState> p = pipeline(in_place ? "srowsoftmax_split_inplace" : "srowsoftmax_split");
+    if (p == nil) return 4;
+    id<MTLBuffer> s = new_buffer(plan.floats * sizeof(float), false);
+    if (s == nil) return fail(2, "mtl5_metal_srow_softmax: could not allocate a split row's scratch");
+    id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+    if (cb == nil) return fail(5, what);
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    if (enc == nil) return fail(5, what);
+    [enc setComputePipelineState:p];
+    if (!in_place) [enc setBuffer:buffer_of(x) offset:0 atIndex:0];
+    [enc setBuffer:buffer_of(y) offset:0 atIndex:1];
+    [enc setBuffer:s offset:0 atIndex:3];
+    for (std::uint32_t stage = 0; stage < 5; ++stage) {
+        const rowsoftmax_split_shape shape{base.m,      base.n,      base.x_off,  base.x_rs, base.x_cs,
+                                           base.y_off,  base.y_rs,   base.y_cs,   base.masked, base.offset,
+                                           static_cast<std::uint32_t>(block),
+                                           static_cast<std::uint32_t>(plan.blocks), stage};
+        encode_pass(enc, &shape, sizeof shape, stage == 1 || stage == 3 ? m : m * plan.blocks);
+    }
+    [enc endEncoding];
+    const int rc = run(cb, what);
+    if (rc == 0) row_split_runs.fetch_add(1);
+    return rc;
+}
+
+int srow_norm_split(std::size_t m, std::size_t n, std::size_t block, bool in_place, const void* x, void* y,
+                    const void* g, const void* b, rownorm_shape base) {
+    const char* what = "mtl5_metal_srow_norm";
+    const split_plan plan = split_plan_of(m, n, block, 8, 3);
+    if (plan.floats == 0) return fail(4, "mtl5_metal_srow_norm: a split row's scratch exceeds 32 bits");
+    id<MTLComputePipelineState> p = pipeline(in_place ? "srownorm_split_inplace" : "srownorm_split");
+    if (p == nil) return 4;
+    id<MTLBuffer> s = new_buffer(plan.floats * sizeof(float), false);
+    if (s == nil) return fail(2, "mtl5_metal_srow_norm: could not allocate a split row's scratch");
+    id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+    if (cb == nil) return fail(5, what);
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    if (enc == nil) return fail(5, what);
+    [enc setComputePipelineState:p];
+    if (!in_place) [enc setBuffer:buffer_of(x) offset:0 atIndex:0];
+    [enc setBuffer:buffer_of(y) offset:0 atIndex:1];
+    [enc setBuffer:buffer_of(g) offset:0 atIndex:3];
+    [enc setBuffer:buffer_of(b) offset:0 atIndex:4];
+    [enc setBuffer:s offset:0 atIndex:5];
+    const auto pass = [&](std::uint32_t stage, std::uint32_t round) {
+        const rownorm_split_shape shape{base.m,     base.n,     base.x_off, base.x_rs, base.x_cs, base.y_off,
+                                        base.y_rs,  base.y_cs,  base.g_off, base.b_off, base.op,  base.eps,
+                                        static_cast<std::uint32_t>(block),
+                                        static_cast<std::uint32_t>(plan.blocks), stage, round};
+        encode_pass(enc, &shape, sizeof shape, stage == 1 || stage == 3 ? m : m * plan.blocks);
+    };
+    // Stages 0 to 3 in two rounds: round 1 rescans only the rows round 0 marked.
+    for (std::uint32_t round = 0; round < 2; ++round)
+        for (std::uint32_t stage = 0; stage < 4; ++stage) pass(stage, round);
+    pass(4, 0);
+    [enc endEncoding];
+    const int rc = run(cb, what);
+    if (rc == 0) row_split_runs.fetch_add(1);
+    return rc;
+}
+
+} // namespace
 
 extern "C" {
 
@@ -1198,6 +1635,13 @@ int mtl5_metal_sgemv(int trans_a, std::size_t m, std::size_t n,
     }
 }
 
+std::size_t mtl5_metal_set_row_block(std::size_t block) {
+    if (block < 64 || block > 64 * 1024 || block % 64 != 0) return 0;
+    return row_block.exchange(block);
+}
+
+std::size_t mtl5_metal_row_split_runs() { return row_split_runs.load(); }
+
 /// r (m) = the reduction of each row of the m x n matrix A (#1123): op 0 the
 /// maximum, 1 the sum, 2 the sum of squares. A is stored row-major as
 /// a_rows x a_cols (n x m when col_major, else m x n). Offsets are in bytes.
@@ -1218,6 +1662,11 @@ int mtl5_metal_srow_reduce(int op, std::size_t m, std::size_t n, int col_major,
         if (m > u32 || n > u32 - 64 || a_cols > u32 || a_off / 4 > u32 || r_off / 4 > u32 - (m - 1) ||
             (m - 1) * (col_major ? 1 : a_cols) + (n - 1) * (col_major ? a_cols : 1) > u32 - a_off / 4)
             return fail(4, "mtl5_metal_srow_reduce: a size or offset exceeds 32 bits");
+        if (const std::size_t block = row_block.load(); n > block)
+            return srow_reduce_split(op, m, n, block, a, static_cast<std::uint32_t>(a_off / 4),
+                                     static_cast<std::uint32_t>(col_major ? 1 : a_cols),
+                                     static_cast<std::uint32_t>(col_major ? a_cols : 1), r,
+                                     static_cast<std::uint32_t>(r_off / 4));
         id<MTLComputePipelineState> p = pipeline("srowreduce");
         if (p == nil) return 4;
         const rowreduce_shape shape{static_cast<std::uint32_t>(m), static_cast<std::uint32_t>(n),
@@ -1391,14 +1840,16 @@ int mtl5_metal_srow_softmax(std::size_t m, std::size_t n, int masked, std::size_
             (m - 1) * x_rs + (n - 1) * x_cs > u32 - x_off / 4 || (m - 1) * y_rs + (n - 1) * y_cs > u32 - y_off / 4)
             return fail(4, "mtl5_metal_srow_softmax: a size or offset exceeds 32 bits");
         const bool in_place = x == y && x_off == y_off && x_col_major == y_col_major && x_cols == y_cols;
-        id<MTLComputePipelineState> p = pipeline(in_place ? "srowsoftmax_inplace" : "srowsoftmax");
-        if (p == nil) return 4;
         const rowsoftmax_shape shape{static_cast<std::uint32_t>(m),        static_cast<std::uint32_t>(n),
                                      static_cast<std::uint32_t>(x_off / 4), static_cast<std::uint32_t>(x_rs),
                                      static_cast<std::uint32_t>(x_cs),     static_cast<std::uint32_t>(y_off / 4),
                                      static_cast<std::uint32_t>(y_rs),     static_cast<std::uint32_t>(y_cs),
                                      static_cast<std::uint32_t>(masked != 0 ? 1 : 0),
                                      static_cast<std::uint32_t>(masked != 0 ? offset : 0)};
+        if (const std::size_t block = row_block.load(); n > block)
+            return srow_softmax_split(m, n, block, in_place, x, y, shape);
+        id<MTLComputePipelineState> p = pipeline(in_place ? "srowsoftmax_inplace" : "srowsoftmax");
+        if (p == nil) return 4;
         id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
@@ -1439,14 +1890,16 @@ int mtl5_metal_srow_norm(int layer, std::size_t m, std::size_t n, float eps,
             (m - 1) * x_rs + (n - 1) * x_cs > u32 - x_off / 4 || (m - 1) * y_rs + (n - 1) * y_cs > u32 - y_off / 4)
             return fail(4, "mtl5_metal_srow_norm: a size or offset exceeds 32 bits");
         const bool in_place = x == y && x_off == y_off && x_col_major == y_col_major && x_cols == y_cols;
-        id<MTLComputePipelineState> p = pipeline(in_place ? "srownorm_inplace" : "srownorm");
-        if (p == nil) return 4;
         const rownorm_shape shape{static_cast<std::uint32_t>(m),        static_cast<std::uint32_t>(n),
                                   static_cast<std::uint32_t>(x_off / 4), static_cast<std::uint32_t>(x_rs),
                                   static_cast<std::uint32_t>(x_cs),     static_cast<std::uint32_t>(y_off / 4),
                                   static_cast<std::uint32_t>(y_rs),     static_cast<std::uint32_t>(y_cs),
                                   static_cast<std::uint32_t>(g_off / 4), static_cast<std::uint32_t>(b_off / 4),
                                   static_cast<std::uint32_t>(layer != 0 ? 0 : 1), eps};
+        if (const std::size_t block = row_block.load(); n > block)
+            return srow_norm_split(m, n, block, in_place, x, y, g, b, shape);
+        id<MTLComputePipelineState> p = pipeline(in_place ? "srownorm_inplace" : "srownorm");
+        if (p == nil) return 4;
         id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];

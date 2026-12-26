@@ -377,7 +377,7 @@ jobs:
           -DMTL5_WITH_LAPACK=${{ matrix.lapack }}
 
       - name: Build the Metal library and tests
-        run: cmake --build build --parallel 2 --target mtl5_metal metal_test_metal metal_test_metal_row_reduce metal_test_metal_row_softmax metal_test_metal_row_norm metal_test_metal_epilogue metal_test_metal_mult_batched metal_test_metal_block_gemv metal_test_metal_block_gemm metal_test_metal_block_gather metal_test_metal_rope metal_test_metal_attention
+        run: cmake --build build --parallel 2 --target mtl5_metal metal_test_metal metal_test_metal_row_reduce metal_test_metal_row_softmax metal_test_metal_row_norm metal_test_metal_epilogue metal_test_metal_mult_batched metal_test_metal_block_gemv metal_test_metal_block_gemm metal_test_metal_block_gather metal_test_metal_rope metal_test_metal_attention metal_test_metal_row_split
 
       - name: Test
         env:

@@ -7,6 +7,23 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Changed
 
+- **Metal: the row norms, softmax and reductions split a long row across threadgroups** (issue 1174, as issue 1170 did for Vulkan).
+  - **The cause:** `srownorm`, `srowsoftmax` and `srowreduce` give a row to one threadgroup of 64 threads. On the M2 a layer norm of 2^25 took 640 ms that way, and 64 rows of 2^16 took 1.7 ms.
+  - **The change:** a row longer than 8 * 1024 elements runs new `_split` kernels in `src/mtl5_metal.mm`. Each block of 8 * 1024 is its own threadgroup, then one threadgroup per row combines the blocks' results, each pass a dispatch of one compute encoder. The layer norm's rescan of a row that overflows or underflows runs on the device, as on Vulkan: a second round of its passes does work only for the rows that need it. Shorter rows keep the one-threadgroup kernels, and their results are unchanged. A split row's sums run in a different order, so its results may change in the last bits.
+  - **The block:** on the M2, 8 * 1024 was faster than 16, 32 and 64 * 1024 for one row of 2^14 to 2^25, and for 8 to 512 rows of 2^14 to 2^16. It was up to 0.3 ms slower for 128 or 256 rows of 2^14, which fill the GPU unsplit. 4 * 1024 was faster only for rows of 2^25. Vulkan keeps 64 * 1024, measured on the Adreno.
+  - **M2, one row, before → after:**
+
+    | elements | layer norm | RMS norm | softmax | row sum |
+    |---|---:|---:|---:|---:|
+    | 2^16 | 1.31 → 0.45 ms | 0.91 → 0.39 ms | 1.61 → 0.46 ms | 0.43 → 0.26 ms |
+    | 2^20 | 16.4 → 0.60 ms | 9.83 → 0.51 ms | 20.9 → 0.55 ms | 4.27 → 0.26 ms |
+    | 2^22 | 77.6 → 1.79 ms | 46.0 → 1.29 ms | 86.3 → 1.28 ms | 19.8 → 0.46 ms |
+    | 2^24 | 327 → 6.99 ms | 182 → 4.16 ms | 339 → 3.32 ms | 65.6 → 0.98 ms |
+    | 2^25 | 640 → 10.9 ms | 360 → 7.85 ms | 688 → 6.24 ms | 159 → 1.70 ms |
+
+    4096 rows of 2^12, which stay unsplit, are unchanged (layer norm 2.66 → 2.58 ms).
+  - **For tests:** `mtl5_metal_set_row_block` sets the block, and `mtl5_metal_row_split_runs` counts the operations that ran split. The split cases moved from `test_vulkan_row_split.cpp` into `tests/unit/device/row_split_cases.hpp`, which `tests/unit/metal/test_metal_row_split.cpp` and the Vulkan test both include; CI's Metal lane builds the new test.
+
 - **Vulkan: a faster `sblockgemv.comp`, and a one-column block product runs it** (issue 1162, a follow-up of issue 1139).
   - **The shader:** 32 invocations now decode a unit of 32 weights together, one weight each, two units at a time per workgroup of 64. They read neighbouring bytes, and the unit's scale bytes are one address for all of them. Before, each invocation decoded a whole unit alone, a unit's length away from its neighbours. Each weight is still decoded and multiplied as before; only the order of the sum changes.
   - **The route:** `mtl5_vulkan_sblock_gemm` with one column of `Y` calls `mtl5_vulkan_sblock_gemv`, when `W`, `X` and `Y` each fit one binding and the inner index is at most 2^21. One workgroup sums a row in one dispatch: a Q4_K row of 2^21 took 60 ms on the Adreno, so 2^25, which fits a binding, would near the second after which its driver loses the device. The gemm splits a longer inner index into parts. `mtl5_vulkan_sblockgemv_submissions` counts the shader's dispatches, for tests.
