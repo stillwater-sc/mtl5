@@ -1267,6 +1267,12 @@ template <typename MQ, typename MKc, typename MVc, typename MO>
 inline constexpr bool attention_dispatches_v = detail::hip_float_dense2D_v<MQ> && detail::hip_float_dense2D_v<MO>
                                                && detail::is_hip_half_cache<MKc>::value && detail::is_hip_half_cache<MVc>::value;
 
+/// Whether self_attention runs on HIP (#1148): Q, K, V and O dense2D<float>
+/// in HIP memory, in any orientation.
+template <typename MQ, typename MK, typename MV, typename MO>
+inline constexpr bool self_attention_dispatches_v = detail::hip_float_dense2D_v<MQ> && detail::hip_float_dense2D_v<MK>
+                                                    && detail::hip_float_dense2D_v<MV> && detail::hip_float_dense2D_v<MO>;
+
 /// Rows pos0 .. of the caches = K and V, rounded to binary16, through MTL5's
 /// kernel (device_kernel_source.hpp). The caller (mtl::kv_append) has checked
 /// the sizes, and that K has rows and columns. K or V over a cache's storage
@@ -1336,6 +1342,45 @@ void attention(const MQ& Q, const MKc& Kc, const MVc& Vc, std::size_t head_dim, 
                                               args, nullptr),
                         "attention");
     detail::finish("attention");
+}
+
+/// Bidirectional attention of Q's rows over every row of K and V, through
+/// MTL5's kernel, the causal one's built for float K and V: one block a
+/// (row, head). The caller (mtl::self_attention) has checked the sizes, and
+/// that Q has rows and columns. An O over Q's, K's or V's storage is computed
+/// into a temporary first.
+template <typename MQ, typename MK, typename MV, typename MO>
+void self_attention(const MQ& Q, const MK& K, const MV& V, std::size_t head_dim, double scale, MO& O) {
+    if (head_dim > 256)
+        throw std::invalid_argument("mtl::self_attention on HIP: head_dim " + std::to_string(head_dim) +
+                                    " exceeds the kernel's 256");
+    if (detail::shares_storage(O, Q) || detail::shares_storage(O, K) || detail::shares_storage(O, V)) {
+        detail::temporary_of_t<MO> t(O.num_rows(), O.num_cols());
+        ::mtl::interface::hip::self_attention(Q, K, V, head_dim, scale, t);   // qualified: ADL finds mtl::self_attention
+        ::mtl::copy(t, O);
+        return;
+    }
+    unsigned long long m = static_cast<std::size_t>(Q.num_rows()), qc = static_cast<std::size_t>(Q.num_cols());
+    unsigned long long n = static_cast<std::size_t>(K.num_rows()), kc = static_cast<std::size_t>(K.num_cols());
+    unsigned long long hd = head_dim, n_heads = qc / head_dim, n_kv = kc / head_dim;
+    unsigned long long q_rs = detail::row_major_v<MQ> ? qc : 1, q_cs = detail::row_major_v<MQ> ? 1 : m;
+    unsigned long long k_rs = detail::row_major_v<MK> ? kc : 1, k_cs = detail::row_major_v<MK> ? 1 : n;
+    unsigned long long v_rs = detail::row_major_v<MV> ? kc : 1, v_cs = detail::row_major_v<MV> ? 1 : n;
+    unsigned long long o_rs = detail::row_major_v<MO> ? qc : 1, o_cs = detail::row_major_v<MO> ? 1 : m;
+    const float* qp = Q.data();
+    const float* kp = K.data();
+    const float* vp = V.data();
+    float*       op = O.data();
+    float sc = static_cast<float>(scale);
+    void* args[] = {&qp, &kp, &vp, &op, &m, &n, &n_heads, &n_kv, &hd, &q_rs, &q_cs, &k_rs, &k_cs, &v_rs, &v_cs,
+                    &o_rs, &o_cs, &sc};
+    const unsigned long long work = m * n_heads;
+    const unsigned blocks = static_cast<unsigned>(work < (1ull << 20) ? work : (1ull << 20));
+    const hipFunction_t kf = detail::kernel("mtl5_self_attention");
+    runtime::hip::check(hipModuleLaunchKernel(kf, blocks, 1, 1, interface::detail::row_reduce_threads, 1, 1, 0, nullptr,
+                                              args, nullptr),
+                        "self_attention");
+    detail::finish("self_attention");
 }
 
 

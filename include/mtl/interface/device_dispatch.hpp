@@ -301,6 +301,24 @@ inline constexpr bool block_add_rows_dispatches_v = epilogue_writable<MY>() && (
 #endif
     );
 
+/// Whether self_attention(Q, K, V, ..., O) runs on a device backend (#1148).
+/// O must be writable.
+template <typename MQ, typename MK, typename MV, typename MO>
+inline constexpr bool self_attention_dispatches_v = epilogue_writable<MO>() && (false
+#if defined(MTL5_HAS_METAL)
+    || metal::self_attention_dispatches_v<MQ, MK, MV, MO>
+#endif
+#if defined(MTL5_HAS_CUDA)
+    || cuda::self_attention_dispatches_v<MQ, MK, MV, MO>
+#endif
+#if defined(MTL5_HAS_HIP)
+    || hip::self_attention_dispatches_v<MQ, MK, MV, MO>
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    || vulkan::self_attention_dispatches_v<MQ, MK, MV, MO>
+#endif
+    );
+
 /// Whether rope(X, ...) runs on a device backend (#1137): VF is void without
 /// frequency factors. X must be writable, as an epilogue's C.
 template <typename MX, typename VF>
@@ -1047,6 +1065,36 @@ void block_add_rows(const MX& X, const W& T, MY& Y) {
     if constexpr (vulkan::block_add_rows_dispatches_v<MX, W, MY>) {
         MTL5_DISPATCH_HIT(block_add_rows_vulkan);
         return vulkan::block_add_rows(X, T, Y);
+    }
+#endif
+}
+
+/// Bidirectional multi-head attention on the device (#1148). The caller
+/// (mtl::self_attention) has checked the sizes.
+template <typename MQ, typename MK, typename MV, typename MO>
+void self_attention(const MQ& Q, const MK& K, const MV& V, std::size_t head_dim, double scale, MO& O) {
+#if defined(MTL5_HAS_METAL)
+    if constexpr (metal::self_attention_dispatches_v<MQ, MK, MV, MO>) {
+        MTL5_DISPATCH_HIT(self_attention_metal);
+        return metal::self_attention(Q, K, V, head_dim, scale, O);
+    }
+#endif
+#if defined(MTL5_HAS_CUDA)
+    if constexpr (cuda::self_attention_dispatches_v<MQ, MK, MV, MO>) {
+        MTL5_DISPATCH_HIT(self_attention_cuda);
+        return cuda::self_attention(Q, K, V, head_dim, scale, O);
+    }
+#endif
+#if defined(MTL5_HAS_HIP)
+    if constexpr (hip::self_attention_dispatches_v<MQ, MK, MV, MO>) {
+        MTL5_DISPATCH_HIT(self_attention_hip);
+        return hip::self_attention(Q, K, V, head_dim, scale, O);
+    }
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    if constexpr (vulkan::self_attention_dispatches_v<MQ, MK, MV, MO>) {
+        MTL5_DISPATCH_HIT(self_attention_vulkan);
+        return vulkan::self_attention(Q, K, V, head_dim, scale, O);
     }
 #endif
 }

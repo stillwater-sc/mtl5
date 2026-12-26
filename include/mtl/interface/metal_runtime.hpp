@@ -92,6 +92,13 @@ int         mtl5_metal_sattention(std::size_t m, std::size_t n_heads, std::size_
                                   std::size_t pos0, std::size_t max_ctx, int q_col_major, const void* q,
                                   std::size_t q_off, const void* kc, std::size_t kc_off, const void* vc,
                                   std::size_t vc_off, int o_col_major, void* o, std::size_t o_off, float scale);
+// Bidirectional attention of q's m rows over every row of k and v (n rows of
+// n_kv * hd floats, #1148). Offsets are in bytes; o must overlap no operand.
+int         mtl5_metal_sself_attention(std::size_t m, std::size_t n, std::size_t n_heads, std::size_t n_kv,
+                                       std::size_t hd, int q_col_major, const void* q, std::size_t q_off,
+                                       int k_col_major, const void* k, std::size_t k_off, int v_col_major,
+                                       const void* v, std::size_t v_off, int o_col_major, void* o,
+                                       std::size_t o_off, float scale);
 // A row longer than the row block (default 8 * 1024) is split across
 // threadgroups in the row reductions, softmax and norms (#1174). For tests:
 // set_row_block takes a multiple of 64 in [64, 65536] and returns the

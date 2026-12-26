@@ -954,24 +954,99 @@ extern "C" __global__ void mtl5_kv_append(const float* k, const float* v, unsign
     }
 }
 
-// The score of position p: scale times the dot of the rounded query head qs
-// with the cached K head at kh (#1137).
-__device__ float mtl5_attention_score(const float* qs, const unsigned short* kh, unsigned long long hd, float scale) {
+// K and V's element at index e: a cache's binary16 bits, or a float. The
+// query and the probabilities are rounded to binary16 alongside a binary16
+// cache (#1137), and kept as they are alongside float K and V (#1148).
+__device__ float mtl5_kv_load(const unsigned short* p, unsigned long long e) { return mtl5_half(p[e]); }
+__device__ float mtl5_kv_load(const float* p, unsigned long long e) { return p[e]; }
+__device__ float mtl5_kv_round(const unsigned short*, float x) { return mtl5_half(mtl5_to_fp16(x)); }
+__device__ float mtl5_kv_round(const float*, float x) { return x; }
+
+// s += x with Kahan's compensation c: a long sum near 1 keeps the terms below
+// half its ulp that a plain float sum drops one at a time. The kernels are
+// compiled without fast math, so the additions are not reassociated.
+__device__ void mtl5_kahan_add(float& s, float& c, float x) {
+    const float y = x - c;
+    const float t = s + y;
+    c = (t - s) - y;
+    s = t;
+}
+
+// The score of position s: scale times the dot of the query head qs with K's
+// head at kh, its elements kcs apart.
+template <typename KV>
+__device__ float mtl5_attention_score(const float* qs, const KV* kh, unsigned long long kcs, unsigned long long hd,
+                                      float scale) {
     float dot = 0.0f;
-    for (unsigned long long d = 0; d < hd; ++d) dot += qs[d] * mtl5_half(kh[d]);
+    for (unsigned long long d = 0; d < hd; ++d) dot += qs[d] * mtl5_kv_load(kh, d * kcs);
     return dot * scale;
 }
 
-// O(i, head h) = softmax_t(scale q . K_t) V_t over the cache rows t <= pos0
-// + i, query head h on KV head h / (n_heads / n_kv) (#1137), as
-// operation/attention.hpp gives it: q rounded to binary16, the
-// probabilities rounded to binary16 before they weight V. Q is m x n_heads *
-// hd and O the same, by row and column strides; the caches are row-major,
-// rows of n_kv * hd. One block of 128 threads a (row, head), in three passes
-// over the positions, each thread a strided share: the maximum score; the
-// sum of exp(score - max); then, 128 positions at a time, their
+// O(i, head h) = softmax_s(scale q . K_s) V_s over positions s < n_pos(i),
+// query head h on KV head h / (n_heads / n_kv). Q is m x n_heads * hd and O
+// the same, K and V rows of n_kv * hd, each by row and column strides. With
+// causal, row i's positions end at pos0 + i (#1137); without, every one of
+// the n rows (#1148). One block of 128 threads a (row, head), in three
+// passes over the positions, each thread a strided share: the maximum
+// score; the sum of exp(score - max); then, 128 positions at a time, their
 // probabilities into shared memory and each thread's output elements (hd <=
-// 256: two each) accumulated over them.
+// 256: two each) accumulated over them, a partial sum each 128 added to the
+// total. Each thread's share of the sum, and each total, is summed with
+// Kahan's compensation, so that a long sum near 1 keeps terms below half its
+// ulp.
+template <typename KV>
+__device__ void mtl5_attention_rows(const float* q, const KV* k, const KV* v, float* o, unsigned long long m,
+                                    unsigned long long n_heads, unsigned long long n_kv, unsigned long long hd,
+                                    bool causal, unsigned long long pos0_or_n, unsigned long long q_rs,
+                                    unsigned long long q_cs, unsigned long long k_rs, unsigned long long k_cs,
+                                    unsigned long long v_rs, unsigned long long v_cs, unsigned long long o_rs,
+                                    unsigned long long o_cs, float scale, float* qs, float* partial, float* ps) {
+    const unsigned t = threadIdx.x;
+    const unsigned long long group = n_heads / n_kv;
+    for (unsigned long long b = blockIdx.x; b < m * n_heads; b += gridDim.x) {
+        const unsigned long long i = b / n_heads, h = b % n_heads, ko = h / group * hd;
+        const unsigned long long n_pos = causal ? pos0_or_n + i + 1 : pos0_or_n;
+        const KV* kb = k + ko * k_cs;
+        const KV* vb = v + ko * v_cs;
+        for (unsigned long long d = t; d < hd; d += 128)
+            qs[d] = mtl5_kv_round(k, q[i * q_rs + (h * hd + d) * q_cs]);
+        __syncthreads();
+        float mx = __int_as_float((int)0xff800000u);
+        for (unsigned long long p = t; p < n_pos; p += 128)
+            mx = mtl5_combine(0u, mx, mtl5_attention_score(qs, kb + p * k_rs, k_cs, hd, scale));
+        mx = mtl5_block_reduce(partial, 0u, mx);
+        float sum = 0.0f, sum_c = 0.0f;
+        for (unsigned long long p = t; p < n_pos; p += 128)
+            mtl5_kahan_add(sum, sum_c, expf(mtl5_attention_score(qs, kb + p * k_rs, k_cs, hd, scale) - mx));
+        sum = mtl5_block_reduce(partial, 1u, sum);
+        const float inv = 1.0f / sum;
+        float acc0 = 0.0f, acc1 = 0.0f, acc0_c = 0.0f, acc1_c = 0.0f;
+        for (unsigned long long p0 = 0; p0 < n_pos; p0 += 128) {
+            const unsigned long long p = p0 + t;
+            ps[t] = p < n_pos ? mtl5_kv_round(k, expf(mtl5_attention_score(qs, kb + p * k_rs, k_cs, hd, scale) - mx) * inv)
+                              : 0.0f;
+            __syncthreads();
+            const unsigned long long cnt = n_pos - p0 < 128ull ? n_pos - p0 : 128ull;
+            float c0 = 0.0f, c1 = 0.0f;
+            for (unsigned long long j = 0; j < cnt; ++j) {
+                const KV* vh = vb + (p0 + j) * v_rs;
+                if (t < hd) c0 += ps[j] * mtl5_kv_load(vh, t * v_cs);
+                if (t + 128 < hd) c1 += ps[j] * mtl5_kv_load(vh, (t + 128) * v_cs);
+            }
+            mtl5_kahan_add(acc0, acc0_c, c0);
+            mtl5_kahan_add(acc1, acc1_c, c1);
+            __syncthreads();
+        }
+        if (t < hd) o[i * o_rs + (h * hd + t) * o_cs] = acc0;
+        if (t + 128 < hd) o[i * o_rs + (h * hd + t + 128) * o_cs] = acc1;
+        __syncthreads();   // qs is the next (row, head)'s
+    }
+}
+
+// Causal attention over the binary16 caches (mtl::causal_attention, #1137),
+// as operation/attention.hpp gives it: q rounded to binary16, the
+// probabilities rounded to binary16 before they weight V. The caches are
+// row-major, rows of n_kv * hd.
 extern "C" __global__ void mtl5_attention(const float* q, const unsigned short* kc, const unsigned short* vc,
                                           float* o, unsigned long long m, unsigned long long n_heads,
                                           unsigned long long n_kv, unsigned long long hd, unsigned long long pos0,
@@ -980,38 +1055,25 @@ extern "C" __global__ void mtl5_attention(const float* q, const unsigned short* 
     __shared__ float qs[256];
     __shared__ float partial[128];
     __shared__ float ps[128];
-    const unsigned t = threadIdx.x;
-    const unsigned long long group = n_heads / n_kv, row = n_kv * hd;
-    for (unsigned long long b = blockIdx.x; b < m * n_heads; b += gridDim.x) {
-        const unsigned long long i = b / n_heads, h = b % n_heads, ko = h / group * hd, n_pos = pos0 + i + 1;
-        for (unsigned long long d = t; d < hd; d += 128)
-            qs[d] = mtl5_half(mtl5_to_fp16(q[i * q_rs + (h * hd + d) * q_cs]));
-        __syncthreads();
-        float mx = __int_as_float((int)0xff800000u);
-        for (unsigned long long p = t; p < n_pos; p += 128)
-            mx = mtl5_combine(0u, mx, mtl5_attention_score(qs, kc + p * row + ko, hd, scale));
-        mx = mtl5_block_reduce(partial, 0u, mx);
-        float sum = 0.0f;
-        for (unsigned long long p = t; p < n_pos; p += 128) sum += expf(mtl5_attention_score(qs, kc + p * row + ko, hd, scale) - mx);
-        sum = mtl5_block_reduce(partial, 1u, sum);
-        const float inv = 1.0f / sum;
-        float acc0 = 0.0f, acc1 = 0.0f;
-        for (unsigned long long p0 = 0; p0 < n_pos; p0 += 128) {
-            const unsigned long long p = p0 + t;
-            ps[t] = p < n_pos ? mtl5_half(mtl5_to_fp16(expf(mtl5_attention_score(qs, kc + p * row + ko, hd, scale) - mx) * inv)) : 0.0f;
-            __syncthreads();
-            const unsigned long long cnt = n_pos - p0 < 128ull ? n_pos - p0 : 128ull;
-            for (unsigned long long j = 0; j < cnt; ++j) {
-                const unsigned short* vh = vc + (p0 + j) * row + ko;
-                if (t < hd) acc0 += ps[j] * mtl5_half(vh[t]);
-                if (t + 128 < hd) acc1 += ps[j] * mtl5_half(vh[t + 128]);
-            }
-            __syncthreads();
-        }
-        if (t < hd) o[i * o_rs + (h * hd + t) * o_cs] = acc0;
-        if (t + 128 < hd) o[i * o_rs + (h * hd + t + 128) * o_cs] = acc1;
-        __syncthreads();   // qs is the next (row, head)'s
-    }
+    const unsigned long long row = n_kv * hd;
+    mtl5_attention_rows(q, kc, vc, o, m, n_heads, n_kv, hd, true, pos0, q_rs, q_cs, row, 1ull, row, 1ull, o_rs, o_cs,
+                        scale, qs, partial, ps);
+}
+
+// Bidirectional attention over float K and V of n rows (mtl::self_attention,
+// #1148): every row attends to every position, nothing rounded.
+extern "C" __global__ void mtl5_self_attention(const float* q, const float* k, const float* v, float* o,
+                                               unsigned long long m, unsigned long long n, unsigned long long n_heads,
+                                               unsigned long long n_kv, unsigned long long hd,
+                                               unsigned long long q_rs, unsigned long long q_cs,
+                                               unsigned long long k_rs, unsigned long long k_cs,
+                                               unsigned long long v_rs, unsigned long long v_cs,
+                                               unsigned long long o_rs, unsigned long long o_cs, float scale) {
+    __shared__ float qs[256];
+    __shared__ float partial[128];
+    __shared__ float ps[128];
+    mtl5_attention_rows(q, k, v, o, m, n_heads, n_kv, hd, false, n, q_rs, q_cs, k_rs, k_cs, v_rs, v_cs, o_rs, o_cs,
+                        scale, qs, partial, ps);
 }
 )KERNELS";
 

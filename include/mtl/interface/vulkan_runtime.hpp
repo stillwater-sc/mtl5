@@ -103,6 +103,13 @@ int         mtl5_vulkan_sattention(std::size_t m, std::size_t n_heads, std::size
                                    std::size_t pos0, std::size_t max_ctx, int q_col_major, const void* q,
                                    std::size_t q_off, const void* kc, std::size_t kc_off, const void* vc,
                                    std::size_t vc_off, int o_col_major, void* o, std::size_t o_off, float scale);
+// Bidirectional attention of q's m rows over every row of k and v (n rows of
+// n_kv * hd floats, #1148). Offsets are in bytes; o must overlap no operand.
+int         mtl5_vulkan_sself_attention(std::size_t m, std::size_t n, std::size_t n_heads, std::size_t n_kv,
+                                        std::size_t hd, int q_col_major, const void* q, std::size_t q_off,
+                                        int k_col_major, const void* k, std::size_t k_off, int v_col_major,
+                                        const void* v, std::size_t v_off, int o_col_major, void* o,
+                                        std::size_t o_off, float scale);
 int         mtl5_vulkan_srope(std::size_t m, std::size_t n, int x_col_major, void* x, std::size_t x_off,
                               std::size_t x_cols, const void* f, std::size_t f_off, std::size_t head_dim,
                               std::size_t pos0, float theta_scale, int neox, float freq_scale, float ext_factor,
@@ -256,7 +263,7 @@ struct vulkan_profile {
     enum phase : int { call = 0, lead, first, second, tail, phases };
     /// The shader a dispatch ran: saxpy2d is the factorizations' copies of
     /// panels to and from the host, and of -L21 (and Cholesky's L21^T).
-    enum kernel : int { sgemm = 0, sgemm_staged, sgemv, saxpy2d, srowperm, strsm, srowreduce, srowsoftmax, srownorm, sepilogue, sblockgemv, sblockgemm, sblockgather, srope, skvappend, sattention, sgemmfew, spixelshuffle, saddrows, sblockaddrows, kernels };
+    enum kernel : int { sgemm = 0, sgemm_staged, sgemv, saxpy2d, srowperm, strsm, srowreduce, srowsoftmax, srownorm, sepilogue, sblockgemv, sblockgemm, sblockgather, srope, skvappend, sattention, sgemmfew, spixelshuffle, saddrows, sblockaddrows, sself_attention, kernels };
     /// The host's time in a factorization: its panels (Cholesky's diagonal
     /// blocks); its waits after a first phase, after a panel (for the second
     /// phase), and the others (the first panel's copy, and the end); and the

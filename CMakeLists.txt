@@ -815,7 +815,7 @@ if(MTL5_WITH_VULKAN)
                   srowsoftmax_inplace:srowsoftmax:INPLACE srownorm:srownorm srownorm_inplace:srownorm:INPLACE
                   srownorm_split:srownorm_split srowsoftmax_split:srowsoftmax_split srowreduce_split:srowreduce_split
                   sepilogue:sepilogue sblockgemv:sblockgemv sblockgemm:sblockgemm sblockgather:sblockgather srope:srope
-                  skvappend:skvappend sattention:sattention spixelshuffle:spixelshuffle
+                  skvappend:skvappend sattention:sattention sself_attention:sattention:SELF spixelshuffle:spixelshuffle
                   saddrows:saddrows saddrows_inplace:saddrows:INPLACE sblockaddrows:sblockgather:ADD_ROWS
                   sblockaddrows_inplace:sblockgather:ADD_ROWS:INPLACE)
         string(REPLACE ":" ";" _parts "${entry}")

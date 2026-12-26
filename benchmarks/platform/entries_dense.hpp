@@ -80,6 +80,7 @@
 #include <mtl/operation/qr.hpp>
 #include <mtl/operation/rope.hpp>
 #include <mtl/operation/attention.hpp>
+#include <mtl/operation/self_attention.hpp>
 #include <mtl/operation/schur.hpp>
 #include <mtl/operation/sin.hpp>
 #include <mtl/operation/sqrt.hpp>
@@ -923,6 +924,51 @@ problem attention(size_class c) {
     return p;
 }
 
+/// One layer's bidirectional self-attention (#1148) over a sequence of n
+/// positions, in a ViT-B encoder's shape: 12 heads of 64, every query over
+/// every key. Counted per (query, head, key) as causal attention's is: the
+/// score's dot product and scale (2 hd + 1), the shift, exp, sum and
+/// normalization (4), and the weighted sum (2 hd). Every 16th row is checked
+/// against the same computation in long double, relative to sum_j p_j |V_j|.
+template <typename T>
+problem self_attention(size_class c) {
+    const std::size_t n = n_mm(c), hd = 64, n_heads = 12, qc = n_heads * hd;
+    const double scale = 1.0 / std::sqrt(double(hd));
+    struct S { mat::dense2D<T> Q, K, V, O; };
+    auto s = std::make_shared<S>(S{mat_of<T>(n, qc, 159), mat_of<T>(n, qc, 160), mat_of<T>(n, qc, 161),
+                                   mat::dense2D<T>(n, qc)});
+    const double triples = double(n) * double(n) * double(n_heads);
+    problem p{vshape(n), triples * (4.0 * double(hd) + 5.0), 4.0 * double(n) * double(qc) * sizeof(T), [] {},
+              [s, hd, scale] { mtl::self_attention(s->Q, s->K, s->V, hd, scale, s->O); }, {}};
+    p.check = [s, n, hd, n_heads, scale] {
+        error_tracker e(tol<T>(n), "error vs long double, per sum_j p_j |V_j|");
+        std::vector<long double> sc(n);
+        for (std::size_t i = 0; i < n; i += 16)
+            for (std::size_t h = 0; h < n_heads; ++h) {
+                const std::size_t o = h * hd;
+                long double mx = -std::numeric_limits<long double>::infinity(), sum = 0;
+                for (std::size_t j = 0; j < n; ++j) {
+                    long double dot = 0;
+                    for (std::size_t d = 0; d < hd; ++d) dot += (long double)s->Q(i, o + d) * s->K(j, o + d);
+                    sc[j] = dot * scale;
+                    mx    = std::max(mx, sc[j]);
+                }
+                for (std::size_t j = 0; j < n; ++j) sum += sc[j] = std::exp(sc[j] - mx);
+                for (std::size_t d = 0; d < hd; ++d) {
+                    long double want = 0, terms = 0;
+                    for (std::size_t j = 0; j < n; ++j) {
+                        const long double v = s->V(j, o + d);
+                        want += sc[j] / sum * v;
+                        terms += sc[j] / sum * std::fabs(v);
+                    }
+                    e.add(s->O(i, o + d), want, terms);
+                }
+            }
+        return e.result();
+    };
+    return p;
+}
+
 inline void register_all(registry& r) {
     r.add("factor", "lu", "f64", lu<double>);
     r.add("factor", "lu", "f32", lu<float>);
@@ -966,6 +1012,8 @@ inline void register_all(registry& r) {
     r.add("elementwise", "rope", "f64", rope<double>);
     r.add("elementwise", "rope", "f32", rope<float>);
     r.add("elementwise", "attention", "f32", attention<float>);
+    r.add("elementwise", "self_attention", "f64", self_attention<double>);   // #1148
+    r.add("elementwise", "self_attention", "f32", self_attention<float>);
 }
 
 } // namespace mtl::bench::platform::dense
