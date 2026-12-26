@@ -45,6 +45,7 @@ inline void check_pixel_shuffle(std::size_t rows, std::size_t cols, std::size_t 
         throw_or_abort(std::invalid_argument("mtl::pixel_shuffle: " + what));
     };
     if (s == 0) fail("the block size s must be at least 1");
+    if (s > static_cast<std::size_t>(-1) / s) fail("s^2 exceeds std::size_t");   // before s * s wraps
     if (grid_w == 0 || rows % grid_w != 0)
         fail("a grid width of " + std::to_string(grid_w) + " does not divide the " + std::to_string(rows) + " rows");
     const std::size_t grid_h = rows / grid_w;

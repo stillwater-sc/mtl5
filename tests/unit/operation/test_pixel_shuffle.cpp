@@ -104,6 +104,13 @@ TEST_CASE("pixel_shuffle refuses a grid not made of s x s blocks, or a wrong Y (
     mat::dense2D<float> X2(16, 2), wrong(4, 7), right(4, 8);
     CHECK_THROWS_AS(pixel_shuffle(X2, 4, 2, wrong), std::invalid_argument);
     pixel_shuffle(X2, 4, 2, right);
+    // An s whose square wraps in std::size_t: refused, not a division by
+    // zero, though an empty grid s wide passes every other check.
+    if constexpr (sizeof(std::size_t) >= 8) {
+        const std::size_t big = std::size_t(1) << 32;
+        mat::dense2D<float> Z(0, 0);
+        CHECK_THROWS_AS(pixel_shuffle(Z, big, big, Z), std::invalid_argument);
+    }
     // No columns: nothing to copy, the shapes still checked.
     mat::dense2D<float> E(16, 0), E4(4, 0);
     pixel_shuffle(E, 4, 2, E4);
