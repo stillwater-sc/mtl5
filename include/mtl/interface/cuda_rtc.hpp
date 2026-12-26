@@ -172,17 +172,21 @@ inline CUfunction kernel(const char* name) {
 }
 
 /// Runs kernel `name` on a one-dimensional grid of `blocks` blocks of
-/// `threads` threads, on the default stream.
+/// `threads` threads, on the calling thread's current stream (#1136).
 inline void launch(const char* name, unsigned blocks, unsigned threads, void** args) {
     const CUfunction f = kernel(name);
-    driver().check(driver().launch_kernel(f, blocks, 1, 1, threads, 1, 1, 0, nullptr, args, nullptr), name);
+    driver().check(
+        driver().launch_kernel(f, blocks, 1, 1, threads, 1, 1, 0, runtime::cuda::current_stream(), args, nullptr),
+        name);
 }
 
 /// Runs kernel `name` on a gx x gy grid of blocks of `threads` threads, on
-/// the default stream.
+/// the calling thread's current stream (#1136).
 inline void launch(const char* name, unsigned gx, unsigned gy, unsigned threads, void** args) {
     const CUfunction f = kernel(name);
-    driver().check(driver().launch_kernel(f, gx, gy, 1, threads, 1, 1, 0, nullptr, args, nullptr), name);
+    driver().check(
+        driver().launch_kernel(f, gx, gy, 1, threads, 1, 1, 0, runtime::cuda::current_stream(), args, nullptr),
+        name);
 }
 
 } // namespace mtl::interface::cuda::detail

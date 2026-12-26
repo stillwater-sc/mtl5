@@ -108,8 +108,16 @@ inline void check_lib(rocblas_status s, const char* what) {
         throw std::runtime_error(std::string("runtime::hip: ") + what + ": " + rocblas_status_to_string(s));
 }
 
-/// Wait for the device and surface an error from the work before it.
-inline void finish(const char* what) { runtime::hip::check(hipDeviceSynchronize(), what); }
+/// Wait for the device and surface an error from the work before it. Inside
+/// a stream's scope (#1136) the work stays enqueued: only an error already
+/// reported is surfaced, and stream::wait() reports the work's own.
+inline void finish(const char* what) {
+    if (runtime::hip::current_stream() != nullptr) {
+        runtime::hip::check(hipPeekAtLastError(), what);
+        return;
+    }
+    runtime::hip::check(hipDeviceSynchronize(), what);
+}
 
 /// rocBLAS handles per thread and per device, created on first use; rocSOLVER
 /// takes the same handle. A handle belongs to the device that was current
@@ -135,24 +143,52 @@ struct library_handles {
         (void)hipGetLastError();
     }
 };
+
+/// Destroys a stream's handle (#1136), from its destructor.
+inline void release_stream_libraries(runtime::hip::stream_state& st) noexcept {
+    if (st.blas != nullptr) (void)rocblas_destroy_handle(static_cast<rocblas_handle>(st.blas));
+    st.blas = nullptr;
+}
+
+/// The calling thread's handle for the current device, on the null stream;
+/// inside a stream's scope (#1136), the stream's own, on it. A handle never
+/// changes streams: rocBLAS requires the old stream to be idle first, as one
+/// moved while work is pending would share its workspace with the next.
 inline rocblas_handle handle() {
+    if (runtime::hip::stream_state* st = runtime::hip::enqueue_target()) {
+        if (st->blas == nullptr) {
+            rocblas_handle r = nullptr;
+            check_lib(rocblas_create_handle(&r), "rocblas_create_handle");
+            st->blas              = r;
+            st->release_libraries = &release_stream_libraries;
+            check_lib(rocblas_set_stream(r, st->handle), "rocblas_set_stream");
+        }
+        return static_cast<rocblas_handle>(st->blas);
+    }
     thread_local library_handles h;
     int d = 0;
     runtime::hip::check(hipGetDevice(&d), "hipGetDevice");
+    rocblas_handle found = nullptr;
     for (auto& e : h.entries)
-        if (e.device == d && e.handle != nullptr) return e.handle;
-    // The entry first, so a handle once created is always owned by the cache.
-    if (h.entries.empty() || h.entries.back().device != d || h.entries.back().handle != nullptr)
-        h.entries.push_back({d, nullptr});
-    check_lib(rocblas_create_handle(&h.entries.back().handle), "rocblas_create_handle");
-    return h.entries.back().handle;
+        if (e.device == d && e.handle != nullptr) {
+            found = e.handle;
+            break;
+        }
+    if (found == nullptr) {
+        // The entry first, so a handle once created is always owned by the cache.
+        if (h.entries.empty() || h.entries.back().device != d || h.entries.back().handle != nullptr)
+            h.entries.push_back({d, nullptr});
+        check_lib(rocblas_create_handle(&h.entries.back().handle), "rocblas_create_handle");
+        found = h.entries.back().handle;
+    }
+    return found;
 }
 
 /// Runs kernel name on a grid of blocks of row_reduce_threads threads: the
 /// launch function of device_row_split.hpp.
 inline void launch_rows(const char* name, unsigned grid, void** args) {
     runtime::hip::check(hipModuleLaunchKernel(kernel(name), grid, 1, 1, interface::detail::row_reduce_threads, 1, 1, 0,
-                                              nullptr, args, nullptr),
+                                              runtime::hip::current_stream(), args, nullptr),
                         name);
 }
 
@@ -161,12 +197,12 @@ template <typename T>
 struct scratch {
     T* p = nullptr;
     explicit scratch(std::size_t n) {
-        if (n != 0) runtime::hip::check(hipMalloc(reinterpret_cast<void**>(&p), n * sizeof(T)), "scratch");
+        if (n != 0) p = static_cast<T*>(runtime::hip::allocate_raw(n * sizeof(T)));
     }
     scratch(const scratch&) = delete;
     scratch& operator=(const scratch&) = delete;
     ~scratch() {
-        if (p != nullptr) (void)hipFree(p);
+        runtime::hip::release(p);
     }
 };
 
@@ -269,6 +305,17 @@ bool shares_storage(const X& a, const Y& b) {
     return before(pa, pb + nb) && before(pb, pa + na);
 }
 
+/// Copies bytes of pageable host memory, such as a local vector's, to the
+/// device, and has read them when it returns: on the null stream as
+/// hipMemcpy does, or inside a stream's scope (#1136) on the stream, which
+/// is then waited for, since an asynchronous copy from pageable memory may
+/// read it after the call.
+inline void upload(void* dst, const void* src, std::size_t bytes, const char* what) {
+    const hipStream_t s = runtime::hip::current_stream();
+    runtime::hip::check(hipMemcpyAsync(dst, src, bytes, hipMemcpyHostToDevice, s), what);
+    if (s != nullptr) runtime::hip::check(hipStreamSynchronize(s), what);
+}
+
 template <typename T>
 void read_back(T* dst, const T* src, std::size_t n, const char* what) {
     runtime::hip::check(hipMemcpy(dst, src, n * sizeof(T), hipMemcpyDefault), what);
@@ -361,7 +408,7 @@ void gemm(const MA& A, const MB& B, MC& C) {
     const auto ks = static_cast<std::size_t>(A.num_cols());
     if (ms == 0 || ns == 0) return;
     if (ks == 0) {   // an empty inner dimension: C = 0
-        runtime::hip::check(hipMemset(C.data(), 0, ms * ns * sizeof(T)), "mult");
+        runtime::hip::zero_bytes(C.data(), ms * ns * sizeof(T), "mult");
         detail::finish("mult");
         return;
     }
@@ -407,8 +454,8 @@ inline rocblas_operation flip(rocblas_operation op) { return op == rocblas_opera
 // Device memory for the batched call's pointer arrays, freed on every path.
 struct device_array {
     void* p = nullptr;
-    explicit device_array(std::size_t bytes) { runtime::hip::check(hipMalloc(&p, bytes), "mult_batched"); }
-    ~device_array() { if (p != nullptr) hipFree(p); }
+    explicit device_array(std::size_t bytes) { p = runtime::hip::allocate_raw(bytes); }
+    ~device_array() { runtime::hip::release(p); }
     device_array(const device_array&)            = delete;
     device_array& operator=(const device_array&) = delete;
 };
@@ -462,7 +509,7 @@ void gemm_strided_batched(T alpha, const MA& A, const MB& B, T beta, MC& C, std:
     const std::size_t ks = ta ? ar : ac;
     if (ks == 0 || alpha == T(0)) {   // nothing to read from A or B: C = beta C
         if (beta == T(0)) {
-            runtime::hip::check(hipMemset(C.data(), 0, batch * ms * ns * sizeof(T)), what);
+            runtime::hip::zero_bytes(C.data(), batch * ms * ns * sizeof(T), what);
             detail::finish(what);
         } else if (beta != T(1)) {
             const int len = detail::to_int(batch * ms * ns, what);
@@ -541,7 +588,7 @@ void gemm_batched(T alpha, const RA& A, const RB& B, T beta, RC& C, ::mtl::gemm_
     const std::size_t ks = ta ? ar : ac;
     if (ks == 0 || alpha == T(0)) {   // C_i = beta C_i, one matrix at a time
         for (auto&& c : C) {
-            if (beta == T(0)) runtime::hip::check(hipMemset(c.data(), 0, ms * ns * sizeof(T)), what);
+            if (beta == T(0)) runtime::hip::zero_bytes(c.data(), ms * ns * sizeof(T), what);
             else if (beta != T(1))
                 detail::check_lib(detail::scal(detail::handle(), detail::to_int(ms * ns, what), &beta, c.data()),
                                    "rocblas scal");
@@ -560,9 +607,9 @@ void gemm_batched(T alpha, const RA& A, const RB& B, T beta, RC& C, ::mtl::gemm_
     for (const auto& x : B) pb.push_back(x.data());
     for (auto&& x : C) pc.push_back(x.data());
     detail::device_array da(batch * sizeof(T*)), db(batch * sizeof(T*)), dc(batch * sizeof(T*));
-    runtime::hip::check(hipMemcpy(da.p, pa.data(), batch * sizeof(T*), hipMemcpyHostToDevice), what);
-    runtime::hip::check(hipMemcpy(db.p, pb.data(), batch * sizeof(T*), hipMemcpyHostToDevice), what);
-    runtime::hip::check(hipMemcpy(dc.p, pc.data(), batch * sizeof(T*), hipMemcpyHostToDevice), what);
+    detail::upload(da.p, pa.data(), batch * sizeof(T*), what);
+    detail::upload(db.p, pb.data(), batch * sizeof(T*), what);
+    detail::upload(dc.p, pc.data(), batch * sizeof(T*), what);
     const auto* const* A_ = static_cast<const T* const*>(da.p);
     const auto* const* B_ = static_cast<const T* const*>(db.p);
     auto* const*       C_ = static_cast<T* const*>(dc.p);
@@ -597,7 +644,7 @@ void gemv(const M& A, const VIn& x, VOut& y) {
     const auto ns = static_cast<std::size_t>(A.num_cols());
     if (ms == 0) return;
     if (ns == 0) {   // an empty inner dimension: y = 0
-        runtime::hip::check(hipMemset(y.data(), 0, ms * sizeof(T)), "mult");
+        runtime::hip::zero_bytes(y.data(), ms * sizeof(T), "mult");
         detail::finish("mult");
         return;
     }
@@ -655,7 +702,7 @@ void row_reduce(const M& A, V& r, row_reduction kind) {
     unsigned long long n = static_cast<std::size_t>(A.num_cols());
     if (m == 0) return;
     if (n == 0) {   // no columns: the sums are zero (row_max refused this)
-        runtime::hip::check(hipMemset(r.data(), 0, m * sizeof(T)), "row reduction");
+        runtime::hip::zero_bytes(r.data(), m * sizeof(T), "row reduction");
         detail::finish("row reduction");
         return;
     }
@@ -681,7 +728,7 @@ void row_reduce(const M& A, V& r, row_reduction kind) {
     void* args[] = {&a, &out, &m, &n, &rs, &cs, &op};
     const hipFunction_t f = detail::kernel(std::is_same_v<T, float> ? "mtl5_srow_reduce" : "mtl5_drow_reduce");
     runtime::hip::check(hipModuleLaunchKernel(f, static_cast<unsigned>(m), 1, 1, interface::detail::row_reduce_threads,
-                                              1, 1, 0, nullptr, args, nullptr),
+                                              1, 1, 0, runtime::hip::current_stream(), args, nullptr),
                         "row reduction");
     detail::finish("row reduction");
 }
@@ -725,7 +772,7 @@ void block_gemv(const W& A, const VX& x, VY& y) {
     unsigned long long rows = A.num_rows(), cols = A.num_cols();
     if (rows == 0) return;
     if (cols == 0) {   // no columns: y = 0
-        runtime::hip::check(hipMemset(y.data(), 0, rows * sizeof(float)), "block gemv");
+        runtime::hip::zero_bytes(y.data(), rows * sizeof(float), "block gemv");
         detail::finish("block gemv");
         return;
     }
@@ -740,7 +787,7 @@ void block_gemv(const W& A, const VX& x, VY& y) {
     float* py = y.data();
     void* args[] = {&scheme, &w, &px, &py, &rows, &cols, &row_bytes};
     runtime::hip::check(hipModuleLaunchKernel(detail::kernel("mtl5_block_gemv"), static_cast<unsigned>(rows), 1, 1,
-                                              interface::detail::row_reduce_threads, 1, 1, 0, nullptr, args, nullptr),
+                                              interface::detail::row_reduce_threads, 1, 1, 0, runtime::hip::current_stream(), args, nullptr),
                         "block gemv");
     detail::finish("block gemv");
 }
@@ -799,8 +846,8 @@ void block_gemm(const W& A, const MX& X, MY& Y) {
         float* py = Y.data() + i0 * y_rs;
         void* args[] = {&scheme, &w, &px, &py, &mb, &n, &k, &row_bytes, &x_rs, &x_cs, &y_rs, &y_cs};
         runtime::hip::check(hipModuleLaunchKernel(detail::kernel("mtl5_block_gemm"), static_cast<unsigned>(gx),
-                                                  static_cast<unsigned>((mb + 31) / 32), 1, 256, 1, 1, 0, nullptr, args,
-                                                  nullptr),
+                                                  static_cast<unsigned>((mb + 31) / 32), 1, 256, 1, 1, 0,
+                                                  runtime::hip::current_stream(), args, nullptr),
                             "block gemm");
     }
     detail::finish("block gemm");
@@ -831,7 +878,7 @@ void block_gather(const W& A, std::span<const std::uint32_t> tokens, MY& Y) {
     if (count * interface::detail::row_reduce_threads >= (1ull << 32))
         throw std::length_error("block gather: more rows than one HIP launch can take (2^25 - 1 at most)");
     detail::scratch<unsigned> dt(tokens.size());
-    runtime::hip::check(hipMemcpy(dt.p, tokens.data(), tokens.size() * sizeof(unsigned), hipMemcpyHostToDevice), "block gather");
+    detail::upload(dt.p, tokens.data(), tokens.size() * sizeof(unsigned), "block gather");
     unsigned scheme = static_cast<unsigned>(::mtl::detail::device_block_scheme_v<typename W::scheme_type>);
     unsigned long long row_bytes = A.blocks_per_row() * W::block_bytes;
     unsigned long long y_rs = detail::row_major_v<MY> ? cols : 1, y_cs = detail::row_major_v<MY> ? 1 : count;
@@ -840,7 +887,7 @@ void block_gather(const W& A, std::span<const std::uint32_t> tokens, MY& Y) {
     float* py = Y.data();
     void* args[] = {&scheme, &w, &t, &py, &count, &cols, &row_bytes, &y_rs, &y_cs};
     runtime::hip::check(hipModuleLaunchKernel(detail::kernel("mtl5_block_gather"), static_cast<unsigned>(count), 1, 1,
-                                              interface::detail::row_reduce_threads, 1, 1, 0, nullptr, args, nullptr),
+                                              interface::detail::row_reduce_threads, 1, 1, 0, runtime::hip::current_stream(), args, nullptr),
                         "block gather");
     detail::finish("block gather");
 }
@@ -894,7 +941,7 @@ void row_softmax(const MX& X, MY& Y, bool masked, std::size_t offset) {
     void* args[] = {&x, &y, &m, &n, &xrs, &xcs, &yrs, &ycs, &mask, &off};
     const hipFunction_t f = detail::kernel(std::is_same_v<T, float> ? "mtl5_srow_softmax" : "mtl5_drow_softmax");
     runtime::hip::check(hipModuleLaunchKernel(f, static_cast<unsigned>(m), 1, 1, interface::detail::row_reduce_threads,
-                                              1, 1, 0, nullptr, args, nullptr),
+                                              1, 1, 0, runtime::hip::current_stream(), args, nullptr),
                         "row softmax");
     detail::finish("row softmax");
 }
@@ -954,7 +1001,7 @@ void row_norm(const MX& X, const VG& gamma, const VB* beta, MY& Y, typename MX::
     void* args[] = {&x, &g, &b, &y, &m, &n, &xrs, &xcs, &yrs, &ycs, &op, &e};
     const hipFunction_t f = detail::kernel(std::is_same_v<T, float> ? "mtl5_srow_norm" : "mtl5_drow_norm");
     runtime::hip::check(hipModuleLaunchKernel(f, static_cast<unsigned>(m), 1, 1, interface::detail::row_reduce_threads,
-                                              1, 1, 0, nullptr, args, nullptr),
+                                              1, 1, 0, runtime::hip::current_stream(), args, nullptr),
                         "row norm");
     detail::finish("row norm");
 }
@@ -1041,7 +1088,7 @@ void epilogue(MC& C, const VB* b, ::mtl::activation act, const MR* R,
     const unsigned long long blocks64 = (m * n + interface::detail::row_reduce_threads - 1) / interface::detail::row_reduce_threads;
     const unsigned blocks = static_cast<unsigned>(blocks64 < (1ull << 20) ? blocks64 : (1ull << 20));
     const hipFunction_t f = detail::kernel(std::is_same_v<T, float> ? "mtl5_sepilogue" : "mtl5_depilogue");
-    runtime::hip::check(hipModuleLaunchKernel(f, blocks, 1, 1, interface::detail::row_reduce_threads, 1, 1, 0, nullptr,
+    runtime::hip::check(hipModuleLaunchKernel(f, blocks, 1, 1, interface::detail::row_reduce_threads, 1, 1, 0, runtime::hip::current_stream(),
                                               args, nullptr),
                         "epilogue");
     detail::finish("epilogue");
@@ -1095,7 +1142,7 @@ void rope(MX& X, const VF* f, const ::mtl::rope_params& p) {
     const unsigned long long blocks64 = (pairs + interface::detail::row_reduce_threads - 1) / interface::detail::row_reduce_threads;
     const unsigned blocks = static_cast<unsigned>(blocks64 < (1ull << 20) ? blocks64 : (1ull << 20));
     const hipFunction_t kf = detail::kernel(std::is_same_v<T, float> ? "mtl5_srope" : "mtl5_drope");
-    runtime::hip::check(hipModuleLaunchKernel(kf, blocks, 1, 1, interface::detail::row_reduce_threads, 1, 1, 0, nullptr,
+    runtime::hip::check(hipModuleLaunchKernel(kf, blocks, 1, 1, interface::detail::row_reduce_threads, 1, 1, 0, runtime::hip::current_stream(),
                                               args, nullptr),
                         "rope");
     detail::finish("rope");
@@ -1139,7 +1186,7 @@ void pixel_shuffle(const MX& X, std::size_t grid_w, std::size_t s, MY& Y) {
     const unsigned long long blocks64 = (total + interface::detail::row_reduce_threads - 1) / interface::detail::row_reduce_threads;
     const unsigned blocks = static_cast<unsigned>(blocks64 < (1ull << 20) ? blocks64 : (1ull << 20));
     const hipFunction_t kf = detail::kernel(std::is_same_v<T, float> ? "mtl5_spixel_shuffle" : "mtl5_dpixel_shuffle");
-    runtime::hip::check(hipModuleLaunchKernel(kf, blocks, 1, 1, interface::detail::row_reduce_threads, 1, 1, 0, nullptr,
+    runtime::hip::check(hipModuleLaunchKernel(kf, blocks, 1, 1, interface::detail::row_reduce_threads, 1, 1, 0, runtime::hip::current_stream(),
                                               args, nullptr),
                         "pixel shuffle");
     detail::finish("pixel shuffle");
@@ -1194,7 +1241,7 @@ void add_rows(const MX& X, const MT& T, MY& Y) {
     const unsigned long long blocks64 = (total + interface::detail::row_reduce_threads - 1) / interface::detail::row_reduce_threads;
     const unsigned blocks = static_cast<unsigned>(blocks64 < (1ull << 20) ? blocks64 : (1ull << 20));
     runtime::hip::check(hipModuleLaunchKernel(detail::kernel(std::is_same_v<V, float> ? "mtl5_sadd_rows" : "mtl5_dadd_rows"),
-                                              blocks, 1, 1, interface::detail::row_reduce_threads, 1, 1, 0, nullptr,
+                                              blocks, 1, 1, interface::detail::row_reduce_threads, 1, 1, 0, runtime::hip::current_stream(),
                                               args, nullptr),
                         "add rows");
     detail::finish("add rows");
@@ -1233,7 +1280,7 @@ void block_add_rows(const MX& X, const W& T, MY& Y) {
     void* args[] = {&scheme, &w, &px, &py, &m, &cols, &row_bytes, &x_rs, &x_cs, &y_rs, &y_cs};
     const unsigned blocks = static_cast<unsigned>(m < 65536ull ? m : 65536ull);
     runtime::hip::check(hipModuleLaunchKernel(detail::kernel("mtl5_block_add_rows"), blocks, 1, 1,
-                                              interface::detail::row_reduce_threads, 1, 1, 0, nullptr, args, nullptr),
+                                              interface::detail::row_reduce_threads, 1, 1, 0, runtime::hip::current_stream(), args, nullptr),
                         "block add rows");
     detail::finish("block add rows");
 }
@@ -1302,7 +1349,7 @@ void kv_append(const MK& K, const MV& V, MKc& Kc, MVc& Vc, std::size_t pos0) {
     const unsigned long long blocks64 = (m * c + interface::detail::row_reduce_threads - 1) / interface::detail::row_reduce_threads;
     const unsigned blocks = static_cast<unsigned>(blocks64 < (1ull << 20) ? blocks64 : (1ull << 20));
     const hipFunction_t kf = detail::kernel("mtl5_kv_append");
-    runtime::hip::check(hipModuleLaunchKernel(kf, blocks, 1, 1, interface::detail::row_reduce_threads, 1, 1, 0, nullptr,
+    runtime::hip::check(hipModuleLaunchKernel(kf, blocks, 1, 1, interface::detail::row_reduce_threads, 1, 1, 0, runtime::hip::current_stream(),
                                               args, nullptr),
                         "kv_append");
     detail::finish("kv_append");
@@ -1338,7 +1385,7 @@ void attention(const MQ& Q, const MKc& Kc, const MVc& Vc, std::size_t head_dim, 
     const unsigned long long work = m * n_heads;
     const unsigned blocks = static_cast<unsigned>(work < (1ull << 20) ? work : (1ull << 20));
     const hipFunction_t kf = detail::kernel("mtl5_attention");
-    runtime::hip::check(hipModuleLaunchKernel(kf, blocks, 1, 1, interface::detail::row_reduce_threads, 1, 1, 0, nullptr,
+    runtime::hip::check(hipModuleLaunchKernel(kf, blocks, 1, 1, interface::detail::row_reduce_threads, 1, 1, 0, runtime::hip::current_stream(),
                                               args, nullptr),
                         "attention");
     detail::finish("attention");
@@ -1377,7 +1424,7 @@ void self_attention(const MQ& Q, const MK& K, const MV& V, std::size_t head_dim,
     const unsigned long long work = m * n_heads;
     const unsigned blocks = static_cast<unsigned>(work < (1ull << 20) ? work : (1ull << 20));
     const hipFunction_t kf = detail::kernel("mtl5_self_attention");
-    runtime::hip::check(hipModuleLaunchKernel(kf, blocks, 1, 1, interface::detail::row_reduce_threads, 1, 1, 0, nullptr,
+    runtime::hip::check(hipModuleLaunchKernel(kf, blocks, 1, 1, interface::detail::row_reduce_threads, 1, 1, 0, runtime::hip::current_stream(),
                                               args, nullptr),
                         "self_attention");
     detail::finish("self_attention");

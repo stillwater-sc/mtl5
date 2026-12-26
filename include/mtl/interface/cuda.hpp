@@ -119,8 +119,16 @@ inline void check_solver(cusolverStatus_t s, const char* what) {
         throw std::runtime_error(std::string("runtime::cuda: ") + what + ": cuSOLVER status " + std::to_string(int(s)));
 }
 
-/// Wait for the device and surface an error from the work before it.
-inline void finish(const char* what) { runtime::cuda::check(cudaDeviceSynchronize(), what); }
+/// Wait for the device and surface an error from the work before it. Inside
+/// a stream's scope (#1136) the work stays enqueued: only an error already
+/// reported is surfaced, and stream::wait() reports the work's own.
+inline void finish(const char* what) {
+    if (runtime::cuda::current_stream() != nullptr) {
+        runtime::cuda::check(cudaPeekAtLastError(), what);
+        return;
+    }
+    runtime::cuda::check(cudaDeviceSynchronize(), what);
+}
 
 /// cuBLAS and cuSOLVER handles per thread and per device, created on first
 /// use. A handle belongs to the device that was current when it was created,
@@ -161,12 +169,43 @@ inline library_handles& handles() {
     thread_local library_handles h;
     return h;
 }
+/// Destroys a stream's handles (#1136), from its destructor.
+inline void release_stream_libraries(runtime::cuda::stream_state& st) noexcept {
+    if (st.solver != nullptr) (void)cusolverDnDestroy(static_cast<cusolverDnHandle_t>(st.solver));
+    if (st.blas != nullptr) (void)cublasDestroy(static_cast<cublasHandle_t>(st.blas));
+    st.solver = st.blas = nullptr;
+}
+
+/// The calling thread's handles for the current device, on the default
+/// stream; inside a stream's scope (#1136), the stream's own, on it. A
+/// handle never changes streams: one moved while work is pending on its
+/// stream would share its workspace with the next.
 inline cublasHandle_t blas() {
+    if (runtime::cuda::stream_state* st = runtime::cuda::enqueue_target()) {
+        if (st->blas == nullptr) {
+            cublasHandle_t h = nullptr;
+            check_blas(cublasCreate(&h), "cublasCreate");
+            st->blas              = h;
+            st->release_libraries = &release_stream_libraries;
+            check_blas(cublasSetStream(h, st->handle), "cublasSetStream");
+        }
+        return static_cast<cublasHandle_t>(st->blas);
+    }
     auto& p = handles().current();
     if (p.blas == nullptr) check_blas(cublasCreate(&p.blas), "cublasCreate");
     return p.blas;
 }
 inline cusolverDnHandle_t solver() {
+    if (runtime::cuda::stream_state* st = runtime::cuda::enqueue_target()) {
+        if (st->solver == nullptr) {
+            cusolverDnHandle_t h = nullptr;
+            check_solver(cusolverDnCreate(&h), "cusolverDnCreate");
+            st->solver            = h;
+            st->release_libraries = &release_stream_libraries;
+            check_solver(cusolverDnSetStream(h, st->handle), "cusolverDnSetStream");
+        }
+        return static_cast<cusolverDnHandle_t>(st->solver);
+    }
     auto& p = handles().current();
     if (p.solver == nullptr) check_solver(cusolverDnCreate(&p.solver), "cusolverDnCreate");
     return p.solver;
@@ -178,18 +217,17 @@ inline void launch_rows(const char* name, unsigned grid, void** args) {
     launch(name, grid, interface::detail::row_reduce_threads, args);
 }
 
-/// Device scratch of n elements, freed on scope exit.
+/// Device scratch of n elements, freed on scope exit: inside a stream's
+/// scope, once the stream's work is done.
 template <typename T>
 struct scratch {
     T* p = nullptr;
     explicit scratch(std::size_t n) {
-        if (n != 0) runtime::cuda::check(cudaMalloc(reinterpret_cast<void**>(&p), n * sizeof(T)), "scratch");
+        if (n != 0) p = static_cast<T*>(runtime::cuda::allocate_raw(n * sizeof(T)));
     }
     scratch(const scratch&) = delete;
     scratch& operator=(const scratch&) = delete;
-    ~scratch() {
-        if (p != nullptr) (void)cudaFree(p);
-    }
+    ~scratch() { runtime::cuda::release(p); }
 };
 
 /// A dimension as the libraries take it: an int.
@@ -352,6 +390,17 @@ bool shares_storage(const X& a, const Y& b) {
     return before(pa, pb + nb) && before(pb, pa + na);
 }
 
+/// Copies bytes of pageable host memory, such as a local vector's, to the
+/// device, and has read them when it returns: on the default stream as
+/// cudaMemcpy does, or inside a stream's scope (#1136) on the stream, which
+/// is then waited for, since an asynchronous copy from pageable memory may
+/// read it after the call.
+inline void upload(void* dst, const void* src, std::size_t bytes, const char* what) {
+    const cudaStream_t s = runtime::cuda::current_stream();
+    runtime::cuda::check(cudaMemcpyAsync(dst, src, bytes, cudaMemcpyHostToDevice, s), what);
+    if (s != nullptr) runtime::cuda::check(cudaStreamSynchronize(s), what);
+}
+
 template <typename T>
 void read_back(T* dst, const T* src, std::size_t n, const char* what) {
     runtime::cuda::check(cudaMemcpy(dst, src, n * sizeof(T), cudaMemcpyDefault), what);
@@ -475,7 +524,7 @@ void gemm(const MA& A, const MB& B, MC& C) {
     const auto ks = static_cast<std::size_t>(A.num_cols());
     if (ms == 0 || ns == 0) return;
     if (ks == 0) {   // an empty inner dimension: C = 0
-        runtime::cuda::check(cudaMemset(C.data(), 0, ms * ns * sizeof(T)), "mult");
+        runtime::cuda::zero_bytes(C.data(), ms * ns * sizeof(T), "mult");
         detail::finish("mult");
         return;
     }
@@ -522,8 +571,8 @@ inline cublasOperation_t flip(cublasOperation_t op) { return op == CUBLAS_OP_N ?
 // Device memory for the batched call's pointer arrays, freed on every path.
 struct device_array {
     void* p = nullptr;
-    explicit device_array(std::size_t bytes) { runtime::cuda::check(cudaMalloc(&p, bytes), "mult_batched"); }
-    ~device_array() { if (p != nullptr) cudaFree(p); }
+    explicit device_array(std::size_t bytes) { p = runtime::cuda::allocate_raw(bytes); }
+    ~device_array() { runtime::cuda::release(p); }
     device_array(const device_array&)            = delete;
     device_array& operator=(const device_array&) = delete;
 };
@@ -577,7 +626,7 @@ void gemm_strided_batched(T alpha, const MA& A, const MB& B, T beta, MC& C, std:
     const std::size_t ks = ta ? ar : ac;
     if (ks == 0 || alpha == T(0)) {   // nothing to read from A or B: C = beta C
         if (beta == T(0)) {
-            runtime::cuda::check(cudaMemset(C.data(), 0, batch * ms * ns * sizeof(T)), what);
+            runtime::cuda::zero_bytes(C.data(), batch * ms * ns * sizeof(T), what);
             detail::finish(what);
         } else if (beta != T(1)) {
             const int len = detail::to_int(batch * ms * ns, what);
@@ -656,7 +705,7 @@ void gemm_batched(T alpha, const RA& A, const RB& B, T beta, RC& C, ::mtl::gemm_
     const std::size_t ks = ta ? ar : ac;
     if (ks == 0 || alpha == T(0)) {   // C_i = beta C_i, one matrix at a time
         for (auto&& c : C) {
-            if (beta == T(0)) runtime::cuda::check(cudaMemset(c.data(), 0, ms * ns * sizeof(T)), what);
+            if (beta == T(0)) runtime::cuda::zero_bytes(c.data(), ms * ns * sizeof(T), what);
             else if (beta != T(1))
                 detail::check_blas(detail::scal(detail::blas(), detail::to_int(ms * ns, what), &beta, c.data()),
                                    "cublas scal");
@@ -675,9 +724,9 @@ void gemm_batched(T alpha, const RA& A, const RB& B, T beta, RC& C, ::mtl::gemm_
     for (const auto& x : B) pb.push_back(x.data());
     for (auto&& x : C) pc.push_back(x.data());
     detail::device_array da(batch * sizeof(T*)), db(batch * sizeof(T*)), dc(batch * sizeof(T*));
-    runtime::cuda::check(cudaMemcpy(da.p, pa.data(), batch * sizeof(T*), cudaMemcpyHostToDevice), what);
-    runtime::cuda::check(cudaMemcpy(db.p, pb.data(), batch * sizeof(T*), cudaMemcpyHostToDevice), what);
-    runtime::cuda::check(cudaMemcpy(dc.p, pc.data(), batch * sizeof(T*), cudaMemcpyHostToDevice), what);
+    detail::upload(da.p, pa.data(), batch * sizeof(T*), what);
+    detail::upload(db.p, pb.data(), batch * sizeof(T*), what);
+    detail::upload(dc.p, pc.data(), batch * sizeof(T*), what);
     const auto* const* A_ = static_cast<const T* const*>(da.p);
     const auto* const* B_ = static_cast<const T* const*>(db.p);
     auto* const*       C_ = static_cast<T* const*>(dc.p);
@@ -712,7 +761,7 @@ void gemv(const M& A, const VIn& x, VOut& y) {
     const auto ns = static_cast<std::size_t>(A.num_cols());
     if (ms == 0) return;
     if (ns == 0) {   // an empty inner dimension: y = 0
-        runtime::cuda::check(cudaMemset(y.data(), 0, ms * sizeof(T)), "mult");
+        runtime::cuda::zero_bytes(y.data(), ms * sizeof(T), "mult");
         detail::finish("mult");
         return;
     }
@@ -768,7 +817,7 @@ void row_reduce(const M& A, V& r, row_reduction kind) {
     unsigned long long n = static_cast<std::size_t>(A.num_cols());
     if (m == 0) return;
     if (n == 0) {   // no columns: the sums are zero (row_max refused this)
-        runtime::cuda::check(cudaMemset(r.data(), 0, m * sizeof(T)), "row reduction");
+        runtime::cuda::zero_bytes(r.data(), m * sizeof(T), "row reduction");
         detail::finish("row reduction");
         return;
     }
@@ -834,7 +883,7 @@ void block_gemv(const W& A, const VX& x, VY& y) {
     unsigned long long rows = A.num_rows(), cols = A.num_cols();
     if (rows == 0) return;
     if (cols == 0) {   // no columns: y = 0
-        runtime::cuda::check(cudaMemset(y.data(), 0, rows * sizeof(float)), "block gemv");
+        runtime::cuda::zero_bytes(y.data(), rows * sizeof(float), "block gemv");
         detail::finish("block gemv");
         return;
     }
@@ -928,7 +977,7 @@ void block_gather(const W& A, std::span<const std::uint32_t> tokens, MY& Y) {
     if (count > static_cast<unsigned long long>(INT_MAX))
         throw std::length_error("block gather: more rows than a CUDA grid has blocks");
     detail::scratch<unsigned> dt(tokens.size());
-    runtime::cuda::check(cudaMemcpy(dt.p, tokens.data(), tokens.size() * sizeof(unsigned), cudaMemcpyHostToDevice), "block gather");
+    detail::upload(dt.p, tokens.data(), tokens.size() * sizeof(unsigned), "block gather");
     unsigned scheme = static_cast<unsigned>(::mtl::detail::device_block_scheme_v<typename W::scheme_type>);
     unsigned long long row_bytes = A.blocks_per_row() * W::block_bytes;
     unsigned long long y_rs = detail::row_major_v<MY> ? cols : 1, y_cs = detail::row_major_v<MY> ? 1 : count;
