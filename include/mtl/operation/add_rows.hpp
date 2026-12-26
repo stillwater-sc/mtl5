@@ -13,9 +13,11 @@
 // to Y's value type.
 //
 // Y may be X itself: each entry is read before it is written. Any other Y
-// that shares storage with X or T, or an X or T that shows no storage (an
-// expression, which reads its operands each time an entry is asked for), is
-// computed into a temporary first.
+// that shares storage with X or T (a block table's encoded bytes included),
+// a Y that shows no storage (a writable adapter, which may be over an
+// operand's elements), or an X or T that shows none (an expression, which
+// reads its operands each time an entry is asked for), is computed into a
+// temporary first.
 //
 // On the GPU: X, T and Y dense2D of one value type in a backend's memory
 // (float on every backend, double on CUDA and HIP), or a block_matrix T in a
@@ -70,15 +72,21 @@ inline void check_add_rows(std::size_t rows, std::size_t cols, std::size_t t_row
                                              shape(rows, cols)));
 }
 
+/// Whether c shows any storage (an expression, or a view of one, shows none).
+template <typename C>
+bool shows_storage(const C& c) {
+    bool visible = false;
+    for_each_storage_range(c, [&](const unsigned char*, const unsigned char*) { visible = true; });
+    return visible;
+}
+
 /// Whether A may change under Y's writes, other than entry for entry: A
-/// is not Y itself, and its storage overlaps Y's, or it shows none (an
-/// expression, or a view of one).
+/// is not Y itself, and its storage overlaps Y's, or either shows none (A an
+/// expression, Y a writable adapter that may be over A's elements).
 template <typename A, typename MY>
 bool add_rows_may_alias(const A& a, const MY& Y) {
     if (same_object(a, Y)) return false;
-    bool visible = false;
-    for_each_storage_range(a, [&](const unsigned char*, const unsigned char*) { visible = true; });
-    return !visible || storage_overlaps(a, Y);
+    return !shows_storage(a) || !shows_storage(Y) || storage_overlaps(a, Y);
 }
 
 /// Y(i, j) = X(i, j) + row(i, j), each side from its own index base; row(i,
@@ -162,8 +170,9 @@ void add_rows(const MX& X, const mat::block_matrix_view<S>& T, MY& Y) {
                            T.num_rows(), T.num_cols(), static_cast<std::size_t>(Y.num_rows()),
                            static_cast<std::size_t>(Y.num_cols()));
     if (X.num_rows() == 0 || X.num_cols() == 0) return;
-    // A later row's decode would read bytes an earlier row wrote.
-    detail::add_rows_block_host(X, T, Y, detail::storage_overlaps(T, Y));
+    // A later row's decode would read bytes an earlier row wrote; a Y that
+    // shows no storage may be over them.
+    detail::add_rows_block_host(X, T, Y, !detail::shows_storage(Y) || detail::storage_overlaps(T, Y));
 }
 
 /// Y(i, :) = X(i, :) + row i of T, decoded, T block-quantized in a memory
@@ -183,8 +192,9 @@ void add_rows(const MX& X, const mat::block_matrix<S, Space>& T, MY& Y) {
         interface::device::block_add_rows(X, T, Y);
     else
 #endif
-        // A block_matrix owns its bytes, so no Y is over them.
-        detail::add_rows_block_host(X, T.view(), Y, false);
+        // Y may be over the table's bytes (a dense2D borrowing them), or show
+        // no storage: a later row's decode would read bytes an earlier row wrote.
+        detail::add_rows_block_host(X, T.view(), Y, !detail::shows_storage(Y) || detail::storage_overlaps(T.bytes(), Y));
 }
 
 } // namespace mtl

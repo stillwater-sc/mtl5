@@ -48,6 +48,16 @@ H element(H h, std::size_t i) {
     else return h + i;
 }
 
+// The writable float handle over a byte handle's element (block_matrix's
+// bytes() is const): a cast for CUDA and HIP pointers, the same buffer and
+// offset for Metal and Vulkan buffers.
+template <typename H>
+auto as_floats(H h) {
+    if constexpr (std::is_pointer_v<H>)
+        return reinterpret_cast<float*>(const_cast<std::remove_const_t<std::remove_pointer_t<H>>*>(h));
+    else return typename dev::template handle_type<float>{h.object, h.offset};
+}
+
 // Exact in float: x(i, j) = i + j / 8 + seed, a multiple of 1/8 below 2^12.
 template <typename V, typename Orientation>
 mat_in<V, memory_space::host, Orientation> filled(std::size_t m, std::size_t n, int seed) {
@@ -235,6 +245,25 @@ TEMPLATE_LIST_TEST_CASE("add_rows with a block table on the device equals the ho
         CHECK(dt::count(add_rows_backend::block_path) == 1);
         CHECK(block_mismatches(V, HX, to_host(XS)) == 0);
     }
+}
+
+TEST_CASE("add_rows with a block table on the device: a Y over the table's own bytes (#1148)",
+          "[add_rows][1148]" ADD_ROWS_TAG) {
+    using namespace add_rows_cases;
+    add_rows_backend::require_device();
+    using S = ggml::q8_0;
+    // 4 x 256 floats (4 KiB) over a 256-column table of 32 rows (8.5 KiB):
+    // written in place, Y's rows would overwrite table rows that other
+    // workgroups are still decoding.
+    const std::size_t rows = 32, m = 4, blocks = 8, cols = blocks * S::block_size;
+    const auto bytes = random_blocks<S>(rows * blocks, 13);
+    const mat::block_matrix_view<S> V(rows, cols, bytes);
+    mat::block_matrix<S, dev> W(V);
+    const auto HX = filled<float, tag::row_major>(m, cols, 1);
+    const auto X = copy_to<dev>(HX);
+    mat_in<float, dev, tag::row_major> Y(m, cols, as_floats(W.bytes().data()));
+    add_rows(X, W, Y);
+    CHECK(block_mismatches(V, HX, to_host(Y)) == 0);
 }
 
 TEMPLATE_LIST_TEST_CASE("add_rows with a block table on the device: a Y over X, and the refusals (#1148)",

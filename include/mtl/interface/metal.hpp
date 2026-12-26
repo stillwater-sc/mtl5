@@ -676,10 +676,12 @@ inline constexpr bool block_add_rows_dispatches_v = detail::is_metal_block_matri
 /// Y(i, :) = X(i, :) + row i of T, decoded, through MTL5's kernel
 /// sblockaddrows, which decodes each weight as sblockgather does. The caller
 /// (mtl::add_rows) has checked the shapes. Y may be X; any other Y that
-/// shares storage with X is written to a temporary first.
+/// shares storage with X or with the table's bytes is written to a
+/// temporary first.
 template <typename MX, typename W, typename MY>
 void block_add_rows(const MX& X, const W& T, MY& Y) {
-    if (detail::overlaps_other(Y, X)) {
+    // The table's bytes too: a row decoded after Y's writes would read them.
+    if (detail::overlaps_other(Y, X) || detail::shares_storage(Y, T.bytes())) {
         detail::temporary_of_t<MY> t(Y.num_rows(), Y.num_cols());
         ::mtl::interface::metal::block_add_rows(X, T, t);
         ::mtl::copy(t, Y);

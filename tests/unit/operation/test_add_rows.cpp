@@ -121,6 +121,54 @@ TEST_CASE("add_rows of an expression over Y's own storage goes through a tempora
     CHECK(sums(Y));
 }
 
+// A writable adapter that shows no storage: Y(i, j) is A(j, i). Over a
+// square A, written in place, Y(0, 1) = A(1, 0) would change X(1, 0) before
+// row 1 reads it.
+struct transposing {
+    using value_type = float;
+    using size_type  = std::size_t;
+    mat::dense2D<float>* A;
+    size_type num_rows() const { return A->num_cols(); }
+    size_type num_cols() const { return A->num_rows(); }
+    size_type size() const { return A->size(); }
+    float operator()(size_type i, size_type j) const { return (*A)(j, i); }
+    float& operator()(size_type i, size_type j) { return (*A)(j, i); }
+};
+
+TEST_CASE("add_rows into a Y that shows no storage goes through a temporary (#1148)", "[add_rows][1148]") {
+    mat::dense2D<float> X(3, 3), T(3, 3);
+    fill(X, xe);
+    fill(T, te);
+    transposing Y{&X};
+    add_rows(X, T, Y);
+    CHECK(sums(Y));
+    // The same with a block table: a square 32 x 32 X, one Q8_0 block a row.
+    mat::dense2D<float> W(32, 32);
+    fill(W, xe);
+    const auto bytes = q8_rows(32, 1);
+    const mat::block_matrix_view<ggml::q8_0> V(32, 32, bytes);
+    transposing Z{&W};
+    add_rows(W, V, Z);
+    CHECK(decoded_sums(Z, V));
+}
+
+TEST_CASE("add_rows into a Y over a host block_matrix's own bytes goes through a temporary (#1148)",
+          "[add_rows][1148]") {
+    // 2 x 64 floats (512 bytes) over the 8 rows of a 64-column Q8_0 table
+    // (544 bytes): written in place, row 0 of Y would overwrite the table's
+    // rows 0 .. 7 before row 1 is decoded.
+    const std::size_t rows = 8, blocks = 2, cols = blocks * 32;
+    const auto bytes = q8_rows(rows, blocks);
+    const mat::block_matrix_view<ggml::q8_0> V(rows, cols, bytes);
+    mat::block_matrix<ggml::q8_0> W(V);
+    mat::dense2D<float> X(2, cols);
+    fill(X, xe);
+    auto* over = reinterpret_cast<float*>(const_cast<unsigned char*>(W.bytes().data()));
+    mat::dense2D<float> Y(2, cols, over);
+    add_rows(X, W, Y);
+    CHECK(decoded_sums(Y, V));
+}
+
 TEST_CASE("add_rows with a block-quantized table decodes each row (#1148)", "[add_rows][1148]") {
     const std::size_t rows = 6, blocks = 2, cols = blocks * 32;
     const auto bytes = q8_rows(rows, blocks);
