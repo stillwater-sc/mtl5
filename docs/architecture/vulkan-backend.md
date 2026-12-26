@@ -242,7 +242,7 @@ The GPU rows and OpenBLAS's come from one run (2026-12-05). An earlier run measu
 - **Memory that runs out** raises `std::bad_alloc`: Vulkan's out-of-memory results, the allocation count, or a heap too small. The backend keeps working.
 - **Any other failed Vulkan call** raises `std::runtime_error` from the MTL5 call that made it, with Vulkan's message. The backend keeps working, unless the device was lost.
 - **A lost device** disables the backend: later calls raise `std::runtime_error`, and so does host access to shared memory, whose contents Vulkan no longer guarantees. Pointers taken before the loss must not be used. Containers can still be destroyed, since Vulkan treats a lost device's resources as no longer in use.
-- **Waiting for submitted work.** Every call is synchronous: when it returns, the GPU no longer touches its buffers. If waiting for the work fails, other than by losing the device, the wait is retried, and then the whole device is waited for. If either wait succeeds, the call returns normally. If neither does, the process aborts with a message rather than hand the caller shared memory the GPU might still write; this is the one failure a caller cannot catch. A factorization, which lets some submissions run while the host works, waits for all of them before it returns, on failure too.
+- **Waiting for submitted work.** Every call without a stream is synchronous: when it returns, the GPU no longer touches its buffers. If waiting for the work fails, other than by losing the device, the wait is retried, and then the whole device is waited for. If either wait succeeds, the call returns normally. If neither does, the process aborts with a message rather than hand the caller shared memory the GPU might still write; this is the one failure a caller cannot catch. A factorization, which lets some submissions run while the host works, waits for all of them before it returns, on failure too.
 - **A borrowed result.** A result in a memory space that does not allocate (caller-owned buffers) works as any other: when it overlaps an operand, the product goes through a temporary in Vulkan device memory and is copied back.
 
 ### Profiling
@@ -325,6 +325,31 @@ In the factorizations at n = 4096, pinned to the four faster cores:
   - **Staging B through shared memory** for Cholesky's transposed view. On its own it halved the time to load and store B, but in the solve the 8.7 KB of shared memory made it slower.
 - **Eight elements of L at a time, not 16:** the shader then needs 10 registers, not 16, and Turnip keeps more waves in flight. With 16 it was up to 2% faster under Qualcomm's driver but no faster than before for Cholesky under Turnip.
 - **Loading and storing B is about half of what remains:** 0.8 to 1.3 ms of a panel's solve, at 2 to 4 GB/s, under both drivers.
+
+## Streams
+
+A `mtl::device::stream<mtl::runtime::vulkan>` (#1136) lets a sequence of operations wait once, at its end, as on CUDA, HIP and Metal:
+
+```cpp
+#include <mtl/mtl.hpp>
+#include <mtl/interface/vulkan.hpp>
+
+mtl::device::stream<mtl::runtime::vulkan> s;
+mtl::mult(W, X, Y, s);                        // records and submits, returns at once
+mtl::row_rms_norm(Y, gamma, Z, eps, s);       // runs after the mult
+s.wait();                                     // one synchronization
+```
+
+- **The operations that take one** are those of `include/mtl/device/stream.hpp`: `mult` (gemm and gemv, dense or block-quantized), `row_softmax`, `row_layer_norm`, `row_rms_norm`, `epilogue`, `glu`, `bias_add`, `residual_add`, `residual_mul`, and `copy`.
+- **A recorder that outlives the calls.** A stream records into command buffers as the factorizations' recorder does, with a full barrier after each dispatch or copy. Inside a stream's scope, the Vulkan layer (`src/mtl5_vulkan.cpp`) records each call's dispatches and copies into the stream's command buffers, and submits them, without waiting, as the call returns. A long operation is still split into submissions by the dispatch budget. `wait()` waits for every submission, and reports one that failed.
+- **One queue for all.** The backend uses one queue, which every stream and every call without a stream share, and each command buffer ends with a full barrier. So the work on a stream runs in order, after the work submitted before it, on any stream. Waiting for a stream can therefore wait for another stream's earlier work. `native_handle()` gives the `VkQueue`. MTL5 submits to it under a lock of its own, so submit to it only while no MTL5 call runs.
+- **Order and access.** Until `wait()` returns, the host must not touch the operations' operands, shared memory included, and every operand must outlive it. `ready()` says whether `wait()` would return at once. A stream is used by one thread at a time.
+- **Temporaries.** A buffer freed during a stream's call, such as an operation's temporary or a staging buffer, is freed by `wait()`: the recorded work that uses it may not even have been submitted. `pending_frees()` counts them. A new buffer's zero fill runs at the call in shared memory, and on the stream in device memory.
+- **Copies.** A copy from host memory into a buffer copies the host bytes into a staging buffer at the call, so the host memory is free when the call returns, then copies them on the stream. A copy between two buffers and a zero fill are recorded on the stream, even in shared memory, which earlier work on the stream may still use. A copy between two host-accessible spaces, such as host memory and shared memory, takes the host path: it waits for the stream, then copies at once. So does a copy to host memory.
+- **Factorizations** called inside a stream's scope, which the stream overloads never do, wait for the stream first: they read their pivots, diagonal and status on the host.
+- **Errors.** An error in recording throws at the call. A failed submission at the end of a call, or a failed wait, throws `std::runtime_error` from `wait()`, or from a later call that waits for the stream, such as a copy to the host.
+- **What still waits.** The overloads without a stream wait, as before, and the factorizations and solves have no stream overloads. An operation whose operands take the host path, such as a product with a host-memory operand, waits for the stream first, then runs on the host before the call returns.
+- **Tests.** `test_vulkan_stream.cpp` runs the shared cases of `tests/unit/device/stream_cases.hpp`. Vulkan has no stream capture: the test counts the commands recorded on the stream (`mtl5_vulkan_stream_commands`) and the submissions made outside any stream (`mtl5_vulkan_off_stream_submissions`). Its gate is a command buffer that waits on a `VkEvent`, which a thread sets from the host when the test opens it. The shared case that waits for one stream while another is held skips: the streams share one queue.
 
 ## Choosing the device
 
@@ -452,4 +477,4 @@ What that driver reports, where it differs from Turnip:
   It is worth measuring again if the GPU side gets about twice as fast, which would put the panel back on the critical path.
 - **The other Adreno targets:** Windows on Snapdragon X and Android are untested. Qualcomm's own Linux driver is tested on the same Adreno 623 ("On Qualcomm's own driver", above).
 - **macOS through MoltenVK:** the backend enables Vulkan's portability extensions when the loader and device offer them, so MoltenVK's devices are listed and usable, but it has not been run there. Apple GPUs have [the Metal backend](metal-backend.md).
-- **Streams** (`stream<runtime::vulkan>`), so calls can overlap.
+- **Streams on queues of their own,** so that waiting for one stream never waits for another's work, where the device has more than one compute queue.

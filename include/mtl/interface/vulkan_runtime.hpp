@@ -16,6 +16,7 @@
 #include <string>
 #include <type_traits>
 
+#include <mtl/device/stream_fwd.hpp>
 #include <mtl/memory/zero_fill.hpp>
 
 extern "C" {
@@ -133,6 +134,26 @@ int         mtl5_vulkan_sgetrf(int col_major, std::size_t n, void* a, std::size_
                                float* diag, int* status);
 int         mtl5_vulkan_spotrf(int col_major, std::size_t n, void* a, std::size_t a_off, const void* upper,
                                std::size_t upper_off, float* diag, int* status);
+// Streams (#1136). Inside enter/leave, the calling thread's calls record
+// their dispatches and copies into the stream; leave submits them without
+// waiting, and stream_wait waits for them. A copy to the host and a
+// factorization wait for the stream first. stream_commands counts the
+// commands recorded on a stream, off_stream_submissions the submissions made
+// outside any; stream_hold submits work that waits until stream_release is
+// called on what it returns, for tests.
+void*       mtl5_vulkan_stream_create();
+void        mtl5_vulkan_stream_destroy(void* stream);
+int         mtl5_vulkan_stream_wait(void* stream);
+int         mtl5_vulkan_stream_ready(const void* stream);
+void*       mtl5_vulkan_stream_enter(void* stream);
+void        mtl5_vulkan_stream_leave(void* previous);
+void*       mtl5_vulkan_stream_queue(const void* stream);
+std::size_t mtl5_vulkan_stream_commands(const void* stream);
+std::size_t mtl5_vulkan_stream_pending_frees(const void* stream);
+std::size_t mtl5_vulkan_off_stream_submissions();
+std::size_t mtl5_vulkan_live_allocations();
+void*       mtl5_vulkan_stream_hold(void* stream);
+void        mtl5_vulkan_stream_release(void* gate);
 }
 
 namespace mtl::runtime {
@@ -306,5 +327,68 @@ struct vulkan_profile {
 };
 
 } // namespace mtl::runtime
+
+namespace mtl::device {
+
+/// A Vulkan stream (#1136). The operations given it (mtl/device/stream.hpp)
+/// record their dispatches and copies into the stream's command buffers,
+/// submit them and return; wait() waits for them. The backend has one queue,
+/// which all streams and calls without one share: a stream's work runs in
+/// order, after the work submitted before it on any stream, so waiting for a
+/// stream can wait for another's. A buffer freed during the stream's calls,
+/// such as an operation's temporary, is freed by wait(), since the recorded
+/// work may still use it. An upload is staged at the call; a copy to the host
+/// and a factorization wait for the stream first, then run at once. A stream
+/// is used by one thread at a time. An error in the work throws from wait(),
+/// or from a later call that waits for the stream.
+template <>
+class stream<runtime::vulkan> {
+public:
+    stream() : s_(mtl5_vulkan_stream_create()) {
+        if (s_ == nullptr) runtime::vulkan::check(mtl5_vulkan_last_error_code() != 0 ? mtl5_vulkan_last_error_code() : 1);
+    }
+    stream(const stream&)            = delete;
+    stream& operator=(const stream&) = delete;
+    /// Waits for the stream's work and frees what waited for it. An error in
+    /// the work is not reported here: call wait() to see it.
+    ~stream() { mtl5_vulkan_stream_destroy(s_); }
+
+    /// Waits for every operation enqueued on the stream, then frees the
+    /// buffers freed meanwhile. Throws std::runtime_error for work that failed.
+    void wait() { runtime::vulkan::check(mtl5_vulkan_stream_wait(s_)); }
+
+    /// Whether wait() would not wait: the work is done, or the device lost.
+    [[nodiscard]] bool ready() const noexcept { return mtl5_vulkan_stream_ready(s_) != 0; }
+
+    /// Buffers freed during the stream's calls, which wait() frees.
+    [[nodiscard]] std::size_t pending_frees() const noexcept { return mtl5_vulkan_stream_pending_frees(s_); }
+
+    /// The VkQueue, which every stream shares. MTL5 submits to it under a lock
+    /// of its own, so submit to it only while no MTL5 call runs.
+    [[nodiscard]] void* native_handle() const noexcept { return mtl5_vulkan_stream_queue(s_); }
+
+    /// The commands recorded on the stream, for tests.
+    [[nodiscard]] std::size_t commands() const noexcept { return mtl5_vulkan_stream_commands(s_); }
+
+    /// The Vulkan layer's stream, for the mtl5_vulkan_stream_* functions.
+    [[nodiscard]] void* state() const noexcept { return s_; }
+
+    /// Makes the stream the calling thread's current one for its lifetime.
+    class scope {
+    public:
+        explicit scope(stream& s) noexcept : previous_(mtl5_vulkan_stream_enter(s.s_)) {}
+        ~scope() { mtl5_vulkan_stream_leave(previous_); }
+        scope(const scope&)            = delete;
+        scope& operator=(const scope&) = delete;
+
+    private:
+        void* previous_;
+    };
+
+private:
+    void* s_;
+};
+
+} // namespace mtl::device
 
 #endif // MTL5_HAS_VULKAN

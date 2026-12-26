@@ -44,6 +44,7 @@
 #include <exception>
 #include <initializer_list>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <new>
 #include <string>
@@ -161,6 +162,9 @@ std::atomic<std::size_t> few_columns_bound{8};
 /// Every submission to the queue so far, for tests of the factorizations'
 /// batching.
 std::atomic<std::size_t> queue_submissions{0};
+// Submissions made outside any stream (#1136), for tests: each call's own,
+// and those of a recorder that is not a stream's.
+std::atomic<std::size_t> off_stream_submissions{0};
 
 int fail(int code, const std::string& what) {
     last_error = what;
@@ -1178,9 +1182,22 @@ allocation* new_allocation(std::size_t bytes, role kind, const char* what) {
 /// VK_ERROR_DEVICE_LOST (a wait that cannot establish completion aborts, see
 /// wait_fence_locked), and Vulkan treats a lost device's resources as no longer in
 /// use, so freeing is safe then too.
+// Streams (#1136): while a stream's call runs, its frees wait for the
+// stream's wait(), since its recorded work may still use the buffer.
+thread_local std::vector<allocation*>* deferred_frees = nullptr;
+int current_stream_wait();   // submits the current stream's work and waits for it
+
 void release(allocation* a) {
     if (a == nullptr) return;
     auto& c = ctx();
+    if (deferred_frees != nullptr) {
+        try {
+            deferred_frees->push_back(a);
+            return;
+        } catch (...) {   // no room to defer it: wait for the stream's work, which may use it
+            (void)current_stream_wait();
+        }
+    }
     if (a->mapped != nullptr) vkUnmapMemory(c.device, a->memory);
     vkDestroyBuffer(c.device, a->buffer, nullptr);
     vkFreeMemory(c.device, a->memory, nullptr);
@@ -1342,10 +1359,24 @@ int queue_submit_locked(VkCommandBuffer cb, VkFence fence, const char* what) {
 /// holds the context's mutex. Host writes before the submission are visible
 /// to the device (vkQueueSubmit makes them so); the closing barrier makes the
 /// device's writes visible to the host after the fence.
+// The calling thread's current stream (#1136), and the command buffer a
+// stream records its next command into (defined with the streams below).
+struct stream_impl;
+thread_local stream_impl* current_stream = nullptr;
+int stream_command(VkCommandBuffer& cb, const char* what);
+
 template <typename Record>
 int submit(const char* what, Record&& record) {
     auto& c = ctx();
     if (c.lost.load()) return not_ready(what);
+    if (current_stream != nullptr) {   // on a stream: recorded, submitted at the call's end, waited for by wait()
+        VkCommandBuffer cb = VK_NULL_HANDLE;
+        if (int rc = stream_command(cb, what); rc != 0) return rc;
+        record(cb);
+        full_barrier(cb);
+        return 0;
+    }
+    ++off_stream_submissions;
     // The fence is reset before each submission, and the submission is not
     // made if the reset fails: vkQueueSubmit needs an unsignaled fence.
     // VK_ERROR_UNKNOWN is -13; spelled as its value, since headers before
@@ -1405,6 +1436,7 @@ struct recorder {
     std::size_t                   waited    = 0;   // and [0, waited) have completed
     bool                          open      = false;   // cbs.back() is recording
     bool                          broken    = false;   // a submission failed: nothing more is recorded
+    bool                          on_stream = false;   // a stream's, which off_stream_submissions leaves out
     double                        flops     = 0;       // in the open command buffer
     // Profiling: pools of query_slots timestamps, two per dispatch, and the
     // dispatches they time, read when wait() has waited for all of them.
@@ -1413,6 +1445,7 @@ struct recorder {
     std::vector<VkQueryPool>      queries;
     std::vector<timed>            dispatches;   // pending
     std::size_t                   next_query = 0;   // the next free pair, over all pools
+    std::size_t                   timed_before_open = 0;   // dispatches timed before the open command buffer
 
     explicit recorder(const char* w) : what(w) {}
     recorder(const recorder&) = delete;
@@ -1518,8 +1551,9 @@ struct recorder {
             VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
             begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
             if (VkResult r = vkBeginCommandBuffer(cb, &begin); r != VK_SUCCESS) return fail_vk(r, what);
-            open  = true;
-            flops = 0;
+            open              = true;
+            flops             = 0;
+            timed_before_open = dispatches.size();
         }
         flops += work;
         return 0;
@@ -1562,21 +1596,40 @@ struct recorder {
         if (ctx().lost.load()) return not_ready(what);
         open = false;
         broken = true;   // until the submission is made
-        if (VkResult r = vkEndCommandBuffer(cbs.back()); r != VK_SUCCESS) return fail_vk(r, what);
-        if (int rc = queue_submit_locked(cbs.back(), fences.back(), what); rc != 0) return rc;
+        // Should it fail, the command buffer's timestamps are never written,
+        // and wait() must not read them: Vulkan forbids reading a query that
+        // was not written, and VK_QUERY_RESULT_WAIT_BIT could wait forever.
+        const auto unsubmitted = [&](int rc) {
+            dispatches.resize(timed_before_open);
+            return rc;
+        };
+        if (VkResult r = vkEndCommandBuffer(cbs.back()); r != VK_SUCCESS) return unsubmitted(fail_vk(r, what));
+        if (int rc = queue_submit_locked(cbs.back(), fences.back(), what); rc != 0) return unsubmitted(rc);
+        if (!on_stream) ++off_stream_submissions;
         broken = false;
         submitted = cbs.size();
         return 0;
     }
 
-    /// Submit the open command buffer and wait for everything submitted.
+    /// Submit the open command buffer and wait for everything submitted,
+    /// also when that submission fails: the earlier submissions may still
+    /// use buffers the caller frees once this returns.
     int wait() {
-        if (int rc = submit(); rc != 0) return rc;
+        const int submit_rc = submit();
+        // The submission's own diagnostics, which a failed wait below would
+        // replace: moved out (no allocation) and back for the code returned.
+        std::string submit_error = submit_rc != 0 ? std::move(last_error) : std::string();
+        const auto  submit_failed = [&] {
+            last_error = std::move(submit_error);
+            last_code  = submit_rc;
+            return submit_rc;
+        };
         for (; waited < submitted; ++waited)
             if (int rc = wait_fence_locked(fences[waited], what); rc != 0) {
                 ++waited;   // complete or lost: not waited for again
-                return rc;
+                return submit_rc != 0 ? submit_failed() : rc;
             }
+        if (submit_rc != 0) return submit_failed();
         return dispatches.empty() ? 0 : read_timings();
     }
 };
@@ -1592,12 +1645,156 @@ struct recording_scope {
     recording_scope& operator=(const recording_scope&) = delete;
 };
 
+// ---- Streams (#1136) ---------------------------------------------------
+//
+// A stream is a recorder of its own that outlives the calls made on it.
+// While a stream is the calling thread's current one (enter/leave), its
+// calls record their dispatches and copies into it, as the factorizations
+// record into theirs; leave() submits what a call recorded, and wait() waits
+// for all of it. The backend has one queue, so the streams' submissions run
+// in submission order on it, after one another: a stream's work may wait
+// for another's. Frees wait for wait(): a recorded command may still use the
+// buffer. A call that reads or writes memory from the host first waits for
+// the stream (host_section).
+
+struct stream_impl {
+    std::unique_ptr<recorder> rec;
+    std::vector<allocation*>  pending;   // freed by wait()
+    // The gates' events, destroyed by wait(); each at a stable address,
+    // which mtl5_vulkan_stream_hold hands out (a VkEvent need not be a pointer).
+    std::vector<std::unique_ptr<VkEvent>> gates;
+    std::size_t               commands = 0;   // recorded, for tests
+    int                       error    = 0;   // a failed submission at leave(), reported by wait()
+    std::string               error_message;
+};
+
+/// The recorder dispatch_locked records into: a factorization's, else the
+/// current stream's, else none (it submits and waits).
+recorder* active_recorder() {
+    if (recording != nullptr) return recording;
+    return current_stream != nullptr ? current_stream->rec.get() : nullptr;
+}
+
+int stream_command(VkCommandBuffer& cb, const char*) {
+    if (int rc = current_stream->rec->reserve(0); rc != 0) return rc;   // its message says why
+    ++current_stream->commands;
+    cb = current_stream->rec->cb();
+    return 0;
+}
+
+/// Waits for everything recorded on s, then frees what waited for it and,
+/// unless the stream is being destroyed, starts a new recorder. The caller
+/// holds the mutex.
+int drain_locked(stream_impl& s, bool destroying = false) {
+    // The next recorder first: should it not be made, the stream is as it
+    // was, for a later wait. Destruction makes none, so it always frees.
+    std::unique_ptr<recorder> fresh;
+    if (!destroying) {
+        try {
+            fresh = std::make_unique<recorder>("stream::wait");
+        } catch (const std::bad_alloc&) {
+            return fail(vulkan_error, "stream::wait: out of host memory");
+        }
+        fresh->on_stream = true;
+    }
+    // The frees below are this wait's own, even inside the stream's scope.
+    struct no_deferral {
+        std::vector<allocation*>* saved = deferred_frees;
+        no_deferral() { deferred_frees = nullptr; }
+        ~no_deferral() { deferred_frees = saved; }
+    } const suspended;
+    // On every path, a throw while a message is built included: the old
+    // recorder waits for its work and goes, then the buffers and events
+    // that waited for it are freed, and the new recorder takes its place.
+    // None of this allocates or throws.
+    struct cleanup {
+        stream_impl&               s;
+        std::unique_ptr<recorder>& fresh;
+        ~cleanup() {
+            s.error = 0;
+            s.rec.reset();   // its destructor waits for anything still submitted
+            for (allocation* a : s.pending) release(a);
+            s.pending.clear();
+            for (const auto& e : s.gates) vkDestroyEvent(ctx().device, *e, nullptr);
+            s.gates.clear();
+            s.rec = std::move(fresh);
+        }
+    } const done{s, fresh};
+    int rc = s.rec->wait();
+    if (rc == 0 && s.error != 0) {
+        rc         = s.error;
+        last_code  = rc;
+        last_error = s.error_message;
+    }
+    return rc;
+}
+
+/// For a free that could not be deferred: waits for the current stream's
+/// work. A failure is kept for the stream's wait() to report, without
+/// throwing, since release runs from destructors.
+int current_stream_wait() {
+    stream_impl& s  = *current_stream;
+    const int    rc = s.rec->wait();
+    if (rc != 0 && s.error == 0) {
+        s.error = rc;
+        try {
+            s.error_message = last_error;
+        } catch (...) {   // the code alone, then
+        }
+    }
+    return rc;
+}
+
+/// Inside a stream's call: waits for the stream, then runs the rest of the
+/// call as without one. The caller holds the mutex.
+struct host_section {
+    stream_impl*               saved;
+    std::vector<allocation*>*  saved_frees;
+    int                        rc = 0;
+    host_section() : saved(current_stream), saved_frees(deferred_frees) {
+        if (saved != nullptr) {
+            deferred_frees = nullptr;
+            rc             = drain_locked(*saved);
+            current_stream = nullptr;
+        }
+    }
+    ~host_section() {
+        current_stream = saved;
+        deferred_frees = saved_frees;
+    }
+    host_section(const host_section&)            = delete;
+    host_section& operator=(const host_section&) = delete;
+};
+
+/// The recorder of a call that records several dispatches and waits once
+/// (the long-row operations, sgemm_many): a local one, waited for by wait(),
+/// or on a stream the stream's, which wait() leaves to the stream's wait.
+struct batch {
+    std::unique_ptr<recorder> local;
+    recorder*                 rec;
+    explicit batch(const char* what) {
+        if (current_stream != nullptr) {
+            rec = current_stream->rec.get();
+        } else {
+            local = std::make_unique<recorder>(what);
+            rec   = local.get();
+        }
+        recording = rec;
+    }
+    ~batch() { recording = nullptr; }
+    int wait() { return local != nullptr ? local->wait() : 0; }
+    batch(const batch&)            = delete;
+    batch& operator=(const batch&) = delete;
+};
+
 /// Copy `bytes` bytes between host memory and a buffer, through a mapped
 /// address when there is one, else through a host-visible staging buffer.
 /// The caller holds the mutex.
 int write_locked(allocation* dst, std::size_t off, const void* src, std::size_t bytes, const char* what) {
     if (bytes == 0) return 0;
-    if (dst->mapped != nullptr) {
+    // On a stream the bytes are staged now and copied in order, even into
+    // mapped memory, which earlier work on the stream may still use.
+    if (dst->mapped != nullptr && current_stream == nullptr) {
         std::memcpy(static_cast<unsigned char*>(dst->mapped) + off, src, bytes);
         return 0;
     }
@@ -1633,7 +1830,7 @@ int read_locked(const allocation* src, std::size_t off, void* dst, std::size_t b
 /// staging buffer of zeros and the bytes around it are left alone.
 int zero_locked(allocation* a, std::size_t off, std::size_t bytes, const char* what) {
     if (bytes == 0) return 0;
-    if (a->mapped != nullptr) {
+    if (a->mapped != nullptr && current_stream == nullptr) {   // on a stream: filled in order
         std::memset(static_cast<unsigned char*>(a->mapped) + off, 0, bytes);
         return 0;
     }
@@ -1734,15 +1931,16 @@ int dispatch_locked(VkPipeline pipeline, VkPipelineLayout layout, const operand 
         vkCmdPushConstants(cb, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_bytes, push);
         vkCmdDispatch(cb, groups_x, groups_y, 1);
     };
-    if (recording != nullptr) {
+    if (recorder* into = active_recorder(); into != nullptr) {
         VkDescriptorSet set = VK_NULL_HANDLE;
-        if (int rc = recording->reserve(flops); rc != 0) return rc;
-        if (int rc = recording->descriptor_set(set); rc != 0) return rc;
+        if (int rc = into->reserve(flops); rc != 0) return rc;
+        if (int rc = into->descriptor_set(set); rc != 0) return rc;
         bind(set);
-        if (int rc = recording->begin_timing(pipeline); rc != 0) return rc;
-        record(recording->cb(), set);
-        recording->end_timing();
-        full_barrier(recording->cb());
+        if (int rc = into->begin_timing(pipeline); rc != 0) return rc;
+        record(into->cb(), set);
+        into->end_timing();
+        full_barrier(into->cb());
+        if (current_stream != nullptr && into == current_stream->rec.get()) ++current_stream->commands;
         return 0;
     }
     VkDescriptorSetAllocateInfo dsa{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
@@ -2032,8 +2230,7 @@ int srow_norm_split_locked(bool layer, std::size_t m, std::size_t n, float eps, 
     if (scratch == nullptr) return last_code;
     const allocation_owner scratch_owner{scratch};
     // After the scratch, so that it waits for the GPU before the scratch is freed.
-    recorder              rec(what);
-    const recording_scope scope(rec);
+    batch rec(what);   // on a stream: the stream's recorder
     const auto   u32  = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
     const double work = 4.0 * static_cast<double>(m) * static_cast<double>(n);   // a pass, for the dispatch budget
     // Stage 5 adds beta to stage 4's Y, which it reads as its X.
@@ -2075,8 +2272,7 @@ int srow_softmax_split_locked(std::size_t m, std::size_t n, bool masked, std::si
     allocation* scratch = new_allocation(floats * sizeof(float), role::device, what);
     if (scratch == nullptr) return last_code;
     const allocation_owner scratch_owner{scratch};
-    recorder               rec(what);
-    const recording_scope  scope(rec);
+    batch rec(what);   // on a stream: the stream's recorder
     const auto   u32  = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
     const double work = 4.0 * static_cast<double>(m) * static_cast<double>(n);
     for (std::uint32_t stage = 0; stage < 5; ++stage) {
@@ -2109,8 +2305,7 @@ int srow_reduce_split_locked(int op, std::size_t m, std::size_t n, const strided
     allocation* scratch = new_allocation(floats * sizeof(float), role::device, what);
     if (scratch == nullptr) return last_code;
     const allocation_owner scratch_owner{scratch};
-    recorder               rec(what);
-    const recording_scope  scope(rec);
+    batch rec(what);   // on a stream: the stream's recorder
     const auto   u32  = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
     const double work = 2.0 * static_cast<double>(m) * static_cast<double>(n);
     for (std::uint32_t stage = 0; stage < 2; ++stage) {
@@ -2320,7 +2515,7 @@ int sgetrf_locked(strided A, std::size_t n, std::uint32_t* piv, float* diag, int
     if (host == nullptr) return last_code;
     const allocation_owner host_owner{host};
     // After the buffers, so that it waits for the GPU before they are freed.
-    recorder rec(what);
+    recorder              rec(what);   // its own: it reads the panels on the host
     const recording_scope scope(rec);
     const phase_scope phase_time(phase_lead);
     // Profiling: rec.wait() and the host's panels, each timed as `which`.
@@ -2475,7 +2670,7 @@ int spotrf_locked(strided A, strided upper, std::size_t n, float* diag, int* sta
     if (host == nullptr) return last_code;
     const allocation_owner host_owner{host};
     // After the buffers, so that it waits for the GPU before they are freed.
-    recorder rec(what);
+    recorder              rec(what);   // its own: it reads the panels on the host
     const recording_scope scope(rec);
     const phase_scope phase_time(phase_lead);
     float* H = static_cast<float*>(host->mapped);   // a staging buffer is always mapped
@@ -2743,7 +2938,13 @@ void* mtl5_vulkan_alloc(std::size_t bytes, int shared) {
     allocation* a = new_allocation(bytes, shared != 0 ? role::shared : role::device, "mtl5_vulkan_alloc");
     if (a == nullptr) return nullptr;
     allocation_owner owner{a};   // released if the zero fill fails or throws
-    if (zero_locked(a, 0, a->size, "mtl5_vulkan_alloc: zero fill") != 0) return nullptr;
+    // New memory, which no work uses yet: mapped, it is zeroed here even on a
+    // stream, so the host may read or write it at once.
+    if (a->mapped != nullptr) {
+        std::memset(a->mapped, 0, a->size);
+    } else if (zero_locked(a, 0, a->size, "mtl5_vulkan_alloc: zero fill") != 0) {
+        return nullptr;
+    }
     owner.a = nullptr;           // handed to the caller
     return a;
 }
@@ -2754,6 +2955,146 @@ void* mtl5_vulkan_alloc(std::size_t bytes, int shared) {
 /// a staging buffer and transfer commands, as on a discrete GPU.
 int mtl5_vulkan_set_device_mapping(int on) {
     return map_device_memory.exchange(on != 0) ? 1 : 0;
+}
+
+// ---- Streams (#1136) -----------------------------------------------------
+
+void* mtl5_vulkan_stream_create() {
+    if (!ready()) { not_ready("mtl5_vulkan_stream_create"); return nullptr; }
+    try {
+        auto s           = std::make_unique<stream_impl>();
+        s->rec           = std::make_unique<recorder>("stream::wait");
+        s->rec->on_stream = true;
+        return s.release();
+    } catch (const std::bad_alloc&) {
+        fail(vulkan_error, "mtl5_vulkan_stream_create: out of host memory");
+        return nullptr;
+    }
+}
+
+int mtl5_vulkan_stream_wait(void* stream) {
+    auto& s = *static_cast<stream_impl*>(stream);
+    std::lock_guard<std::mutex> lock(ctx().mutex);
+    return drain_locked(s);
+}
+
+void mtl5_vulkan_stream_destroy(void* stream) {
+    if (stream == nullptr) return;
+    auto* s = static_cast<stream_impl*>(stream);
+    {
+        std::lock_guard<std::mutex> lock(ctx().mutex);
+        try {
+            (void)drain_locked(*s, true);   // waits, frees, and leaves no recorder
+        } catch (...) {   // a message that could not be built: the work is waited for
+        }
+    }
+    delete s;
+}
+
+/// Whether wait() would return at once: everything submitted is complete,
+/// or the device lost.
+int mtl5_vulkan_stream_ready(const void* stream) {
+    const auto& s = *static_cast<const stream_impl*>(stream);
+    std::lock_guard<std::mutex> lock(ctx().mutex);
+    const recorder& r = *s.rec;
+    if (r.open) return 0;
+    for (std::size_t i = r.waited; i < r.submitted; ++i)
+        if (vkGetFenceStatus(ctx().device, r.fences[i]) == VK_NOT_READY) return 0;
+    return 1;
+}
+
+/// Makes stream the calling thread's current one; returns the previous one,
+/// for mtl5_vulkan_stream_leave.
+void* mtl5_vulkan_stream_enter(void* stream) {
+    stream_impl* previous = current_stream;
+    current_stream        = static_cast<stream_impl*>(stream);
+    deferred_frees        = &current_stream->pending;
+    return previous;
+}
+
+/// Submits what the calling thread recorded on its current stream, without
+/// waiting, and makes previous the current stream again. A failed submission
+/// is reported by the stream's next wait.
+void mtl5_vulkan_stream_leave(void* previous) {
+    stream_impl* s = current_stream;
+    if (s != nullptr) {
+        // Called from stream::scope's destructor: nothing may escape. A
+        // failure, a throw included, is kept for the stream's wait().
+        std::lock_guard<std::mutex> lock(ctx().mutex);
+        int rc = 0;
+        try {
+            rc = s->rec->submit();
+        } catch (...) {
+            rc = vulkan_error;
+        }
+        if (rc != 0 && s->error == 0) {
+            s->error = rc;
+            try {
+                s->error_message = last_error;
+            } catch (...) {   // the code alone, then
+            }
+        }
+    }
+    current_stream = static_cast<stream_impl*>(previous);
+    deferred_frees = current_stream != nullptr ? &current_stream->pending : nullptr;
+}
+
+/// The queue all streams submit to; MTL5 submits to it under its own lock.
+void* mtl5_vulkan_stream_queue(const void*) { return ctx().queue; }
+
+/// The commands a stream has recorded: dispatches and copies, for tests.
+std::size_t mtl5_vulkan_stream_commands(const void* stream) {
+    return static_cast<const stream_impl*>(stream)->commands;
+}
+
+/// The live Vulkan memory allocations, for tests.
+std::size_t mtl5_vulkan_live_allocations() {
+    std::lock_guard<std::mutex> lock(ctx().mutex);
+    return ctx().live_allocations;
+}
+
+/// Submissions made outside any stream, for tests.
+std::size_t mtl5_vulkan_off_stream_submissions() { return off_stream_submissions.load(); }
+
+/// Buffers freed on a stream since its last wait, which waits for them.
+std::size_t mtl5_vulkan_stream_pending_frees(const void* stream) {
+    return static_cast<const stream_impl*>(stream)->pending.size();
+}
+
+/// Submits to stream a command buffer that waits on an event, which
+/// mtl5_vulkan_stream_release sets: the stream's later work waits for it.
+/// For tests. Returns the event, or nullptr.
+void* mtl5_vulkan_stream_hold(void* stream) {
+    auto& s = *static_cast<stream_impl*>(stream);
+    auto& c = ctx();
+    std::lock_guard<std::mutex> lock(c.mutex);
+    if (c.lost.load()) { not_ready("mtl5_vulkan_stream_hold"); return nullptr; }
+    VkEvent* e = nullptr;
+    try {
+        s.gates.reserve(s.gates.size() + 1);
+        s.gates.push_back(std::make_unique<VkEvent>(VK_NULL_HANDLE));   // destroyed by the stream's wait
+        e = s.gates.back().get();
+    } catch (const std::bad_alloc&) {
+        fail(vulkan_error, "mtl5_vulkan_stream_hold: out of host memory");
+        return nullptr;
+    }
+    VkEventCreateInfo eci{VK_STRUCTURE_TYPE_EVENT_CREATE_INFO};
+    if (VkResult r = vkCreateEvent(c.device, &eci, nullptr, e); r != VK_SUCCESS) {
+        s.gates.pop_back();
+        fail_vk(r, "mtl5_vulkan_stream_hold");
+        return nullptr;
+    }
+    if (s.rec->reserve(0) != 0) return nullptr;
+    vkCmdWaitEvents(s.rec->cb(), 1, e, VK_PIPELINE_STAGE_HOST_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, 0, nullptr, 0, nullptr, 0,
+                    nullptr);
+    full_barrier(s.rec->cb());
+    if (s.rec->submit() != 0) return nullptr;
+    return e;
+}
+
+void mtl5_vulkan_stream_release(void* gate) {
+    vkSetEvent(ctx().device, *static_cast<VkEvent*>(gate));
 }
 
 void mtl5_vulkan_free(void* buf) {
@@ -2783,6 +3124,8 @@ int mtl5_vulkan_copy_from_buffer(void* dst, const void* src, std::size_t src_off
     if (!ready()) return not_ready("mtl5_vulkan_copy_from_buffer");
     std::lock_guard<std::mutex> lock(ctx().mutex);
     if (ctx().lost.load()) return not_ready("mtl5_vulkan_copy_from_buffer");   // lost while waiting for the lock
+    const host_section h;   // read on the host: after the stream's work
+    if (h.rc != 0) return h.rc;
     return read_locked(alloc_of(src), src_off, dst, bytes, "mtl5_vulkan_copy_from_buffer");
 }
 
@@ -2794,7 +3137,7 @@ int mtl5_vulkan_copy_buffer(void* dst, std::size_t dst_off, const void* src, std
     if (ctx().lost.load()) return not_ready("mtl5_vulkan_copy_buffer");   // lost while waiting for the lock
     allocation* d = alloc_of(dst);
     const allocation* s = alloc_of(src);
-    if (d->mapped != nullptr && s->mapped != nullptr) {
+    if (d->mapped != nullptr && s->mapped != nullptr && current_stream == nullptr) {   // on a stream: in order
         std::memcpy(static_cast<unsigned char*>(d->mapped) + dst_off,
                     static_cast<const unsigned char*>(s->mapped) + src_off, bytes);
         return 0;
@@ -3540,8 +3883,7 @@ int mtl5_vulkan_sgemm_many(std::size_t count, std::size_t m, std::size_t n, std:
     const allocation_owner scratch_owner{scratch};
     // After the scratch block, so that it waits for the GPU before the block
     // is freed.
-    recorder rec(what);
-    const recording_scope scope(rec);
+    batch rec(what);   // on a stream: the stream's recorder
     for (std::size_t i = 0; i < count; ++i) {
         const strided ci = block(c[i]);
         int rc = 0;
@@ -3775,6 +4117,10 @@ int mtl5_vulkan_sgetrf(int col_major, std::size_t n, void* a, std::size_t a_off,
     }
     std::lock_guard<std::mutex> lock(ctx().mutex);
     if (ctx().lost.load()) return not_ready("mtl5_vulkan_sgetrf");   // lost while waiting for the lock
+    // Its pivots, diagonal and status are read on the host: on a stream,
+    // wait for the stream and run as without one.
+    const host_section h;
+    if (h.rc != 0) return h.rc;
     return sgetrf_locked(square(a, a_off / 4, n, col_major != 0), n, piv, diag, status, "mtl5_vulkan_sgetrf");
 }
 
@@ -3804,6 +4150,8 @@ int mtl5_vulkan_spotrf(int col_major, std::size_t n, void* a, std::size_t a_off,
     }
     std::lock_guard<std::mutex> lock(ctx().mutex);
     if (ctx().lost.load()) return not_ready("mtl5_vulkan_spotrf");   // lost while waiting for the lock
+    const host_section h;   // as for mtl5_vulkan_sgetrf
+    if (h.rc != 0) return h.rc;
     return spotrf_locked(square(a, a_off / 4, n, col_major != 0), square(upper, upper_off / 4, n, col_major != 0), n,
                          diag, status, "mtl5_vulkan_spotrf");
 }
