@@ -7,6 +7,24 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Changed
 
+- **CUDA and HIP: the row norms, softmax and reductions split a long row across blocks of threads** (issue 1174, after Metal in the same issue and Vulkan in issue 1170).
+  - **The cause:** the kernels of `device_kernel_source.hpp` give a row to one block of 128 threads. On the Jetson Orin Nano a layer norm of one row of 2^25 took 386 ms that way, a softmax 601 ms.
+  - **The change:** a matrix of fewer than 64 rows, with rows longer than 16 * 1024 elements, runs new `_split` kernels, in float and double, shared by CUDA and HIP. Each block of 16 * 1024 is its own block of threads, then one per row combines the blocks' results, each stage its own launch. The layer norm's rescan of a row that overflows or underflows runs on the device, as on Vulkan and Metal. The host side is `include/mtl/interface/device_row_split.hpp`. Other matrices keep the one-block kernels, and their results are unchanged. A split row's sums run in a different order, so its results may change in the last bits.
+  - **The block and the row count:** from 64 rows on, the rows alone fill the Orin, and splitting was slower: 256 rows of 2^18 took 13.0 ms for the RMS norm unsplit, 19.6 split. A block of 8 * 1024, Metal's, was faster for one row of 2^16 but slower for rows of 2^14, which 16 * 1024 leaves unsplit. The one loss seen at the defaults is 32 rows of 2^16 in the RMS norm, 1.27 to 1.42 ms. HIP takes the same values: no AMD GPU has run the kernels, and CI's HIP lane compiles and loads them.
+  - **Jetson Orin Nano, CUDA, before → after:**
+
+    | rows × elements | layer norm | RMS norm | softmax | row sum |
+    |---|---:|---:|---:|---:|
+    | 1 × 2^16 | 0.69 → 0.36 ms | 0.57 → 0.35 ms | 1.20 → 0.51 ms | 0.14 → 0.09 ms |
+    | 1 × 2^20 | 13.4 → 1.00 ms | 11.1 → 0.88 ms | 18.9 → 0.95 ms | 1.96 → 0.22 ms |
+    | 1 × 2^22 | 47.7 → 3.37 ms | 39.4 → 2.85 ms | 75.6 → 2.71 ms | 7.62 → 0.62 ms |
+    | 1 × 2^25 | 386 → 13.6 ms | 320 → 11.2 ms | 601 → 10.3 ms | 61.6 → 2.45 ms |
+    | 8 × 2^16 | 1.42 → 0.57 ms | 1.19 → 0.56 ms | 2.23 → 0.81 ms | 0.22 → 0.11 ms |
+    | 32 × 2^16 | 1.55 → 1.45 ms | 1.27 → 1.42 ms | 2.36 → 1.78 ms | 0.32 → 0.35 ms |
+
+    Rows of 2^14, and 64 or more rows, are unchanged.
+  - **For tests:** `mtl::interface::cuda::set_row_block` and `mtl::interface::hip::set_row_block` set the block, and `row_split_runs` counts the operations that ran split. `tests/unit/cuda/test_cuda_row_split.cpp` and `tests/unit/hip/test_hip_row_split.cpp` run the shared cases of `tests/unit/device/row_split_cases.hpp`, which gain a double case and a case for the row count; CI's CUDA and HIP lanes build them.
+
 - **Metal: the row norms, softmax and reductions split a long row across threadgroups** (issue 1174, as issue 1170 did for Vulkan).
   - **The cause:** `srownorm`, `srowsoftmax` and `srowreduce` give a row to one threadgroup of 64 threads. On the M2 a layer norm of 2^25 took 640 ms that way, and 64 rows of 2^16 took 1.7 ms.
   - **The change:** a row longer than 8 * 1024 elements runs new `_split` kernels in `src/mtl5_metal.mm`. Each block of 8 * 1024 is its own threadgroup, then one threadgroup per row combines the blocks' results, each pass a dispatch of one compute encoder. The layer norm's rescan of a row that overflows or underflows runs on the device, as on Vulkan: a second round of its passes does work only for the rows that need it. Shorter rows keep the one-threadgroup kernels, and their results are unchanged. A split row's sums run in a different order, so its results may change in the last bits.

@@ -9,7 +9,10 @@
 //     std::size_t set_row_block(std::size_t); std::size_t split_runs(); }
 //   - ROW_SPLIT_NAME, the backend's name in the test names, such as "Vulkan";
 //   - ROW_SPLIT_TAG, its Catch2 tag, such as "[vulkan]";
-//   - ROW_SPLIT_DEFAULT_BLOCK, the backend's default block, such as 64 * 1024.
+//   - ROW_SPLIT_DEFAULT_BLOCK, the backend's default block, such as 64 * 1024;
+//   - optionally ROW_SPLIT_DOUBLE, for a backend that also splits double rows;
+//   - optionally ROW_SPLIT_MAX_ROWS, for a backend that splits only a matrix
+//     of fewer rows.
 // set_row_block returns the previous block, or 0 for a block the backend
 // refuses; split_runs counts the operations that ran split.
 #include <cmath>
@@ -74,6 +77,14 @@ double max_diff(const A& got, const B& want) {
         }
     return d;
 }
+#ifdef ROW_SPLIT_DOUBLE
+template <typename Space, typename Orientation = tag::row_major>
+using dmat = mat::dense2D<double, mat::parameters<Orientation, ::mtl::detail::c_index, mat::non_fixed::dimensions,
+                                                  tag::on_heap, std::size_t, Space>>;
+template <typename Space>
+using dvec = vec::dense_vector<double, vec::parameters<tag::col_major, vec::non_fixed::dimension, tag::on_heap,
+                                                       std::size_t, Space>>;
+#endif
 } // namespace row_split_cases
 
 using namespace row_split_cases;
@@ -269,3 +280,125 @@ TEST_CASE("row norms on " ROW_SPLIT_NAME ": the default block splits a row longe
     CHECK(row_split_backend::split_runs() - runs == 1);
     CHECK(max_diff(to_host(Y), want) <= 2e-5);
 }
+
+#ifdef ROW_SPLIT_DOUBLE
+TEST_CASE("row operations on " ROW_SPLIT_NAME ": a long double row shared by many workgroups matches the host",
+          "[row_norm][row_softmax][row_reduce][row_split]" ROW_SPLIT_TAG) {
+    require_device();
+    const row_block_scope scope(256);
+    const std::size_t m = 4, n = 1317;
+    const auto check = [&](auto H, const char* layout) {
+        INFO(layout);
+        // Row 0 overflows in its sums, row 1 underflows in its squares: double's
+        // own limits, which the rescan's exponent bound (1022) must keep.
+        for (std::size_t j = 0; j < n; ++j) {
+            H(0, j) = j % 2 == 0 ? 1.5e308 : -1.0e308;
+            H(1, j) = j % 3 == 0 ? 1.0e-170 : -2.0e-170;
+            H(2, j) = double(int(j * 37 % 101) - 50) / 8.0;
+            H(3, j) = double(int(j * 53 % 97) - 48) / 16.0 + 3.0;
+        }
+        dvec<host> hg(n), hb(n);
+        for (std::size_t j = 0; j < n; ++j) {
+            hg(j) = 0.5 + 0.125 * double(j % 17);
+            hb(j) = -1.0 + 0.25 * double(j % 13);
+        }
+        const auto X = copy_to<dev>(H);
+        const auto g = copy_to<dev>(hg);
+        const auto b = copy_to<dev>(hb);
+        // Infinite unless both are finite, or equal: std::max would drop a NaN.
+        const auto rel = [](double got, double want) {
+            if (!std::isfinite(got) || !std::isfinite(want))
+                return got == want ? 0.0 : std::numeric_limits<double>::infinity();
+            return std::abs(got - want) / std::max(1.0, std::abs(want));
+        };
+        const std::size_t runs = row_split_backend::split_runs();
+        {
+            dmat<host> want(m, n);
+            dmat<dev>  Y(m, n);
+            row_layer_norm(H, hg, hb, want, 0.0);
+            row_layer_norm(X, g, b, Y, 0.0);
+            const auto got = to_host(Y);
+            double d = 0.0;
+            for (std::size_t i = 0; i < m; ++i)
+                for (std::size_t j = 0; j < n; ++j) d = std::max(d, rel(got(i, j), want(i, j)));
+            CHECK(d <= 1e-12);
+            row_rms_norm(H, hg, want, 0.0);
+            row_rms_norm(X, g, Y, 0.0);
+            const auto got2 = to_host(Y);
+            d = 0.0;
+            for (std::size_t i = 0; i < m; ++i)
+                for (std::size_t j = 0; j < n; ++j) d = std::max(d, rel(got2(i, j), want(i, j)));
+            CHECK(d <= 1e-12);
+        }
+        {   // The softmax of the ordinary rows, under a mask that ends inside the second block.
+            dmat<host> Hs(2, n);
+            for (std::size_t j = 0; j < n; ++j) {
+                Hs(0, j) = H(2, j);
+                Hs(1, j) = H(3, j);
+            }
+            const auto Xs = copy_to<dev>(Hs);
+            dmat<host> want(2, n);
+            dmat<dev>  Y(2, n);
+            row_softmax(Hs, want, causal{300});
+            row_softmax(Xs, Y, causal{300});
+            CHECK(max_diff(to_host(Y), want) <= 1e-15);
+        }
+        {
+            dvec<host> want(m);
+            dvec<dev>  r(m);
+            row_max(H, want);
+            row_max(X, r);
+            auto got = to_host(r);
+            for (std::size_t i = 0; i < m; ++i) CHECK(got(i) == want(i));
+            dmat<host> Hs(2, n);
+            for (std::size_t j = 0; j < n; ++j) {
+                Hs(0, j) = H(2, j);
+                Hs(1, j) = H(3, j);
+            }
+            const auto Xs = copy_to<dev>(Hs);
+            dvec<host> want2(2);
+            dvec<dev>  r2(2);
+            row_sum(Hs, want2);
+            row_sum(Xs, r2);
+            got = to_host(r2);
+            for (std::size_t i = 0; i < 2; ++i) CHECK(std::abs(got(i) - want2(i)) <= 1e-12 * n);
+        }
+        CHECK(row_split_backend::split_runs() - runs == 5);
+    };
+    check(dmat<host>(m, n), "row-major");
+    check(dmat<host, tag::col_major>(m, n), "column-major");
+}
+#endif
+
+#ifdef ROW_SPLIT_MAX_ROWS
+TEST_CASE("row operations on " ROW_SPLIT_NAME ": a matrix of many long rows keeps the unsplit kernels",
+          "[row_norm][row_softmax][row_reduce][row_split]" ROW_SPLIT_TAG) {
+    require_device();
+    const row_block_scope scope(256);
+    const std::size_t n = 257;   // two blocks
+    for (const std::size_t m : {std::size_t(ROW_SPLIT_MAX_ROWS) - 1, std::size_t(ROW_SPLIT_MAX_ROWS)}) {
+        INFO("m = " << m);
+        const auto H = filled(m, n, 71);
+        const auto hg = ramp(n, 0.5f, 0.125f), hb = ramp(n, -1.0f, 0.25f);
+        const auto X = copy_to<dev>(H);
+        const auto g = copy_to<dev>(hg);
+        const auto b = copy_to<dev>(hb);
+        fmat<host> want(m, n);
+        fmat<dev>  Y(m, n);
+        fvec<host> wr(m);
+        fvec<dev>  r(m);
+        const std::size_t runs = row_split_backend::split_runs();
+        row_layer_norm(H, hg, hb, want, 1e-5f);
+        row_layer_norm(X, g, b, Y, 1e-5f);
+        CHECK(max_diff(to_host(Y), want) <= 2e-5);
+        row_softmax(H, want);
+        row_softmax(X, Y);
+        CHECK(max_diff(to_host(Y), want) <= 1e-6);
+        row_max(H, wr);
+        row_max(X, r);
+        const auto got = to_host(r);
+        for (std::size_t i = 0; i < m; ++i) CHECK(got(i) == wr(i));
+        CHECK(row_split_backend::split_runs() - runs == (m < ROW_SPLIT_MAX_ROWS ? 3u : 0u));
+    }
+}
+#endif

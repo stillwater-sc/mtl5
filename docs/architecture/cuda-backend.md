@@ -58,9 +58,9 @@ auto C = mtl::to_host(dC);
 | `cholesky_solve(L, x, b)` | the factor and `dense_vector`s, all in CUDA memory | `cusolverDn<t>potrs` |
 | `eigenvalue_symmetric(A)`, `eigen_symmetric(A)` | `dense2D` in CUDA memory | `cusolverDn<t>syevd` |
 | `svd(A, U, S, V)`, `svd(A, U, s, V)`, `svd(A, s, V)`, `svd(A)` | `dense2D` in CUDA memory | `cusolverDn<t>gesvd` |
-| `row_max(A, r)`, `row_sum(A, r)`, `row_sum_squares(A, r)` | `dense2D` and `dense_vector`, all in CUDA memory | MTL5's kernel, through NVRTC: one block of 128 threads per row |
-| `row_softmax(X, Y)`, `row_softmax(X, Y, causal{offset})` | two `dense2D`, all in CUDA memory; `Y` may be `X` | MTL5's kernel, through NVRTC: one block of 128 threads per row, in three passes (#1120) |
-| `row_layer_norm(X, gamma, beta, Y, eps)`, `row_rms_norm(X, gamma, Y, eps)` | two `dense2D` and two `dense_vector`, all in CUDA memory; `Y` may be `X` | MTL5's kernel, through NVRTC: one block of 128 threads per row (#1121) |
+| `row_max(A, r)`, `row_sum(A, r)`, `row_sum_squares(A, r)` | `dense2D` and `dense_vector`, all in CUDA memory | MTL5's kernel, through NVRTC: one block of 128 threads per row. A matrix of fewer than 64 rows longer than 16 * 1024 runs the `_split` kernel instead: a block of threads per block of 16 * 1024, each stage its own launch (#1174) |
+| `row_softmax(X, Y)`, `row_softmax(X, Y, causal{offset})` | two `dense2D`, all in CUDA memory; `Y` may be `X` | MTL5's kernel, through NVRTC: one block of 128 threads per row, in three passes (#1120). A matrix of fewer than 64 rows longer than 16 * 1024 runs the `_split` kernel instead: a block of threads per block of 16 * 1024, each stage its own launch (#1174), with each row's maximum and sum combined from its blocks' |
+| `row_layer_norm(X, gamma, beta, Y, eps)`, `row_rms_norm(X, gamma, Y, eps)` | two `dense2D` and two `dense_vector`, all in CUDA memory; `Y` may be `X` | MTL5's kernel, through NVRTC: one block of 128 threads per row (#1121). A matrix of fewer than 64 rows longer than 16 * 1024 runs the `_split` kernel instead: a block of threads per block of 16 * 1024, each stage its own launch (#1174), the overflow and underflow rescan included |
 | `epilogue(C, b, act[, R[, residual_op::mul]])`, `bias_add(C, b)`, `gelu(C[, form])`, `silu(C)`, `residual_add(C, R)`, `residual_mul(C, R)`, `glu(C, act, R)`, `attention_temperature(X, pos0, scale, floor_len)` | `dense2D` `C` and `R` and a `dense_vector` `b`, all in CUDA memory | MTL5's kernel, through NVRTC: one pass over `C` (#1122); the residual added or multiplied, and a per-row attention temperature applied last (#1137) |
 | `mult_strided_batched(alpha, A, B, beta, C, batch[, op_a, op_b])`, `mult_batched(alpha, A, B, beta, C[, op_a, op_b])` | three `dense2D` (or ranges of them) of one value type in CUDA memory | `cublas?gemmStridedBatched` and `cublas?gemmBatched`: every product in one call (#1119) |
 | `mult(W, x, y)` for a block-quantized `block_matrix` `W` (mxint8, mxfp4, q8_0, q4_0, q5_0, q4_k, q6_k, f16 or bf16) | `W` and two `dense_vector<float>`, all in CUDA memory | `mtl5_block_gemv`, compiled by NVRTC: decodes each weight inside the kernel, one workgroup a row, 32 weights at a time (#1124) |
@@ -75,6 +75,7 @@ auto C = mtl::to_host(dC);
 - **Orientation is free.** cuBLAS and cuSOLVER read column-major storage, so a row-major matrix is its stored transpose. Products pass the transpose flags that give the right result, and a row-major `C` is computed as `C^T = B^T A^T`. A row-major LU is transposed into column-major scratch (`cublas<t>geam`) and back, as is the factor in each row-major solve. A row-major Cholesky needs no transpose: its stored transpose is the same symmetric matrix, whose upper factor `L^T` lies exactly where `L` lies.
 - **Synchronous.** Each call waits for the device, as phase 1 of the design promises, and reports a CUDA, cuBLAS or cuSOLVER error as `std::runtime_error`. Each thread has its own cuBLAS and cuSOLVER handles, one pair for each device it uses (`cudaSetDevice` picks the device). Operands live on the current device (`cudaSetDevice` picks it): phase 1 does not move work between GPUs, and an operand allocated on another device is not detected. Streams come later.
 - **Aliasing.** A product whose result shares memory with an operand goes through a temporary. A solve may take `x` and `b` as the same vector, and solves in place; an `x` that overlaps part of `b`, or the factor, goes through a temporary.
+- **A long row in the row norms, softmax and reductions** (#1174). One block of threads a row leaves most of the GPU idle when the rows are few: on the Jetson Orin Nano a layer norm of one row of 2^25 took 386 ms. With fewer than 64 rows, a row longer than 16 * 1024 now runs the `_split` kernels of `device_kernel_source.hpp`, whose host side is `device_row_split.hpp`: 13.6 ms for that layer norm, 10.3 for the softmax, 2.5 for the row sum. From 64 rows on, the rows alone fill the GPU, and splitting them was slower, so they keep the one-block kernels. `mtl::interface::cuda::set_row_block` sets the block and `row_split_runs` counts the split runs, for tests.
 
 ## Factorizations
 
@@ -102,13 +103,14 @@ Every CUDA GPU has FP64, but consumer and embedded parts (the Jetson's Orin amon
 
 ## Testing
 
-`tests/unit/cuda/` checks the allocations, the copies, every orientation of `mult`, LU and Cholesky (factors, pivots, solves, failures and edges), and the eigensolver and SVD (against the host's values, by reconstruction and orthonormality, and their edges) against MTL5's host routines, in `float` and `double`. A test skips itself on a machine without a CUDA device, and fails instead when `MTL5_REQUIRE_CUDA` is set.
+`tests/unit/cuda/` checks the allocations, the copies, every orientation of `mult`, LU and Cholesky (factors, pivots, solves, failures and edges), and the eigensolver and SVD (against the host's values, by reconstruction and orthonormality, and their edges) against MTL5's host routines, in `float` and `double`. `test_cuda_row_split.cpp` runs the long-row cases of `tests/unit/device/row_split_cases.hpp`, which the Vulkan and Metal backends share, in `float` and `double`, and checks that a matrix of 64 rows keeps the unsplit kernels (#1174). A test skips itself on a machine without a CUDA device, and fails instead when `MTL5_REQUIRE_CUDA` is set.
 
 GitHub's hosted runners have no NVIDIA GPU. CI's `Linux x64 CUDA` lane installs the toolkit, builds the tests with the host compiler and runs them, so each one compiles, links and loads, then skips. The GPU runs happen on a machine with an NVIDIA GPU:
 
 ```bash
 cmake -B build -DMTL5_WITH_CUDA=ON
-cmake --build build --target cuda_test_cuda
+# every cuda_test_* program, one target each (the help target lists them)
+cmake --build build --target $(cmake --build build --target help | grep -o 'cuda_test_[a-z0-9_]*' | sort -u)
 MTL5_REQUIRE_CUDA=1 ctest --test-dir build -R '^cuda_' --output-on-failure
 ```
 
