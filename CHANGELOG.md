@@ -101,6 +101,14 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Added
 
+- **`add_rows(X, T, Y)`: the learned position embeddings of vision encoders, on the host and on the CUDA, HIP, Metal and Vulkan backends** (the second of issue 1148's three operations, for the vision encoder of branes-ai/synapse).
+  - **What it computes:** `Y(i, :) = X(i, :) + T(i, :)` for every row `i` of `X`. The table `T` has at least `X`'s rows, as synapse's tables do (`max_batch` rows). It is any matrix, or a block-quantized `block_matrix_view` or `block_matrix`, each row decoded as `decode_row` decodes it.
+  - **Checks:** `T` too short or of other columns, or `Y` not `X`'s shape, throws `std::invalid_argument` before anything is written. `Y` may be `X`. Any other `Y` over `X`'s or `T`'s storage, or an expression `X` or `T`, goes through a temporary.
+  - **On the GPU:**
+    - A dense table: `X`, `T` and `Y` `dense2D` of one value type, float everywhere and also double on CUDA and HIP. The kernels are `mtl5_{s,d}add_rows`, Metal's `saddrows` and `src/vulkan/saddrows.comp`.
+    - A block table: a `block_matrix` with `X` and `Y` `dense2D<float>`, in any scheme the block gemm decodes. The kernels are `mtl5_block_add_rows`, Metal's `sblockaddrows`, and Vulkan's `sblockgather.comp` built with `ADD_ROWS`, which reuses the row gather's decoder. Each weight is decoded as `gather_rows` decodes it.
+    - The Vulkan profile counts the two as kernels 19 and 20.
+  - **Tests:** `tests/unit/operation/test_add_rows.cpp` covers the host. `tests/unit/device/add_rows_cases.hpp` is shared by `test_{cuda,hip,metal,vulkan}_add_rows.cpp`. They cover every orientation, a 4096 × 1152 case (Gemma 3's patch grid), `Y` = `X`, a `Y` over the table's or `X`'s own buffer, and all nine block schemes.
 - **`pixel_shuffle(X, grid_w, s, Y)`: the patch merge of vision encoders, on the host and on the CUDA, HIP, Metal and Vulkan backends** (the first of issue 1148's three operations, for the vision encoder of branes-ai/synapse).
   - **What it computes:** `X` holds a `grid_w` × `grid_h` grid of patches, one row each (patch `(x, y)` at row `x + grid_w * y`). `Y` gets one row per `s` × `s` block, of `s² n` columns: row `bx + (grid_w / s) * by` holds patch `(bx s + dx, by s + dy)` at columns `(dy s + dx) n`. This is llama.cpp's `build_patch_merge_permute`, as synapse's `pixel_shuffle` computes it.
   - **Checks:** `grid_w` and `grid_h` must be multiples of `s ≥ 1`, and `Y` must be `(grid_w / s)(grid_h / s)` × `s² n`. Both throw `std::invalid_argument` before anything is written. A `Y` over `X`'s storage is filled through a temporary.

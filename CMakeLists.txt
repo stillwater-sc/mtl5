@@ -804,7 +804,9 @@ if(MTL5_WITH_VULKAN)
     # weights (#1124), sblockgather the row gather (embedding lookup) from
     # them, srope rotary position embedding, and skvappend and sattention the
     # binary16 KV append and causal attention over it (#1137), and
-    # spixelshuffle the patch merge of vision encoders (#1148). The _split
+    # spixelshuffle the patch merge of vision encoders and saddrows and
+    # sblockaddrows (sblockgather with ADD_ROWS) their position embeddings
+    # (#1148). The _split
     # shaders share a long row among many workgroups (#1170).
     foreach(entry sgemm:sgemm sgemm_acc:sgemm:ACCUMULATE sgemm_staged:sgemm_staged
                   sgemm_staged_acc:sgemm_staged:ACCUMULATE sgemm_upd:sgemm:UPDATE
@@ -813,7 +815,8 @@ if(MTL5_WITH_VULKAN)
                   srowsoftmax_inplace:srowsoftmax:INPLACE srownorm:srownorm srownorm_inplace:srownorm:INPLACE
                   srownorm_split:srownorm_split srowsoftmax_split:srowsoftmax_split srowreduce_split:srowreduce_split
                   sepilogue:sepilogue sblockgemv:sblockgemv sblockgemm:sblockgemm sblockgather:sblockgather srope:srope
-                  skvappend:skvappend sattention:sattention spixelshuffle:spixelshuffle)
+                  skvappend:skvappend sattention:sattention spixelshuffle:spixelshuffle
+                  saddrows:saddrows sblockaddrows:sblockgather:ADD_ROWS)
         string(REPLACE ":" ";" _parts "${entry}")
         list(GET _parts 0 _name)
         list(GET _parts 1 shader)

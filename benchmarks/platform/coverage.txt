@@ -52,6 +52,7 @@ operation/row_reduce.hpp            class   blas1/sum/           # per-row sums 
 operation/row_softmax.hpp           bench   elementwise/row_softmax/
 operation/row_norm.hpp              bench   elementwise/row_layer_norm/ # and row_rms_norm, the same kernel
 operation/epilogue.hpp              bench   elementwise/epilogue/ # bias, activation and residual: one kernel
+operation/add_rows.hpp              class   elementwise/epilogue/ # a residual add: two matrices added element by element; a block table decoded as gather_rows does
 operation/sum_dot_k.hpp             bench   blas1/dot_k3/
 operation/product.hpp               class   blas1/sum/           # the same reduction, * for +
 operation/trace.hpp                 class   blas1/sum/           # a strided reduction over n entries

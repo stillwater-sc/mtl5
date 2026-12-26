@@ -623,6 +623,75 @@ void pixel_shuffle(const MX& X, std::size_t grid_w, std::size_t s, MY& Y) {
                                                    hy.object, hy.offset, grid_w, s));
 }
 
+/// Whether add_rows(X, T, Y) runs on Metal for a dense table (#1148): X, T and
+/// Y dense2D<float> in Metal memory.
+template <typename MX, typename MT, typename MY>
+inline constexpr bool add_rows_dispatches_v = detail::is_metal_dense2D_float<MX>::value &&
+                                              detail::is_metal_dense2D_float<MT>::value &&
+                                              detail::is_metal_dense2D_float<MY>::value;
+
+namespace detail {
+/// Whether a result Y must go through a temporary because it shares storage
+/// with operand A, other than by being A (#1148).
+template <typename MY, typename A>
+bool overlaps_other(const MY& Y, const A& a) {
+    return static_cast<const void*>(&Y) != static_cast<const void*>(&a) && shares_storage(Y, a);
+}
+} // namespace detail
+
+/// Y(i, :) = X(i, :) + T(i, :), through MTL5's kernel saddrows
+/// (src/mtl5_metal.mm). The caller (mtl::add_rows) has checked the shapes,
+/// and that X has rows and columns. Y may be X or T; any other Y that shares
+/// storage with them is written to a temporary first.
+template <typename MX, typename MT, typename MY>
+void add_rows(const MX& X, const MT& T, MY& Y) {
+    if (detail::overlaps_other(Y, X) || detail::overlaps_other(Y, T)) {
+        detail::temporary_of_t<MY> t(Y.num_rows(), Y.num_cols());
+        ::mtl::interface::metal::add_rows(X, T, t);   // qualified: ADL finds mtl::add_rows
+        ::mtl::copy(t, Y);
+        return;
+    }
+    const auto hx = X.data();
+    const auto ht = T.data();
+    const auto hy = Y.data();
+    runtime::metal::check(mtl5_metal_sadd_rows(
+        static_cast<std::size_t>(X.num_rows()), static_cast<std::size_t>(X.num_cols()),
+        std::is_same_v<typename MX::orientation, tag::col_major> ? 1 : 0, hx.object, hx.offset,
+        static_cast<std::size_t>(T.num_rows()), std::is_same_v<typename MT::orientation, tag::col_major> ? 1 : 0,
+        ht.object, ht.offset, std::is_same_v<typename MY::orientation, tag::col_major> ? 1 : 0, hy.object,
+        hy.offset));
+}
+
+/// Whether add_rows(X, T, Y) runs on Metal for a block-quantized table
+/// (#1148): T a block_matrix in Metal memory in a scheme the kernels decode,
+/// X and Y dense2D<float> there.
+template <typename MX, typename W, typename MY>
+inline constexpr bool block_add_rows_dispatches_v = detail::is_metal_block_matrix<W>::value &&
+                                                    detail::is_metal_dense2D_float<MX>::value &&
+                                                    detail::is_metal_dense2D_float<MY>::value;
+
+/// Y(i, :) = X(i, :) + row i of T, decoded, through MTL5's kernel
+/// sblockaddrows, which decodes each weight as sblockgather does. The caller
+/// (mtl::add_rows) has checked the shapes. Y may be X; any other Y that
+/// shares storage with X is written to a temporary first.
+template <typename MX, typename W, typename MY>
+void block_add_rows(const MX& X, const W& T, MY& Y) {
+    if (detail::overlaps_other(Y, X)) {
+        detail::temporary_of_t<MY> t(Y.num_rows(), Y.num_cols());
+        ::mtl::interface::metal::block_add_rows(X, T, t);
+        ::mtl::copy(t, Y);
+        return;
+    }
+    const auto hw = T.bytes().data();
+    const auto hx = X.data();
+    const auto hy = Y.data();
+    runtime::metal::check(mtl5_metal_sblock_add_rows(
+        ::mtl::detail::device_block_scheme_v<typename W::scheme_type>, static_cast<std::size_t>(X.num_rows()),
+        static_cast<std::size_t>(X.num_cols()), T.blocks_per_row() * W::block_bytes, hw.object, hw.offset,
+        std::is_same_v<typename MX::orientation, tag::col_major> ? 1 : 0, hx.object, hx.offset,
+        std::is_same_v<typename MY::orientation, tag::col_major> ? 1 : 0, hy.object, hy.offset));
+}
+
 /// Causal grouped-query attention over the binary16 caches, through MTL5's
 /// kernel: one workgroup a (row, head). The caller (mtl::causal_attention)
 /// has checked the sizes, and that Q has rows and columns. An O over Q's or a

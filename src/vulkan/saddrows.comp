@@ -1,0 +1,32 @@
+#version 450
+// MTL5 -- y(i, j) = x(i, j) + t(i, j), in float, for the Vulkan backend
+// (mtl::add_rows, #1148): the learned position embeddings of a vision
+// encoder, row i of the table t added to row i of x
+//
+// x and y are m x n, t has at least m rows; each is addressed by an element
+// offset and a row and a column stride (see sgemm.comp). x is binding 0, t
+// binding 1, both read only; y is binding 2. y may be x or t: each element
+// is read before it is written, by its own invocation.
+//
+// One invocation an element of y, in a grid-stride loop in y's storage order
+// (y_col_major), so that neighbouring invocations write neighbouring words.
+layout(local_size_x = 128) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer X_ { float xv[]; };
+layout(std430, set = 0, binding = 1) readonly buffer T_ { float tv[]; };
+layout(std430, set = 0, binding = 2) buffer Y_ { float yv[]; };
+
+layout(push_constant) uniform Shape {
+    uint m, n;
+    uint x_off, x_rs, x_cs;
+    uint t_off, t_rs, t_cs;
+    uint y_off, y_rs, y_cs, y_col_major;
+} p;
+
+void main() {
+    const uint total = p.m * p.n, step = gl_NumWorkGroups.x * 128u;
+    for (uint k = gl_GlobalInvocationID.x; k < total; k += step) {
+        const uint i = p.y_col_major != 0u ? k % p.m : k / p.n, j = p.y_col_major != 0u ? k / p.m : k % p.n;
+        yv[p.y_off + i * p.y_rs + j * p.y_cs] = xv[p.x_off + i * p.x_rs + j * p.x_cs] + tv[p.t_off + i * p.t_rs + j * p.t_cs];
+    }
+}

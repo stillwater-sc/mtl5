@@ -265,6 +265,42 @@ inline constexpr bool pixel_shuffle_dispatches_v = epilogue_writable<MY>() && (f
 #endif
     );
 
+/// Whether add_rows(X, T, Y) for a dense table T runs on a device backend
+/// (#1148). Y must be writable, as an epilogue's C.
+template <typename MX, typename MT, typename MY>
+inline constexpr bool add_rows_dispatches_v = epilogue_writable<MY>() && (false
+#if defined(MTL5_HAS_METAL)
+    || metal::add_rows_dispatches_v<MX, MT, MY>
+#endif
+#if defined(MTL5_HAS_CUDA)
+    || cuda::add_rows_dispatches_v<MX, MT, MY>
+#endif
+#if defined(MTL5_HAS_HIP)
+    || hip::add_rows_dispatches_v<MX, MT, MY>
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    || vulkan::add_rows_dispatches_v<MX, MT, MY>
+#endif
+    );
+
+/// Whether add_rows(X, T, Y) for a block_matrix T runs on a device backend
+/// (#1148). Y must be writable.
+template <typename MX, typename W, typename MY>
+inline constexpr bool block_add_rows_dispatches_v = epilogue_writable<MY>() && (false
+#if defined(MTL5_HAS_METAL)
+    || metal::block_add_rows_dispatches_v<MX, W, MY>
+#endif
+#if defined(MTL5_HAS_CUDA)
+    || cuda::block_add_rows_dispatches_v<MX, W, MY>
+#endif
+#if defined(MTL5_HAS_HIP)
+    || hip::block_add_rows_dispatches_v<MX, W, MY>
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    || vulkan::block_add_rows_dispatches_v<MX, W, MY>
+#endif
+    );
+
 /// Whether rope(X, ...) runs on a device backend (#1137): VF is void without
 /// frequency factors. X must be writable, as an epilogue's C.
 template <typename MX, typename VF>
@@ -951,6 +987,66 @@ void pixel_shuffle(const MX& X, std::size_t grid_w, std::size_t s, MY& Y) {
     if constexpr (vulkan::pixel_shuffle_dispatches_v<MX, MY>) {
         MTL5_DISPATCH_HIT(pixel_shuffle_vulkan);
         return vulkan::pixel_shuffle(X, grid_w, s, Y);
+    }
+#endif
+}
+
+/// Y(i, :) = X(i, :) + T(i, :) on the device, T a dense table (#1148). The
+/// caller (mtl::add_rows) has checked the shapes.
+template <typename MX, typename MT, typename MY>
+void add_rows(const MX& X, const MT& T, MY& Y) {
+#if defined(MTL5_HAS_METAL)
+    if constexpr (metal::add_rows_dispatches_v<MX, MT, MY>) {
+        MTL5_DISPATCH_HIT(add_rows_metal);
+        return metal::add_rows(X, T, Y);
+    }
+#endif
+#if defined(MTL5_HAS_CUDA)
+    if constexpr (cuda::add_rows_dispatches_v<MX, MT, MY>) {
+        MTL5_DISPATCH_HIT(add_rows_cuda);
+        return cuda::add_rows(X, T, Y);
+    }
+#endif
+#if defined(MTL5_HAS_HIP)
+    if constexpr (hip::add_rows_dispatches_v<MX, MT, MY>) {
+        MTL5_DISPATCH_HIT(add_rows_hip);
+        return hip::add_rows(X, T, Y);
+    }
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    if constexpr (vulkan::add_rows_dispatches_v<MX, MT, MY>) {
+        MTL5_DISPATCH_HIT(add_rows_vulkan);
+        return vulkan::add_rows(X, T, Y);
+    }
+#endif
+}
+
+/// Y(i, :) = X(i, :) + row i of the block_matrix T, decoded, on the device
+/// (#1148). The caller (mtl::add_rows) has checked the shapes.
+template <typename MX, typename W, typename MY>
+void block_add_rows(const MX& X, const W& T, MY& Y) {
+#if defined(MTL5_HAS_METAL)
+    if constexpr (metal::block_add_rows_dispatches_v<MX, W, MY>) {
+        MTL5_DISPATCH_HIT(block_add_rows_metal);
+        return metal::block_add_rows(X, T, Y);
+    }
+#endif
+#if defined(MTL5_HAS_CUDA)
+    if constexpr (cuda::block_add_rows_dispatches_v<MX, W, MY>) {
+        MTL5_DISPATCH_HIT(block_add_rows_cuda);
+        return cuda::block_add_rows(X, T, Y);
+    }
+#endif
+#if defined(MTL5_HAS_HIP)
+    if constexpr (hip::block_add_rows_dispatches_v<MX, W, MY>) {
+        MTL5_DISPATCH_HIT(block_add_rows_hip);
+        return hip::block_add_rows(X, T, Y);
+    }
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    if constexpr (vulkan::block_add_rows_dispatches_v<MX, W, MY>) {
+        MTL5_DISPATCH_HIT(block_add_rows_vulkan);
+        return vulkan::block_add_rows(X, T, Y);
     }
 #endif
 }

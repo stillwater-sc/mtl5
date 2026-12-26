@@ -111,6 +111,14 @@ enum class path : std::size_t {
     pixel_shuffle_cuda,           ///< interface::cuda::pixel_shuffle, MTL5's kernel, NVRTC (#1148)
     pixel_shuffle_hip,            ///< interface::hip::pixel_shuffle, MTL5's kernel, hipRTC (#1148)
     pixel_shuffle_vulkan,         ///< interface::vulkan::pixel_shuffle, MTL5's shader (#1148)
+    add_rows_metal,               ///< interface::metal::add_rows, MTL5's row add kernel (#1148)
+    add_rows_cuda,                ///< interface::cuda::add_rows, MTL5's kernel, NVRTC (#1148)
+    add_rows_hip,                 ///< interface::hip::add_rows, MTL5's kernel, hipRTC (#1148)
+    add_rows_vulkan,              ///< interface::vulkan::add_rows, MTL5's shader (#1148)
+    block_add_rows_metal,         ///< interface::metal::block_add_rows, a block table decoded in the kernel (#1148)
+    block_add_rows_cuda,          ///< interface::cuda::block_add_rows, MTL5's kernel, NVRTC (#1148)
+    block_add_rows_hip,           ///< interface::hip::block_add_rows, MTL5's kernel, hipRTC (#1148)
+    block_add_rows_vulkan,        ///< interface::vulkan::block_add_rows, MTL5's shader (#1148)
     count_
 };
 
