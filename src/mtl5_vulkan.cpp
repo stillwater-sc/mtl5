@@ -1185,7 +1185,7 @@ allocation* new_allocation(std::size_t bytes, role kind, const char* what) {
 // Streams (#1136): while a stream's call runs, its frees wait for the
 // stream's wait(), since its recorded work may still use the buffer.
 thread_local std::vector<allocation*>* deferred_frees = nullptr;
-int current_stream_wait();   // submits the current stream's work and waits for it
+int current_stream_wait() noexcept;   // < 0: completion not established; submits the current stream's work and waits for it
 
 void release(allocation* a) {
     if (a == nullptr) return;
@@ -1195,7 +1195,9 @@ void release(allocation* a) {
             deferred_frees->push_back(a);
             return;
         } catch (...) {   // no room to defer it: wait for the stream's work, which may use it
-            (void)current_stream_wait();
+            // A wait that threw has not established that the GPU is done
+            // with the buffer: leak it rather than free memory in use.
+            if (current_stream_wait() < 0) return;
         }
     }
     if (a->mapped != nullptr) vkUnmapMemory(c.device, a->memory);
@@ -1732,9 +1734,14 @@ int drain_locked(stream_impl& s, bool destroying = false) {
 /// For a free that could not be deferred: waits for the current stream's
 /// work. A failure is kept for the stream's wait() to report, without
 /// throwing, since release runs from destructors.
-int current_stream_wait() {
+int current_stream_wait() noexcept {
     stream_impl& s  = *current_stream;
-    const int    rc = s.rec->wait();
+    int          rc = 0;
+    try {
+        rc = s.rec->wait();
+    } catch (...) {   // a message that could not be built, perhaps before a wait
+        return -1;
+    }
     if (rc != 0 && s.error == 0) {
         s.error = rc;
         try {
@@ -1754,7 +1761,12 @@ struct host_section {
     host_section() : saved(current_stream), saved_frees(deferred_frees) {
         if (saved != nullptr) {
             deferred_frees = nullptr;
-            rc             = drain_locked(*saved);
+            try {
+                rc = drain_locked(*saved);
+            } catch (...) {   // the destructor will not run: the stream keeps deferring
+                deferred_frees = saved_frees;
+                throw;
+            }
             current_stream = nullptr;
         }
     }
