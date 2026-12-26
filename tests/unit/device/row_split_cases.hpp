@@ -305,7 +305,12 @@ TEST_CASE("row operations on " ROW_SPLIT_NAME ": a long double row shared by man
         const auto X = copy_to<dev>(H);
         const auto g = copy_to<dev>(hg);
         const auto b = copy_to<dev>(hb);
-        const auto rel = [](double got, double want) { return std::abs(got - want) / std::max(1.0, std::abs(want)); };
+        // Infinite unless both are finite, or equal: std::max would drop a NaN.
+        const auto rel = [](double got, double want) {
+            if (!std::isfinite(got) || !std::isfinite(want))
+                return got == want ? 0.0 : std::numeric_limits<double>::infinity();
+            return std::abs(got - want) / std::max(1.0, std::abs(want));
+        };
         const std::size_t runs = row_split_backend::split_runs();
         {
             dmat<host> want(m, n);
