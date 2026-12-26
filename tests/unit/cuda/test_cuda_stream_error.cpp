@@ -5,6 +5,7 @@
 // so this test has an executable of its own. It skips itself without a
 // CUDA device, unless MTL5_REQUIRE_CUDA is set.
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -38,14 +39,27 @@ TEST_CASE("an error in a stream's work throws from wait(), not from the call (#1
     fmat C(64, 64), Y(64, 64);
     fmat bad(64, 64, reinterpret_cast<float*>(std::uintptr_t{0x1000}));   // a view of no allocation
     row_softmax(C, C);   // compiles the softmax kernel, so the stream's call only enqueues
-    std::atomic<bool> open{false};   // made before the stream, so it outlives the stream's wait
+    std::atomic<bool> open{false}, fired{false};   // made before the stream, so they outlive its wait
     device::stream<rt> s;
-    struct opener {   // opens the gate on every way out, before the stream waits
+    // Opens the gate after 10 s, should the enqueue below wait for its work:
+    // the test then fails, rather than hanging.
+    std::thread watchdog([&] {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        while (!open.load() && std::chrono::steady_clock::now() < end)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        if (!open.exchange(true)) fired = true;
+    });
+    struct opener {   // opens the gate and ends the watchdog on every way out, before the stream waits
         std::atomic<bool>& gate;
-        ~opener() { gate = true; }
-    } release{open};
+        std::thread&       watchdog;
+        ~opener() {
+            gate = true;
+            watchdog.join();
+        }
+    } release{open, watchdog};
     rt::check(cudaLaunchHostFunc(s.native_handle(), &hold, &open), "cudaLaunchHostFunc");
     CHECK_NOTHROW(row_softmax(bad, Y, s));   // enqueued behind the gate: it has not run
+    CHECK_FALSE(fired.load());               // and the call returned with the gate shut
     open = true;
     CHECK_THROWS_AS(s.wait(), std::runtime_error);
 }
