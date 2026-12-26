@@ -124,7 +124,10 @@ public:
             const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
             while (!open_.load() && std::chrono::steady_clock::now() < end)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
-            if (!open_.exchange(true)) fired_ = true;
+            if (!open_.load()) {   // fired first, so a call it releases sees it
+                fired_ = true;
+                open_  = true;
+            }
         });
         try {
             stream_backend::enqueue_gate(s.native_handle(), open_);
@@ -324,6 +327,15 @@ TEST_CASE("an operation on a stream that takes the host path waits for the strea
     mult(C2, P, D2, s);   // on the host: C2 is read after the stream's work
     s.wait();
     check_same(D2, D1, 1e-5);
+
+    // C = C * P on the host goes through a temporary in C's shared memory,
+    // which the host computes into. Its zero fill must not go on the stream,
+    // where it could run after the host's product and erase it.
+    mult(C1, P, C1);
+    mult(Ad, Bd, Cd, s);   // the stream busy again, ahead of the host-path call
+    mult(C2, P, C2, s);
+    s.wait();
+    check_same(to_host(C2), to_host(C1), 1e-5);
 }
 
 TEST_CASE("a temporary an operation on a stream needs lives until the stream's wait (#1136)",

@@ -20,7 +20,7 @@
 // An operation whose operands take the host path (a pinned operand, a type
 // the backend does not take) first waits for the stream, so that it reads
 // what the stream's earlier work wrote, then runs on the host before the
-// call returns, as without a stream. Which path a call takes is fixed by its
+// call returns, as without a stream, and puts nothing on the stream. Which path a call takes is fixed by its
 // operands' types: the backend's dispatch traits. The factorizations, solves
 // and eigensolvers have no overloads: they read results back (pivots, info),
 // so they wait.
@@ -43,12 +43,21 @@ namespace mtl {
 
 namespace detail {
 
-/// Before an operation on stream s takes the host path, which reads and
-/// writes its operands from the host at the call: wait for s, so that the
-/// operation runs after the work enqueued before it.
-template <bool OnDevice, typename R>
-void before_host_path(device::stream<R>& s) {
-    if constexpr (!OnDevice) s.wait();
+/// Runs op, an operation given stream s. On the device (OnDevice, from the
+/// backend's dispatch traits) its work is enqueued on s, inside s's scope.
+/// On the host path it reads and writes its operands from the host at the
+/// call, so s is waited for first, and op runs outside the scope: nothing of
+/// it, such as a temporary's zero fill, goes on the stream behind the host's
+/// back.
+template <bool OnDevice, typename R, typename Op>
+void run_on(device::stream<R>& s, Op&& op) {
+    if constexpr (OnDevice) {
+        const typename device::stream<R>::scope on(s);
+        op();
+    } else {
+        s.wait();
+        op();
+    }
 }
 
 template <typename A, typename B, typename C>
@@ -67,27 +76,21 @@ inline constexpr bool copy_on_device_v =
 template <typename MA, typename MB, typename MC, typename R>
     requires requires(const MA& a, const MB& b, MC& c) { ::mtl::mult(a, b, c); }
 void mult(const MA& A, const MB& B, MC& C, device::stream<R>& s) {
-    detail::before_host_path<detail::mult_on_device_v<MA, MB, MC>>(s);
-    const typename device::stream<R>::scope on(s);
-    ::mtl::mult(A, B, C);
+    detail::run_on<detail::mult_on_device_v<MA, MB, MC>>(s, [&] { ::mtl::mult(A, B, C); });
 }
 
 /// The softmax of each row of X into Y, on stream s.
 template <typename MX, typename MY, typename R>
     requires requires(const MX& x, MY& y) { ::mtl::row_softmax(x, y); }
 void row_softmax(const MX& X, MY& Y, device::stream<R>& s) {
-    detail::before_host_path<interface::device::row_softmax_dispatches_v<MX, MY>>(s);
-    const typename device::stream<R>::scope on(s);
-    ::mtl::row_softmax(X, Y);
+    detail::run_on<interface::device::row_softmax_dispatches_v<MX, MY>>(s, [&] { ::mtl::row_softmax(X, Y); });
 }
 
 /// The causal softmax of each row of X into Y, on stream s.
 template <typename MX, typename MY, typename R>
     requires requires(const MX& x, MY& y, causal m) { ::mtl::row_softmax(x, y, m); }
 void row_softmax(const MX& X, MY& Y, causal mask, device::stream<R>& s) {
-    detail::before_host_path<interface::device::row_softmax_dispatches_v<MX, MY>>(s);
-    const typename device::stream<R>::scope on(s);
-    ::mtl::row_softmax(X, Y, mask);
+    detail::run_on<interface::device::row_softmax_dispatches_v<MX, MY>>(s, [&] { ::mtl::row_softmax(X, Y, mask); });
 }
 
 /// The layer norm of each row of X into Y, on stream s.
@@ -97,81 +100,63 @@ template <typename MX, typename VG, typename VB, typename MY, typename R>
     }
 void row_layer_norm(const MX& X, const VG& gamma, const VB& beta, MY& Y, typename MX::value_type eps,
                     device::stream<R>& s) {
-    detail::before_host_path<interface::device::row_norm_dispatches_v<MX, VG, VB, MY>>(s);
-    const typename device::stream<R>::scope on(s);
-    ::mtl::row_layer_norm(X, gamma, beta, Y, eps);
+    detail::run_on<interface::device::row_norm_dispatches_v<MX, VG, VB, MY>>(s, [&] { ::mtl::row_layer_norm(X, gamma, beta, Y, eps); });
 }
 
 /// The RMS norm of each row of X into Y, on stream s.
 template <typename MX, typename VG, typename MY, typename R>
     requires requires(const MX& x, const VG& g, MY& y, typename MX::value_type e) { ::mtl::row_rms_norm(x, g, y, e); }
 void row_rms_norm(const MX& X, const VG& gamma, MY& Y, typename MX::value_type eps, device::stream<R>& s) {
-    detail::before_host_path<interface::device::row_norm_dispatches_v<MX, VG, VG, MY>>(s);
-    const typename device::stream<R>::scope on(s);
-    ::mtl::row_rms_norm(X, gamma, Y, eps);
+    detail::run_on<interface::device::row_norm_dispatches_v<MX, VG, VG, MY>>(s, [&] { ::mtl::row_rms_norm(X, gamma, Y, eps); });
 }
 
 /// C = act(C + b) + R (or * R with residual_op::mul), on stream s.
 template <typename MC, typename VB, typename MR, typename R>
     requires requires(MC& c, const VB& b, activation a, const MR& r, residual_op o) { ::mtl::epilogue(c, b, a, r, o); }
 void epilogue(MC& C, const VB& b, activation act, const MR& Res, residual_op rop, device::stream<R>& s) {
-    detail::before_host_path<interface::device::epilogue_dispatches_v<MC, VB, MR>>(s);
-    const typename device::stream<R>::scope on(s);
-    ::mtl::epilogue(C, b, act, Res, rop);
+    detail::run_on<interface::device::epilogue_dispatches_v<MC, VB, MR>>(s, [&] { ::mtl::epilogue(C, b, act, Res, rop); });
 }
 
 /// C = act(C + b) + R, on stream s.
 template <typename MC, typename VB, typename MR, typename R>
     requires requires(MC& c, const VB& b, activation a, const MR& r) { ::mtl::epilogue(c, b, a, r); }
 void epilogue(MC& C, const VB& b, activation act, const MR& Res, device::stream<R>& s) {
-    detail::before_host_path<interface::device::epilogue_dispatches_v<MC, VB, MR>>(s);
-    const typename device::stream<R>::scope on(s);
-    ::mtl::epilogue(C, b, act, Res);
+    detail::run_on<interface::device::epilogue_dispatches_v<MC, VB, MR>>(s, [&] { ::mtl::epilogue(C, b, act, Res); });
 }
 
 /// C = act(C + b), on stream s.
 template <typename MC, typename VB, typename R>
     requires requires(MC& c, const VB& b, activation a) { ::mtl::epilogue(c, b, a); }
 void epilogue(MC& C, const VB& b, activation act, device::stream<R>& s) {
-    detail::before_host_path<interface::device::epilogue_dispatches_v<MC, VB, void>>(s);
-    const typename device::stream<R>::scope on(s);
-    ::mtl::epilogue(C, b, act);
+    detail::run_on<interface::device::epilogue_dispatches_v<MC, VB, void>>(s, [&] { ::mtl::epilogue(C, b, act); });
 }
 
 /// C = act(C) * R, on stream s.
 template <typename MC, typename MR, typename R>
     requires requires(MC& c, activation a, const MR& r) { ::mtl::glu(c, a, r); }
 void glu(MC& C, activation act, const MR& Res, device::stream<R>& s) {
-    detail::before_host_path<interface::device::epilogue_dispatches_v<MC, void, MR>>(s);
-    const typename device::stream<R>::scope on(s);
-    ::mtl::glu(C, act, Res);
+    detail::run_on<interface::device::epilogue_dispatches_v<MC, void, MR>>(s, [&] { ::mtl::glu(C, act, Res); });
 }
 
 /// C(i, j) += b[j], on stream s.
 template <typename MC, typename VB, typename R>
     requires requires(MC& c, const VB& b) { ::mtl::bias_add(c, b); }
 void bias_add(MC& C, const VB& b, device::stream<R>& s) {
-    detail::before_host_path<interface::device::epilogue_dispatches_v<MC, VB, void>>(s);
-    const typename device::stream<R>::scope on(s);
-    ::mtl::bias_add(C, b);
+    detail::run_on<interface::device::epilogue_dispatches_v<MC, VB, void>>(s, [&] { ::mtl::bias_add(C, b); });
 }
 
 /// C += R, on stream s.
 template <typename MC, typename MR, typename R>
     requires requires(MC& c, const MR& r) { ::mtl::residual_add(c, r); }
 void residual_add(MC& C, const MR& Res, device::stream<R>& s) {
-    detail::before_host_path<interface::device::epilogue_dispatches_v<MC, void, MR>>(s);
-    const typename device::stream<R>::scope on(s);
-    ::mtl::residual_add(C, Res);
+    detail::run_on<interface::device::epilogue_dispatches_v<MC, void, MR>>(s, [&] { ::mtl::residual_add(C, Res); });
 }
 
 /// C(i, j) *= R(i, j), on stream s.
 template <typename MC, typename MR, typename R>
     requires requires(MC& c, const MR& r) { ::mtl::residual_mul(c, r); }
 void residual_mul(MC& C, const MR& Res, device::stream<R>& s) {
-    detail::before_host_path<interface::device::epilogue_dispatches_v<MC, void, MR>>(s);
-    const typename device::stream<R>::scope on(s);
-    ::mtl::residual_mul(C, Res);
+    detail::run_on<interface::device::epilogue_dispatches_v<MC, void, MR>>(s, [&] { ::mtl::residual_mul(C, Res); });
 }
 
 /// dst receives src's elements, on stream s: a copy to or from the device is
@@ -181,9 +166,7 @@ void residual_mul(MC& C, const MR& Res, device::stream<R>& s) {
 template <typename Src, typename Dst, typename R>
     requires requires(const Src& a, Dst& b) { ::mtl::copy(a, b); }
 void copy(const Src& src, Dst& dst, device::stream<R>& s) {
-    detail::before_host_path<detail::copy_on_device_v<Src, Dst>>(s);
-    const typename device::stream<R>::scope on(s);
-    ::mtl::copy(src, dst);
+    detail::run_on<detail::copy_on_device_v<Src, Dst>>(s, [&] { ::mtl::copy(src, dst); });
 }
 
 } // namespace mtl

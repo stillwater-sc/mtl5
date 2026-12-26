@@ -47,7 +47,10 @@ TEST_CASE("an error in a stream's work throws from wait(), not from the call (#1
         const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         while (!open.load() && std::chrono::steady_clock::now() < end)
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        if (!open.exchange(true)) fired = true;
+        if (!open.load()) {   // fired first, so a call it releases sees it
+            fired = true;
+            open  = true;
+        }
     });
     struct opener {   // opens the gate and ends the watchdog on every way out, before the stream waits
         std::atomic<bool>& gate;
