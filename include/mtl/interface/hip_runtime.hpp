@@ -239,7 +239,9 @@ namespace mtl::device {
 /// before an operation without a stream uses the stream's operands.
 ///
 /// An error in enqueueing throws at the call. An error in the work, a
-/// kernel's or the device's, throws std::runtime_error from wait(). Neither
+/// kernel's or the device's, throws std::runtime_error from wait(), or from
+/// a later call, since HIP reports an earlier asynchronous error at the next
+/// call that checks for one. Neither
 /// copied nor moved: operations hold its address while they enqueue. It is
 /// used by one thread at a time.
 template <>

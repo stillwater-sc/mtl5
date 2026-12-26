@@ -14,17 +14,28 @@
 // library's gemm may pick another kernel on another stream, so results that
 // pass through it are compared to 1e-5 of their size.
 //
-// Whether work is on the stream is seen through ready(), right after a call
-// that enqueued milliseconds of it. A host thread descheduled for that long
-// would see it finished, so each such check is tried up to five times and
-// passes if the stream was busy once. Work that went to the default stream
-// leaves the stream empty, and ready, every time.
+// Nothing here depends on how long work takes. That a call returns before
+// its work is done is seen behind a gate: a host function on the stream that
+// holds it until the test opens it, or a watchdog does after 10 s. A call
+// that waited would return only after the watchdog. That work goes on the
+// stream, and not on the default stream, is seen by capturing the stream into
+// a graph: the capture holds the work, and a launch on the default stream
+// meanwhile fails it.
+//
+// The including file also defines, in stream_backend: native_stream, the
+// stream type; enqueue_gate(native_stream, std::atomic<bool>& open), a host
+// function that holds the stream until open; and captured_nodes(native_stream,
+// enqueue), the number of nodes enqueue() puts on the stream while it is
+// captured.
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <atomic>
+#include <chrono>
 #include <random>
+#include <thread>
 #include <vector>
 
 namespace stream_cases {
@@ -101,14 +112,37 @@ inline std::vector<std::byte> q8_0_blocks(std::size_t blocks, unsigned seed) {
     return b;
 }
 
-// Runs attempt, which enqueues work on a new stream and returns whether the
-// stream was busy right after, up to five times: whether it ever was.
-template <typename F>
-bool busy_once(F&& attempt) {
-    for (int k = 0; k < 5; ++k)
-        if (attempt()) return true;
-    return false;
-}
+// A gate on stream s: the work enqueued after it runs once open() is called,
+// or once the watchdog opens it, 10 s on. fired() says whether the watchdog
+// did, so a call that waited for its work shows as one that returned late.
+class gate {
+public:
+    explicit gate(strm& s) : s_(s) {
+        stream_backend::enqueue_gate(s.native_handle(), open_);
+        watchdog_ = std::thread([this] {
+            const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+            while (!open_.load() && std::chrono::steady_clock::now() < end)
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            if (!open_.exchange(true)) fired_ = true;
+        });
+    }
+    gate(const gate&)            = delete;
+    gate& operator=(const gate&) = delete;
+    // The host function reads open_ until it returns: the stream drains
+    // before the gate goes.
+    ~gate() {
+        open();
+        watchdog_.join();
+        while (!s_.ready()) std::this_thread::yield();
+    }
+    void open() { open_ = true; }
+    [[nodiscard]] bool fired() const { return fired_.load(); }
+
+private:
+    strm&             s_;
+    std::atomic<bool> open_{false}, fired_{false};
+    std::thread       watchdog_;
+};
 
 } // namespace stream_cases
 
@@ -201,14 +235,14 @@ TEST_CASE("each operation on a stream gives the result it gives without one (#11
     }
 }
 
-TEST_CASE("operations on one stream run in order, and the call returns before the work is done (#1136)",
+TEST_CASE("operations on one stream run in order, and each call returns before its work is done (#1136)",
           "[stream][1136]" STREAM_TAG) {
     using namespace stream_cases;
     stream_backend::require_device();
-    // C = A B, a few milliseconds of work, then softmax(C) and its RMS norm,
-    // each reading the one before. First without a stream, which also
-    // compiles the kernels, so that the stream's calls only enqueue.
-    const std::size_t n = 2048;
+    // C = A B, then softmax(C) and its RMS norm, each reading the one before.
+    // First without a stream, which also compiles the kernels; then once on
+    // the stream, which makes its library handle; then behind a gate.
+    const std::size_t n = 256;
     const auto A = copy_to<dev>(filled(n, n, 21)), B = copy_to<dev>(filled(n, n, 22));
     const auto g = copy_to<dev>(filled_vec(n, 23, 0.5f, 1.5f));
     fmat<dev> C(n, n), P(n, n), Z(n, n);
@@ -219,58 +253,45 @@ TEST_CASE("operations on one stream run in order, and the call returns before th
 
     fmat<dev> C2(n, n), P2(n, n), Z2(n, n);
     hmat      H(n, n);
-    CHECK(busy_once([&] {
-        strm s;
+    strm s;
+    mult(A, B, C2, s);
+    s.wait();
+    {
+        // Declared after the matrices, so it opens, and the watchdog ends,
+        // before they go; s.wait() below runs the work.
+        gate held(s);
         mult(A, B, C2, s);
         row_softmax(C2, P2, s);
         row_rms_norm(P2, g, Z2, 1e-6f, s);
-        const bool busy = !s.ready();   // the gemm alone outlasts the three calls
+        CHECK_FALSE(held.fired());   // the three calls returned with the gate shut
+        CHECK_FALSE(s.ready());
+        held.open();
         copy(Z2, H, s);
         s.wait();
-        CHECK(s.ready());
-        check_same(H, want, 1e-5);
-        return busy;
-    }));
+    }
+    CHECK(s.ready());
+    check_same(H, want, 1e-5);
 }
 
-TEST_CASE("MTL5's kernels and the vendor library's run on the stream, not on the default stream (#1136)",
+TEST_CASE("MTL5's kernels and the vendor library's go on the stream, not on the default stream (#1136)",
           "[stream][1136]" STREAM_TAG) {
     using namespace stream_cases;
     stream_backend::require_device();
-    // Each alone on a stream, a few milliseconds of work, which the stream
-    // reports as unfinished only if it was enqueued there: work on the
-    // default stream would leave the stream empty, and ready. In a chain the
-    // next operation would wait for it on the stream, and hide that.
-    SECTION("a softmax of 2^25 elements, one MTL5 kernel") {
-        const auto X = copy_to<dev>(filled(4096, 8192, 41));
-        fmat<dev> Y(4096, 8192);
-        row_softmax(X, Y);   // compiles the kernel
-        const hmat want = to_host(Y);
-        fmat<dev> Y2(4096, 8192);
-        CHECK(busy_once([&] {
-            strm s;
-            row_softmax(X, Y2, s);
-            const bool busy = !s.ready();
-            s.wait();
-            check_same(to_host(Y2), want, 0.0);
-            return busy;
-        }));
-    }
-    SECTION("a 2048 x 2048 gemm, the vendor library's") {
-        const std::size_t n = 2048;
-        const auto A = copy_to<dev>(filled(n, n, 42)), B = copy_to<dev>(filled(n, n, 43));
-        fmat<dev> C(n, n), C2(n, n);
-        mult(A, B, C);   // initializes the library
-        const hmat want = to_host(C);
-        CHECK(busy_once([&] {
-            strm s;
-            mult(A, B, C2, s);   // the stream's first gemm makes its handle, then enqueues
-            const bool busy = !s.ready();
-            s.wait();
-            check_same(to_host(C2), want, 1e-5);
-            return busy;
-        }));
-    }
+    // Each operation runs once on the stream first, so its kernels are
+    // compiled and the stream's library handle made outside the capture.
+    const auto X = copy_to<dev>(filled(64, 96, 41)), B = copy_to<dev>(filled(96, 32, 42));
+    const auto g = copy_to<dev>(filled_vec(96, 43, 0.5f, 1.5f));
+    fmat<dev> Y(64, 96), C(64, 32);
+    strm s;
+    const auto on_stream = [&](auto&& enqueue) {
+        enqueue();
+        s.wait();
+        return stream_backend::captured_nodes(s.native_handle(), enqueue);
+    };
+    CHECK(on_stream([&] { row_softmax(X, Y, s); }) >= 1);             // an MTL5 kernel
+    CHECK(on_stream([&] { row_rms_norm(X, g, Y, 1e-6f, s); }) >= 1);  // another
+    CHECK(on_stream([&] { mult(X, B, C, s); }) >= 1);                 // the vendor library's gemm
+    CHECK(on_stream([&] { copy(X, Y, s); }) >= 1);                    // a device copy
 }
 
 TEST_CASE("an operation on a stream that takes the host path waits for the stream's earlier work (#1136)",

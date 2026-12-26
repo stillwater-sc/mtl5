@@ -12,8 +12,10 @@
 // temporaries, which wait for stream::wait(). Operations on one stream run in
 // order. Until wait() returns, the host must not read or write their operands,
 // host operands included, and every operand must outlive it. An enqueueing
-// error throws at the call; an error in the work throws from wait(). A stream
-// is used by one thread at a time.
+// error throws at the call. An error in the work throws from wait(), or
+// sooner, from a later call: CUDA and HIP report an earlier asynchronous
+// error at the next call that checks. A stream is used by one thread at a
+// time.
 //
 // An operation whose operands take the host path (a pinned operand, a type
 // the backend does not take) first waits for the stream, so that it reads
