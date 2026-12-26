@@ -87,10 +87,18 @@ struct cuda {
     /// may be pending on one, which would share its workspace: each stream
     /// has its own, made by cuda.hpp on first use and destroyed with the
     /// stream through release_libraries.
+    ///
+    /// Device memory a scope allocates comes from the device's stream-ordered
+    /// pool where it has one (pools): cudaMallocAsync on the stream, and freed
+    /// by cudaFreeAsync on it, which waits for no other work. Shared memory,
+    /// and device memory without a pool, wait in pending for wait(), whose
+    /// cudaFree synchronizes the whole device.
     struct stream_state {
         cudaStream_t       handle = nullptr;
         int                device = 0;
+        bool               pools  = false;
         std::vector<void*> pending;
+        std::vector<void*> ordered;   // from cudaMallocAsync on this stream, not yet freed
         void*              blas   = nullptr;
         void*              solver = nullptr;
         void (*release_libraries)(stream_state&) noexcept = nullptr;
@@ -116,6 +124,13 @@ struct cuda {
     static void release(void* p) noexcept {
         if (p == nullptr) return;
         if (stream_state* s = enqueue_target()) {
+            for (std::size_t i = 0; i < s->ordered.size(); ++i)
+                if (s->ordered[i] == p) {   // stream-ordered: freed on the stream, after its work
+                    s->ordered.erase(s->ordered.begin() + static_cast<std::ptrdiff_t>(i));
+                    if (cudaFreeAsync(p, s->handle) == cudaSuccess) return;
+                    (void)cudaGetLastError();
+                    break;                      // not freed: wait for wait(), as other memory does
+                }
             try {
                 s->pending.push_back(p);
                 return;
@@ -126,10 +141,25 @@ struct cuda {
         (void)cudaFree(p);
     }
 
+    /// bytes of uninitialized device memory, for a backend's scratch: from the
+    /// stream's pool inside a scope where the device has one, else cudaMalloc.
+    /// Freed by release().
+    [[nodiscard]] static void* allocate_raw(std::size_t bytes) {
+        if (bytes == 0) return nullptr;
+        void* p = nullptr;
+        const cudaError_t rc = raw_alloc(&p, bytes);
+        if (rc == cudaErrorMemoryAllocation) {
+            (void)cudaGetLastError();
+            throw std::bad_alloc();
+        }
+        check(rc, "allocation");
+        return p;
+    }
+
     template <typename T>
         requires ::mtl::detail::zero_fill_is_value_init_v<T>
     [[nodiscard]] static T* allocate_device(std::size_t n) {
-        return allocate<T>(n, [](void** p, std::size_t b) { return cudaMalloc(p, b); }, false);
+        return allocate<T>(n, [](void** p, std::size_t b) { return raw_alloc(p, b); }, false);
     }
     template <typename T> static void deallocate_device(T* p, std::size_t) noexcept { release(p); }
 
@@ -182,6 +212,22 @@ struct cuda {
     }
 
 private:
+    /// Device memory: from the current stream's pool, recorded so release()
+    /// frees it on the stream, or from cudaMalloc.
+    static cudaError_t raw_alloc(void** p, std::size_t bytes) {
+        if (stream_state* s = enqueue_target(); s != nullptr && s->pools) {
+            try {
+                s->ordered.reserve(s->ordered.size() + 1);   // room first, so a recorded pointer is never lost
+            } catch (...) {
+                return cudaMalloc(p, bytes);
+            }
+            const cudaError_t rc = cudaMallocAsync(p, bytes, s->handle);
+            if (rc == cudaSuccess) s->ordered.push_back(*p);
+            return rc;
+        }
+        return cudaMalloc(p, bytes);
+    }
+
     /// n zero-filled elements from alloc (any of the three), nullptr for n == 0.
     /// Zero bytes are T{} for the types the allocators accept (zero_fill.hpp).
     /// CUDA's allocations are aligned to at least 256 bytes. A failure to find
@@ -215,7 +261,7 @@ private:
             if (z == cudaSuccess) z = cudaDeviceSynchronize();
         }
         if (z != cudaSuccess) {
-            (void)cudaFree(p);
+            release(p);
             check(z, "zero fill");
         }
         return static_cast<T*>(p);
@@ -249,6 +295,12 @@ public:
 
     stream() {
         runtime::cuda::check(cudaGetDevice(&s_.device), "cudaGetDevice");
+        int pools = 0;
+        if (cudaDeviceGetAttribute(&pools, cudaDevAttrMemoryPoolsSupported, s_.device) != cudaSuccess) {
+            (void)cudaGetLastError();
+            pools = 0;
+        }
+        s_.pools = pools != 0;
         runtime::cuda::check(cudaStreamCreate(&s_.handle), "cudaStreamCreate");
     }
     stream(const stream&)            = delete;
@@ -287,6 +339,8 @@ public:
     }
 
     /// The temporaries that wait() will free.
+    /// The frees waiting for wait(): shared memory's, and device memory's
+    /// where the device has no stream-ordered pool.
     [[nodiscard]] std::size_t pending_frees() const noexcept { return s_.pending.size(); }
     /// The CUDA stream, for the caller's own kernels, ordered with MTL5's.
     [[nodiscard]] cudaStream_t native_handle() const noexcept { return s_.handle; }
@@ -320,9 +374,13 @@ public:
     };
 
 private:
+    // After the stream's wait: frees what waited for it. A stream-ordered
+    // allocation still recorded outlived its call (an operand the call
+    // resized, say); its owner frees it, by cudaFree, which takes pool memory too.
     void free_pending() noexcept {
         for (void* p : s_.pending) (void)cudaFree(p);
         s_.pending.clear();
+        s_.ordered.clear();
     }
 
     runtime::cuda::stream_state s_;

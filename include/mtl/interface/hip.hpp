@@ -197,7 +197,7 @@ template <typename T>
 struct scratch {
     T* p = nullptr;
     explicit scratch(std::size_t n) {
-        if (n != 0) runtime::hip::check(hipMalloc(reinterpret_cast<void**>(&p), n * sizeof(T)), "scratch");
+        if (n != 0) p = static_cast<T*>(runtime::hip::allocate_raw(n * sizeof(T)));
     }
     scratch(const scratch&) = delete;
     scratch& operator=(const scratch&) = delete;
@@ -454,7 +454,7 @@ inline rocblas_operation flip(rocblas_operation op) { return op == rocblas_opera
 // Device memory for the batched call's pointer arrays, freed on every path.
 struct device_array {
     void* p = nullptr;
-    explicit device_array(std::size_t bytes) { runtime::hip::check(hipMalloc(&p, bytes), "mult_batched"); }
+    explicit device_array(std::size_t bytes) { p = runtime::hip::allocate_raw(bytes); }
     ~device_array() { runtime::hip::release(p); }
     device_array(const device_array&)            = delete;
     device_array& operator=(const device_array&) = delete;

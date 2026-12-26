@@ -223,7 +223,7 @@ template <typename T>
 struct scratch {
     T* p = nullptr;
     explicit scratch(std::size_t n) {
-        if (n != 0) runtime::cuda::check(cudaMalloc(reinterpret_cast<void**>(&p), n * sizeof(T)), "scratch");
+        if (n != 0) p = static_cast<T*>(runtime::cuda::allocate_raw(n * sizeof(T)));
     }
     scratch(const scratch&) = delete;
     scratch& operator=(const scratch&) = delete;
@@ -571,7 +571,7 @@ inline cublasOperation_t flip(cublasOperation_t op) { return op == CUBLAS_OP_N ?
 // Device memory for the batched call's pointer arrays, freed on every path.
 struct device_array {
     void* p = nullptr;
-    explicit device_array(std::size_t bytes) { runtime::cuda::check(cudaMalloc(&p, bytes), "mult_batched"); }
+    explicit device_array(std::size_t bytes) { p = runtime::cuda::allocate_raw(bytes); }
     ~device_array() { runtime::cuda::release(p); }
     device_array(const device_array&)            = delete;
     device_array& operator=(const device_array&) = delete;

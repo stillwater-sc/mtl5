@@ -343,18 +343,64 @@ TEST_CASE("a temporary an operation on a stream needs lives until the stream's w
     using namespace stream_cases;
     stream_backend::require_device();
     // C = C * B goes through a temporary, as C shares storage with an
-    // operand; its device memory is freed by wait(), not by the call.
+    // operand. The call frees it on the stream, where the device has a
+    // stream-ordered pool, or else leaves it to wait(): either way it
+    // outlives its work, and wait() leaves nothing pending.
     const hmat HA = filled(64, 64, 31), HB = filled(64, 64, 32);
+    strm s;
+    CHECK(s.pending_frees() == 0);
     const auto B = copy_to<dev>(HB);
     auto       C1 = copy_to<dev>(HA);
     auto       C2 = copy_to<dev>(HA);
     mult(C1, B, C1);
-    strm s;
-    CHECK(s.pending_frees() == 0);
     mult(C2, B, C2, s);
-    CHECK(s.pending_frees() >= 1);
     s.wait();
     CHECK(s.pending_frees() == 0);
+    check_same(to_host(C2), to_host(C1), 1e-5);
+
+    const auto Bs = copy_to<shrd>(HB);
+    auto       Cs1 = copy_to<shrd>(HA);
+    auto       Cs2 = copy_to<shrd>(HA);
+    mult(Cs1, Bs, Cs1);
+    mult(Cs2, Bs, Cs2, s);
+    s.wait();
+    CHECK(s.pending_frees() == 0);
+    check_same(to_host(Cs2), to_host(Cs1), 1e-5);
+}
+
+// An operand of another runtime than the stream's is refused at compile
+// time: that runtime's work would go on its own default stream.
+namespace stream_cases::mismatch {
+struct other_runtime {};
+struct other_space {
+    using runtime = other_runtime;
+};
+struct other_operand {
+    using memory_space = other_space;
+};
+static_assert(::mtl::detail::fits_stream_v<stream_backend::rt, fmat<dev>, fvec<dev>, hmat, hvec>);
+static_assert(!::mtl::detail::fits_stream_v<stream_backend::rt, fmat<dev>, other_operand>);
+static_assert(!::mtl::detail::fits_stream_v<other_runtime, fmat<dev>>);
+} // namespace stream_cases::mismatch
+
+TEST_CASE("waiting for a stream does not wait for another stream's work (#1136)", "[stream][1136]" STREAM_TAG) {
+    using namespace stream_cases;
+    stream_backend::require_device();
+    // s1's temporaries are freed in its wait() or on s1; neither may wait
+    // for the whole device, where s2 is held behind a gate.
+    const hmat HA = filled(64, 64, 33), HB = filled(64, 64, 34);
+    const auto B = copy_to<dev>(HB);
+    auto       C1 = copy_to<dev>(HA);
+    auto       C2 = copy_to<dev>(HA);
+    mult(C1, B, C1);
+    strm s2;
+    strm s1;
+    {
+        const gate held(s2);
+        mult(C2, B, C2, s1);
+        s1.wait();
+        CHECK_FALSE(held.fired());
+    }
     check_same(to_host(C2), to_host(C1), 1e-5);
 }
 

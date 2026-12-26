@@ -4,9 +4,12 @@
 // which faults on the device and leaves the process's HIP context unusable,
 // so this test has an executable of its own. It skips itself without a
 // HIP device, unless MTL5_REQUIRE_HIP is set, and on HIP before 7.0, which
-// aborts the process on such a fault. With HIP's core dumps enabled it would
-// abort there too: run it without them.
+// aborts the process on such a fault. Later HIP aborts too while core dumps
+// are enabled, so on Linux the test turns them off for its process.
 #include <atomic>
+#if defined(__linux__)
+#include <sys/resource.h>
+#endif
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -43,6 +46,12 @@ TEST_CASE("an error in a stream's work throws from wait(), not from the call (#1
     int version = 0;
     rt::check(hipRuntimeGetVersion(&version), "hipRuntimeGetVersion");
     if (version < 70000000) SKIP("HIP before 7.0 aborts on a kernel fault (runtime " << version << ")");
+#if defined(__linux__)
+    // From 7.0 on, HIP aborts on such a fault only while core dumps are on:
+    // turn them off for this process.
+    const rlimit no_core{0, 0};
+    if (setrlimit(RLIMIT_CORE, &no_core) != 0) SKIP("cannot turn off core dumps");
+#endif
     fmat C(64, 64), Y(64, 64);
     fmat bad(64, 64, reinterpret_cast<float*>(std::uintptr_t{0x1000}));   // a view of no allocation
     row_softmax(C, C);   // compiles the softmax kernel, so the stream's call only enqueues
