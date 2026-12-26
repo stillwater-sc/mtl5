@@ -68,9 +68,33 @@ auto C = mtl::to_host(dC);               // back
 - **Placement follows the operands.** A call whose operands are all in Metal memory (device or shared, mixed) runs on the GPU, with two exceptions, both under Factorizations: with LAPACK linked, `cholesky_factor` of a matrix of order below `cholesky_gpu_min_order` runs on the CPU; and a factorization that MPS reports as failed, or whose factor has a pivot the host would reject, is redone by the host routine. The dispatch trace counts these calls as `gemm_metal`, `gemv_metal`, `getrf_metal`, `getrs_metal`, `potrf_metal`, `potrs_metal` and `row_reduce_metal`, whichever processor finishes them. Only the LAPACK hand-off of `cholesky_factor` also counts as `potrf_metal_host`; a host routine redoing a failed factorization counts nothing extra.
 - **Orientation is free.** MPS reads row-major matrices; a column-major operand is its stored transpose, and the backend passes MPS the transpose flags that give the right product.
 - **Aliasing.** A result that shares a buffer with an operand is computed through a temporary, as the host kernels do.
-- **Synchronous.** Each call waits for its command buffer, as phase 1 of the design promises. Streams come later.
+- **Synchronous.** Each call waits for its command buffer, as phase 1 of the design promises. A call given a stream commits its command buffers and returns: see *Streams* below.
 - **A long row in the row norms, softmax and reductions** (#1174). One threadgroup a row left most of the GPU idle: a layer norm of 2^25 took 640 ms on the M2. A row longer than 8 * 1024 now runs the `_split` kernels, a threadgroup per block, all passes in one compute encoder: 10.9 ms for that layer norm, 6.2 for the softmax, 1.7 for the row sum. On the M2, 8 * 1024 was the fastest block for one row of 2^14 to 2^25 and for 8 to 512 rows of 2^14 to 2^16, apart from 128 or 256 rows of 2^14 (at most 0.3 ms slower). `mtl5_metal_set_row_block` sets the block and `mtl5_metal_row_split_runs` counts the split runs, for tests.
 - **The default accumulator only.** MPS does not form each entry as one reduction, so a call with a non-void `Accumulator` (mixed-precision reductions, #585) does not reach it. On operands in shared memory it takes the host routine. Operands in device memory have no such overload, so the call does not compile: copy them to host-accessible memory first.
+
+## Streams
+
+A `mtl::device::stream<mtl::runtime::metal>` (#1136) lets a sequence of operations wait once, at its end, as on CUDA and HIP:
+
+```cpp
+#include <mtl/mtl.hpp>
+#include <mtl/interface/metal.hpp>
+
+mtl::device::stream<mtl::runtime::metal> s;   // a command queue of its own
+mtl::mult(W, X, Y, s);                        // commits, returns at once
+mtl::row_rms_norm(Y, gamma, Z, eps, s);       // runs after the mult
+s.wait();                                     // one synchronization
+```
+
+- **The operations that take one** are those of `include/mtl/device/stream.hpp`, as on CUDA: `mult` (gemm and gemv, dense or block-quantized), `row_softmax`, `row_layer_norm`, `row_rms_norm`, `epilogue`, `glu`, `bias_add`, `residual_add`, `residual_mul`, and `copy`.
+- **A queue of its own.** A stream is an `MTLCommandQueue`. Inside a stream's scope the Metal layer (`src/mtl5_metal.mm`) commits each command buffer to that queue without waiting. Command buffers on one queue run in the order they were committed, so the operations run in order, and `wait()` waits for the last one and checks that none failed. `native_handle()` gives the queue, for the caller's own command buffers.
+- **Order and access.** Until `wait()` returns, the host must not touch the operations' operands, and every operand must outlive it. `ready()` says whether `wait()` would return at once. A stream is used by one thread at a time.
+- **Temporaries.** A command buffer retains the buffers it uses, so an operation's temporaries are released as it returns, and nothing waits for `wait()`: `pending_frees()` is always 0. No wait depends on another stream's work.
+- **Copies.** A copy from host memory into device (private) memory copies the host bytes into a staging buffer at the call, so the host memory is free when the call returns, then blits them in order on the stream. A copy between a device-memory buffer and another buffer, device or shared, is a blit on the stream. A copy between two host-accessible spaces, such as host memory and shared memory, or two shared buffers, takes the host path: it waits for the stream, then copies at once. So does a copy to host memory, and a transfer of a range that is not a whole number of four-byte words, which goes through the host.
+- **Factorizations** called inside a stream's scope, which the stream overloads never do, wait for the stream first: they read their pivots, diagonal and status on the host.
+- **Errors.** An error in committing throws at the call. A failed command buffer throws `std::runtime_error` from `wait()`, or from a later call that waits for the stream, such as a copy to the host.
+- **What still waits.** The overloads without a stream wait, as before, and the factorizations and solves have no stream overloads. An operation whose operands take the host path, such as a product with a host-memory operand, waits for the stream first, then runs on the host before the call returns.
+- **Tests.** `test_metal_stream.cpp` runs the shared cases of `tests/unit/device/stream_cases.hpp`. Metal has no stream capture: the test counts the command buffers committed to the stream and to the shared queue (`mtl5_metal_stream_commits`, `mtl5_metal_shared_commits`). Its gate is a command buffer that waits on an `MTLSharedEvent`, which a thread signals when the test opens it. Metal has no fault to provoke, so it has no error test.
 
 ## Factorizations
 
@@ -101,4 +125,4 @@ GitHub's hosted macOS runners expose a paravirtual Metal device that MPS support
 ## Not done yet
 
 - **Several right-hand sides.** The MPS solves take a matrix of them; the MTL5 calls solve one vector at a time.
-- **Streams** (`stream<runtime::metal>`), and the other operations: QR, eigenvalues and the SVD have no MPS kernel and would need MTL5's own.
+- **The other operations:** QR, eigenvalues and the SVD have no MPS kernel and would need MTL5's own.
