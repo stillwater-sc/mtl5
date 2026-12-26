@@ -1552,7 +1552,15 @@ struct recorder {
             fences.push_back(f);
             VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
             begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-            if (VkResult r = vkBeginCommandBuffer(cb, &begin); r != VK_SUCCESS) return fail_vk(r, what);
+            if (VkResult r = vkBeginCommandBuffer(cb, &begin); r != VK_SUCCESS) {
+                // Not kept: a later submission would count its fence, which
+                // nothing signals, among those its waits wait for.
+                cbs.pop_back();
+                fences.pop_back();
+                vkDestroyFence(c.device, f, nullptr);
+                vkFreeCommandBuffers(c.device, c.pool, 1, &cb);
+                return fail_vk(r, what);
+            }
             open              = true;
             flops             = 0;
             timed_before_open = dispatches.size();
@@ -3010,8 +3018,12 @@ int mtl5_vulkan_stream_ready(const void* stream) {
     std::lock_guard<std::mutex> lock(ctx().mutex);
     const recorder& r = *s.rec;
     if (r.open) return 0;
-    for (std::size_t i = r.waited; i < r.submitted; ++i)
-        if (vkGetFenceStatus(ctx().device, r.fences[i]) == VK_NOT_READY) return 0;
+    // Done only when each fence is signaled, or the device lost; a failed
+    // query establishes nothing, and wait() reports what it finds.
+    for (std::size_t i = r.waited; i < r.submitted; ++i) {
+        const VkResult st = vkGetFenceStatus(ctx().device, r.fences[i]);
+        if (st != VK_SUCCESS && st != VK_ERROR_DEVICE_LOST) return 0;
+    }
     return 1;
 }
 
