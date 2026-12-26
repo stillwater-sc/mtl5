@@ -420,6 +420,10 @@ struct context {
     VkPipeline                       addrows_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 blockaddrows_layout = VK_NULL_HANDLE;
     VkPipeline                       blockaddrows_pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout                 addrows_inplace_layout = VK_NULL_HANDLE;
+    VkPipeline                       addrows_inplace_pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout                 blockaddrows_inplace_layout = VK_NULL_HANDLE;
+    VkPipeline                       blockaddrows_inplace_pipeline = VK_NULL_HANDLE;
     VkPipeline                       epilogue_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 trsm_layout = VK_NULL_HANDLE;
     VkPipeline                       trsm_pipeline = VK_NULL_HANDLE;
@@ -822,6 +826,15 @@ std::string context::init() {
                                       sizeof(blockaddrows_shape), blockaddrows_layout, blockaddrows_pipeline);
         !e.empty())
         return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_saddrows_inplace_spv, sizeof(mtl5_vulkan_saddrows_inplace_spv),
+                                      sizeof(addrows_shape), addrows_inplace_layout, addrows_inplace_pipeline);
+        !e.empty())
+        return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_sblockaddrows_inplace_spv,
+                                      sizeof(mtl5_vulkan_sblockaddrows_inplace_spv), sizeof(blockaddrows_shape),
+                                      blockaddrows_inplace_layout, blockaddrows_inplace_pipeline);
+        !e.empty())
+        return e;
     return {};
 }
 
@@ -854,6 +867,8 @@ void context::teardown() {
         vkDestroyPipeline(device, pixelshuffle_pipeline, nullptr);
         vkDestroyPipeline(device, addrows_pipeline, nullptr);
         vkDestroyPipeline(device, blockaddrows_pipeline, nullptr);
+        vkDestroyPipeline(device, addrows_inplace_pipeline, nullptr);
+        vkDestroyPipeline(device, blockaddrows_inplace_pipeline, nullptr);
         for (auto& row : gemm_pipeline)
             for (VkPipeline p : row) vkDestroyPipeline(device, p, nullptr);
         vkDestroyPipelineLayout(device, gemv_layout, nullptr);
@@ -880,6 +895,8 @@ void context::teardown() {
         vkDestroyPipelineLayout(device, pixelshuffle_layout, nullptr);
         vkDestroyPipelineLayout(device, addrows_layout, nullptr);
         vkDestroyPipelineLayout(device, blockaddrows_layout, nullptr);
+        vkDestroyPipelineLayout(device, addrows_inplace_layout, nullptr);
+        vkDestroyPipelineLayout(device, blockaddrows_inplace_layout, nullptr);
         for (auto& row : gemm_layout)
             for (VkPipelineLayout l : row) vkDestroyPipelineLayout(device, l, nullptr);
         vkDestroyQueryPool(device, call_queries, nullptr);
@@ -938,6 +955,10 @@ void context::teardown() {
     addrows_layout           = VK_NULL_HANDLE;
     blockaddrows_pipeline    = VK_NULL_HANDLE;
     blockaddrows_layout      = VK_NULL_HANDLE;
+    addrows_inplace_pipeline      = VK_NULL_HANDLE;
+    addrows_inplace_layout        = VK_NULL_HANDLE;
+    blockaddrows_inplace_pipeline = VK_NULL_HANDLE;
+    blockaddrows_inplace_layout   = VK_NULL_HANDLE;
     trsm_pipeline  = VK_NULL_HANDLE;
     trsm_layout    = VK_NULL_HANDLE;
     for (int i = 0; i < 2; ++i)
@@ -1215,7 +1236,8 @@ struct host_scope {
 /// 5 strsm.comp, 6 srowreduce.comp, 7 srowsoftmax.comp, 8 srownorm.comp,
 /// 9 sepilogue.comp, 10 sblockgemv.comp, 11 sblockgemm.comp, 12 sblockgather.comp,
 /// 13 srope.comp, 14 skvappend.comp, 15 sattention.comp, 16 sgemmfew.comp,
-/// 17 spixelshuffle.comp, 18 saddrows.comp, 19 sblockgather.comp with ADD_ROWS.
+/// 17 spixelshuffle.comp, 18 saddrows.comp (either variant), 19 sblockgather.comp
+/// with ADD_ROWS (either variant).
 int kernel_of(VkPipeline pipeline);
 
 /// Adds the time between two timestamps to the totals of `kernel` in `ph`.
@@ -1763,8 +1785,8 @@ int kernel_of(VkPipeline pipeline) {
     if (pipeline == c.attention_pipeline) return 15;
     if (pipeline == c.few_pipeline[0] || pipeline == c.few_pipeline[1]) return 16;
     if (pipeline == c.pixelshuffle_pipeline) return 17;
-    if (pipeline == c.addrows_pipeline) return 18;
-    if (pipeline == c.blockaddrows_pipeline) return 19;
+    if (pipeline == c.addrows_pipeline || pipeline == c.addrows_inplace_pipeline) return 18;
+    if (pipeline == c.blockaddrows_pipeline || pipeline == c.blockaddrows_inplace_pipeline) return 19;
     return 5;   // strsm.comp, the only other
 }
 
@@ -3175,7 +3197,8 @@ int mtl5_vulkan_spixel_shuffle(std::size_t m, std::size_t n, int x_col_major, co
 
 /// y(i, j) = x(i, j) + t(i, j) for the m x n x and y, inside saddrows.comp
 /// (#1148): t has t_rows >= m rows. Offsets are in bytes; y may be x or t,
-/// and must not overlap them otherwise.
+/// but not both, and runs saddrows_inplace then; it must not overlap them
+/// otherwise.
 int mtl5_vulkan_sadd_rows(std::size_t m, std::size_t n, int x_col_major, const void* x, std::size_t x_off,
                           std::size_t t_rows, int t_col_major, const void* t, std::size_t t_off, int y_col_major,
                           void* y, std::size_t y_off) {
@@ -3198,11 +3221,26 @@ int mtl5_vulkan_sadd_rows(std::size_t m, std::size_t n, int x_col_major, const v
     strides(x_col_major != 0, x_col_major != 0 ? m : n, x_rs, x_cs);
     strides(t_col_major != 0, t_col_major != 0 ? t_rows : n, t_rs, t_cs);
     strides(y_col_major != 0, y_col_major != 0 ? m : n, y_rs, y_cs);
-    addrows_shape shape{u32(m),         u32(n),    u32(x_off / 4), u32(x_rs), u32(x_cs), u32(t_off / 4),
-                        u32(t_rs),      u32(t_cs), u32(y_off / 4), u32(y_rs), u32(y_cs), u32(y_col_major != 0)};
-    const operand ops[3] = {operand_of({alloc_of(x), x_off / 4, x_rs, x_cs}, m, n, &shape.x_off),
-                            operand_of({alloc_of(t), t_off / 4, t_rs, t_cs}, m, n, &shape.t_off),
-                            operand_of({alloc_of(y), y_off / 4, y_rs, y_cs}, m, n, &shape.y_off)};
+    // y the same elements as x, or as t: saddrows_inplace, which reads y
+    // through binding 2 and the other operand through binding 1, at t's
+    // offset and strides. Binding 0 is not read then.
+    const bool y_is_x = x == y && x_off == y_off && x_col_major == y_col_major;
+    const bool y_is_t = t == y && t_off == y_off && t_col_major == y_col_major && (t_col_major == 0 || t_rows == m);
+    if (y_is_x && y_is_t) return fail(unsupported, std::string(what) + ": y is both x and t");
+    const void*       o     = y_is_t ? x : t;
+    const std::size_t o_off = y_is_t ? x_off : t_off, o_rs = y_is_t ? x_rs : t_rs, o_cs = y_is_t ? x_cs : t_cs;
+    addrows_shape shape{u32(m),         u32(n),    u32(x_off / 4), u32(x_rs), u32(x_cs), u32(o_off / 4),
+                        u32(o_rs),      u32(o_cs), u32(y_off / 4), u32(y_rs), u32(y_cs), u32(y_col_major != 0)};
+    const operand y_op = operand_of({alloc_of(y), y_off / 4, y_rs, y_cs}, m, n, &shape.y_off);
+    const operand o_op = operand_of({alloc_of(o), o_off / 4, o_rs, o_cs}, m, n, &shape.t_off);
+    if (y_is_x || y_is_t) {
+        operand unused = o_op;   // binding 0 is not read: the other operand again, no offset to rebase
+        unused.off     = nullptr;
+        const operand ops[3] = {unused, o_op, y_op};
+        return dispatch_locked(ctx().addrows_inplace_pipeline, ctx().addrows_inplace_layout, ops, &shape, sizeof shape,
+                               static_cast<std::uint32_t>(groups), 1, what);
+    }
+    const operand ops[3] = {operand_of({alloc_of(x), x_off / 4, x_rs, x_cs}, m, n, &shape.x_off), o_op, y_op};
     return dispatch_locked(ctx().addrows_pipeline, ctx().addrows_layout, ops, &shape, sizeof shape,
                            static_cast<std::uint32_t>(groups), 1, what);
 }
@@ -3235,9 +3273,18 @@ int mtl5_vulkan_sblock_add_rows(int scheme, std::size_t m, std::size_t cols, std
     strides(y_col_major != 0, y_col_major != 0 ? m : cols, y_rs, y_cs);
     blockaddrows_shape shape{u32(scheme),    u32(m),    u32(cols),         u32(row_bytes), u32(w_off / 4), u32(x_off / 4),
                              u32(y_off / 4), u32(y_rs), u32(y_cs),         u32(x_rs),      u32(x_cs)};
-    const operand ops[3] = {operand_of({alloc_of(w), w_off / 4, 0, 1}, 1, (bytes + 3) / 4, &shape.w_off),
-                            operand_of({alloc_of(x), x_off / 4, x_rs, x_cs}, m, cols, &shape.x_off),
-                            operand_of({alloc_of(y), y_off / 4, y_rs, y_cs}, m, cols, &shape.y_off)};
+    const operand w_op = operand_of({alloc_of(w), w_off / 4, 0, 1}, 1, (bytes + 3) / 4, &shape.w_off);
+    const operand y_op = operand_of({alloc_of(y), y_off / 4, y_rs, y_cs}, m, cols, &shape.y_off);
+    if (x == y && x_off == y_off && x_col_major == y_col_major) {
+        // Y the same elements as X: the INPLACE build reads X through binding
+        // 2, and binding 1 is not read: W again, no offset to rebase.
+        operand unused = w_op;
+        unused.off     = nullptr;
+        const operand ops[3] = {w_op, unused, y_op};
+        return dispatch_locked(ctx().blockaddrows_inplace_pipeline, ctx().blockaddrows_inplace_layout, ops, &shape,
+                               sizeof shape, u32(gx), 1, what);
+    }
+    const operand ops[3] = {w_op, operand_of({alloc_of(x), x_off / 4, x_rs, x_cs}, m, cols, &shape.x_off), y_op};
     return dispatch_locked(ctx().blockaddrows_pipeline, ctx().blockaddrows_layout, ops, &shape, sizeof shape, u32(gx),
                            1, what);
 }

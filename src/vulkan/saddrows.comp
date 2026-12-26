@@ -5,16 +5,26 @@
 //
 // x and y are m x n, t has at least m rows; each is addressed by an element
 // offset and a row and a column stride (see sgemm.comp). x is binding 0, t
-// binding 1, both read only; y is binding 2. y may be x or t: each element
-// is read before it is written, by its own invocation.
+// binding 1, both read only; y is binding 2, and overlaps neither. Built
+// with INPLACE (saddrows_inplace), for y the same elements as x or as t,
+// since SPIR-V assumes that bindings do not alias: y = y + the other
+// operand, which takes t's binding, offset and strides; binding 0 is not
+// read. Each element is read and then written by the same invocation, and
+// the sum is the same either way round.
 //
 // One invocation an element of y, in a grid-stride loop in y's storage order
 // (y_col_major), so that neighbouring invocations write neighbouring words.
 layout(local_size_x = 128) in;
 
+#ifndef INPLACE
 layout(std430, set = 0, binding = 0) readonly buffer X_ { float xv[]; };
+#endif
 layout(std430, set = 0, binding = 1) readonly buffer T_ { float tv[]; };
+#ifdef INPLACE
 layout(std430, set = 0, binding = 2) buffer Y_ { float yv[]; };
+#else
+layout(std430, set = 0, binding = 2) writeonly buffer Y_ { float yv[]; };
+#endif
 
 layout(push_constant) uniform Shape {
     uint m, n;
@@ -27,6 +37,11 @@ void main() {
     const uint total = p.m * p.n, step = gl_NumWorkGroups.x * 128u;
     for (uint k = gl_GlobalInvocationID.x; k < total; k += step) {
         const uint i = p.y_col_major != 0u ? k % p.m : k / p.n, j = p.y_col_major != 0u ? k / p.m : k % p.n;
+#ifdef INPLACE
+        const uint at = p.y_off + i * p.y_rs + j * p.y_cs;
+        yv[at] = yv[at] + tv[p.t_off + i * p.t_rs + j * p.t_cs];
+#else
         yv[p.y_off + i * p.y_rs + j * p.y_cs] = xv[p.x_off + i * p.x_rs + j * p.x_cs] + tv[p.t_off + i * p.t_rs + j * p.t_cs];
+#endif
     }
 }

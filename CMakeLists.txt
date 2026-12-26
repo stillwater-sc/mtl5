@@ -792,7 +792,7 @@ if(MTL5_WITH_VULKAN)
     find_package(Vulkan REQUIRED COMPONENTS glslc)
     set(_mtl5_vk_dir "${CMAKE_CURRENT_BINARY_DIR}/mtl5_vulkan")
     set(_mtl5_vk_spv "")
-    # Each entry is <embedded name>:<source>[:<macro>]. The sgemm shaders are
+    # Each entry is <embedded name>:<source>[:<macro>...]. The sgemm shaders are
     # also built with ACCUMULATE, for the later parts of a long inner index,
     # and with UPDATE (C += A * B), for the factorizations' trailing updates.
     # saxpy2d, srowperm and strsm serve the blocked LU and Cholesky; srowreduce is
@@ -816,15 +816,19 @@ if(MTL5_WITH_VULKAN)
                   srownorm_split:srownorm_split srowsoftmax_split:srowsoftmax_split srowreduce_split:srowreduce_split
                   sepilogue:sepilogue sblockgemv:sblockgemv sblockgemm:sblockgemm sblockgather:sblockgather srope:srope
                   skvappend:skvappend sattention:sattention spixelshuffle:spixelshuffle
-                  saddrows:saddrows sblockaddrows:sblockgather:ADD_ROWS)
+                  saddrows:saddrows saddrows_inplace:saddrows:INPLACE sblockaddrows:sblockgather:ADD_ROWS
+                  sblockaddrows_inplace:sblockgather:ADD_ROWS:INPLACE)
         string(REPLACE ":" ";" _parts "${entry}")
         list(GET _parts 0 _name)
         list(GET _parts 1 shader)
         set(_defs "")
         list(LENGTH _parts _n)
         if(_n GREATER 2)
-            list(GET _parts 2 _macro)
-            set(_defs "-D${_macro}")
+            # Every part after the source is a macro (sblockaddrows_inplace has two).
+            list(SUBLIST _parts 2 -1 _macros)
+            foreach(_macro IN LISTS _macros)
+                list(APPEND _defs "-D${_macro}")
+            endforeach()
         endif()
         set(_src "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/${shader}.comp")
         set(_spv "${_mtl5_vk_dir}/${_name}.spv")

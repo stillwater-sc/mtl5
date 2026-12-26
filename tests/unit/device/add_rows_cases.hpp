@@ -151,13 +151,23 @@ TEMPLATE_LIST_TEST_CASE("add_rows on the device: Y = X, a Y over the table, and 
     const auto HT = filled<V, tag::row_major>(m, n, -300);
     mat_in<V, memory_space::host, tag::row_major> want(m, n);
     add_rows(HX, HT, want);
-    // In place: each element read before it is written.
+    // In place, into X and into the table (Metal and Vulkan run kernels over
+    // the one buffer: separate arguments may not alias), and into both.
     auto X = copy_to<dev>(HX);
     const auto T = copy_to<dev>(HT);
     dt::reset();
     add_rows(X, T, X);
     CHECK(dt::count(add_rows_backend::path) == 1);
     CHECK(mismatches(to_host(X), want) == 0);
+    const auto X1 = copy_to<dev>(HX);
+    auto T1 = copy_to<dev>(HT);
+    add_rows(X1, T1, T1);
+    CHECK(mismatches(to_host(T1), want) == 0);
+    auto B = copy_to<dev>(HX);
+    add_rows(B, B, B);
+    mat_in<V, memory_space::host, tag::row_major> twice(m, n);
+    add_rows(HX, HX, twice);
+    CHECK(mismatches(to_host(B), twice) == 0);
     // A column-major Y over the row-major table's buffer: written in place,
     // Y(1, 0) would change T(0, 1) before it is read.
     auto X2 = copy_to<dev>(HX);

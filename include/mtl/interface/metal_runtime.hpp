@@ -76,8 +76,8 @@ int         mtl5_metal_spixel_shuffle(std::size_t m, std::size_t n, int x_col_ma
                                       std::size_t x_off, int y_col_major, void* y, std::size_t y_off,
                                       std::size_t grid_w, std::size_t s);
 // y(i, j) = x(i, j) + t(i, j) for the m x n x and y (mtl::add_rows, #1148):
-// t has t_rows >= m rows. Offsets are in bytes; y may be x or t, and must
-// not overlap them otherwise.
+// t has t_rows >= m rows. Offsets are in bytes; y may be x or t, but not
+// both (in place, on one buffer), and must not overlap them otherwise.
 int         mtl5_metal_sadd_rows(std::size_t m, std::size_t n, int x_col_major, const void* x, std::size_t x_off,
                                  std::size_t t_rows, int t_col_major, const void* t, std::size_t t_off,
                                  int y_col_major, void* y, std::size_t y_off);

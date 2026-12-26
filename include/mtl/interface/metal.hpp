@@ -641,11 +641,14 @@ bool overlaps_other(const MY& Y, const A& a) {
 
 /// Y(i, :) = X(i, :) + T(i, :), through MTL5's kernel saddrows
 /// (src/mtl5_metal.mm). The caller (mtl::add_rows) has checked the shapes,
-/// and that X has rows and columns. Y may be X or T; any other Y that shares
-/// storage with them is written to a temporary first.
+/// and that X has rows and columns. Y may be X or T, which runs the in-place
+/// kernel on the one buffer; a Y that is both, or any other Y that shares
+/// storage with them, is written to a temporary first.
 template <typename MX, typename MT, typename MY>
 void add_rows(const MX& X, const MT& T, MY& Y) {
-    if (detail::overlaps_other(Y, X) || detail::overlaps_other(Y, T)) {
+    const bool both = static_cast<const void*>(&Y) == static_cast<const void*>(&X) &&
+                      static_cast<const void*>(&Y) == static_cast<const void*>(&T);
+    if (both || detail::overlaps_other(Y, X) || detail::overlaps_other(Y, T)) {
         detail::temporary_of_t<MY> t(Y.num_rows(), Y.num_cols());
         ::mtl::interface::metal::add_rows(X, T, t);   // qualified: ADL finds mtl::add_rows
         ::mtl::copy(t, Y);
