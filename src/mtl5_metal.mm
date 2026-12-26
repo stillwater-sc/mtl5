@@ -2625,6 +2625,10 @@ int mtl5_metal_sgetrf(int col_major, std::size_t n, const void* a, std::size_t a
                       void* f, std::size_t f_off, std::uint32_t* pivots, float* diag, int* status) {
     @autoreleasepool {
         const char* what = "mtl5_metal_sgetrf";
+        // Its pivots, diagonal and status are read on the host: inside a
+        // stream's scope, wait for the stream and run as without one.
+        const host_section h(what);
+        if (h.rc != 0) return h.rc;
         id<MTLBuffer> piv = new_buffer(n * sizeof(std::uint32_t), true);
         id<MTLBuffer> st  = new_buffer(sizeof(MPSMatrixDecompositionStatus), true);
         id<MTLBuffer> dg  = new_buffer(n * sizeof(float), true);
@@ -2709,6 +2713,10 @@ int mtl5_metal_spotrf(int col_major, std::size_t n, const void* a, std::size_t a
                       void* f, std::size_t f_off, float* diag, int* status) {
     @autoreleasepool {
         const char* what = "mtl5_metal_spotrf";
+        // Its pivots, diagonal and status are read on the host: inside a
+        // stream's scope, wait for the stream and run as without one.
+        const host_section h(what);
+        if (h.rc != 0) return h.rc;
         // Measured on the M2: 64 is fastest up to n = 2048, 128 from 4096 on.
         const std::size_t nb = n >= 4096 ? 128 : 64;
         const std::size_t blocks = (n + nb - 1) / nb;

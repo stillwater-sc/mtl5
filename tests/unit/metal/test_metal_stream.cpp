@@ -4,10 +4,12 @@
 // stream. The test skips itself without a Metal device, unless
 // MTL5_REQUIRE_METAL is set.
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdlib>
 #include <stdexcept>
 #include <thread>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -29,10 +31,15 @@ template <typename S>
 void enqueue_gate(S& s, std::atomic<bool>& open) {
     void* gate = mtl5_metal_stream_hold(s.state());
     if (gate == nullptr) rt::check(5);
-    std::thread([gate, &open] {
-        while (!open.load()) std::this_thread::yield();
+    try {
+        std::thread([gate, &open] {
+            while (!open.load()) std::this_thread::yield();
+            mtl5_metal_stream_release(gate);
+        }).detach();
+    } catch (...) {   // no thread to open it: release the stream now
         mtl5_metal_stream_release(gate);
-    }).detach();
+        throw;
+    }
 }
 
 /// The command buffers enqueue() commits to s. Metal has no stream capture:
@@ -59,3 +66,39 @@ inline constexpr bool uploads_enqueue = true;
 
 #define STREAM_TAG "[metal]"
 #include "../device/stream_cases.hpp"
+
+TEST_CASE("metal: a factorization inside a stream's scope waits for the stream first (#1136)",
+          "[stream][1136][metal]") {
+    using namespace stream_cases;
+    stream_backend::require_device();
+    // No stream overload factors, but a factorization called inside a
+    // stream's scope reads its pivots and diagonal on the host: behind a gate
+    // that a thread opens 200 ms on, it waits for its command buffers. Read
+    // before the GPU wrote it, the diagonal is a new buffer's zeros, which
+    // factor_or_fall_back takes for a failed pivot and refactors on the host,
+    // so this checks the result, not which of the two paths gave it.
+    const hmat H = filled(64, 64, 73);
+    auto       ref = H;
+    std::vector<std::size_t> ref_piv;
+    REQUIRE(lu_factor(ref, ref_piv) == 0);
+    auto A = copy_to<shrd>(H);
+    std::vector<std::size_t> piv;
+    strm s;
+    int  info = -1;
+    {
+        gate        held(s);
+        std::thread opener([&held] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            held.open();
+        });
+        {
+            const strm::scope on(s);
+            info = lu_factor(A, piv);
+        }
+        opener.join();
+        CHECK_FALSE(held.fired());
+    }
+    s.wait();
+    CHECK(info == 0);
+    CHECK(piv == ref_piv);
+}
