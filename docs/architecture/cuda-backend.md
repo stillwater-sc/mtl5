@@ -109,7 +109,8 @@ GitHub's hosted runners have no NVIDIA GPU. CI's `Linux x64 CUDA` lane installs 
 
 ```bash
 cmake -B build -DMTL5_WITH_CUDA=ON
-cmake --build build --target cuda_test_cuda
+# every cuda_test_* program, one target each (the help target lists them)
+cmake --build build --target $(cmake --build build --target help | grep -o 'cuda_test_[a-z0-9_]*' | sort -u)
 MTL5_REQUIRE_CUDA=1 ctest --test-dir build -R '^cuda_' --output-on-failure
 ```
 

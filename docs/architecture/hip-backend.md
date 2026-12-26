@@ -95,7 +95,8 @@ GitHub's hosted runners have no AMD GPU. CI's `Linux x64 HIP` lane installs HIP,
 
 ```bash
 cmake -B build -DMTL5_WITH_HIP=ON -DCMAKE_PREFIX_PATH=/opt/rocm
-cmake --build build --target hip_test_hip
+# every hip_test_* program, one target each (the help target lists them)
+cmake --build build --target $(cmake --build build --target help | grep -o 'hip_test_[a-z0-9_]*' | sort -u)
 MTL5_REQUIRE_HIP=1 ctest --test-dir build -R '^hip_' --output-on-failure
 ```
 
