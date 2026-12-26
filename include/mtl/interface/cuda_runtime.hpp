@@ -342,6 +342,9 @@ public:
     /// The frees waiting for wait(): shared memory's, and device memory's
     /// where the device has no stream-ordered pool.
     [[nodiscard]] std::size_t pending_frees() const noexcept { return s_.pending.size(); }
+    /// Whether the device has a stream-ordered pool, which the stream's
+    /// device temporaries come from.
+    [[nodiscard]] bool stream_ordered_pool() const noexcept { return s_.pools; }
     /// The CUDA stream, for the caller's own kernels, ordered with MTL5's.
     [[nodiscard]] cudaStream_t native_handle() const noexcept { return s_.handle; }
     /// The device the stream belongs to.

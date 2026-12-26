@@ -338,6 +338,30 @@ TEST_CASE("an operation on a stream that takes the host path waits for the strea
     check_same(to_host(C2), to_host(C1), 1e-5);
 }
 
+TEST_CASE("an aliased operation on a stream in shared memory copies its result back after its work (#1136)",
+          "[stream][1136]" STREAM_TAG) {
+    using namespace stream_cases;
+    stream_backend::require_device();
+    // y = A * y in shared memory goes through a temporary, which the GPU
+    // writes and which is copied back into y. Behind a long gemm on the
+    // stream, the copy back must come after the temporary's work: it does,
+    // as a copy between two of a runtime's spaces is enqueued on the stream.
+    const std::size_t n = 2048;
+    const auto Ad = copy_to<dev>(filled(n, n, 61)), Bd = copy_to<dev>(filled(n, n, 62));
+    fmat<dev> Cd(n, n);
+    const hmat HA = filled(64, 64, 63);
+    const hvec Hx = filled_vec(64, 64);
+    const auto A = copy_to<shrd>(HA);
+    auto       y1 = copy_to<shrd>(Hx);
+    auto       y2 = copy_to<shrd>(Hx);
+    mult(A, y1, y1);
+    strm s;
+    mult(Ad, Bd, Cd, s);
+    mult(A, y2, y2, s);
+    s.wait();
+    check_same(to_host(y2), to_host(y1), 1e-5);
+}
+
 TEST_CASE("a temporary an operation on a stream needs lives until the stream's wait (#1136)",
           "[stream][1136]" STREAM_TAG) {
     using namespace stream_cases;
@@ -386,8 +410,9 @@ static_assert(!::mtl::detail::fits_stream_v<other_runtime, fmat<dev>>);
 TEST_CASE("waiting for a stream does not wait for another stream's work (#1136)", "[stream][1136]" STREAM_TAG) {
     using namespace stream_cases;
     stream_backend::require_device();
-    // s1's temporaries are freed in its wait() or on s1; neither may wait
-    // for the whole device, where s2 is held behind a gate.
+    // s1's device temporaries come from the stream-ordered pool and are freed
+    // on s1, so its wait() does not wait for the whole device, where s2 is
+    // held behind a gate. Without a pool, wait()'s free does wait for it.
     const hmat HA = filled(64, 64, 33), HB = filled(64, 64, 34);
     const auto B = copy_to<dev>(HB);
     auto       C1 = copy_to<dev>(HA);
@@ -395,6 +420,7 @@ TEST_CASE("waiting for a stream does not wait for another stream's work (#1136)"
     mult(C1, B, C1);
     strm s2;
     strm s1;
+    if (!s1.stream_ordered_pool()) SKIP("the device has no stream-ordered pool");
     {
         const gate held(s2);
         mult(C2, B, C2, s1);
