@@ -16,6 +16,7 @@
 #include <string>
 #include <type_traits>
 
+#include <mtl/device/stream_fwd.hpp>
 #include <mtl/memory/zero_fill.hpp>
 
 extern "C" {
@@ -24,6 +25,25 @@ int         mtl5_metal_available();
 const char* mtl5_metal_device_name();
 void*       mtl5_metal_alloc(std::size_t bytes, int shared);
 void        mtl5_metal_free(void* buf);
+// Streams (#1136): a command queue of the stream's own. Inside enter/leave,
+// the calling thread's calls commit their command buffers to the stream's
+// queue without waiting; stream_wait waits for them and returns 3 for one
+// that failed. A call that reads or writes a buffer from the host waits for
+// the stream first. stream_commits and shared_commits count the command
+// buffers committed to a stream and to the shared queue; stream_hold commits
+// a command buffer that waits until stream_release is called on what it
+// returns. The last three are for tests.
+void*       mtl5_metal_stream_create();
+void        mtl5_metal_stream_destroy(void* stream);
+int         mtl5_metal_stream_wait(void* stream);
+int         mtl5_metal_stream_ready(const void* stream);
+void*       mtl5_metal_stream_enter(void* stream);
+void        mtl5_metal_stream_leave(void* previous);
+void*       mtl5_metal_stream_queue(const void* stream);
+std::size_t mtl5_metal_stream_commits(const void* stream);
+std::size_t mtl5_metal_shared_commits();
+void*       mtl5_metal_stream_hold(void* stream);
+void        mtl5_metal_stream_release(void* gate);
 void*       mtl5_metal_contents(const void* buf);
 int         mtl5_metal_copy_to_buffer(void* dst, std::size_t dst_off, const void* src, std::size_t bytes);
 int         mtl5_metal_copy_from_buffer(void* dst, const void* src, std::size_t src_off, std::size_t bytes);
@@ -69,10 +89,43 @@ int         mtl5_metal_srope(std::size_t m, std::size_t n, int x_col_major, void
 int         mtl5_metal_skv_append(std::size_t m, std::size_t c, int k_col_major, const void* k,
                                   std::size_t k_off, int v_col_major, const void* v, std::size_t v_off, void* kc,
                                   std::size_t kc_off, void* vc, std::size_t vc_off, std::size_t pos0);
+// y = the s x s patch merge of the grid of patch rows x (mtl::pixel_shuffle,
+// #1148): x is m x n with m = grid_w grid_h, y m / s^2 x s^2 n. Offsets are in
+// bytes; y must not overlap x.
+int         mtl5_metal_spixel_shuffle(std::size_t m, std::size_t n, int x_col_major, const void* x,
+                                      std::size_t x_off, int y_col_major, void* y, std::size_t y_off,
+                                      std::size_t grid_w, std::size_t s);
+// y(i, j) = x(i, j) + t(i, j) for the m x n x and y (mtl::add_rows, #1148):
+// t has t_rows >= m rows. Offsets are in bytes; y may be x or t, but not
+// both (in place, on one buffer), and must not overlap them otherwise.
+int         mtl5_metal_sadd_rows(std::size_t m, std::size_t n, int x_col_major, const void* x, std::size_t x_off,
+                                 std::size_t t_rows, int t_col_major, const void* t, std::size_t t_off,
+                                 int y_col_major, void* y, std::size_t y_off);
+// y(i, :) = x(i, :) + row i of block-quantized w, decoded (mtl::add_rows,
+// #1148): w has rows of row_bytes bytes of encoded blocks of `scheme`
+// (device_block_scheme_v), x and y are m x cols. Offsets are in bytes; y may
+// be x, and must not overlap it otherwise.
+int         mtl5_metal_sblock_add_rows(int scheme, std::size_t m, std::size_t cols, std::size_t row_bytes,
+                                       const void* w, std::size_t w_off, int x_col_major, const void* x,
+                                       std::size_t x_off, int y_col_major, void* y, std::size_t y_off);
 int         mtl5_metal_sattention(std::size_t m, std::size_t n_heads, std::size_t n_kv, std::size_t hd,
                                   std::size_t pos0, std::size_t max_ctx, int q_col_major, const void* q,
                                   std::size_t q_off, const void* kc, std::size_t kc_off, const void* vc,
                                   std::size_t vc_off, int o_col_major, void* o, std::size_t o_off, float scale);
+// Bidirectional attention of q's m rows over every row of k and v (n rows of
+// n_kv * hd floats, #1148). Offsets are in bytes; o must overlap no operand.
+int         mtl5_metal_sself_attention(std::size_t m, std::size_t n, std::size_t n_heads, std::size_t n_kv,
+                                       std::size_t hd, int q_col_major, const void* q, std::size_t q_off,
+                                       int k_col_major, const void* k, std::size_t k_off, int v_col_major,
+                                       const void* v, std::size_t v_off, int o_col_major, void* o,
+                                       std::size_t o_off, float scale);
+// A row longer than the row block (default 8 * 1024) is split across
+// threadgroups in the row reductions, softmax and norms (#1174). For tests:
+// set_row_block takes a multiple of 64 in [64, 65536] and returns the
+// previous block, or 0 for another value; row_split_runs counts the
+// operations that ran split.
+std::size_t mtl5_metal_set_row_block(std::size_t block);
+std::size_t mtl5_metal_row_split_runs();
 int         mtl5_metal_srow_norm(int layer, std::size_t m, std::size_t n, float eps,
                                  int x_col_major, const void* x, std::size_t x_off, std::size_t x_cols,
                                  const void* g, std::size_t g_off, const void* b, std::size_t b_off,
@@ -177,5 +230,68 @@ private:
 };
 
 } // namespace mtl::runtime
+
+namespace mtl::device {
+
+/// A Metal stream (#1136): a command queue of its own, on the system's
+/// default device. The operations given it (mtl/device/stream.hpp) commit
+/// their command buffers to the queue and return; wait() waits for them.
+/// Command buffers on one queue run in the order they were committed, so the
+/// operations run in order. A command buffer retains the buffers it uses, so
+/// an operation's temporaries are released as it returns, and nothing waits
+/// for wait() to be freed. A copy to the host, and a transfer that is not a
+/// whole number of four-byte words, wait for the stream first, then run at
+/// once. A stream is used by one thread at a time. An error in the work
+/// throws from wait(), or from a later call that waits for the stream.
+template <>
+class stream<runtime::metal> {
+public:
+    stream() : s_(mtl5_metal_stream_create()) {
+        if (s_ == nullptr) runtime::metal::check(1);
+    }
+    stream(const stream&)            = delete;
+    stream& operator=(const stream&) = delete;
+    /// Waits for the stream's work. An error in it is not reported here: call
+    /// wait() to see it.
+    ~stream() { mtl5_metal_stream_destroy(s_); }
+
+    /// Waits for every operation enqueued on the stream. Throws
+    /// std::runtime_error with Metal's message for a command buffer that failed.
+    void wait() { runtime::metal::check(mtl5_metal_stream_wait(s_)); }
+
+    /// Whether wait() would return at once: the work is done, or has failed.
+    [[nodiscard]] bool ready() const noexcept { return mtl5_metal_stream_ready(s_) != 0; }
+
+    /// Frees waiting for wait(): none on Metal, whose command buffers keep
+    /// the buffers they use.
+    [[nodiscard]] std::size_t pending_frees() const noexcept { return 0; }
+
+    /// The id<MTLCommandQueue>, unretained, for the caller's own command
+    /// buffers, ordered with MTL5's.
+    [[nodiscard]] void* native_handle() const noexcept { return mtl5_metal_stream_queue(s_); }
+
+    /// The number of command buffers committed to the stream, for tests.
+    [[nodiscard]] std::size_t commits() const noexcept { return mtl5_metal_stream_commits(s_); }
+
+    /// The Metal layer's stream, for the mtl5_metal_stream_* functions.
+    [[nodiscard]] void* state() const noexcept { return s_; }
+
+    /// Makes the stream the calling thread's current one for its lifetime.
+    class scope {
+    public:
+        explicit scope(stream& s) noexcept : previous_(mtl5_metal_stream_enter(s.s_)) {}
+        ~scope() { mtl5_metal_stream_leave(previous_); }
+        scope(const scope&)            = delete;
+        scope& operator=(const scope&) = delete;
+
+    private:
+        void* previous_;
+    };
+
+private:
+    void* s_;
+};
+
+} // namespace mtl::device
 
 #endif // MTL5_HAS_METAL

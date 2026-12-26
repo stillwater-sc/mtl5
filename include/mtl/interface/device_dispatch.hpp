@@ -247,6 +247,78 @@ inline constexpr bool attention_dispatches_v = epilogue_writable<MO>() && (false
 #endif
     );
 
+/// Whether pixel_shuffle(X, grid_w, s, Y) runs on a device backend (#1148). Y
+/// must be writable, as an epilogue's C.
+template <typename MX, typename MY>
+inline constexpr bool pixel_shuffle_dispatches_v = epilogue_writable<MY>() && (false
+#if defined(MTL5_HAS_METAL)
+    || metal::pixel_shuffle_dispatches_v<MX, MY>
+#endif
+#if defined(MTL5_HAS_CUDA)
+    || cuda::pixel_shuffle_dispatches_v<MX, MY>
+#endif
+#if defined(MTL5_HAS_HIP)
+    || hip::pixel_shuffle_dispatches_v<MX, MY>
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    || vulkan::pixel_shuffle_dispatches_v<MX, MY>
+#endif
+    );
+
+/// Whether add_rows(X, T, Y) for a dense table T runs on a device backend
+/// (#1148). Y must be writable, as an epilogue's C.
+template <typename MX, typename MT, typename MY>
+inline constexpr bool add_rows_dispatches_v = epilogue_writable<MY>() && (false
+#if defined(MTL5_HAS_METAL)
+    || metal::add_rows_dispatches_v<MX, MT, MY>
+#endif
+#if defined(MTL5_HAS_CUDA)
+    || cuda::add_rows_dispatches_v<MX, MT, MY>
+#endif
+#if defined(MTL5_HAS_HIP)
+    || hip::add_rows_dispatches_v<MX, MT, MY>
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    || vulkan::add_rows_dispatches_v<MX, MT, MY>
+#endif
+    );
+
+/// Whether add_rows(X, T, Y) for a block_matrix T runs on a device backend
+/// (#1148). Y must be writable.
+template <typename MX, typename W, typename MY>
+inline constexpr bool block_add_rows_dispatches_v = epilogue_writable<MY>() && (false
+#if defined(MTL5_HAS_METAL)
+    || metal::block_add_rows_dispatches_v<MX, W, MY>
+#endif
+#if defined(MTL5_HAS_CUDA)
+    || cuda::block_add_rows_dispatches_v<MX, W, MY>
+#endif
+#if defined(MTL5_HAS_HIP)
+    || hip::block_add_rows_dispatches_v<MX, W, MY>
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    || vulkan::block_add_rows_dispatches_v<MX, W, MY>
+#endif
+    );
+
+/// Whether self_attention(Q, K, V, ..., O) runs on a device backend (#1148).
+/// O must be writable.
+template <typename MQ, typename MK, typename MV, typename MO>
+inline constexpr bool self_attention_dispatches_v = epilogue_writable<MO>() && (false
+#if defined(MTL5_HAS_METAL)
+    || metal::self_attention_dispatches_v<MQ, MK, MV, MO>
+#endif
+#if defined(MTL5_HAS_CUDA)
+    || cuda::self_attention_dispatches_v<MQ, MK, MV, MO>
+#endif
+#if defined(MTL5_HAS_HIP)
+    || hip::self_attention_dispatches_v<MQ, MK, MV, MO>
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    || vulkan::self_attention_dispatches_v<MQ, MK, MV, MO>
+#endif
+    );
+
 /// Whether rope(X, ...) runs on a device backend (#1137): VF is void without
 /// frequency factors. X must be writable, as an epilogue's C.
 template <typename MX, typename VF>
@@ -903,6 +975,126 @@ void gemm_batched(T alpha, const RA& A, const RB& B, T beta, RC& C, ::mtl::gemm_
     if constexpr (vulkan::gemm_batched_dispatches_v<MA, MB, MC>) {
         MTL5_DISPATCH_HIT(gemm_batched_vulkan);
         return vulkan::gemm_batched(alpha, A, B, beta, C, op_a, op_b);
+    }
+#endif
+}
+
+/// Y = the s x s patch merge of the grid of patch rows X, on the device
+/// (#1148). The caller (mtl::pixel_shuffle) has checked the shapes.
+template <typename MX, typename MY>
+void pixel_shuffle(const MX& X, std::size_t grid_w, std::size_t s, MY& Y) {
+#if defined(MTL5_HAS_METAL)
+    if constexpr (metal::pixel_shuffle_dispatches_v<MX, MY>) {
+        MTL5_DISPATCH_HIT(pixel_shuffle_metal);
+        return metal::pixel_shuffle(X, grid_w, s, Y);
+    }
+#endif
+#if defined(MTL5_HAS_CUDA)
+    if constexpr (cuda::pixel_shuffle_dispatches_v<MX, MY>) {
+        MTL5_DISPATCH_HIT(pixel_shuffle_cuda);
+        return cuda::pixel_shuffle(X, grid_w, s, Y);
+    }
+#endif
+#if defined(MTL5_HAS_HIP)
+    if constexpr (hip::pixel_shuffle_dispatches_v<MX, MY>) {
+        MTL5_DISPATCH_HIT(pixel_shuffle_hip);
+        return hip::pixel_shuffle(X, grid_w, s, Y);
+    }
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    if constexpr (vulkan::pixel_shuffle_dispatches_v<MX, MY>) {
+        MTL5_DISPATCH_HIT(pixel_shuffle_vulkan);
+        return vulkan::pixel_shuffle(X, grid_w, s, Y);
+    }
+#endif
+}
+
+/// Y(i, :) = X(i, :) + T(i, :) on the device, T a dense table (#1148). The
+/// caller (mtl::add_rows) has checked the shapes.
+template <typename MX, typename MT, typename MY>
+void add_rows(const MX& X, const MT& T, MY& Y) {
+#if defined(MTL5_HAS_METAL)
+    if constexpr (metal::add_rows_dispatches_v<MX, MT, MY>) {
+        MTL5_DISPATCH_HIT(add_rows_metal);
+        return metal::add_rows(X, T, Y);
+    }
+#endif
+#if defined(MTL5_HAS_CUDA)
+    if constexpr (cuda::add_rows_dispatches_v<MX, MT, MY>) {
+        MTL5_DISPATCH_HIT(add_rows_cuda);
+        return cuda::add_rows(X, T, Y);
+    }
+#endif
+#if defined(MTL5_HAS_HIP)
+    if constexpr (hip::add_rows_dispatches_v<MX, MT, MY>) {
+        MTL5_DISPATCH_HIT(add_rows_hip);
+        return hip::add_rows(X, T, Y);
+    }
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    if constexpr (vulkan::add_rows_dispatches_v<MX, MT, MY>) {
+        MTL5_DISPATCH_HIT(add_rows_vulkan);
+        return vulkan::add_rows(X, T, Y);
+    }
+#endif
+}
+
+/// Y(i, :) = X(i, :) + row i of the block_matrix T, decoded, on the device
+/// (#1148). The caller (mtl::add_rows) has checked the shapes.
+template <typename MX, typename W, typename MY>
+void block_add_rows(const MX& X, const W& T, MY& Y) {
+#if defined(MTL5_HAS_METAL)
+    if constexpr (metal::block_add_rows_dispatches_v<MX, W, MY>) {
+        MTL5_DISPATCH_HIT(block_add_rows_metal);
+        return metal::block_add_rows(X, T, Y);
+    }
+#endif
+#if defined(MTL5_HAS_CUDA)
+    if constexpr (cuda::block_add_rows_dispatches_v<MX, W, MY>) {
+        MTL5_DISPATCH_HIT(block_add_rows_cuda);
+        return cuda::block_add_rows(X, T, Y);
+    }
+#endif
+#if defined(MTL5_HAS_HIP)
+    if constexpr (hip::block_add_rows_dispatches_v<MX, W, MY>) {
+        MTL5_DISPATCH_HIT(block_add_rows_hip);
+        return hip::block_add_rows(X, T, Y);
+    }
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    if constexpr (vulkan::block_add_rows_dispatches_v<MX, W, MY>) {
+        MTL5_DISPATCH_HIT(block_add_rows_vulkan);
+        return vulkan::block_add_rows(X, T, Y);
+    }
+#endif
+}
+
+/// Bidirectional multi-head attention on the device (#1148). The caller
+/// (mtl::self_attention) has checked the sizes.
+template <typename MQ, typename MK, typename MV, typename MO>
+void self_attention(const MQ& Q, const MK& K, const MV& V, std::size_t head_dim, double scale, MO& O) {
+#if defined(MTL5_HAS_METAL)
+    if constexpr (metal::self_attention_dispatches_v<MQ, MK, MV, MO>) {
+        MTL5_DISPATCH_HIT(self_attention_metal);
+        return metal::self_attention(Q, K, V, head_dim, scale, O);
+    }
+#endif
+#if defined(MTL5_HAS_CUDA)
+    if constexpr (cuda::self_attention_dispatches_v<MQ, MK, MV, MO>) {
+        MTL5_DISPATCH_HIT(self_attention_cuda);
+        return cuda::self_attention(Q, K, V, head_dim, scale, O);
+    }
+#endif
+#if defined(MTL5_HAS_HIP)
+    if constexpr (hip::self_attention_dispatches_v<MQ, MK, MV, MO>) {
+        MTL5_DISPATCH_HIT(self_attention_hip);
+        return hip::self_attention(Q, K, V, head_dim, scale, O);
+    }
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    if constexpr (vulkan::self_attention_dispatches_v<MQ, MK, MV, MO>) {
+        MTL5_DISPATCH_HIT(self_attention_vulkan);
+        return vulkan::self_attention(Q, K, V, head_dim, scale, O);
     }
 #endif
 }

@@ -80,6 +80,7 @@
 #include <mtl/operation/qr.hpp>
 #include <mtl/operation/rope.hpp>
 #include <mtl/operation/attention.hpp>
+#include <mtl/operation/self_attention.hpp>
 #include <mtl/operation/schur.hpp>
 #include <mtl/operation/sin.hpp>
 #include <mtl/operation/sqrt.hpp>
@@ -818,6 +819,28 @@ problem epilogue(size_class c) {
     return p;
 }
 
+/// Y = X + T's first rows over a square X (#1148), add_rows with a dense
+/// table of one more row than X (a vision encoder's position embeddings),
+/// checked against the sum element by element. One add an element; the bytes
+/// are X's and T's rows read and Y's written.
+template <typename T>
+problem add_rows(size_class c) {
+    const std::size_t n = n_mv(c);
+    struct S { mat::dense2D<T> X, Tb, Y; };
+    auto s = std::make_shared<S>(S{mat_of<T>(n, n, 154), mat_of<T>(n + 1, n, 155), mat::dense2D<T>(n, n)});
+    problem p{sq(n), 1.0 * n * n, 3.0 * n * n * sizeof(T), [] {}, [s] { mtl::add_rows(s->X, s->Tb, s->Y); }, {}};
+    p.check = [s, n] {
+        error_tracker e(tol<T>(1), "error vs the sum per element");
+        for (std::size_t i = 0; i < n; ++i)
+            for (std::size_t j = 0; j < n; ++j) {
+                const long double r = (long double)s->X(i, j) + s->Tb(i, j);
+                e.add(s->Y(i, j), r, std::fabs((long double)s->X(i, j)) + std::fabs((long double)s->Tb(i, j)));
+            }
+        return e.result();
+    };
+    return p;
+}
+
 /// rope over a square matrix (#1137): heads of 128, Llama's theta base and
 /// positions from 1000, checked against the angle formula pair by pair.
 /// Counted as the host computes it: once per row and frequency, the factor's
@@ -901,6 +924,51 @@ problem attention(size_class c) {
     return p;
 }
 
+/// One layer's bidirectional self-attention (#1148) over a sequence of n
+/// positions, in a ViT-B encoder's shape: 12 heads of 64, every query over
+/// every key. Counted per (query, head, key) as causal attention's is: the
+/// score's dot product and scale (2 hd + 1), the shift, exp, sum and
+/// normalization (4), and the weighted sum (2 hd). Every 16th row is checked
+/// against the same computation in long double, relative to sum_j p_j |V_j|.
+template <typename T>
+problem self_attention(size_class c) {
+    const std::size_t n = n_mm(c), hd = 64, n_heads = 12, qc = n_heads * hd;
+    const double scale = 1.0 / std::sqrt(double(hd));
+    struct S { mat::dense2D<T> Q, K, V, O; };
+    auto s = std::make_shared<S>(S{mat_of<T>(n, qc, 159), mat_of<T>(n, qc, 160), mat_of<T>(n, qc, 161),
+                                   mat::dense2D<T>(n, qc)});
+    const double triples = double(n) * double(n) * double(n_heads);
+    problem p{vshape(n), triples * (4.0 * double(hd) + 5.0), 4.0 * double(n) * double(qc) * sizeof(T), [] {},
+              [s, hd, scale] { mtl::self_attention(s->Q, s->K, s->V, hd, scale, s->O); }, {}};
+    p.check = [s, n, hd, n_heads, scale] {
+        error_tracker e(tol<T>(n), "error vs long double, per sum_j p_j |V_j|");
+        std::vector<long double> sc(n);
+        for (std::size_t i = 0; i < n; i += 16)
+            for (std::size_t h = 0; h < n_heads; ++h) {
+                const std::size_t o = h * hd;
+                long double mx = -std::numeric_limits<long double>::infinity(), sum = 0;
+                for (std::size_t j = 0; j < n; ++j) {
+                    long double dot = 0;
+                    for (std::size_t d = 0; d < hd; ++d) dot += (long double)s->Q(i, o + d) * s->K(j, o + d);
+                    sc[j] = dot * scale;
+                    mx    = std::max(mx, sc[j]);
+                }
+                for (std::size_t j = 0; j < n; ++j) sum += sc[j] = std::exp(sc[j] - mx);
+                for (std::size_t d = 0; d < hd; ++d) {
+                    long double want = 0, terms = 0;
+                    for (std::size_t j = 0; j < n; ++j) {
+                        const long double v = s->V(j, o + d);
+                        want += sc[j] / sum * v;
+                        terms += sc[j] / sum * std::fabs(v);
+                    }
+                    e.add(s->O(i, o + d), want, terms);
+                }
+            }
+        return e.result();
+    };
+    return p;
+}
+
 inline void register_all(registry& r) {
     r.add("factor", "lu", "f64", lu<double>);
     r.add("factor", "lu", "f32", lu<float>);
@@ -939,9 +1007,13 @@ inline void register_all(registry& r) {
     r.add("elementwise", "row_rms_norm", "f32", row_norm<float, false>);
     r.add("elementwise", "epilogue", "f64", epilogue<double>);
     r.add("elementwise", "epilogue", "f32", epilogue<float>);
+    r.add("elementwise", "add_rows", "f64", add_rows<double>);   // #1148
+    r.add("elementwise", "add_rows", "f32", add_rows<float>);
     r.add("elementwise", "rope", "f64", rope<double>);
     r.add("elementwise", "rope", "f32", rope<float>);
     r.add("elementwise", "attention", "f32", attention<float>);
+    r.add("elementwise", "self_attention", "f64", self_attention<double>);   // #1148
+    r.add("elementwise", "self_attention", "f32", self_attention<float>);
 }
 
 } // namespace mtl::bench::platform::dense

@@ -52,6 +52,7 @@ operation/row_reduce.hpp            class   blas1/sum/           # per-row sums 
 operation/row_softmax.hpp           bench   elementwise/row_softmax/
 operation/row_norm.hpp              bench   elementwise/row_layer_norm/ # and row_rms_norm, the same kernel
 operation/epilogue.hpp              bench   elementwise/epilogue/ # bias, activation and residual: one kernel
+operation/add_rows.hpp              bench   elementwise/add_rows/ # f64 and f32 dense tables, and a q8_0 table decoded as gather_rows does
 operation/sum_dot_k.hpp             bench   blas1/dot_k3/
 operation/product.hpp               class   blas1/sum/           # the same reduction, * for +
 operation/trace.hpp                 class   blas1/sum/           # a strided reduction over n entries
@@ -83,6 +84,7 @@ operation/block_mult.hpp            bench   blas2/block_gemv/    # GGML Q4_K and
 operation/gather_rows.hpp           class   blas2/block_gemv/    # an embedding lookup: rows decoded as the block gemv decodes them, with no products
 operation/rope.hpp                  bench   elementwise/rope/      # each pair of every head rotated in place
 operation/attention.hpp             bench   elementwise/attention/ # a decode step over a binary16 KV cache; kv_append fills it
+operation/self_attention.hpp        bench   elementwise/self_attention/ # a ViT-B layer: 12 heads of 64, every query over every key
 operation/symm.hpp                  bench   blas3/symm/
 operation/syrk.hpp                  bench   blas3/syrk/
 operation/syr2k.hpp                 bench   blas3/syr2k/
@@ -230,6 +232,7 @@ operation/matrix_properties.hpp     exempt  structural predicates (is_symmetric,
 operation/vector_properties.hpp     exempt  predicates (is_finite, has_nan, ...)
 operation/trans.hpp                 exempt  a view: no work until it is used, and then the user's op is measured
 operation/reorder.hpp               exempt  permuted copies: data movement, as the STREAM probes measure
+operation/pixel_shuffle.hpp         exempt  a permuted copy of patch rows (#1148): data movement, as the STREAM probes measure
 operation/lazy.hpp                  exempt  expression materialization: the expression's ops are measured
 operation/fuse.hpp                  exempt  expression evaluation into a target: likewise
 operation/operators.hpp             exempt  umbrella include for the operator overloads

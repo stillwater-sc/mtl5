@@ -1,0 +1,234 @@
+#version 450
+// MTL5 -- the layer and RMS norms of srownorm.comp, for a row longer than one
+// block, which many workgroups share (#1170)
+//
+// srownorm.comp gives a row to one workgroup of 64 invocations. On the
+// Adreno 623 that is about 30 ns an element for the layer norm, so a row of
+// 2^25 takes about a second, after which the driver loses the device. Here a
+// row is cut into blocks of p.block elements (a multiple of 64, at most
+// 64 * 1024, as srownorm.comp's blocks), each its own workgroup, and the
+// passes run as separate dispatches with a barrier between them:
+//
+//   stage 0  each block: the sum of x * sc - shift (layer norm), and in
+//            round 0 its largest finite magnitude and whether it holds a NaN
+//            or an infinity;
+//   stage 1  each row: the mean, from its blocks' sums;
+//   stage 2  each block: the sums of d and d^2, d = (x * sc - shift) - mean;
+//   stage 3  each row: q and the correction, as srownorm.comp's moments, and
+//            in round 0 whether the row is summed again, scaled (see stage 3);
+//   stage 4  each block: y = (((x * sc - shift) - mean) - corr) * inv * v,
+//            v = gamma;
+//   stage 5  each block, the layer norm only: y += v, v = beta, with y read
+//            as X (see below).
+//
+// The host records stages 0 to 3 twice, round 0 and round 1, then 4 and 5.
+// Round 1 does nothing for a row that round 0 did not mark, so no result is
+// read back between the dispatches. The arithmetic is srownorm.comp's; only
+// the order of the sums differs: a block's 64 shares are added as a tree,
+// and then a row's blocks, as each invocation's share of them, as a tree.
+//
+// X is read through binding 1, read only, and Y written through binding 2.
+// In place, the host binds Y's elements at both: each element is read before
+// it is written, by the same invocation, and no other invocation of the
+// dispatch touches it. Reading through a read-write binding instead was
+// several times slower on the Adreno 623. A dispatch has four bindings, so
+// gamma and beta take binding 3 in turn: stage 5 reads stage 4's y as its X.
+// Stage 4's product and stage 5's sum round as srownorm.comp's, but the two
+// may not be fused into one multiply-add. Binding 0 is the scratch: STATS
+// floats per row, then K per block of every row.
+layout(local_size_x = 64) in;
+
+layout(std430, set = 0, binding = 0) buffer S_ { float sv[]; };
+layout(std430, set = 0, binding = 1) readonly buffer X_ { float xv[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer Y_ { float yv[]; };
+layout(std430, set = 0, binding = 3) readonly buffer V_ { float vv[]; };
+
+layout(push_constant) uniform Shape {
+    uint m, n;
+    uint x_off, x_rs, x_cs;
+    uint y_off, y_rs, y_cs;
+    uint v_off;   // gamma in stage 4, beta in stage 5
+    uint op;      // 0 the layer norm, 1 the RMS norm
+    float eps;
+    uint s_off;   // the scratch's first element
+    uint block;   // elements per block
+    uint blocks;  // blocks per row
+    uint stage, round;
+} p;
+
+const uint WG = 64;
+shared float partial[WG];
+
+// A row's statistics in the scratch, and a block's partial results after them.
+const uint STATS = 8;
+const uint SC = 0, EPS_S = 1, SHIFT = 2, MEAN = 3, CORR = 4, INV = 5, AMAX = 6, REDO = 7;
+const uint K = 3;
+
+float workgroup_sum(float v) {
+    const uint t = gl_LocalInvocationID.x;
+    partial[t] = v;
+    barrier();
+    for (uint s = WG / 2; s > 0; s >>= 1) {
+        if (t < s) partial[t] += partial[t + s];
+        barrier();
+    }
+    const float r = partial[0];
+    barrier();
+    return r;
+}
+
+float workgroup_max(float v) {
+    const uint t = gl_LocalInvocationID.x;
+    partial[t] = v;
+    barrier();
+    for (uint s = WG / 2; s > 0; s >>= 1) {
+        if (t < s) partial[t] = max(partial[t], partial[t + s]);
+        barrier();
+    }
+    const float r = partial[0];
+    barrier();
+    return r;
+}
+
+const float BIG = 3.402823466e+38;
+const float TINY = 9.86076132e-32;   // FLT_MIN / FLT_EPSILON, as srownorm.comp
+
+uint stat(uint row, uint k) { return p.s_off + row * STATS + k; }
+uint part(uint row, uint w, uint k) { return p.s_off + p.m * STATS + (row * p.blocks + w) * K + k; }
+
+void main() {
+    const uint idx = gl_WorkGroupID.x + gl_WorkGroupID.y * gl_NumWorkGroups.x;
+    const uint t = gl_LocalInvocationID.x;
+    const bool per_row = p.stage == 1u || p.stage == 3u;
+    const uint row = per_row ? idx : idx / p.blocks;
+    // The whole workgroup returns together, before any barrier.
+    if (row >= p.m) return;
+    if (p.round == 1u && p.stage < 4u && sv[stat(row, REDO)] == 0.0) return;
+    const uint xb = p.x_off + row * p.x_rs;
+
+    if (per_row) {
+        // Each invocation's share of the row's blocks, then a tree.
+        if (p.stage == 1u) {
+            float s = 0.0, a = 0.0, bad = 0.0;
+            for (uint w = t; w < p.blocks; w += WG) {
+                s += sv[part(row, w, 0)];
+                a = max(a, sv[part(row, w, 1)]);
+                bad += sv[part(row, w, 2)];
+            }
+            s = workgroup_sum(s);
+            if (p.round == 0u) {
+                a = workgroup_max(a);
+                bad = workgroup_sum(bad);
+            }
+            if (t == 0) {
+                if (p.round == 0u) {
+                    sv[stat(row, SC)] = 1.0;
+                    sv[stat(row, EPS_S)] = p.eps;
+                    sv[stat(row, AMAX)] = bad == 0.0 ? a : -1.0;   // -1: keep the unscaled sums
+                    sv[stat(row, REDO)] = 0.0;
+                }
+                const float sc = sv[stat(row, SC)];
+                sv[stat(row, SHIFT)] = p.op == 0u ? xv[xb] * sc : 0.0;
+                sv[stat(row, MEAN)] = p.op == 0u ? s / float(p.n) : 0.0;
+            }
+            return;
+        }
+        // Stage 3.
+        float q = 0.0, s1 = 0.0;
+        for (uint w = t; w < p.blocks; w += WG) {
+            q += sv[part(row, w, 0)];
+            s1 += sv[part(row, w, 1)];
+        }
+        q = workgroup_sum(q);
+        s1 = workgroup_sum(s1);
+        if (t != 0) return;
+        const float mean = sv[stat(row, MEAN)];
+        float corr = 0.0;
+        if (p.op == 0u) {   // the corrected two-pass algorithm (see mtl::row_layer_norm)
+            corr = s1 / float(p.n);
+            q = max(q - s1 * (s1 / float(p.n)), 0.0);
+        }
+        float eps_s = sv[stat(row, EPS_S)];
+        float redo = 0.0;
+        // As srownorm.comp: a row whose mean, sum of squares or q/n + eps
+        // overflows, or whose squares underflow, is summed again scaled by a
+        // power of two near its largest magnitude, unless it holds a NaN or
+        // an infinity, is all zeros, or eps scaled would overflow.
+        if (p.round == 0u &&
+            (!(abs(mean) <= BIG) || !(q <= BIG) || !(q / float(p.n) + p.eps <= BIG) || q < TINY)) {
+            const float a = sv[stat(row, AMAX)];
+            if (a > 0.0) {
+                int e;
+                frexp(a, e);
+                e = clamp(e, -126, 126);
+                const float sc = ldexp(1.0, -e);
+                const float es = p.eps * sc * sc;
+                if (es <= BIG) {
+                    sv[stat(row, SC)] = sc;
+                    sv[stat(row, EPS_S)] = es;
+                    redo = 1.0;
+                }
+            }
+        }
+        sv[stat(row, REDO)] = redo;
+        const float r = sqrt(q / float(p.n) + eps_s);
+        sv[stat(row, CORR)] = corr;
+        sv[stat(row, INV)] = r == 0.0 ? 0.0 : 1.0 / r;
+        return;
+    }
+
+    // Stages 0, 2, 4 and 5: the block w of the row, columns [j0, j1).
+    const uint w = idx - row * p.blocks;
+    const uint j0 = w * p.block;
+    const uint j1 = p.n - j0 > p.block ? j0 + p.block : p.n;
+    const uint yb = p.y_off + row * p.y_rs;
+    if (p.stage == 5u) {
+        for (uint j = j0 + t; j < j1; j += WG) yv[yb + j * p.y_cs] = xv[xb + j * p.x_cs] + vv[p.v_off + j];
+        return;
+    }
+    const float sc = p.round == 0u && p.stage == 0u ? 1.0 : sv[stat(row, SC)];
+    if (p.stage == 0u) {
+        const float shift = p.op == 0u ? xv[xb] * sc : 0.0;
+        float s = 0.0, a = 0.0, bad = 0.0;
+        for (uint j = j0 + t; j < j1; j += WG) {
+            const float x = xv[xb + j * p.x_cs];
+            if (p.op == 0u) s += x * sc - shift;
+            if (p.round == 0u) {
+                const float v = abs(x);
+                if (v <= BIG) a = max(a, v);
+                else bad = 1.0;
+            }
+        }
+        s = workgroup_sum(s);
+        if (p.round == 0u) {
+            a = workgroup_max(a);
+            bad = workgroup_sum(bad);
+        }
+        if (t == 0) {
+            sv[part(row, w, 0)] = s;
+            sv[part(row, w, 1)] = a;
+            sv[part(row, w, 2)] = bad;
+        }
+        return;
+    }
+    const float shift = sv[stat(row, SHIFT)], mean = sv[stat(row, MEAN)];
+    if (p.stage == 2u) {
+        float q = 0.0, s1 = 0.0;
+        for (uint j = j0 + t; j < j1; j += WG) {
+            const float d = (xv[xb + j * p.x_cs] * sc - shift) - mean;
+            q += d * d;
+            s1 += d;
+        }
+        q = workgroup_sum(q);
+        s1 = workgroup_sum(s1);
+        if (t == 0) {
+            sv[part(row, w, 0)] = q;
+            sv[part(row, w, 1)] = s1;
+        }
+        return;
+    }
+    // Stage 4.
+    const float corr = sv[stat(row, CORR)], inv = sv[stat(row, INV)];
+    for (uint j = j0 + t; j < j1; j += WG)
+        yv[yb + j * p.y_cs] = (((xv[xb + j * p.x_cs] * sc - shift) - mean) - corr) * inv * vv[p.v_off + j];
+}

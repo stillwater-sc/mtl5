@@ -186,8 +186,11 @@
 #include <mtl/operation/mult_batched.hpp>
 #include <mtl/operation/block_mult.hpp>
 #include <mtl/operation/gather_rows.hpp>
+#include <mtl/operation/pixel_shuffle.hpp>
+#include <mtl/operation/add_rows.hpp>
 #include <mtl/operation/rope.hpp>
 #include <mtl/operation/attention.hpp>
+#include <mtl/operation/self_attention.hpp>
 #include <mtl/operation/min.hpp>
 #include <mtl/operation/trans.hpp>
 #include <mtl/operation/mult.hpp>
@@ -268,6 +271,9 @@
 // Lazy evaluation and fusion
 #include <mtl/operation/lazy.hpp>
 #include <mtl/operation/fuse.hpp>
+
+// Device operations on a stream (#1136)
+#include <mtl/device/stream.hpp>
 
 // I/O
 #include <mtl/io/matrix_market.hpp>

@@ -55,8 +55,14 @@ TEST_CASE("cuda: MTL5's kernels compile through NVRTC, with no device", "[cuda][
         CHECK(ptx.find("mtl5_block_gather") != std::string::npos);   // #1137
         CHECK(ptx.find("mtl5_srope") != std::string::npos);
         CHECK(ptx.find("mtl5_drope") != std::string::npos);
+        CHECK(ptx.find("mtl5_spixel_shuffle") != std::string::npos);
+        CHECK(ptx.find("mtl5_dpixel_shuffle") != std::string::npos);
+        CHECK(ptx.find("mtl5_sadd_rows") != std::string::npos);
+        CHECK(ptx.find("mtl5_dadd_rows") != std::string::npos);
+        CHECK(ptx.find("mtl5_block_add_rows") != std::string::npos);
         CHECK(ptx.find("mtl5_kv_append") != std::string::npos);
         CHECK(ptx.find("mtl5_attention") != std::string::npos);
+        CHECK(ptx.find("mtl5_self_attention") != std::string::npos);
     }
     // A device newer than NVRTC compiles for the newest architecture it knows.
     CHECK(mtl::interface::cuda::detail::nvrtc_arch(1000) == newest);

@@ -569,6 +569,12 @@ template <typename MQ, typename MKc, typename MVc, typename MO>
 inline constexpr bool attention_dispatches_v = detail::is_metal_dense2D_float<MQ>::value && detail::is_metal_dense2D_float<MO>::value
                                                && detail::is_metal_half_cache<MKc>::value && detail::is_metal_half_cache<MVc>::value;
 
+/// Whether self_attention runs on Metal (#1148): Q, K, V and O dense2D<float>
+/// in Metal memory, in any orientation.
+template <typename MQ, typename MK, typename MV, typename MO>
+inline constexpr bool self_attention_dispatches_v = detail::is_metal_dense2D_float<MQ>::value && detail::is_metal_dense2D_float<MK>::value
+                                                    && detail::is_metal_dense2D_float<MV>::value && detail::is_metal_dense2D_float<MO>::value;
+
 /// Rows pos0 .. of the caches = K and V, rounded to binary16, through MTL5's
 /// kernel. The caller (mtl::kv_append) has checked the sizes, and that K has
 /// rows and columns. K or V over a cache's storage is copied first.
@@ -593,6 +599,108 @@ void kv_append(const MK& K, const MV& V, MKc& Kc, MVc& Vc, std::size_t pos0) {
                                                std::is_same_v<typename MV::orientation, tag::col_major> ? 1 : 0,
                                                hv.object, hv.offset, hkc.object, hkc.offset, hvc.object, hvc.offset,
                                                pos0));
+}
+
+/// Whether pixel_shuffle(X, grid_w, s, Y) runs on Metal (#1148): X and Y
+/// dense2D<float> in Metal memory.
+template <typename MX, typename MY>
+inline constexpr bool pixel_shuffle_dispatches_v = detail::is_metal_dense2D_float<MX>::value
+                                                   && detail::is_metal_dense2D_float<MY>::value;
+
+/// Y = the s x s patch merge of the grid of patch rows X, through MTL5's
+/// kernel spixelshuffle (src/mtl5_metal.mm). The caller (mtl::pixel_shuffle)
+/// has checked the shapes, and that X has rows and columns. A Y that shares
+/// storage with X is written to a temporary first.
+template <typename MX, typename MY>
+void pixel_shuffle(const MX& X, std::size_t grid_w, std::size_t s, MY& Y) {
+    if (detail::shares_storage(Y, X)) {
+        detail::temporary_of_t<MY> t(Y.num_rows(), Y.num_cols());
+        ::mtl::interface::metal::pixel_shuffle(X, grid_w, s, t);   // qualified: ADL finds mtl::pixel_shuffle
+        ::mtl::copy(t, Y);
+        return;
+    }
+    const auto hx = X.data();
+    const auto hy = Y.data();
+    runtime::metal::check(mtl5_metal_spixel_shuffle(static_cast<std::size_t>(X.num_rows()),
+                                                   static_cast<std::size_t>(X.num_cols()),
+                                                   std::is_same_v<typename MX::orientation, tag::col_major> ? 1 : 0,
+                                                   hx.object, hx.offset,
+                                                   std::is_same_v<typename MY::orientation, tag::col_major> ? 1 : 0,
+                                                   hy.object, hy.offset, grid_w, s));
+}
+
+/// Whether add_rows(X, T, Y) runs on Metal for a dense table (#1148): X, T and
+/// Y dense2D<float> in Metal memory.
+template <typename MX, typename MT, typename MY>
+inline constexpr bool add_rows_dispatches_v = detail::is_metal_dense2D_float<MX>::value &&
+                                              detail::is_metal_dense2D_float<MT>::value &&
+                                              detail::is_metal_dense2D_float<MY>::value;
+
+namespace detail {
+/// Whether a result Y must go through a temporary because it shares storage
+/// with operand A, other than by being A (#1148).
+template <typename MY, typename A>
+bool overlaps_other(const MY& Y, const A& a) {
+    return static_cast<const void*>(&Y) != static_cast<const void*>(&a) && shares_storage(Y, a);
+}
+} // namespace detail
+
+/// Y(i, :) = X(i, :) + T(i, :), through MTL5's kernel saddrows
+/// (src/mtl5_metal.mm). The caller (mtl::add_rows) has checked the shapes,
+/// and that X has rows and columns. Y may be X or T, which runs the in-place
+/// kernel on the one buffer; a Y that is both, or any other Y that shares
+/// storage with them, is written to a temporary first.
+template <typename MX, typename MT, typename MY>
+void add_rows(const MX& X, const MT& T, MY& Y) {
+    const bool both = static_cast<const void*>(&Y) == static_cast<const void*>(&X) &&
+                      static_cast<const void*>(&Y) == static_cast<const void*>(&T);
+    if (both || detail::overlaps_other(Y, X) || detail::overlaps_other(Y, T)) {
+        detail::temporary_of_t<MY> t(Y.num_rows(), Y.num_cols());
+        ::mtl::interface::metal::add_rows(X, T, t);   // qualified: ADL finds mtl::add_rows
+        ::mtl::copy(t, Y);
+        return;
+    }
+    const auto hx = X.data();
+    const auto ht = T.data();
+    const auto hy = Y.data();
+    runtime::metal::check(mtl5_metal_sadd_rows(
+        static_cast<std::size_t>(X.num_rows()), static_cast<std::size_t>(X.num_cols()),
+        std::is_same_v<typename MX::orientation, tag::col_major> ? 1 : 0, hx.object, hx.offset,
+        static_cast<std::size_t>(T.num_rows()), std::is_same_v<typename MT::orientation, tag::col_major> ? 1 : 0,
+        ht.object, ht.offset, std::is_same_v<typename MY::orientation, tag::col_major> ? 1 : 0, hy.object,
+        hy.offset));
+}
+
+/// Whether add_rows(X, T, Y) runs on Metal for a block-quantized table
+/// (#1148): T a block_matrix in Metal memory in a scheme the kernels decode,
+/// X and Y dense2D<float> there.
+template <typename MX, typename W, typename MY>
+inline constexpr bool block_add_rows_dispatches_v = detail::is_metal_block_matrix<W>::value &&
+                                                    detail::is_metal_dense2D_float<MX>::value &&
+                                                    detail::is_metal_dense2D_float<MY>::value;
+
+/// Y(i, :) = X(i, :) + row i of T, decoded, through MTL5's kernel
+/// sblockaddrows, which decodes each weight as sblockgather does. The caller
+/// (mtl::add_rows) has checked the shapes. Y may be X; any other Y that
+/// shares storage with X or with the table's bytes is written to a
+/// temporary first.
+template <typename MX, typename W, typename MY>
+void block_add_rows(const MX& X, const W& T, MY& Y) {
+    // The table's bytes too: a row decoded after Y's writes would read them.
+    if (detail::overlaps_other(Y, X) || detail::shares_storage(Y, T.bytes())) {
+        detail::temporary_of_t<MY> t(Y.num_rows(), Y.num_cols());
+        ::mtl::interface::metal::block_add_rows(X, T, t);
+        ::mtl::copy(t, Y);
+        return;
+    }
+    const auto hw = T.bytes().data();
+    const auto hx = X.data();
+    const auto hy = Y.data();
+    runtime::metal::check(mtl5_metal_sblock_add_rows(
+        ::mtl::detail::device_block_scheme_v<typename W::scheme_type>, static_cast<std::size_t>(X.num_rows()),
+        static_cast<std::size_t>(X.num_cols()), T.blocks_per_row() * W::block_bytes, hw.object, hw.offset,
+        std::is_same_v<typename MX::orientation, tag::col_major> ? 1 : 0, hx.object, hx.offset,
+        std::is_same_v<typename MY::orientation, tag::col_major> ? 1 : 0, hy.object, hy.offset));
 }
 
 /// Causal grouped-query attention over the binary16 caches, through MTL5's
@@ -621,6 +729,32 @@ void attention(const MQ& Q, const MKc& Kc, const MVc& Vc, std::size_t head_dim, 
                                                hq.object, hq.offset, hkc.object, hkc.offset, hvc.object, hvc.offset,
                                                std::is_same_v<typename MO::orientation, tag::col_major> ? 1 : 0,
                                                ho.object, ho.offset, static_cast<float>(scale)));
+}
+
+/// Bidirectional attention of Q's rows over every row of K and V, through
+/// MTL5's kernel, the causal one's built for float K and V: one workgroup a
+/// (row, head). The caller (mtl::self_attention) has checked the sizes, and
+/// that Q has rows and columns. An O over Q's, K's or V's storage is computed
+/// into a temporary first.
+template <typename MQ, typename MK, typename MV, typename MO>
+void self_attention(const MQ& Q, const MK& K, const MV& V, std::size_t head_dim, double scale, MO& O) {
+    if (head_dim > 256)
+        throw std::invalid_argument("mtl::self_attention on Metal: head_dim " + std::to_string(head_dim) +
+                                    " exceeds the kernel's 256");
+    if (detail::shares_storage(O, Q) || detail::shares_storage(O, K) || detail::shares_storage(O, V)) {
+        detail::temporary_of_t<MO> t(O.num_rows(), O.num_cols());
+        ::mtl::interface::metal::self_attention(Q, K, V, head_dim, scale, t);   // qualified: ADL finds mtl::self_attention
+        ::mtl::copy(t, O);
+        return;
+    }
+    const auto hq = Q.data(), hk = K.data(), hv = V.data(), ho = O.data();
+    const auto qc = static_cast<std::size_t>(Q.num_cols()), kc = static_cast<std::size_t>(K.num_cols());
+    runtime::metal::check(mtl5_metal_sself_attention(
+        static_cast<std::size_t>(Q.num_rows()), static_cast<std::size_t>(K.num_rows()), qc / head_dim, kc / head_dim,
+        head_dim, std::is_same_v<typename MQ::orientation, tag::col_major> ? 1 : 0, hq.object, hq.offset,
+        std::is_same_v<typename MK::orientation, tag::col_major> ? 1 : 0, hk.object, hk.offset,
+        std::is_same_v<typename MV::orientation, tag::col_major> ? 1 : 0, hv.object, hv.offset,
+        std::is_same_v<typename MO::orientation, tag::col_major> ? 1 : 0, ho.object, ho.offset, static_cast<float>(scale)));
 }
 
 namespace detail {

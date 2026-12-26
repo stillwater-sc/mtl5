@@ -9,7 +9,10 @@
 //
 // Every function is synchronous: it commits its command buffer and waits for
 // it, which is what copy and the operations promise in phase 1 of the design
-// (docs/design/accelerator-backend-architecture.md). Each returns 0 on success
+// (docs/design/accelerator-backend-architecture.md). The exception is a call
+// made inside a stream's scope (mtl5_metal_stream_enter, #1136): its command
+// buffers go to the stream's own queue, committed and not waited for, and
+// mtl5_metal_stream_wait waits for them. Each returns 0 on success
 // and a nonzero code on failure; mtl5_metal_last_error() describes the last
 // failure on the calling thread.
 #import <Foundation/Foundation.h>
@@ -17,6 +20,7 @@
 #import <MetalPerformanceShaders/MetalPerformanceShaders.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -50,11 +54,76 @@ context& ctx() {
 
 id<MTLBuffer> buffer_of(const void* b) { return (__bridge id<MTLBuffer>)const_cast<void*>(b); }
 
+// ---- Streams (#1136) ---------------------------------------------------
+//
+// A stream is a command queue of its own. Command buffers on one queue run
+// in the order they were committed, so a stream's operations run in order,
+// and waiting for the last one waits for them all. A command buffer retains
+// the buffers it uses, so a temporary may be released as soon as its
+// operation is encoded. The calling thread's current stream (enter/leave)
+// receives the command buffers of the calls it makes.
+
+struct stream_impl {
+    id<MTLCommandQueue>                   queue     = nil;
+    NSMutableArray<id<MTLCommandBuffer>>* committed = nil;   // since the last wait
+    std::atomic<std::size_t>              commits{0};        // in all, for tests
+};
+
+thread_local stream_impl* current = nullptr;
+std::atomic<std::size_t>  shared_commits{0};   // on the shared queue, for tests
+
+id<MTLCommandQueue> queue() { return current != nullptr ? current->queue : ctx().queue; }
+
+/// Waits for the stream's committed command buffers, forgets them, and
+/// reports the first that failed (3), with its message.
+int drain(stream_impl* s, const char* what) {
+    if (s->committed.count == 0) return 0;
+    [s->committed.lastObject waitUntilCompleted];
+    int rc = 0;
+    for (id<MTLCommandBuffer> cb in s->committed) {
+        if (cb.status == MTLCommandBufferStatusError && rc == 0) {
+            last_error = std::string(what) + ": " +
+                         (cb.error != nil ? cb.error.localizedDescription.UTF8String : "command buffer failed");
+            rc = 3;
+        }
+    }
+    [s->committed removeAllObjects];
+    return rc;
+}
+
+/// Inside a stream's scope, a call that reads or writes a buffer from the
+/// host first waits for the stream, whose work may still use the buffer,
+/// then runs as without a stream: its blits, staging included, run and are
+/// waited for at once. Outside a scope it does nothing.
+struct host_section {
+    stream_impl* saved;
+    int          rc = 0;
+    explicit host_section(const char* what) : saved(current) {
+        if (saved != nullptr) {
+            rc      = drain(saved, what);
+            current = nullptr;
+        }
+    }
+    ~host_section() { current = saved; }
+    host_section(const host_section&)            = delete;
+    host_section& operator=(const host_section&) = delete;
+};
+
 /// Commit cb, wait for it, and report a failed command buffer. A message to
 /// nil does nothing and returns zero, so a nil buffer is an error here, not a
 /// silent success.
 int run(id<MTLCommandBuffer> cb, const char* what) {
     if (cb == nil) return fail(5, what);
+    if (current != nullptr) {   // a stream's: committed, waited for at the stream's wait
+        [cb commit];
+        [current->committed addObject:cb];
+        // Counted by the queue it went to, so a test sees a command buffer
+        // made from the shared queue inside a scope.
+        if (cb.commandQueue == current->queue) ++current->commits;
+        else ++shared_commits;
+        return 0;
+    }
+    ++shared_commits;
     [cb commit];
     [cb waitUntilCompleted];
     if (cb.status == MTLCommandBufferStatusError) {
@@ -69,7 +138,7 @@ int run(id<MTLCommandBuffer> cb, const char* what) {
 /// buffer or encoder is an error: work sent to nil is silently dropped.
 template <typename F>
 int with_blit(const char* what, F&& f) {
-    id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+    id<MTLCommandBuffer> cb = [queue() commandBuffer];
     if (cb == nil) return fail(5, what);
     id<MTLBlitCommandEncoder> blit = [cb blitCommandEncoder];
     if (blit == nil) return fail(5, what);
@@ -617,16 +686,63 @@ kernel void skvappend(device const float* k [[buffer(0)]], device const float* v
     }
 }
 
+struct pixelshuffle_shape {
+    uint m, n, x_off, x_rs, x_cs, y_off, y_rs, y_cs, grid_w, s, y_col_major;
+};
+
+// y = the s x s patch merge of the grid of patch rows x (mtl::pixel_shuffle,
+// #1148): x is (grid_w grid_h) x n, y m / s^2 x s^2 n. Row r of y, block
+// (r % bw, r / bw) with bw = grid_w / s, holds patch (bx s + dx, by s + dy) at
+// columns (dy s + dx) n. One thread an element of y, in a grid-stride loop in
+// y's storage order, so that writes coalesce.
+kernel void spixelshuffle(device const float* x [[buffer(0)]], device float* y [[buffer(1)]],
+                          constant pixelshuffle_shape& p [[buffer(2)]],
+                          uint gid [[thread_position_in_grid]], uint threads [[threads_per_grid]]) {
+    const uint ss = p.s * p.s, ym = p.m / ss, yn = p.n * ss, bw = p.grid_w / p.s, total = ym * yn;
+    for (uint k = gid; k < total; k += threads) {
+        const uint r = p.y_col_major != 0u ? k % ym : k / yn, c = p.y_col_major != 0u ? k / ym : k % yn;
+        const uint q = c / p.n, j = c % p.n, dy = q / p.s, dx = q % p.s;
+        const uint src = ((r % bw) * p.s + dx) + p.grid_w * ((r / bw) * p.s + dy);
+        y[p.y_off + r * p.y_rs + c * p.y_cs] = x[p.x_off + src * p.x_rs + j * p.x_cs];
+    }
+}
+
+struct addrows_shape {
+    uint m, n, x_off, x_rs, x_cs, t_off, t_rs, t_cs, y_off, y_rs, y_cs, y_col_major;
+};
+
+// y(i, j) = x(i, j) + t(i, j) for the m x n x and y (mtl::add_rows, #1148):
+// t is the table, of at least m rows. One thread an element of y, in a
+// grid-stride loop in y's storage order. Metal assumes that separate buffer
+// arguments do not alias (see srowsoftmax_inplace), so saddrows takes a y
+// that overlaps neither x nor t, and y the same elements as x or as t runs
+// saddrows_inplace on the one buffer: y = y + the other operand, at t's
+// offset and strides, read and then written by the same thread. The sum is
+// the same either way round.
+kernel void saddrows_inplace(device const float* o [[buffer(1)]], device float* y [[buffer(2)]],
+                             constant addrows_shape& p [[buffer(3)]],
+                             uint gid [[thread_position_in_grid]], uint threads [[threads_per_grid]]) {
+    const uint total = p.m * p.n;
+    for (uint k = gid; k < total; k += threads) {
+        const uint i = p.y_col_major != 0u ? k % p.m : k / p.n, j = p.y_col_major != 0u ? k / p.m : k % p.n;
+        const uint at = p.y_off + i * p.y_rs + j * p.y_cs;
+        y[at] = y[at] + o[p.t_off + i * p.t_rs + j * p.t_cs];
+    }
+}
+kernel void saddrows(device const float* x [[buffer(0)]], device const float* t [[buffer(1)]],
+                     device float* y [[buffer(2)]], constant addrows_shape& p [[buffer(3)]],
+                     uint gid [[thread_position_in_grid]], uint threads [[threads_per_grid]]) {
+    const uint total = p.m * p.n;
+    for (uint k = gid; k < total; k += threads) {
+        const uint i = p.y_col_major != 0u ? k % p.m : k / p.n, j = p.y_col_major != 0u ? k / p.m : k % p.n;
+        y[p.y_off + i * p.y_rs + j * p.y_cs] = x[p.x_off + i * p.x_rs + j * p.x_cs] + t[p.t_off + i * p.t_rs + j * p.t_cs];
+    }
+}
+
 struct attention_shape {
     uint  m, n_heads, n_kv, hd, pos0, q_off, q_rs, q_cs, o_off, o_rs, o_cs, kc_off, vc_off;
     float scale;
 };
-
-inline float attention_score(threadgroup const float* qs, device const ushort* kh, uint hd, float scale) {
-    float dot = 0.0f;
-    for (uint d = 0; d < hd; ++d) dot += qs[d] * from_fp16(kh[d]);
-    return dot * scale;
-}
 
 // The reduction (op as in combine) of one value from each of 128 threads,
 // returned to every thread; partial is free again on return.
@@ -642,14 +758,100 @@ inline float reduce128(threadgroup float* partial, uint op, float v, uint t) {
     return r;
 }
 
-// O(i, head h) = softmax_t(scale q . K_t) V_t over the cache rows t <= pos0
-// + i, query head h on KV head h / (n_heads / n_kv) (#1137), as
-// operation/attention.hpp gives it: q rounded to binary16, the
-// probabilities rounded to binary16 before they weight V. One threadgroup of
-// 128 a (row, head), in three passes over the positions: the maximum score,
-// the sum of exp(score - max), then 128 positions at a time, their
-// probabilities in threadgroup memory and each thread's two output elements
-// (hd <= 256) accumulated over them. The library's precise exp.
+// K and V's element at index e: a cache's binary16 bits, or a float. The
+// query and the probabilities are rounded to binary16 alongside a binary16
+// cache (#1137), and kept as they are alongside float K and V (#1148).
+inline float kv_load(device const ushort* p, uint e) { return from_fp16(p[e]); }
+inline float kv_load(device const float* p, uint e) { return p[e]; }
+inline float kv_round(device const ushort*, float x) { return from_fp16(to_fp16(x)); }
+inline float kv_round(device const float*, float x) { return x; }
+
+// s += x with Kahan's compensation c: a long sum near 1 keeps the terms below
+// half its ulp that a plain float sum drops one at a time. The library is
+// compiled in the safe math mode, so the additions are not reassociated.
+inline void kahan_add(thread float& s, thread float& c, float x) {
+    const float y = x - c;
+    const float t = s + y;
+    c = (t - s) - y;
+    s = t;
+}
+
+// The score of a position: scale times the dot of the query head qs with K's
+// head at kh, its elements kcs apart.
+template <typename KV>
+inline float attention_score(threadgroup const float* qs, device const KV* kh, uint kcs, uint hd, float scale) {
+    float dot = 0.0f;
+    for (uint d = 0; d < hd; ++d) dot += qs[d] * kv_load(kh, d * kcs);
+    return dot * scale;
+}
+
+// The operands of attention_rows: Q is m x n_heads * hd and O the same, K and
+// V rows of n_kv * hd, each by an offset (in elements) and row and column
+// strides. With causal, row i's positions end at pos0 + i (#1137); without,
+// every one of the n rows (#1148).
+struct attention_rows_shape {
+    uint m, n_heads, n_kv, hd, causal, pos0_or_n;
+    uint q_off, q_rs, q_cs, k_off, k_rs, k_cs, v_off, v_rs, v_cs, o_off, o_rs, o_cs;
+    float scale;
+};
+
+// O(i, head h) = softmax_s(scale q . K_s) V_s over row i's positions, query
+// head h on KV head h / (n_heads / n_kv). One threadgroup of 128 a (row,
+// head), in three passes over the positions: the maximum score, the sum of
+// exp(score - max), then 128 positions at a time, their probabilities in
+// threadgroup memory and each thread's two output elements (hd <= 256)
+// accumulated over them, a partial sum each 128 added to the total. Each
+// thread's share of the sum, and each total, is summed with Kahan's
+// compensation, so that a long sum near 1 keeps terms below half its ulp.
+// The library's precise exp.
+template <typename KV>
+inline void attention_rows(device const float* q, device const KV* k, device const KV* v, device float* o,
+                           thread const attention_rows_shape& p, uint t, uint g, uint groups,
+                           threadgroup float* qs, threadgroup float* partial, threadgroup float* ps) {
+    const uint group = p.n_heads / p.n_kv;
+    for (uint b = g; b < p.m * p.n_heads; b += groups) {
+        const uint i = b / p.n_heads, h = b % p.n_heads, ko = h / group * p.hd;
+        const uint n_pos = p.causal != 0u ? p.pos0_or_n + i + 1u : p.pos0_or_n;
+        device const KV* kb = k + p.k_off + ko * p.k_cs;
+        device const KV* vb = v + p.v_off + ko * p.v_cs;
+        for (uint d = t; d < p.hd; d += 128u) qs[d] = kv_round(k, q[p.q_off + i * p.q_rs + (h * p.hd + d) * p.q_cs]);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float mx = -INFINITY;
+        for (uint s = t; s < n_pos; s += 128u)
+            mx = combine(0u, mx, attention_score(qs, kb + s * p.k_rs, p.k_cs, p.hd, p.scale));
+        mx = reduce128(partial, 0u, mx, t);
+        float sum = 0.0f, sum_c = 0.0f;
+        for (uint s = t; s < n_pos; s += 128u)
+            kahan_add(sum, sum_c, exp(attention_score(qs, kb + s * p.k_rs, p.k_cs, p.hd, p.scale) - mx));
+        sum = reduce128(partial, 1u, sum, t);
+        const float inv = 1.0f / sum;
+        float acc0 = 0.0f, acc1 = 0.0f, acc0_c = 0.0f, acc1_c = 0.0f;
+        for (uint s0 = 0; s0 < n_pos; s0 += 128u) {
+            const uint s = s0 + t;
+            ps[t] = s < n_pos ? kv_round(k, exp(attention_score(qs, kb + s * p.k_rs, p.k_cs, p.hd, p.scale) - mx) * inv)
+                              : 0.0f;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            const uint cnt = min(n_pos - s0, 128u);
+            float c0 = 0.0f, c1 = 0.0f;
+            for (uint j = 0; j < cnt; ++j) {
+                device const KV* vh = vb + (s0 + j) * p.v_rs;
+                if (t < p.hd) c0 += ps[j] * kv_load(vh, t * p.v_cs);
+                if (t + 128u < p.hd) c1 += ps[j] * kv_load(vh, (t + 128u) * p.v_cs);
+            }
+            kahan_add(acc0, acc0_c, c0);
+            kahan_add(acc1, acc1_c, c1);
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        if (t < p.hd) o[p.o_off + i * p.o_rs + (h * p.hd + t) * p.o_cs] = acc0;
+        if (t + 128u < p.hd) o[p.o_off + i * p.o_rs + (h * p.hd + t + 128u) * p.o_cs] = acc1;
+        threadgroup_barrier(mem_flags::mem_threadgroup);   // qs is the next (row, head)'s
+    }
+}
+
+// Causal attention over the binary16 caches (mtl::causal_attention, #1137),
+// as operation/attention.hpp gives it: q rounded to binary16, the
+// probabilities rounded to binary16 before they weight V. The caches are
+// row-major, rows of n_kv * hd.
 kernel void sattention(device const float* q [[buffer(0)]], device const ushort* kc [[buffer(1)]],
                        device const ushort* vc [[buffer(2)]], device float* o [[buffer(3)]],
                        constant attention_shape& p [[buffer(4)]],
@@ -658,37 +860,26 @@ kernel void sattention(device const float* q [[buffer(0)]], device const ushort*
     threadgroup float qs[256];
     threadgroup float partial[128];
     threadgroup float ps[128];
-    const uint group = p.n_heads / p.n_kv, row = p.n_kv * p.hd;
-    for (uint b = g; b < p.m * p.n_heads; b += groups) {
-        const uint i = b / p.n_heads, h = b % p.n_heads, ko = h / group * p.hd, n_pos = p.pos0 + i + 1u;
-        device const ushort* kb = kc + p.kc_off + ko;
-        device const ushort* vb = vc + p.vc_off + ko;
-        for (uint d = t; d < p.hd; d += 128u) qs[d] = from_fp16(to_fp16(q[p.q_off + i * p.q_rs + (h * p.hd + d) * p.q_cs]));
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        float mx = -INFINITY;
-        for (uint s = t; s < n_pos; s += 128u) mx = combine(0u, mx, attention_score(qs, kb + s * row, p.hd, p.scale));
-        mx = reduce128(partial, 0u, mx, t);
-        float sum = 0.0f;
-        for (uint s = t; s < n_pos; s += 128u) sum += exp(attention_score(qs, kb + s * row, p.hd, p.scale) - mx);
-        sum = reduce128(partial, 1u, sum, t);
-        const float inv = 1.0f / sum;
-        float acc0 = 0.0f, acc1 = 0.0f;
-        for (uint s0 = 0; s0 < n_pos; s0 += 128u) {
-            const uint s = s0 + t;
-            ps[t] = s < n_pos ? from_fp16(to_fp16(exp(attention_score(qs, kb + s * row, p.hd, p.scale) - mx) * inv)) : 0.0f;
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-            const uint cnt = min(n_pos - s0, 128u);
-            for (uint j = 0; j < cnt; ++j) {
-                device const ushort* vh = vb + (s0 + j) * row;
-                if (t < p.hd) acc0 += ps[j] * from_fp16(vh[t]);
-                if (t + 128u < p.hd) acc1 += ps[j] * from_fp16(vh[t + 128u]);
-            }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-        }
-        if (t < p.hd) o[p.o_off + i * p.o_rs + (h * p.hd + t) * p.o_cs] = acc0;
-        if (t + 128u < p.hd) o[p.o_off + i * p.o_rs + (h * p.hd + t + 128u) * p.o_cs] = acc1;
-        threadgroup_barrier(mem_flags::mem_threadgroup);   // qs is the next (row, head)'s
-    }
+    const uint row = p.n_kv * p.hd;
+    const attention_rows_shape r{p.m, p.n_heads, p.n_kv, p.hd, 1u, p.pos0, p.q_off, p.q_rs, p.q_cs, p.kc_off, row, 1u,
+                                 p.vc_off, row, 1u, p.o_off, p.o_rs, p.o_cs, p.scale};
+    attention_rows(q, kc, vc, o, r, t, g, groups, qs, partial, ps);
+}
+
+// Bidirectional attention over float K and V of n rows (mtl::self_attention,
+// #1148): every row attends to every position, nothing rounded. Metal
+// assumes buffer arguments do not alias, and the caller passes an O that
+// overlaps no operand.
+kernel void sself_attention(device const float* q [[buffer(0)]], device const float* k [[buffer(1)]],
+                            device const float* v [[buffer(2)]], device float* o [[buffer(3)]],
+                            constant attention_rows_shape& p [[buffer(4)]],
+                            uint t [[thread_position_in_threadgroup]], uint g [[threadgroup_position_in_grid]],
+                            uint groups [[threadgroups_per_grid]]) {
+    threadgroup float qs[256];
+    threadgroup float partial[128];
+    threadgroup float ps[128];
+    const attention_rows_shape r = p;
+    attention_rows(q, k, v, o, r, t, g, groups, qs, partial, ps);
 }
 
 kernel void srownorm(device const float* x [[buffer(0)]], device float* y [[buffer(1)]],
@@ -704,6 +895,296 @@ kernel void srownorm_inplace(device float* y [[buffer(1)]], constant rownorm_sha
                              uint row [[threadgroup_position_in_grid]], uint t [[thread_position_in_threadgroup]]) {
     threadgroup float partial[64];
     norm_row(y, p.y_off, y, g, b, p, row, t, partial);
+}
+
+// The row reductions, softmax and norms of a row longer than one block
+// (#1174), which many threadgroups share. srowreduce, srowsoftmax and
+// srownorm give a row to one threadgroup of 64 threads: on the M2 a row of
+// 2^25 took 640 ms for the layer norm, against 2.7 ms for 4096 rows of 4096.
+// Here a row is cut into blocks of p.block elements (a multiple of 64), each
+// its own threadgroup, and the passes are separate dispatches of one serial
+// encoder, which Metal runs in order. A block pass writes each block's
+// partial results to the scratch s; a row pass, one threadgroup a row,
+// combines them into the row's statistics, also in s. The arithmetic is the
+// one-threadgroup kernels'; only the order of the sums differs: a block's 64
+// shares are added as a tree, then a row's blocks, as each thread's share of
+// them, as a tree. Nothing is read back between the passes.
+
+// combine's reduction (op 0 the maximum, keeping a NaN; else the sum) of a
+// threadgroup's 64 values, to every thread.
+inline float group_combine(uint op, float v, uint t, threadgroup float* partial) {
+    partial[t] = v;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    for (uint h = 32u; h > 0u; h >>= 1) {
+        if (t < h) partial[t] = combine(op, partial[t], partial[t + h]);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    const float r = partial[0];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    return r;
+}
+
+struct rowreduce_split_shape { uint m, n, a_off, a_rs, a_cs, r_off, op, block, blocks, stage; };
+
+// Stage 0, a threadgroup a block: its reduction into s; stage 1, a
+// threadgroup a row: the reduction of its blocks' into r.
+kernel void srowreduce_split(device const float* a [[buffer(0)]], device float* r [[buffer(1)]],
+                             constant rowreduce_split_shape& p [[buffer(2)]], device float* s [[buffer(3)]],
+                             uint idx [[threadgroup_position_in_grid]], uint t [[thread_position_in_threadgroup]]) {
+    threadgroup float partial[64];
+    const uint row = p.stage == 1u ? idx : idx / p.blocks;
+    if (row >= p.m) return;   // the whole threadgroup, before any barrier
+    const uint base = p.a_off + row * p.a_rs;
+    // A maximum starts from the row's first element, a sum from 0.
+    float acc = p.op == 0u ? a[base] : 0.0f;
+    if (p.stage == 1u) {
+        for (uint w = t; w < p.blocks; w += 64u) acc = combine(p.op, acc, s[row * p.blocks + w]);
+    } else {
+        const uint w = idx - row * p.blocks, j0 = w * p.block;
+        const uint j1 = p.n - j0 > p.block ? j0 + p.block : p.n;
+        for (uint j = j0 + t; j < j1; j += 64u) {
+            const float v = a[base + j * p.a_cs];
+            acc = combine(p.op, acc, p.op == 2u ? v * v : v);
+        }
+    }
+    acc = group_combine(p.op, acc, t, partial);
+    if (t != 0u) return;
+    if (p.stage == 1u) r[p.r_off + row] = acc;
+    else s[idx] = acc;
+}
+
+struct rowsoftmax_split_shape { uint m, n, x_off, x_rs, x_cs, y_off, y_rs, y_cs, masked, offset, block, blocks, stage; };
+
+// The softmax of srowsoftmax, in five passes over s, which holds 2 floats a
+// row (the maximum, the sum), then one a block of every row:
+//   stage 0  each block: its maximum over the row's kept columns;
+//   stage 1  each row: the maximum, from its blocks';
+//   stage 2  each block: the sum of exp(x - max) over its kept columns;
+//   stage 3  each row: the sum, from its blocks';
+//   stage 4  each block: y = exp(x - max) / sum, and 0 past the mask.
+// In place, x is y at y's offset, as in srowsoftmax_inplace: each element is
+// read and then written by the same thread, in stage 4 alone.
+inline void softmax_split(device const float* x, uint x_off, device float* y, device float* s,
+                          constant rowsoftmax_split_shape& p, uint idx, uint t, threadgroup float* partial) {
+    const bool per_row = p.stage == 1u || p.stage == 3u;
+    const uint row = per_row ? idx : idx / p.blocks;
+    if (row >= p.m) return;   // the whole threadgroup, before any barrier
+    const uint xb = x_off + row * p.x_rs;
+    const uint k = (p.masked == 0u || p.offset >= p.n || row >= p.n - 1u - p.offset) ? p.n : row + p.offset + 1u;
+    device float* part = s + 2u * p.m + row * p.blocks;
+    if (per_row) {
+        const bool is_max = p.stage == 1u;
+        // A row's first element is always kept: the start of its maximum.
+        float v = is_max ? x[xb] : 0.0f;
+        for (uint w = t; w < p.blocks; w += 64u) v = combine(is_max ? 0u : 1u, v, part[w]);
+        v = group_combine(is_max ? 0u : 1u, v, t, partial);
+        if (t == 0u) s[2u * row + (is_max ? 0u : 1u)] = v;
+        return;
+    }
+    const uint w = idx - row * p.blocks, j0 = w * p.block;
+    const uint j1 = p.n - j0 > p.block ? j0 + p.block : p.n;
+    const uint kb = min(j1, k);   // the block's kept columns end here
+    if (p.stage == 0u) {
+        float mx = x[xb];
+        for (uint j = j0 + t; j < kb; j += 64u) mx = combine(0u, mx, x[xb + j * p.x_cs]);
+        mx = group_combine(0u, mx, t, partial);
+        if (t == 0u) part[w] = mx;
+        return;
+    }
+    const float mx = s[2u * row];
+    if (p.stage == 2u) {
+        float sum = 0.0f;
+        for (uint j = j0 + t; j < kb; j += 64u) sum += exp(x[xb + j * p.x_cs] - mx);
+        sum = group_sum(sum, t, partial);
+        if (t == 0u) part[w] = sum;
+        return;
+    }
+    const float sum = s[2u * row + 1u];
+    const uint yb = p.y_off + row * p.y_rs;
+    for (uint j = j0 + t; j < j1; j += 64u) y[yb + j * p.y_cs] = j < k ? exp(x[xb + j * p.x_cs] - mx) / sum : 0.0f;
+}
+
+kernel void srowsoftmax_split(device const float* x [[buffer(0)]], device float* y [[buffer(1)]],
+                              constant rowsoftmax_split_shape& p [[buffer(2)]], device float* s [[buffer(3)]],
+                              uint idx [[threadgroup_position_in_grid]], uint t [[thread_position_in_threadgroup]]) {
+    threadgroup float partial[64];
+    softmax_split(x, p.x_off, y, s, p, idx, t, partial);
+}
+
+kernel void srowsoftmax_split_inplace(device float* y [[buffer(1)]], constant rowsoftmax_split_shape& p [[buffer(2)]],
+                                      device float* s [[buffer(3)]], uint idx [[threadgroup_position_in_grid]],
+                                      uint t [[thread_position_in_threadgroup]]) {
+    threadgroup float partial[64];
+    softmax_split(y, p.y_off, y, s, p, idx, t, partial);
+}
+
+struct rownorm_split_shape {
+    uint m, n, x_off, x_rs, x_cs, y_off, y_rs, y_cs, g_off, b_off, op;
+    float eps;
+    uint block, blocks, stage, round;
+};
+
+// The layer norm (op 0) and RMS norm (op 1) of srownorm, in passes over s,
+// which holds NSTAT floats a row, then NPART a block of every row:
+//   stage 0  each block: the sum of x * sc - shift (layer norm), and in
+//            round 0 its largest finite magnitude and whether it holds a NaN
+//            or an infinity;
+//   stage 1  each row: the mean, from its blocks' sums;
+//   stage 2  each block: the sums of d and d^2, d = (x * sc - shift) - mean;
+//   stage 3  each row: q and the correction, as norm_moments does, and in
+//            round 0 whether the row is summed again, scaled, as norm_row
+//            decides;
+//   stage 4  each block: y = (((x * sc - shift) - mean) - corr) * inv * g (+ b).
+// The host encodes stages 0 to 3 twice, round 0 and round 1, then stage 4.
+// Round 1 does nothing for a row that round 0 did not mark. In place, x is y
+// at y's offset, as in srownorm_inplace: stage 4 alone writes, each element
+// after the same thread reads it.
+constant uint NSTAT = 8u, NPART = 3u;
+constant uint SC = 0u, EPS_S = 1u, SHIFT = 2u, MEAN = 3u, CORR = 4u, INV = 5u, AMAX = 6u, REDO = 7u;
+
+inline void norm_split(device const float* x, uint x_off, device float* y, device const float* g,
+                       device const float* b, device float* s, constant rownorm_split_shape& p, uint idx, uint t,
+                       threadgroup float* partial) {
+    const float big  = 3.402823466e+38f;
+    const float tiny = 9.86076132e-32f;   // as norm_row
+    const bool per_row = p.stage == 1u || p.stage == 3u;
+    const uint row = per_row ? idx : idx / p.blocks;
+    if (row >= p.m) return;   // the whole threadgroup, before any barrier
+    device float* st = s + row * NSTAT;
+    if (p.round == 1u && p.stage < 4u && st[REDO] == 0.0f) return;
+    const uint xb = x_off + row * p.x_rs;
+    device float* part = s + p.m * NSTAT + row * p.blocks * NPART;
+
+    if (p.stage == 1u) {
+        float sum = 0.0f, a = 0.0f, bad = 0.0f;
+        for (uint w = t; w < p.blocks; w += 64u) {
+            sum += part[w * NPART];
+            a = max(a, part[w * NPART + 1u]);
+            bad += part[w * NPART + 2u];
+        }
+        sum = group_sum(sum, t, partial);
+        if (p.round == 0u) {
+            a   = group_max(a, t, partial);
+            bad = group_sum(bad, t, partial);
+        }
+        if (t == 0u) {
+            if (p.round == 0u) {
+                st[SC]    = 1.0f;
+                st[EPS_S] = p.eps;
+                st[AMAX]  = bad == 0.0f ? a : -1.0f;   // -1: keep the unscaled sums
+                st[REDO]  = 0.0f;
+            }
+            st[SHIFT] = p.op == 0u ? x[xb] * st[SC] : 0.0f;
+            st[MEAN]  = p.op == 0u ? sum / float(p.n) : 0.0f;
+        }
+        return;
+    }
+    if (p.stage == 3u) {
+        float q = 0.0f, s1 = 0.0f;
+        for (uint w = t; w < p.blocks; w += 64u) {
+            q += part[w * NPART];
+            s1 += part[w * NPART + 1u];
+        }
+        q  = group_sum(q, t, partial);
+        s1 = group_sum(s1, t, partial);
+        if (t != 0u) return;
+        const float mean = st[MEAN];
+        float corr = 0.0f;
+        if (p.op == 0u) {   // the corrected two-pass algorithm (see mtl::row_layer_norm)
+            corr = s1 / float(p.n);
+            q    = max(q - s1 * (s1 / float(p.n)), 0.0f);
+        }
+        const float eps_s = st[EPS_S];
+        float redo = 0.0f;
+        if (p.round == 0u && (!(fabs(mean) <= big) || !(q <= big) || !(q / float(p.n) + p.eps <= big) || q < tiny)) {
+            const float a = st[AMAX];
+            if (a > 0.0f) {   // no NaN or infinity, and not all zeros
+                int e = 0;
+                frexp(a, e);
+                e = clamp(e, -126, 126);
+                const float sc = ldexp(1.0f, -e);
+                const float es = p.eps * sc * sc;
+                if (es <= big) {
+                    st[SC]    = sc;
+                    st[EPS_S] = es;
+                    redo      = 1.0f;
+                }
+            }
+        }
+        st[REDO] = redo;
+        const float r = sqrt(q / float(p.n) + eps_s);
+        st[CORR] = corr;
+        st[INV]  = r == 0.0f ? 0.0f : 1.0f / r;
+        return;
+    }
+
+    // Stages 0, 2 and 4: the block w of the row, columns [j0, j1).
+    const uint w = idx - row * p.blocks, j0 = w * p.block;
+    const uint j1 = p.n - j0 > p.block ? j0 + p.block : p.n;
+    const float sc = p.round == 0u && p.stage == 0u ? 1.0f : st[SC];
+    if (p.stage == 0u) {
+        const float shift = p.op == 0u ? x[xb] * sc : 0.0f;
+        float sum = 0.0f, a = 0.0f, bad = 0.0f;
+        for (uint j = j0 + t; j < j1; j += 64u) {
+            const float v = x[xb + j * p.x_cs];
+            if (p.op == 0u) sum += v * sc - shift;
+            if (p.round == 0u) {
+                const float av = fabs(v);
+                if (av <= big) a = max(a, av);
+                else bad = 1.0f;
+            }
+        }
+        sum = group_sum(sum, t, partial);
+        if (p.round == 0u) {
+            a   = group_max(a, t, partial);
+            bad = group_sum(bad, t, partial);
+        }
+        if (t == 0u) {
+            part[w * NPART]      = sum;
+            part[w * NPART + 1u] = a;
+            part[w * NPART + 2u] = bad;
+        }
+        return;
+    }
+    const float shift = st[SHIFT], mean = st[MEAN];
+    if (p.stage == 2u) {
+        float q = 0.0f, s1 = 0.0f;
+        for (uint j = j0 + t; j < j1; j += 64u) {
+            const float d = (x[xb + j * p.x_cs] * sc - shift) - mean;
+            q += d * d;
+            s1 += d;
+        }
+        q  = group_sum(q, t, partial);
+        s1 = group_sum(s1, t, partial);
+        if (t == 0u) {
+            part[w * NPART]      = q;
+            part[w * NPART + 1u] = s1;
+        }
+        return;
+    }
+    // Stage 4.
+    const float corr = st[CORR], inv = st[INV];
+    const uint yb = p.y_off + row * p.y_rs;
+    for (uint j = j0 + t; j < j1; j += 64u) {
+        const float v = (((x[xb + j * p.x_cs] * sc - shift) - mean) - corr) * inv * g[p.g_off + j];
+        y[yb + j * p.y_cs] = p.op == 0u ? v + b[p.b_off + j] : v;
+    }
+}
+
+kernel void srownorm_split(device const float* x [[buffer(0)]], device float* y [[buffer(1)]],
+                           constant rownorm_split_shape& p [[buffer(2)]], device const float* g [[buffer(3)]],
+                           device const float* b [[buffer(4)]], device float* s [[buffer(5)]],
+                           uint idx [[threadgroup_position_in_grid]], uint t [[thread_position_in_threadgroup]]) {
+    threadgroup float partial[64];
+    norm_split(x, p.x_off, y, g, b, s, p, idx, t, partial);
+}
+
+kernel void srownorm_split_inplace(device float* y [[buffer(1)]], constant rownorm_split_shape& p [[buffer(2)]],
+                                   device const float* g [[buffer(3)]], device const float* b [[buffer(4)]],
+                                   device float* s [[buffer(5)]], uint idx [[threadgroup_position_in_grid]],
+                                   uint t [[thread_position_in_threadgroup]]) {
+    threadgroup float partial[64];
+    norm_split(y, p.y_off, y, g, b, s, p, idx, t, partial);
 }
 struct blockgemv_shape { uint scheme, rows, cols, row_bytes, w_off, x_off, y_off; };
 
@@ -880,6 +1361,33 @@ kernel void sblockgather(device const uchar* w [[buffer(0)]], device const uint*
     for (uint j = t; j < p.cols; j += 64u) y[p.y_off + g * p.y_rs + j * p.y_cs] = bg_weight(p.scheme, row, j);
 }
 
+// Y(i, :) = X(i, :) + row i of W, decoded (mtl::add_rows, #1148), as the
+// CUDA and HIP kernel mtl5_block_add_rows computes it. Each weight is decoded
+// by bg_weight, as sblockgather decodes it; one threadgroup a row. X and Y
+// are m x cols, addressed by an element offset and a row and a column
+// stride. Y may be X: each element is read before it is written, by its own
+// thread. Y the same elements as X runs sblockaddrows_inplace, on the one
+// buffer (Metal assumes that separate buffer arguments do not alias).
+struct blockaddrows_shape { uint scheme, m, cols, row_bytes, w_off, x_off, x_rs, x_cs, y_off, y_rs, y_cs; };
+kernel void sblockaddrows_inplace(device const uchar* w [[buffer(0)]], device float* y [[buffer(2)]],
+                                  constant blockaddrows_shape& p [[buffer(3)]],
+                                  uint g [[threadgroup_position_in_grid]], uint t [[thread_position_in_threadgroup]]) {
+    if (g >= p.m) return;
+    device const uchar* row = w + p.w_off + g * p.row_bytes;
+    for (uint j = t; j < p.cols; j += 64u) {
+        const uint at = p.y_off + g * p.y_rs + j * p.y_cs;
+        y[at] = y[at] + bg_weight(p.scheme, row, j);
+    }
+}
+kernel void sblockaddrows(device const uchar* w [[buffer(0)]], device const float* x [[buffer(1)]],
+                          device float* y [[buffer(2)]], constant blockaddrows_shape& p [[buffer(3)]],
+                          uint g [[threadgroup_position_in_grid]], uint t [[thread_position_in_threadgroup]]) {
+    if (g >= p.m) return;
+    device const uchar* row = w + p.w_off + g * p.row_bytes;
+    for (uint j = t; j < p.cols; j += 64u)
+        y[p.y_off + g * p.y_rs + j * p.y_cs] = x[p.x_off + g * p.x_rs + j * p.x_cs] + bg_weight(p.scheme, row, j);
+}
+
 // Y (m x n) = W (m x k) X (k x n) for block-quantized W (#1124), as the
 // CUDA and HIP kernel mtl5_block_gemm computes it: a threadgroup of 256
 // threads a 32 x 32 tile of Y, decoding the tile's weights into threadgroup
@@ -927,6 +1435,48 @@ struct rownorm_shape {
     std::uint32_t m, n, x_off, x_rs, x_cs, y_off, y_rs, y_cs, g_off, b_off, op;
     float         eps;
 };
+struct rowreduce_split_shape { std::uint32_t m, n, a_off, a_rs, a_cs, r_off, op, block, blocks, stage; };
+struct rowsoftmax_split_shape {
+    std::uint32_t m, n, x_off, x_rs, x_cs, y_off, y_rs, y_cs, masked, offset, block, blocks, stage;
+};
+struct rownorm_split_shape {
+    std::uint32_t m, n, x_off, x_rs, x_cs, y_off, y_rs, y_cs, g_off, b_off, op;
+    float         eps;
+    std::uint32_t block, blocks, stage, round;
+};
+
+/// A row longer than row_block elements is split across threadgroups, a
+/// block each (#1174); row_split_runs counts the operations that ran split.
+/// Both are for tests, through mtl5_metal_set_row_block and
+/// mtl5_metal_row_split_runs. On the M2, 8 * 1024 was faster than 16, 32 and
+/// 64 * 1024 for one row of 2^14 to 2^25 elements, and for 8 to 512 rows of
+/// 2^14 to 2^16, apart from a few cases of 128 or 256 rows of 2^14 (at most
+/// 0.3 ms slower). 4 * 1024 was faster only for rows of 2^25 (up to 15%), and
+/// slower for 4096 rows of 2^13, which 8 * 1024 leaves unsplit.
+std::atomic<std::size_t> row_block{8 * 1024};
+std::atomic<std::size_t> row_split_runs{0};
+
+/// The blocks of a row of n elements, and the scratch floats of m such rows
+/// (stats a row, parts a block), or 0 if an index would exceed 32 bits.
+struct split_plan {
+    std::size_t blocks = 0, floats = 0;
+};
+split_plan split_plan_of(std::size_t m, std::size_t n, std::size_t block, std::size_t stats, std::size_t parts) {
+    constexpr std::size_t u32 = 0xffffffffu;
+    split_plan s;
+    s.blocks = (n + block - 1) / block;
+    if (m > u32 / s.blocks || m * s.blocks > u32 / parts) return {};
+    s.floats = m * stats + m * s.blocks * parts;
+    if (s.floats > u32) return {};
+    return s;
+}
+
+/// Encode one pass of a split kernel: groups threadgroups of 64.
+void encode_pass(id<MTLComputeCommandEncoder> enc, const void* shape, std::size_t bytes, std::size_t groups) {
+    [enc setBytes:shape length:bytes atIndex:2];
+    [enc dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+}
+
 struct epilogue_shape {
     std::uint32_t m, n, c_off, c_rs, c_cs, r_off, r_rs, r_cs, b_off, c_col_major, act, has_b, has_r, has_t, t_pos0,
         t_len;
@@ -942,6 +1492,20 @@ struct kvappend_shape {
 struct attention_shape {
     std::uint32_t m, n_heads, n_kv, hd, pos0, q_off, q_rs, q_cs, o_off, o_rs, o_cs, kc_off, vc_off;
     float         scale;
+};
+struct attention_rows_shape {
+    std::uint32_t m, n_heads, n_kv, hd, causal, pos0_or_n;
+    std::uint32_t q_off, q_rs, q_cs, k_off, k_rs, k_cs, v_off, v_rs, v_cs, o_off, o_rs, o_cs;
+    float         scale;
+};
+struct pixelshuffle_shape {
+    std::uint32_t m, n, x_off, x_rs, x_cs, y_off, y_rs, y_cs, grid_w, s, y_col_major;
+};
+struct addrows_shape {
+    std::uint32_t m, n, x_off, x_rs, x_cs, t_off, t_rs, t_cs, y_off, y_rs, y_cs, y_col_major;
+};
+struct blockaddrows_shape {
+    std::uint32_t scheme, m, cols, row_bytes, w_off, x_off, x_rs, x_cs, y_off, y_rs, y_cs;
 };
 
 /// The pipeline of a kernel in kernels_msl, compiled at its first use; nil,
@@ -1010,6 +1574,110 @@ struct mtl5_metal_block {
     std::size_t offset, rows, cols, stride;
 };
 
+namespace {
+
+// The split forms of the row operations (#1174), for a row longer than
+// row_block: the kernels *_split in kernels_msl, their passes encoded in one
+// serial encoder, with a private scratch buffer that lives until run returns.
+// The arguments are the callers', checked by them.
+
+int srow_reduce_split(int op, std::size_t m, std::size_t n, std::size_t block, const void* a, std::uint32_t a_off,
+                      std::uint32_t a_rs, std::uint32_t a_cs, void* r, std::uint32_t r_off) {
+    const char* what = "mtl5_metal_srow_reduce";
+    const split_plan plan = split_plan_of(m, n, block, 0, 1);
+    if (plan.floats == 0) return fail(4, "mtl5_metal_srow_reduce: a split row's scratch exceeds 32 bits");
+    id<MTLComputePipelineState> p = pipeline("srowreduce_split");
+    if (p == nil) return 4;
+    id<MTLBuffer> s = new_buffer(plan.floats * sizeof(float), false);
+    if (s == nil) return fail(2, "mtl5_metal_srow_reduce: could not allocate a split row's scratch");
+    id<MTLCommandBuffer> cb = [queue() commandBuffer];
+    if (cb == nil) return fail(5, what);
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    if (enc == nil) return fail(5, what);
+    [enc setComputePipelineState:p];
+    [enc setBuffer:buffer_of(a) offset:0 atIndex:0];
+    [enc setBuffer:buffer_of(r) offset:0 atIndex:1];
+    [enc setBuffer:s offset:0 atIndex:3];
+    const auto c32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
+    for (std::uint32_t stage = 0; stage < 2; ++stage) {
+        const rowreduce_split_shape shape{c32(m), c32(n),     a_off,           a_rs,  a_cs, r_off, c32(op),
+                                          c32(block), c32(plan.blocks), stage};
+        encode_pass(enc, &shape, sizeof shape, stage == 1 ? m : m * plan.blocks);
+    }
+    [enc endEncoding];
+    const int rc = run(cb, what);
+    if (rc == 0) row_split_runs.fetch_add(1);
+    return rc;
+}
+
+int srow_softmax_split(std::size_t m, std::size_t n, std::size_t block, bool in_place, const void* x, void* y,
+                       rowsoftmax_shape base) {
+    const char* what = "mtl5_metal_srow_softmax";
+    const split_plan plan = split_plan_of(m, n, block, 2, 1);
+    if (plan.floats == 0) return fail(4, "mtl5_metal_srow_softmax: a split row's scratch exceeds 32 bits");
+    id<MTLComputePipelineState> p = pipeline(in_place ? "srowsoftmax_split_inplace" : "srowsoftmax_split");
+    if (p == nil) return 4;
+    id<MTLBuffer> s = new_buffer(plan.floats * sizeof(float), false);
+    if (s == nil) return fail(2, "mtl5_metal_srow_softmax: could not allocate a split row's scratch");
+    id<MTLCommandBuffer> cb = [queue() commandBuffer];
+    if (cb == nil) return fail(5, what);
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    if (enc == nil) return fail(5, what);
+    [enc setComputePipelineState:p];
+    if (!in_place) [enc setBuffer:buffer_of(x) offset:0 atIndex:0];
+    [enc setBuffer:buffer_of(y) offset:0 atIndex:1];
+    [enc setBuffer:s offset:0 atIndex:3];
+    for (std::uint32_t stage = 0; stage < 5; ++stage) {
+        const rowsoftmax_split_shape shape{base.m,      base.n,      base.x_off,  base.x_rs, base.x_cs,
+                                           base.y_off,  base.y_rs,   base.y_cs,   base.masked, base.offset,
+                                           static_cast<std::uint32_t>(block),
+                                           static_cast<std::uint32_t>(plan.blocks), stage};
+        encode_pass(enc, &shape, sizeof shape, stage == 1 || stage == 3 ? m : m * plan.blocks);
+    }
+    [enc endEncoding];
+    const int rc = run(cb, what);
+    if (rc == 0) row_split_runs.fetch_add(1);
+    return rc;
+}
+
+int srow_norm_split(std::size_t m, std::size_t n, std::size_t block, bool in_place, const void* x, void* y,
+                    const void* g, const void* b, rownorm_shape base) {
+    const char* what = "mtl5_metal_srow_norm";
+    const split_plan plan = split_plan_of(m, n, block, 8, 3);
+    if (plan.floats == 0) return fail(4, "mtl5_metal_srow_norm: a split row's scratch exceeds 32 bits");
+    id<MTLComputePipelineState> p = pipeline(in_place ? "srownorm_split_inplace" : "srownorm_split");
+    if (p == nil) return 4;
+    id<MTLBuffer> s = new_buffer(plan.floats * sizeof(float), false);
+    if (s == nil) return fail(2, "mtl5_metal_srow_norm: could not allocate a split row's scratch");
+    id<MTLCommandBuffer> cb = [queue() commandBuffer];
+    if (cb == nil) return fail(5, what);
+    id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+    if (enc == nil) return fail(5, what);
+    [enc setComputePipelineState:p];
+    if (!in_place) [enc setBuffer:buffer_of(x) offset:0 atIndex:0];
+    [enc setBuffer:buffer_of(y) offset:0 atIndex:1];
+    [enc setBuffer:buffer_of(g) offset:0 atIndex:3];
+    [enc setBuffer:buffer_of(b) offset:0 atIndex:4];
+    [enc setBuffer:s offset:0 atIndex:5];
+    const auto pass = [&](std::uint32_t stage, std::uint32_t round) {
+        const rownorm_split_shape shape{base.m,     base.n,     base.x_off, base.x_rs, base.x_cs, base.y_off,
+                                        base.y_rs,  base.y_cs,  base.g_off, base.b_off, base.op,  base.eps,
+                                        static_cast<std::uint32_t>(block),
+                                        static_cast<std::uint32_t>(plan.blocks), stage, round};
+        encode_pass(enc, &shape, sizeof shape, stage == 1 || stage == 3 ? m : m * plan.blocks);
+    };
+    // Stages 0 to 3 in two rounds: round 1 rescans only the rows round 0 marked.
+    for (std::uint32_t round = 0; round < 2; ++round)
+        for (std::uint32_t stage = 0; stage < 4; ++stage) pass(stage, round);
+    pass(4, 0);
+    [enc endEncoding];
+    const int rc = run(cb, what);
+    if (rc == 0) row_split_runs.fetch_add(1);
+    return rc;
+}
+
+} // namespace
+
 extern "C" {
 
 // Every exported function drains its own autorelease pool: a C++ caller has
@@ -1056,7 +1724,89 @@ void* mtl5_metal_alloc(std::size_t bytes, int shared) {
 }
 
 void mtl5_metal_free(void* buf) {
-    if (buf != nullptr) CFBridgingRelease(buf);
+    if (buf != nullptr) CFBridgingRelease(buf);   // a command buffer using it keeps it until done
+}
+
+// ---- Streams (#1136) ---------------------------------------------------
+
+void* mtl5_metal_stream_create() {
+    @autoreleasepool {
+        if (!mtl5_metal_available()) { fail(1, "mtl5_metal_stream_create: no Metal device with MPS support"); return nullptr; }
+        auto* s = new (std::nothrow) stream_impl;
+        if (s == nullptr) { fail(2, "mtl5_metal_stream_create: out of memory"); return nullptr; }
+        s->queue     = [ctx().device newCommandQueue];
+        s->committed = [NSMutableArray array];
+        if (s->queue == nil || s->committed == nil) {
+            delete s;
+            fail(5, "mtl5_metal_stream_create: newCommandQueue failed");
+            return nullptr;
+        }
+        return s;
+    }
+}
+
+void mtl5_metal_stream_destroy(void* stream) {
+    if (stream == nullptr) return;
+    @autoreleasepool {
+        auto* s = static_cast<stream_impl*>(stream);
+        if (current == s) current = nullptr;
+        (void)drain(s, "mtl5_metal_stream_destroy");
+        delete s;
+    }
+}
+
+int mtl5_metal_stream_wait(void* stream) {
+    @autoreleasepool {
+        return drain(static_cast<stream_impl*>(stream), "stream::wait");
+    }
+}
+
+int mtl5_metal_stream_ready(const void* stream) {
+    @autoreleasepool {
+        id<MTLCommandBuffer> last = static_cast<const stream_impl*>(stream)->committed.lastObject;
+        return last == nil || last.status >= MTLCommandBufferStatusCompleted ? 1 : 0;
+    }
+}
+
+void* mtl5_metal_stream_enter(void* stream) {
+    void* previous = current;
+    current        = static_cast<stream_impl*>(stream);
+    return previous;
+}
+
+void mtl5_metal_stream_leave(void* previous) { current = static_cast<stream_impl*>(previous); }
+
+void* mtl5_metal_stream_queue(const void* stream) {
+    return (__bridge void*)static_cast<const stream_impl*>(stream)->queue;
+}
+
+std::size_t mtl5_metal_stream_commits(const void* stream) {
+    return static_cast<const stream_impl*>(stream)->commits.load();
+}
+
+std::size_t mtl5_metal_shared_commits() { return shared_commits.load(); }
+
+void* mtl5_metal_stream_hold(void* stream) {
+    @autoreleasepool {
+        auto* s = static_cast<stream_impl*>(stream);
+        id<MTLSharedEvent> event = [ctx().device newSharedEvent];
+        if (event == nil) { fail(5, "mtl5_metal_stream_hold: newSharedEvent failed"); return nullptr; }
+        id<MTLCommandBuffer> cb = [s->queue commandBuffer];
+        if (cb == nil) { fail(5, "mtl5_metal_stream_hold: no command buffer"); return nullptr; }
+        [cb encodeWaitForEvent:event value:1];
+        [cb commit];
+        [s->committed addObject:cb];
+        return (void*)CFBridgingRetain(event);
+    }
+}
+
+void mtl5_metal_stream_release(void* gate) {
+    if (gate == nullptr) return;
+    @autoreleasepool {
+        id<MTLSharedEvent> event = (__bridge id<MTLSharedEvent>)gate;
+        event.signaledValue = 1;
+        CFBridgingRelease(gate);
+    }
 }
 
 /// The host address of a shared buffer's contents; nullptr for private storage.
@@ -1067,12 +1817,26 @@ void* mtl5_metal_contents(const void* buf) {
 
 int mtl5_metal_copy_to_buffer(void* dst, std::size_t dst_off, const void* src, std::size_t bytes) {
     @autoreleasepool {
-        return write_bytes(buffer_of(dst), dst_off, src, bytes, "mtl5_metal_copy_to_buffer");
+        const char* what = "mtl5_metal_copy_to_buffer";
+        if (current != nullptr && aligned(dst_off) && aligned(bytes)) {
+            // On a stream: the host bytes are copied into a staging buffer now,
+            // so src is free when the call returns, and blitted in order.
+            if (bytes == 0) return 0;
+            id<MTLBuffer> staging = [ctx().device newBufferWithBytes:src length:bytes
+                                                             options:MTLResourceStorageModeShared];
+            if (staging == nil) return fail(2, what);
+            return blit_copy(staging, 0, buffer_of(dst), dst_off, bytes, what);
+        }
+        const host_section h(what);
+        if (h.rc != 0) return h.rc;
+        return write_bytes(buffer_of(dst), dst_off, src, bytes, what);
     }
 }
 
 int mtl5_metal_copy_from_buffer(void* dst, const void* src, std::size_t src_off, std::size_t bytes) {
     @autoreleasepool {
+        const host_section h("mtl5_metal_copy_from_buffer");
+        if (h.rc != 0) return h.rc;
         return read_bytes(buffer_of(src), src_off, dst, bytes, "mtl5_metal_copy_from_buffer");
     }
 }
@@ -1084,6 +1848,8 @@ int mtl5_metal_copy_buffer(void* dst, std::size_t dst_off, const void* src, std:
         if (aligned(dst_off) && aligned(src_off) && aligned(bytes))
             return blit_copy(s, src_off, d, dst_off, bytes, "mtl5_metal_copy_buffer");
         // Unaligned: through host memory, which keeps the bytes around the target.
+        const host_section h("mtl5_metal_copy_buffer");
+        if (h.rc != 0) return h.rc;
         std::string tmp(bytes, '\0');
         const int rc = read_bytes(s, src_off, tmp.data(), bytes, "mtl5_metal_copy_buffer");
         if (rc != 0) return rc;
@@ -1094,6 +1860,12 @@ int mtl5_metal_copy_buffer(void* dst, std::size_t dst_off, const void* src, std:
 int mtl5_metal_fill_zero(void* buf, std::size_t off, std::size_t bytes) {
     @autoreleasepool {
         id<MTLBuffer> b = buffer_of(buf);
+        if (current != nullptr && aligned(off) && aligned(bytes))   // on a stream: in order, on the GPU
+            return with_blit("mtl5_metal_fill_zero", [&](id<MTLBlitCommandEncoder> blit) {
+                [blit fillBuffer:b range:NSMakeRange(off, bytes) value:0];
+            });
+        const host_section h("mtl5_metal_fill_zero");
+        if (h.rc != 0) return h.rc;
         if (host_visible(b)) {
             std::memset(static_cast<unsigned char*>(b.contents) + off, 0, bytes);
             return 0;
@@ -1130,7 +1902,7 @@ int mtl5_metal_sgemm(int trans_a, int trans_b, std::size_t m, std::size_t n, std
         MPSMatrix* result = matrix(c, c_off, m, n);
         if (gemm == nil || left == nil || right == nil || result == nil)
             return fail(4, "mtl5_metal_sgemm: MPS could not create the multiplication or its matrices");
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, "mtl5_metal_sgemm: no command buffer");
         [gemm encodeToCommandBuffer:cb leftMatrix:left rightMatrix:right resultMatrix:result];
         return run(cb, "mtl5_metal_sgemm");
@@ -1159,7 +1931,7 @@ int mtl5_metal_sgemm_many(std::size_t count, int trans_a, int trans_b, std::size
                                                       alpha:alpha
                                                        beta:beta];
         if (gemm == nil) return fail(4, "mtl5_metal_sgemm_many: MPS could not create the multiplication");
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, what);
         for (std::size_t i = 0; i < count; ++i) {
             MPSMatrix* left   = strided(buffer_of(a[i].object), a[i].offset, a[i].rows, a[i].cols, a[i].stride);
@@ -1191,12 +1963,19 @@ int mtl5_metal_sgemv(int trans_a, std::size_t m, std::size_t n,
         MPSVector* out = vector(y, y_off, m);
         if (gemv == nil || mat == nil || in == nil || out == nil)
             return fail(4, "mtl5_metal_sgemv: MPS could not create the multiplication or its operands");
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, "mtl5_metal_sgemv: no command buffer");
         [gemv encodeToCommandBuffer:cb inputMatrix:mat inputVector:in resultVector:out];
         return run(cb, "mtl5_metal_sgemv");
     }
 }
+
+std::size_t mtl5_metal_set_row_block(std::size_t block) {
+    if (block < 64 || block > 64 * 1024 || block % 64 != 0) return 0;
+    return row_block.exchange(block);
+}
+
+std::size_t mtl5_metal_row_split_runs() { return row_split_runs.load(); }
 
 /// r (m) = the reduction of each row of the m x n matrix A (#1123): op 0 the
 /// maximum, 1 the sum, 2 the sum of squares. A is stored row-major as
@@ -1218,6 +1997,11 @@ int mtl5_metal_srow_reduce(int op, std::size_t m, std::size_t n, int col_major,
         if (m > u32 || n > u32 - 64 || a_cols > u32 || a_off / 4 > u32 || r_off / 4 > u32 - (m - 1) ||
             (m - 1) * (col_major ? 1 : a_cols) + (n - 1) * (col_major ? a_cols : 1) > u32 - a_off / 4)
             return fail(4, "mtl5_metal_srow_reduce: a size or offset exceeds 32 bits");
+        if (const std::size_t block = row_block.load(); n > block)
+            return srow_reduce_split(op, m, n, block, a, static_cast<std::uint32_t>(a_off / 4),
+                                     static_cast<std::uint32_t>(col_major ? 1 : a_cols),
+                                     static_cast<std::uint32_t>(col_major ? a_cols : 1), r,
+                                     static_cast<std::uint32_t>(r_off / 4));
         id<MTLComputePipelineState> p = pipeline("srowreduce");
         if (p == nil) return 4;
         const rowreduce_shape shape{static_cast<std::uint32_t>(m), static_cast<std::uint32_t>(n),
@@ -1225,7 +2009,7 @@ int mtl5_metal_srow_reduce(int op, std::size_t m, std::size_t n, int col_major,
                                     static_cast<std::uint32_t>(col_major ? 1 : a_cols),
                                     static_cast<std::uint32_t>(col_major ? a_cols : 1),
                                     static_cast<std::uint32_t>(r_off / 4), static_cast<std::uint32_t>(op)};
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         if (enc == nil) return fail(5, what);
@@ -1265,7 +2049,7 @@ int mtl5_metal_sblock_gemv(int scheme, std::size_t rows, std::size_t cols, std::
                                     static_cast<std::uint32_t>(cols), static_cast<std::uint32_t>(row_bytes),
                                     static_cast<std::uint32_t>(w_off), static_cast<std::uint32_t>(x_off / 4),
                                     static_cast<std::uint32_t>(y_off / 4)};
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         if (enc == nil) return fail(5, what);
@@ -1310,7 +2094,7 @@ int mtl5_metal_sblock_gather(int scheme, std::size_t rows, std::size_t cols, std
                                       static_cast<std::uint32_t>(cols),      static_cast<std::uint32_t>(row_bytes),
                                       static_cast<std::uint32_t>(w_off),     static_cast<std::uint32_t>(y_off / 4),
                                       static_cast<std::uint32_t>(y_rs),      static_cast<std::uint32_t>(y_cs)};
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         if (enc == nil) return fail(5, what);
@@ -1352,7 +2136,7 @@ int mtl5_metal_sblock_gemm(int scheme, std::size_t m, std::size_t n, std::size_t
         const blockgemm_shape shape{c32(scheme), c32(m), c32(n), c32(k), c32(row_bytes), c32(w_off),
                                     c32(x_off / 4), c32(x_col_major ? 1 : n), c32(x_col_major ? k : 1),
                                     c32(y_off / 4), c32(y_col_major ? 1 : n), c32(y_col_major ? m : 1)};
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         if (enc == nil) return fail(5, what);
@@ -1391,15 +2175,17 @@ int mtl5_metal_srow_softmax(std::size_t m, std::size_t n, int masked, std::size_
             (m - 1) * x_rs + (n - 1) * x_cs > u32 - x_off / 4 || (m - 1) * y_rs + (n - 1) * y_cs > u32 - y_off / 4)
             return fail(4, "mtl5_metal_srow_softmax: a size or offset exceeds 32 bits");
         const bool in_place = x == y && x_off == y_off && x_col_major == y_col_major && x_cols == y_cols;
-        id<MTLComputePipelineState> p = pipeline(in_place ? "srowsoftmax_inplace" : "srowsoftmax");
-        if (p == nil) return 4;
         const rowsoftmax_shape shape{static_cast<std::uint32_t>(m),        static_cast<std::uint32_t>(n),
                                      static_cast<std::uint32_t>(x_off / 4), static_cast<std::uint32_t>(x_rs),
                                      static_cast<std::uint32_t>(x_cs),     static_cast<std::uint32_t>(y_off / 4),
                                      static_cast<std::uint32_t>(y_rs),     static_cast<std::uint32_t>(y_cs),
                                      static_cast<std::uint32_t>(masked != 0 ? 1 : 0),
                                      static_cast<std::uint32_t>(masked != 0 ? offset : 0)};
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        if (const std::size_t block = row_block.load(); n > block)
+            return srow_softmax_split(m, n, block, in_place, x, y, shape);
+        id<MTLComputePipelineState> p = pipeline(in_place ? "srowsoftmax_inplace" : "srowsoftmax");
+        if (p == nil) return 4;
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         if (enc == nil) return fail(5, what);
@@ -1439,15 +2225,17 @@ int mtl5_metal_srow_norm(int layer, std::size_t m, std::size_t n, float eps,
             (m - 1) * x_rs + (n - 1) * x_cs > u32 - x_off / 4 || (m - 1) * y_rs + (n - 1) * y_cs > u32 - y_off / 4)
             return fail(4, "mtl5_metal_srow_norm: a size or offset exceeds 32 bits");
         const bool in_place = x == y && x_off == y_off && x_col_major == y_col_major && x_cols == y_cols;
-        id<MTLComputePipelineState> p = pipeline(in_place ? "srownorm_inplace" : "srownorm");
-        if (p == nil) return 4;
         const rownorm_shape shape{static_cast<std::uint32_t>(m),        static_cast<std::uint32_t>(n),
                                   static_cast<std::uint32_t>(x_off / 4), static_cast<std::uint32_t>(x_rs),
                                   static_cast<std::uint32_t>(x_cs),     static_cast<std::uint32_t>(y_off / 4),
                                   static_cast<std::uint32_t>(y_rs),     static_cast<std::uint32_t>(y_cs),
                                   static_cast<std::uint32_t>(g_off / 4), static_cast<std::uint32_t>(b_off / 4),
                                   static_cast<std::uint32_t>(layer != 0 ? 0 : 1), eps};
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        if (const std::size_t block = row_block.load(); n > block)
+            return srow_norm_split(m, n, block, in_place, x, y, g, b, shape);
+        id<MTLComputePipelineState> p = pipeline(in_place ? "srownorm_inplace" : "srownorm");
+        if (p == nil) return 4;
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         if (enc == nil) return fail(5, what);
@@ -1500,7 +2288,7 @@ int mtl5_metal_sepilogue(std::size_t m, std::size_t n, int act, int c_col_major,
                                    static_cast<std::uint32_t>(has_t != 0 ? t_pos0 : 0),
                                    static_cast<std::uint32_t>(has_t != 0 ? t_len : 1),
                                    t_scale};
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         if (enc == nil) return fail(5, what);
@@ -1547,7 +2335,7 @@ int mtl5_metal_srope(std::size_t m, std::size_t n, int x_col_major, void* x, std
                                static_cast<std::uint32_t>(head_dim),   static_cast<std::uint32_t>(pos0),
                                static_cast<std::uint32_t>(f != nullptr), static_cast<std::uint32_t>(neox != 0),
                                theta_scale, freq_scale, ext_factor, attn_factor, corr_low, corr_high};
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         if (enc == nil) return fail(5, what);
@@ -1582,7 +2370,7 @@ int mtl5_metal_skv_append(std::size_t m, std::size_t c, int k_col_major, const v
         const kvappend_shape shape{u(m), u(c), u(k_off / 4), u(k_col_major ? 1 : c), u(k_col_major ? m : 1),
                                    u(v_off / 4), u(v_col_major ? 1 : c), u(v_col_major ? m : 1), u(kc_off / 2),
                                    u(vc_off / 2), u(pos0)};
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         if (enc == nil) return fail(5, what);
@@ -1593,6 +2381,138 @@ int mtl5_metal_skv_append(std::size_t m, std::size_t c, int k_col_major, const v
         [enc setBuffer:buffer_of(vc) offset:0 atIndex:3];
         [enc setBytes:&shape length:sizeof shape atIndex:4];
         [enc dispatchThreadgroups:MTLSizeMake(threads / 256, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        [enc endEncoding];
+        return run(cb, what);
+    }
+}
+
+int mtl5_metal_spixel_shuffle(std::size_t m, std::size_t n, int x_col_major, const void* x, std::size_t x_off,
+                              int y_col_major, void* y, std::size_t y_off, std::size_t grid_w, std::size_t s) {
+    @autoreleasepool {
+        const char* what = "mtl5_metal_spixel_shuffle";
+        if (m == 0 || n == 0) return 0;
+        if (s == 0 || grid_w == 0 || m % grid_w != 0 || grid_w % s != 0 || (m / grid_w) % s != 0)
+            return fail(4, "mtl5_metal_spixel_shuffle: the grid is not made of s x s blocks");
+        constexpr std::size_t u32 = 0xffffffffu;
+        const std::size_t total = m * n, threads = std::min<std::size_t>((total + 255) / 256, 65535) * 256;
+        // The kernel's indices are 32-bit: the element count plus a grid's
+        // step, y's columns (n s^2), and each operand's last element.
+        if (m > u32 || n > u32 || total / n != m || total > u32 - threads || s > 0xffffu || n > u32 / (s * s) ||
+            x_off / 4 > u32 - total || y_off / 4 > u32 - total)
+            return fail(4, "mtl5_metal_spixel_shuffle: a size or offset exceeds 32 bits");
+        id<MTLComputePipelineState> p = pipeline("spixelshuffle");
+        if (p == nil) return 4;
+        const auto u = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
+        const std::size_t ym = m / (s * s), yn = n * s * s;
+        const pixelshuffle_shape shape{u(m), u(n), u(x_off / 4), u(x_col_major ? 1 : n), u(x_col_major ? m : 1),
+                                       u(y_off / 4), u(y_col_major ? 1 : yn), u(y_col_major ? ym : 1), u(grid_w), u(s),
+                                       u(y_col_major ? 1 : 0)};
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
+        if (cb == nil) return fail(5, what);
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        if (enc == nil) return fail(5, what);
+        [enc setComputePipelineState:p];
+        [enc setBuffer:buffer_of(x) offset:0 atIndex:0];
+        [enc setBuffer:buffer_of(y) offset:0 atIndex:1];
+        [enc setBytes:&shape length:sizeof shape atIndex:2];
+        [enc dispatchThreadgroups:MTLSizeMake(threads / 256, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        [enc endEncoding];
+        return run(cb, what);
+    }
+}
+
+int mtl5_metal_sadd_rows(std::size_t m, std::size_t n, int x_col_major, const void* x, std::size_t x_off,
+                         std::size_t t_rows, int t_col_major, const void* t, std::size_t t_off, int y_col_major,
+                         void* y, std::size_t y_off) {
+    @autoreleasepool {
+        const char* what = "mtl5_metal_sadd_rows";
+        if (m == 0 || n == 0) return 0;
+        if (t_rows < m) return fail(4, "mtl5_metal_sadd_rows: the table has fewer rows than X");
+        constexpr std::size_t u32 = 0xffffffffu;
+        const std::size_t total = m * n, threads = std::min<std::size_t>((total + 255) / 256, 65535) * 256;
+        // The kernel's indices are 32-bit: the element count plus a grid's
+        // step, and each operand's last element.
+        if (m > u32 || n > u32 || total / n != m || total > u32 - threads || t_rows > u32 / n ||
+            x_off / 4 > u32 - total || y_off / 4 > u32 - total || t_off / 4 > u32 - t_rows * n)
+            return fail(4, "mtl5_metal_sadd_rows: a size or offset exceeds 32 bits");
+        // y the same elements as x, or as t: the in-place kernel, with the
+        // other operand in t's place.
+        const bool y_is_x = x == y && x_off == y_off && x_col_major == y_col_major;
+        const bool y_is_t = t == y && t_off == y_off && t_col_major == y_col_major && (t_col_major == 0 || t_rows == m);
+        if (y_is_x && y_is_t) return fail(4, "mtl5_metal_sadd_rows: y is both x and t");
+        id<MTLComputePipelineState> p = pipeline(y_is_x || y_is_t ? "saddrows_inplace" : "saddrows");
+        if (p == nil) return 4;
+        const auto u = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
+        const void*       o      = y_is_t ? x : t;   // the operand read through buffer 1 in place
+        const std::size_t o_off  = y_is_t ? x_off : t_off;
+        const std::size_t o_rs   = y_is_t ? (x_col_major ? 1 : n) : (t_col_major ? 1 : n);
+        const std::size_t o_cs   = y_is_t ? (x_col_major ? m : 1) : (t_col_major ? t_rows : 1);
+        const addrows_shape shape{u(m),
+                                  u(n),
+                                  u(x_off / 4),
+                                  u(x_col_major ? 1 : n),
+                                  u(x_col_major ? m : 1),
+                                  u(o_off / 4),
+                                  u(o_rs),
+                                  u(o_cs),
+                                  u(y_off / 4),
+                                  u(y_col_major ? 1 : n),
+                                  u(y_col_major ? m : 1),
+                                  u(y_col_major ? 1 : 0)};
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
+        if (cb == nil) return fail(5, what);
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        if (enc == nil) return fail(5, what);
+        [enc setComputePipelineState:p];
+        if (!y_is_x && !y_is_t) [enc setBuffer:buffer_of(x) offset:0 atIndex:0];
+        [enc setBuffer:buffer_of(o) offset:0 atIndex:1];
+        [enc setBuffer:buffer_of(y) offset:0 atIndex:2];
+        [enc setBytes:&shape length:sizeof shape atIndex:3];
+        [enc dispatchThreadgroups:MTLSizeMake(threads / 256, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        [enc endEncoding];
+        return run(cb, what);
+    }
+}
+
+int mtl5_metal_sblock_add_rows(int scheme, std::size_t m, std::size_t cols, std::size_t row_bytes, const void* w,
+                               std::size_t w_off, int x_col_major, const void* x, std::size_t x_off,
+                               int y_col_major, void* y, std::size_t y_off) {
+    @autoreleasepool {
+        const char* what = "mtl5_metal_sblock_add_rows";
+        if (scheme < 0 || scheme > 8) return fail(4, "mtl5_metal_sblock_add_rows: no kernel decodes the scheme");
+        if (m == 0 || cols == 0) return 0;
+        constexpr std::size_t u32 = 0xffffffffu;
+        // The kernel's indices are 32-bit: W's bytes from w_off on over the m
+        // rows read, and X's and Y's elements from their offsets on.
+        const std::size_t bytes = m * row_bytes, total = m * cols;
+        if (bytes / m != row_bytes || total / m != cols || m > u32 || cols > u32 - 64 || w_off > u32 ||
+            bytes > u32 - w_off || total > u32 || x_off / 4 > u32 - total || y_off / 4 > u32 - total)
+            return fail(4, "mtl5_metal_sblock_add_rows: a size or offset exceeds 32 bits");
+        const bool in_place = x == y && x_off == y_off && x_col_major == y_col_major;
+        id<MTLComputePipelineState> p = pipeline(in_place ? "sblockaddrows_inplace" : "sblockaddrows");
+        if (p == nil) return 4;
+        const auto u = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
+        const blockaddrows_shape shape{u(scheme),
+                                       u(m),
+                                       u(cols),
+                                       u(row_bytes),
+                                       u(w_off),
+                                       u(x_off / 4),
+                                       u(x_col_major ? 1 : cols),
+                                       u(x_col_major ? m : 1),
+                                       u(y_off / 4),
+                                       u(y_col_major ? 1 : cols),
+                                       u(y_col_major ? m : 1)};
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
+        if (cb == nil) return fail(5, what);
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        if (enc == nil) return fail(5, what);
+        [enc setComputePipelineState:p];
+        [enc setBuffer:buffer_of(w) offset:0 atIndex:0];
+        if (!in_place) [enc setBuffer:buffer_of(x) offset:0 atIndex:1];
+        [enc setBuffer:buffer_of(y) offset:0 atIndex:2];
+        [enc setBytes:&shape length:sizeof shape atIndex:3];
+        [enc dispatchThreadgroups:MTLSizeMake(m, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
         [enc endEncoding];
         return run(cb, what);
     }
@@ -1624,7 +2544,7 @@ int mtl5_metal_sattention(std::size_t m, std::size_t n_heads, std::size_t n_kv, 
                                     u(o_off / 4), u(o_col_major ? 1 : qc), u(o_col_major ? m : 1),
                                     u(kc_off / 2), u(vc_off / 2), scale};
         const std::size_t groups = std::min<std::size_t>(work, 65535);
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, what);
         id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
         if (enc == nil) return fail(5, what);
@@ -1632,6 +2552,53 @@ int mtl5_metal_sattention(std::size_t m, std::size_t n_heads, std::size_t n_kv, 
         [enc setBuffer:buffer_of(q) offset:0 atIndex:0];
         [enc setBuffer:buffer_of(kc) offset:0 atIndex:1];
         [enc setBuffer:buffer_of(vc) offset:0 atIndex:2];
+        [enc setBuffer:buffer_of(o) offset:0 atIndex:3];
+        [enc setBytes:&shape length:sizeof shape atIndex:4];
+        [enc dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        [enc endEncoding];
+        return run(cb, what);
+    }
+}
+
+/// Bidirectional attention of q's m rows over every row of k and v (n rows
+/// of n_kv * hd floats), inside sself_attention (#1148): query head h on KV
+/// head h / (n_heads / n_kv). Offsets are in bytes; o overlaps no operand.
+int mtl5_metal_sself_attention(std::size_t m, std::size_t n, std::size_t n_heads, std::size_t n_kv, std::size_t hd,
+                               int q_col_major, const void* q, std::size_t q_off, int k_col_major, const void* k,
+                               std::size_t k_off, int v_col_major, const void* v, std::size_t v_off,
+                               int o_col_major, void* o, std::size_t o_off, float scale) {
+    @autoreleasepool {
+        const char* what = "mtl5_metal_sself_attention";
+        if (m == 0 || n_heads == 0) return 0;
+        if (hd == 0 || hd > 256 || n_kv == 0 || n_heads % n_kv != 0 || n == 0)
+            return fail(4, "mtl5_metal_sself_attention: head_dim must be 1 .. 256, n_kv divide n_heads, and n be "
+                           "at least 1");
+        constexpr std::size_t u32 = 0xffffffffu;
+        const std::size_t qc = n_heads * hd, kc = n_kv * hd, work = m * n_heads;
+        // 32-bit indices: each operand's last element, the (row, head) count
+        // plus a grid's step, and the positions plus the kernel's step of 128,
+        // so no loop over them wraps.
+        if (m > u32 || n > u32 - 128 || qc / hd != n_heads || qc > u32 / m || kc / hd != n_kv || kc > u32 / n ||
+            work / m != n_heads || q_off / 4 > u32 - m * qc || o_off / 4 > u32 - m * qc || k_off / 4 > u32 - n * kc ||
+            v_off / 4 > u32 - n * kc || work > u32 - 65535)
+            return fail(4, "mtl5_metal_sself_attention: a size or offset exceeds 32 bits");
+        id<MTLComputePipelineState> p = pipeline("sself_attention");
+        if (p == nil) return 4;
+        const auto u = [](std::size_t x) { return static_cast<std::uint32_t>(x); };
+        const attention_rows_shape shape{u(m), u(n_heads), u(n_kv), u(hd), 0u, u(n),
+                                         u(q_off / 4), u(q_col_major ? 1 : qc), u(q_col_major ? m : 1),
+                                         u(k_off / 4), u(k_col_major ? 1 : kc), u(k_col_major ? n : 1),
+                                         u(v_off / 4), u(v_col_major ? 1 : kc), u(v_col_major ? n : 1),
+                                         u(o_off / 4), u(o_col_major ? 1 : qc), u(o_col_major ? m : 1), scale};
+        const std::size_t groups = std::min<std::size_t>(work, 65535);
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
+        if (cb == nil) return fail(5, what);
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        if (enc == nil) return fail(5, what);
+        [enc setComputePipelineState:p];
+        [enc setBuffer:buffer_of(q) offset:0 atIndex:0];
+        [enc setBuffer:buffer_of(k) offset:0 atIndex:1];
+        [enc setBuffer:buffer_of(v) offset:0 atIndex:2];
         [enc setBuffer:buffer_of(o) offset:0 atIndex:3];
         [enc setBytes:&shape length:sizeof shape atIndex:4];
         [enc dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
@@ -1658,6 +2625,10 @@ int mtl5_metal_sgetrf(int col_major, std::size_t n, const void* a, std::size_t a
                       void* f, std::size_t f_off, std::uint32_t* pivots, float* diag, int* status) {
     @autoreleasepool {
         const char* what = "mtl5_metal_sgetrf";
+        // Its pivots, diagonal and status are read on the host: inside a
+        // stream's scope, wait for the stream and run as without one.
+        const host_section h(what);
+        if (h.rc != 0) return h.rc;
         id<MTLBuffer> piv = new_buffer(n * sizeof(std::uint32_t), true);
         id<MTLBuffer> st  = new_buffer(sizeof(MPSMatrixDecompositionStatus), true);
         id<MTLBuffer> dg  = new_buffer(n * sizeof(float), true);
@@ -1671,7 +2642,7 @@ int mtl5_metal_sgetrf(int col_major, std::size_t n, const void* a, std::size_t a
         MPSMatrixDecompositionLU* lu = [[MPSMatrixDecompositionLU alloc] initWithDevice:ctx().device rows:n columns:n];
         if (src == nil || dst == nil || work == nil || pm == nil || lu == nil)
             return fail(4, "mtl5_metal_sgetrf: MPS could not create the decomposition or its matrices");
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, "mtl5_metal_sgetrf: no command buffer");
         if (col_major) {
             if (!encode_transpose(cb, src, work, n)) return fail(4, "mtl5_metal_sgetrf: no transposing copy");
@@ -1712,7 +2683,7 @@ int mtl5_metal_sgetrs(int col_major, std::size_t n, const void* f, std::size_t f
                                                     numberOfRightHandSides:1];
         if (fm == nil || fac == nil || pm == nil || rhs == nil || sol == nil || solve == nil)
             return fail(4, "mtl5_metal_sgetrs: MPS could not create the solve or its matrices");
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, "mtl5_metal_sgetrs: no command buffer");
         if (col_major && !encode_transpose(cb, fm, fac, n)) return fail(4, "mtl5_metal_sgetrs: no transposing copy");
         [solve encodeToCommandBuffer:cb sourceMatrix:fac rightHandSideMatrix:rhs pivotIndices:pm solutionMatrix:sol];
@@ -1742,6 +2713,10 @@ int mtl5_metal_spotrf(int col_major, std::size_t n, const void* a, std::size_t a
                       void* f, std::size_t f_off, float* diag, int* status) {
     @autoreleasepool {
         const char* what = "mtl5_metal_spotrf";
+        // Its pivots, diagonal and status are read on the host: inside a
+        // stream's scope, wait for the stream and run as without one.
+        const host_section h(what);
+        if (h.rc != 0) return h.rc;
         // Measured on the M2: 64 is fastest up to n = 2048, 128 from 4096 on.
         const std::size_t nb = n >= 4096 ? 128 : 64;
         const std::size_t blocks = (n + nb - 1) / nb;
@@ -1759,7 +2734,7 @@ int mtl5_metal_spotrf(int col_major, std::size_t n, const void* a, std::size_t a
             return fail(2, "mtl5_metal_spotrf: could not allocate the status or scratch");
         id<MTLBuffer> fb = buffer_of(f);
         id<MTLDevice> dev = ctx().device;
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, "mtl5_metal_spotrf: no command buffer");
 
         // The rows x cols block at (r, c) of the n x n factor, and a rows x cols
@@ -1844,7 +2819,7 @@ int mtl5_metal_spotrs(int col_major, std::size_t n, const void* f, std::size_t f
                                                                 numberOfRightHandSides:1];
         if (fac == nil || rhs == nil || sol == nil || solve == nil)
             return fail(4, "mtl5_metal_spotrs: MPS could not create the solve or its matrices");
-        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        id<MTLCommandBuffer> cb = [queue() commandBuffer];
         if (cb == nil) return fail(5, "mtl5_metal_spotrs: no command buffer");
         [solve encodeToCommandBuffer:cb sourceMatrix:fac rightHandSideMatrix:rhs solutionMatrix:sol];
         return run(cb, "mtl5_metal_spotrs");
