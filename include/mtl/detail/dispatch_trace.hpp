@@ -107,6 +107,10 @@ enum class path : std::size_t {
     attention_cuda,               ///< interface::cuda::attention, MTL5's kernel, NVRTC (#1137)
     attention_hip,                ///< interface::hip::attention, MTL5's kernel, hipRTC (#1137)
     attention_vulkan,             ///< interface::vulkan::attention, MTL5's shader (#1137)
+    pixel_shuffle_metal,          ///< interface::metal::pixel_shuffle, MTL5's patch merge kernel (#1148)
+    pixel_shuffle_cuda,           ///< interface::cuda::pixel_shuffle, MTL5's kernel, NVRTC (#1148)
+    pixel_shuffle_hip,            ///< interface::hip::pixel_shuffle, MTL5's kernel, hipRTC (#1148)
+    pixel_shuffle_vulkan,         ///< interface::vulkan::pixel_shuffle, MTL5's shader (#1148)
     count_
 };
 

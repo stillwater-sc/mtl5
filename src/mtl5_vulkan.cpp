@@ -224,6 +224,13 @@ struct attention_shape {
     std::uint32_t b0, b1;
     float         scale;
 };
+/// The push constants of spixelshuffle.comp (#1148).
+struct pixelshuffle_shape {
+    std::uint32_t m, n;
+    std::uint32_t x_off, x_rs, x_cs;
+    std::uint32_t y_off, y_rs, y_cs;
+    std::uint32_t grid_w, s, y_col_major;
+};
 /// The push constants of srope.comp (#1137).
 struct rope_shape {
     std::uint32_t m, n;
@@ -392,6 +399,8 @@ struct context {
     VkPipeline                       kvappend_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 attention_layout = VK_NULL_HANDLE;
     VkPipeline                       attention_pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout                 pixelshuffle_layout = VK_NULL_HANDLE;
+    VkPipeline                       pixelshuffle_pipeline = VK_NULL_HANDLE;
     VkPipeline                       epilogue_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 trsm_layout = VK_NULL_HANDLE;
     VkPipeline                       trsm_pipeline = VK_NULL_HANDLE;
@@ -782,6 +791,10 @@ std::string context::init() {
                                       sizeof(attention_shape), attention_layout, attention_pipeline);
         !e.empty())
         return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_spixelshuffle_spv, sizeof(mtl5_vulkan_spixelshuffle_spv),
+                                      sizeof(pixelshuffle_shape), pixelshuffle_layout, pixelshuffle_pipeline);
+        !e.empty())
+        return e;
     return {};
 }
 
@@ -811,6 +824,7 @@ void context::teardown() {
         vkDestroyPipeline(device, rope_pipeline, nullptr);
         vkDestroyPipeline(device, kvappend_pipeline, nullptr);
         vkDestroyPipeline(device, attention_pipeline, nullptr);
+        vkDestroyPipeline(device, pixelshuffle_pipeline, nullptr);
         for (auto& row : gemm_pipeline)
             for (VkPipeline p : row) vkDestroyPipeline(device, p, nullptr);
         vkDestroyPipelineLayout(device, gemv_layout, nullptr);
@@ -834,6 +848,7 @@ void context::teardown() {
         vkDestroyPipelineLayout(device, rope_layout, nullptr);
         vkDestroyPipelineLayout(device, kvappend_layout, nullptr);
         vkDestroyPipelineLayout(device, attention_layout, nullptr);
+        vkDestroyPipelineLayout(device, pixelshuffle_layout, nullptr);
         for (auto& row : gemm_layout)
             for (VkPipelineLayout l : row) vkDestroyPipelineLayout(device, l, nullptr);
         vkDestroyQueryPool(device, call_queries, nullptr);
@@ -886,6 +901,8 @@ void context::teardown() {
     kvappend_layout          = VK_NULL_HANDLE;
     attention_pipeline       = VK_NULL_HANDLE;
     attention_layout         = VK_NULL_HANDLE;
+    pixelshuffle_pipeline    = VK_NULL_HANDLE;
+    pixelshuffle_layout      = VK_NULL_HANDLE;
     trsm_pipeline  = VK_NULL_HANDLE;
     trsm_layout    = VK_NULL_HANDLE;
     for (int i = 0; i < 2; ++i)
@@ -1123,7 +1140,7 @@ bool profiling = false;
 /// dispatches' totals: phase_call outside one.
 int current_phase = 0;
 // profile_kernels is vulkan_profile::kernels (vulkan_runtime.hpp), kept equal by hand.
-constexpr int profile_kernels = 17, profile_phases = 5, profile_host_timers = 5;
+constexpr int profile_kernels = 18, profile_phases = 5, profile_host_timers = 5;
 double      gpu_ms[profile_phases][profile_kernels]     = {};
 std::size_t dispatch_count[profile_phases][profile_kernels] = {};
 double      host_ms[profile_host_timers]                 = {};
@@ -1162,7 +1179,8 @@ struct host_scope {
 /// 1 sgemm_staged.comp, 2 sgemv.comp (either variant), 3 saxpy2d.comp, 4 srowperm.comp,
 /// 5 strsm.comp, 6 srowreduce.comp, 7 srowsoftmax.comp, 8 srownorm.comp,
 /// 9 sepilogue.comp, 10 sblockgemv.comp, 11 sblockgemm.comp, 12 sblockgather.comp,
-/// 13 srope.comp, 14 skvappend.comp, 15 sattention.comp.
+/// 13 srope.comp, 14 skvappend.comp, 15 sattention.comp, 16 sgemmfew.comp,
+/// 17 spixelshuffle.comp.
 int kernel_of(VkPipeline pipeline);
 
 /// Adds the time between two timestamps to the totals of `kernel` in `ph`.
@@ -1709,6 +1727,7 @@ int kernel_of(VkPipeline pipeline) {
     if (pipeline == c.kvappend_pipeline) return 14;
     if (pipeline == c.attention_pipeline) return 15;
     if (pipeline == c.few_pipeline[0] || pipeline == c.few_pipeline[1]) return 16;
+    if (pipeline == c.pixelshuffle_pipeline) return 17;
     return 5;   // strsm.comp, the only other
 }
 
@@ -3079,6 +3098,41 @@ int mtl5_vulkan_srope(std::size_t m, std::size_t n, int x_col_major, void* x, st
     const operand f_op = f != nullptr ? operand_of({alloc_of(f), f_off / 4, 0, 1}, 1, head_dim / 2, &shape.f_off) : unused;
     const operand ops[3] = {f_op, unused, x_op};   // binding 1 is not read
     return dispatch_locked(ctx().rope_pipeline, ctx().rope_layout, ops, &shape, sizeof shape,
+                           static_cast<std::uint32_t>(groups), 1, what);
+}
+
+/// y = the s x s patch merge of the grid of patch rows x, inside
+/// spixelshuffle.comp (#1148): x is m x n with m = grid_w grid_h, y m / s^2 x
+/// s^2 n. Offsets are in bytes; y over x's storage is the caller's to avoid.
+int mtl5_vulkan_spixel_shuffle(std::size_t m, std::size_t n, int x_col_major, const void* x, std::size_t x_off,
+                               int y_col_major, void* y, std::size_t y_off, std::size_t grid_w, std::size_t s) {
+    const char* what = "mtl5_vulkan_spixel_shuffle";
+    if (!ready()) return not_ready(what);
+    if (m == 0 || n == 0) return 0;
+    if (s == 0 || grid_w == 0 || m % grid_w != 0 || grid_w % s != 0 || (m / grid_w) % s != 0)
+        return fail(unsupported, std::string(what) + ": the grid is not made of s x s blocks");
+    const std::size_t total = m * n;
+    if (total / n != m || s > 0xffffu || n > 0xffffffffu / (s * s))
+        return fail(unsupported, std::string(what) + ": a size exceeds 32 bits");
+    const std::size_t ym = m / (s * s), yn = n * s * s;
+    std::lock_guard<std::mutex> lock(ctx().mutex);
+    if (ctx().lost.load()) return not_ready(what);   // lost while waiting for the lock
+    const std::size_t groups =
+        std::min<std::size_t>((total + 127) / 128, ctx().props.limits.maxComputeWorkGroupCount[0]);
+    // 32-bit indices: the element count plus a grid's step, and the offsets.
+    if (!fits_u32({m, n, total + groups * 128, x_off / 4, y_off / 4}))
+        return fail(unsupported, std::string(what) + ": a size or offset exceeds 32 bits");
+    const auto u32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
+    std::size_t x_rs, x_cs, y_rs, y_cs;
+    strides(x_col_major != 0, x_col_major != 0 ? m : n, x_rs, x_cs);
+    strides(y_col_major != 0, y_col_major != 0 ? ym : yn, y_rs, y_cs);
+    pixelshuffle_shape shape{u32(m),    u32(n),    u32(x_off / 4), u32(x_rs), u32(x_cs), u32(y_off / 4),
+                             u32(y_rs), u32(y_cs), u32(grid_w),    u32(s),    u32(y_col_major != 0)};
+    const operand x_op = operand_of({alloc_of(x), x_off / 4, x_rs, x_cs}, m, n, &shape.x_off);
+    operand unused = x_op;   // binding 1 is not read
+    unused.off     = nullptr;
+    const operand ops[3] = {x_op, unused, operand_of({alloc_of(y), y_off / 4, y_rs, y_cs}, ym, yn, &shape.y_off)};
+    return dispatch_locked(ctx().pixelshuffle_pipeline, ctx().pixelshuffle_layout, ops, &shape, sizeof shape,
                            static_cast<std::uint32_t>(groups), 1, what);
 }
 

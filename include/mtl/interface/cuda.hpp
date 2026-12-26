@@ -1188,6 +1188,48 @@ void rope(MX& X, const VF* f, const ::mtl::rope_params& p) {
     detail::finish("rope");
 }
 
+/// Whether pixel_shuffle(X, grid_w, s, Y) runs on CUDA (#1148): X and Y dense2D
+/// of one value type, float or double, in CUDA memory the GPU reads.
+template <typename MX, typename MY>
+inline constexpr bool pixel_shuffle_dispatches_v = [] {
+    if constexpr (detail::is_cuda_dense2D<MX>::value && detail::is_cuda_dense2D<MY>::value)
+        return detail::same_value_v<MX, MY>;
+    else
+        return false;
+}();
+
+/// Y = the s x s patch merge of the grid of patch rows X, on the GPU, through
+/// MTL5's kernel (device_kernel_source.hpp). The caller (mtl::pixel_shuffle)
+/// has checked the shapes, and that X has rows and columns. A Y that shares
+/// storage with X is written to a temporary first.
+template <typename MX, typename MY>
+void pixel_shuffle(const MX& X, std::size_t grid_w, std::size_t s, MY& Y) {
+    using T = typename MY::value_type;
+    if (detail::shares_storage(Y, X)) {
+        detail::temporary_of_t<MY> t(Y.num_rows(), Y.num_cols());
+        ::mtl::interface::cuda::pixel_shuffle(X, grid_w, s, t);   // qualified: ADL finds mtl::pixel_shuffle
+        ::mtl::copy(t, Y);
+        return;
+    }
+    unsigned long long m = static_cast<std::size_t>(X.num_rows());
+    unsigned long long n = static_cast<std::size_t>(X.num_cols());
+    unsigned long long ym = static_cast<std::size_t>(Y.num_rows()), yn = static_cast<std::size_t>(Y.num_cols());
+    if (ym == 0 || yn == 0) return;
+    unsigned long long xrs = detail::row_major_v<MX> ? n : 1, xcs = detail::row_major_v<MX> ? 1 : m;
+    unsigned long long yrs = detail::row_major_v<MY> ? yn : 1, ycs = detail::row_major_v<MY> ? 1 : ym;
+    unsigned long long gw = grid_w, ss = s;
+    unsigned           y_col_major = detail::row_major_v<MY> ? 0u : 1u;
+    const T* x = X.data();
+    T*       y = Y.data();
+    void* args[] = {&x, &y, &m, &n, &xrs, &xcs, &yrs, &ycs, &gw, &ss, &y_col_major};
+    const unsigned long long total = ym * yn;
+    const unsigned long long blocks64 = (total + interface::detail::row_reduce_threads - 1) / interface::detail::row_reduce_threads;
+    const unsigned blocks = static_cast<unsigned>(blocks64 < (1ull << 20) ? blocks64 : (1ull << 20));
+    detail::launch(std::is_same_v<T, float> ? "mtl5_spixel_shuffle" : "mtl5_dpixel_shuffle", blocks,
+                   interface::detail::row_reduce_threads, args);
+    detail::finish("pixel shuffle");
+}
+
 namespace detail {
 template <typename M>
 inline constexpr bool cuda_float_dense2D_v = [] {

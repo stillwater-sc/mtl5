@@ -312,6 +312,34 @@ MTL5_EPILOGUE(mtl5_depilogue, double, exp, erfc, log)
 MTL5_ROPE(mtl5_srope, float, cosf, sinf, logf)
 MTL5_ROPE(mtl5_drope, double, cos, sin, log)
 
+// y = the s x s patch merge of the grid of patch rows x (mtl::pixel_shuffle,
+// #1148): x is (grid_w grid_h) x n, y (grid_w grid_h / s^2) x s^2 n, entries
+// at x[i * xrs + j * xcs] and y[i * yrs + j * ycs]. Row r of y, block (bx,
+// by) = (r % bw, r / bw) with bw = grid_w / s, holds patch (bx s + dx, by s +
+// dy) at columns (dy s + dx) n. One thread an element of y, in a grid-stride
+// loop in y's storage order (y_col_major), so that writes coalesce.
+#define MTL5_PIXEL_SHUFFLE(NAME, T)                                                                    \
+    extern "C" __global__ void NAME(const T* x, T* y, unsigned long long m, unsigned long long n,      \
+                                    unsigned long long xrs, unsigned long long xcs,                    \
+                                    unsigned long long yrs, unsigned long long ycs,                    \
+                                    unsigned long long grid_w, unsigned long long s,                   \
+                                    unsigned y_col_major) {                                            \
+        const unsigned long long ym = m / (s * s), yn = n * s * s, bw = grid_w / s;                    \
+        const unsigned long long total = ym * yn;                                                      \
+        const unsigned long long step = (unsigned long long)gridDim.x * blockDim.x;                    \
+        for (unsigned long long k = (unsigned long long)blockIdx.x * blockDim.x + threadIdx.x;         \
+             k < total; k += step) {                                                                   \
+            const unsigned long long r = y_col_major ? k % ym : k / yn;                                \
+            const unsigned long long c = y_col_major ? k / ym : k % yn;                                \
+            const unsigned long long q = c / n, j = c % n, dy = q / s, dx = q % s;                     \
+            const unsigned long long src = ((r % bw) * s + dx) + grid_w * ((r / bw) * s + dy);         \
+            y[r * yrs + c * ycs] = x[src * xrs + j * xcs];                                             \
+        }                                                                                              \
+    }
+
+MTL5_PIXEL_SHUFFLE(mtl5_spixel_shuffle, float)
+MTL5_PIXEL_SHUFFLE(mtl5_dpixel_shuffle, double)
+
 MTL5_ROW_NORM(mtl5_srow_norm, float, sqrtf, fabsf, frexpf, ldexpf, 3.402823466e+38f, 9.86076132e-32f, 126)
 MTL5_ROW_NORM(mtl5_drow_norm, double, sqrt, fabs, frexp, ldexp, 1.7976931348623157e+308, 1.0020841800044864e-292,
               1022)
