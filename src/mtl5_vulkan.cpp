@@ -3018,10 +3018,21 @@ void* mtl5_vulkan_stream_enter(void* stream) {
 void mtl5_vulkan_stream_leave(void* previous) {
     stream_impl* s = current_stream;
     if (s != nullptr) {
+        // Called from stream::scope's destructor: nothing may escape. A
+        // failure, a throw included, is kept for the stream's wait().
         std::lock_guard<std::mutex> lock(ctx().mutex);
-        if (int rc = s->rec->submit(); rc != 0 && s->error == 0) {
-            s->error         = rc;
-            s->error_message = last_error;
+        int rc = 0;
+        try {
+            rc = s->rec->submit();
+        } catch (...) {
+            rc = vulkan_error;
+        }
+        if (rc != 0 && s->error == 0) {
+            s->error = rc;
+            try {
+                s->error_message = last_error;
+            } catch (...) {   // the code alone, then
+            }
         }
     }
     current_stream = static_cast<stream_impl*>(previous);
