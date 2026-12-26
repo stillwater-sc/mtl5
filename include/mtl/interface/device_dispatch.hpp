@@ -247,6 +247,24 @@ inline constexpr bool attention_dispatches_v = epilogue_writable<MO>() && (false
 #endif
     );
 
+/// Whether pixel_shuffle(X, grid_w, s, Y) runs on a device backend (#1148). Y
+/// must be writable, as an epilogue's C.
+template <typename MX, typename MY>
+inline constexpr bool pixel_shuffle_dispatches_v = epilogue_writable<MY>() && (false
+#if defined(MTL5_HAS_METAL)
+    || metal::pixel_shuffle_dispatches_v<MX, MY>
+#endif
+#if defined(MTL5_HAS_CUDA)
+    || cuda::pixel_shuffle_dispatches_v<MX, MY>
+#endif
+#if defined(MTL5_HAS_HIP)
+    || hip::pixel_shuffle_dispatches_v<MX, MY>
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    || vulkan::pixel_shuffle_dispatches_v<MX, MY>
+#endif
+    );
+
 /// Whether rope(X, ...) runs on a device backend (#1137): VF is void without
 /// frequency factors. X must be writable, as an epilogue's C.
 template <typename MX, typename VF>
@@ -903,6 +921,36 @@ void gemm_batched(T alpha, const RA& A, const RB& B, T beta, RC& C, ::mtl::gemm_
     if constexpr (vulkan::gemm_batched_dispatches_v<MA, MB, MC>) {
         MTL5_DISPATCH_HIT(gemm_batched_vulkan);
         return vulkan::gemm_batched(alpha, A, B, beta, C, op_a, op_b);
+    }
+#endif
+}
+
+/// Y = the s x s patch merge of the grid of patch rows X, on the device
+/// (#1148). The caller (mtl::pixel_shuffle) has checked the shapes.
+template <typename MX, typename MY>
+void pixel_shuffle(const MX& X, std::size_t grid_w, std::size_t s, MY& Y) {
+#if defined(MTL5_HAS_METAL)
+    if constexpr (metal::pixel_shuffle_dispatches_v<MX, MY>) {
+        MTL5_DISPATCH_HIT(pixel_shuffle_metal);
+        return metal::pixel_shuffle(X, grid_w, s, Y);
+    }
+#endif
+#if defined(MTL5_HAS_CUDA)
+    if constexpr (cuda::pixel_shuffle_dispatches_v<MX, MY>) {
+        MTL5_DISPATCH_HIT(pixel_shuffle_cuda);
+        return cuda::pixel_shuffle(X, grid_w, s, Y);
+    }
+#endif
+#if defined(MTL5_HAS_HIP)
+    if constexpr (hip::pixel_shuffle_dispatches_v<MX, MY>) {
+        MTL5_DISPATCH_HIT(pixel_shuffle_hip);
+        return hip::pixel_shuffle(X, grid_w, s, Y);
+    }
+#endif
+#if defined(MTL5_HAS_VULKAN)
+    if constexpr (vulkan::pixel_shuffle_dispatches_v<MX, MY>) {
+        MTL5_DISPATCH_HIT(pixel_shuffle_vulkan);
+        return vulkan::pixel_shuffle(X, grid_w, s, Y);
     }
 #endif
 }

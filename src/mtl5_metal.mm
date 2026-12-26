@@ -618,6 +618,27 @@ kernel void skvappend(device const float* k [[buffer(0)]], device const float* v
     }
 }
 
+struct pixelshuffle_shape {
+    uint m, n, x_off, x_rs, x_cs, y_off, y_rs, y_cs, grid_w, s, y_col_major;
+};
+
+// y = the s x s patch merge of the grid of patch rows x (mtl::pixel_shuffle,
+// #1148): x is (grid_w grid_h) x n, y m / s^2 x s^2 n. Row r of y, block
+// (r % bw, r / bw) with bw = grid_w / s, holds patch (bx s + dx, by s + dy) at
+// columns (dy s + dx) n. One thread an element of y, in a grid-stride loop in
+// y's storage order, so that writes coalesce.
+kernel void spixelshuffle(device const float* x [[buffer(0)]], device float* y [[buffer(1)]],
+                          constant pixelshuffle_shape& p [[buffer(2)]],
+                          uint gid [[thread_position_in_grid]], uint threads [[threads_per_grid]]) {
+    const uint ss = p.s * p.s, ym = p.m / ss, yn = p.n * ss, bw = p.grid_w / p.s, total = ym * yn;
+    for (uint k = gid; k < total; k += threads) {
+        const uint r = p.y_col_major != 0u ? k % ym : k / yn, c = p.y_col_major != 0u ? k / ym : k % yn;
+        const uint q = c / p.n, j = c % p.n, dy = q / p.s, dx = q % p.s;
+        const uint src = ((r % bw) * p.s + dx) + p.grid_w * ((r / bw) * p.s + dy);
+        y[p.y_off + r * p.y_rs + c * p.y_cs] = x[p.x_off + src * p.x_rs + j * p.x_cs];
+    }
+}
+
 struct attention_shape {
     uint  m, n_heads, n_kv, hd, pos0, q_off, q_rs, q_cs, o_off, o_rs, o_cs, kc_off, vc_off;
     float scale;
@@ -1275,6 +1296,9 @@ struct kvappend_shape {
 struct attention_shape {
     std::uint32_t m, n_heads, n_kv, hd, pos0, q_off, q_rs, q_cs, o_off, o_rs, o_cs, kc_off, vc_off;
     float         scale;
+};
+struct pixelshuffle_shape {
+    std::uint32_t m, n, x_off, x_rs, x_cs, y_off, y_rs, y_cs, grid_w, s, y_col_major;
 };
 
 /// The pipeline of a kernel in kernels_msl, compiled at its first use; nil,
@@ -2045,6 +2069,41 @@ int mtl5_metal_skv_append(std::size_t m, std::size_t c, int k_col_major, const v
         [enc setBuffer:buffer_of(kc) offset:0 atIndex:2];
         [enc setBuffer:buffer_of(vc) offset:0 atIndex:3];
         [enc setBytes:&shape length:sizeof shape atIndex:4];
+        [enc dispatchThreadgroups:MTLSizeMake(threads / 256, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
+        [enc endEncoding];
+        return run(cb, what);
+    }
+}
+
+int mtl5_metal_spixel_shuffle(std::size_t m, std::size_t n, int x_col_major, const void* x, std::size_t x_off,
+                              int y_col_major, void* y, std::size_t y_off, std::size_t grid_w, std::size_t s) {
+    @autoreleasepool {
+        const char* what = "mtl5_metal_spixel_shuffle";
+        if (m == 0 || n == 0) return 0;
+        if (s == 0 || grid_w == 0 || m % grid_w != 0 || grid_w % s != 0 || (m / grid_w) % s != 0)
+            return fail(4, "mtl5_metal_spixel_shuffle: the grid is not made of s x s blocks");
+        constexpr std::size_t u32 = 0xffffffffu;
+        const std::size_t total = m * n, threads = std::min<std::size_t>((total + 255) / 256, 65535) * 256;
+        // The kernel's indices are 32-bit: the element count plus a grid's
+        // step, y's columns (n s^2), and each operand's last element.
+        if (m > u32 || n > u32 || total / n != m || total > u32 - threads || s > 0xffffu || n > u32 / (s * s) ||
+            x_off / 4 > u32 - total || y_off / 4 > u32 - total)
+            return fail(4, "mtl5_metal_spixel_shuffle: a size or offset exceeds 32 bits");
+        id<MTLComputePipelineState> p = pipeline("spixelshuffle");
+        if (p == nil) return 4;
+        const auto u = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
+        const std::size_t ym = m / (s * s), yn = n * s * s;
+        const pixelshuffle_shape shape{u(m), u(n), u(x_off / 4), u(x_col_major ? 1 : n), u(x_col_major ? m : 1),
+                                       u(y_off / 4), u(y_col_major ? 1 : yn), u(y_col_major ? ym : 1), u(grid_w), u(s),
+                                       u(y_col_major ? 1 : 0)};
+        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        if (cb == nil) return fail(5, what);
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        if (enc == nil) return fail(5, what);
+        [enc setComputePipelineState:p];
+        [enc setBuffer:buffer_of(x) offset:0 atIndex:0];
+        [enc setBuffer:buffer_of(y) offset:0 atIndex:1];
+        [enc setBytes:&shape length:sizeof shape atIndex:2];
         [enc dispatchThreadgroups:MTLSizeMake(threads / 256, 1, 1) threadsPerThreadgroup:MTLSizeMake(256, 1, 1)];
         [enc endEncoding];
         return run(cb, what);

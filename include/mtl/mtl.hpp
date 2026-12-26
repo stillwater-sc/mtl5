@@ -186,6 +186,7 @@
 #include <mtl/operation/mult_batched.hpp>
 #include <mtl/operation/block_mult.hpp>
 #include <mtl/operation/gather_rows.hpp>
+#include <mtl/operation/pixel_shuffle.hpp>
 #include <mtl/operation/rope.hpp>
 #include <mtl/operation/attention.hpp>
 #include <mtl/operation/min.hpp>

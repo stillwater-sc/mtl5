@@ -595,6 +595,34 @@ void kv_append(const MK& K, const MV& V, MKc& Kc, MVc& Vc, std::size_t pos0) {
                                                pos0));
 }
 
+/// Whether pixel_shuffle(X, grid_w, s, Y) runs on Metal (#1148): X and Y
+/// dense2D<float> in Metal memory.
+template <typename MX, typename MY>
+inline constexpr bool pixel_shuffle_dispatches_v = detail::is_metal_dense2D_float<MX>::value
+                                                   && detail::is_metal_dense2D_float<MY>::value;
+
+/// Y = the s x s patch merge of the grid of patch rows X, through MTL5's
+/// kernel spixelshuffle (src/mtl5_metal.mm). The caller (mtl::pixel_shuffle)
+/// has checked the shapes, and that X has rows and columns. A Y that shares
+/// storage with X is written to a temporary first.
+template <typename MX, typename MY>
+void pixel_shuffle(const MX& X, std::size_t grid_w, std::size_t s, MY& Y) {
+    if (detail::shares_storage(Y, X)) {
+        detail::temporary_of_t<MY> t(Y.num_rows(), Y.num_cols());
+        ::mtl::interface::metal::pixel_shuffle(X, grid_w, s, t);   // qualified: ADL finds mtl::pixel_shuffle
+        ::mtl::copy(t, Y);
+        return;
+    }
+    const auto hx = X.data();
+    const auto hy = Y.data();
+    runtime::metal::check(mtl5_metal_spixel_shuffle(static_cast<std::size_t>(X.num_rows()),
+                                                   static_cast<std::size_t>(X.num_cols()),
+                                                   std::is_same_v<typename MX::orientation, tag::col_major> ? 1 : 0,
+                                                   hx.object, hx.offset,
+                                                   std::is_same_v<typename MY::orientation, tag::col_major> ? 1 : 0,
+                                                   hy.object, hy.offset, grid_w, s));
+}
+
 /// Causal grouped-query attention over the binary16 caches, through MTL5's
 /// kernel: one workgroup a (row, head). The caller (mtl::causal_attention)
 /// has checked the sizes, and that Q has rows and columns. An O over Q's or a

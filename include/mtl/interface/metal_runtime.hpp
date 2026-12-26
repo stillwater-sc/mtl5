@@ -69,6 +69,12 @@ int         mtl5_metal_srope(std::size_t m, std::size_t n, int x_col_major, void
 int         mtl5_metal_skv_append(std::size_t m, std::size_t c, int k_col_major, const void* k,
                                   std::size_t k_off, int v_col_major, const void* v, std::size_t v_off, void* kc,
                                   std::size_t kc_off, void* vc, std::size_t vc_off, std::size_t pos0);
+// y = the s x s patch merge of the grid of patch rows x (mtl::pixel_shuffle,
+// #1148): x is m x n with m = grid_w grid_h, y m / s^2 x s^2 n. Offsets are in
+// bytes; y must not overlap x.
+int         mtl5_metal_spixel_shuffle(std::size_t m, std::size_t n, int x_col_major, const void* x,
+                                      std::size_t x_off, int y_col_major, void* y, std::size_t y_off,
+                                      std::size_t grid_w, std::size_t s);
 int         mtl5_metal_sattention(std::size_t m, std::size_t n_heads, std::size_t n_kv, std::size_t hd,
                                   std::size_t pos0, std::size_t max_ctx, int q_col_major, const void* q,
                                   std::size_t q_off, const void* kc, std::size_t kc_off, const void* vc,

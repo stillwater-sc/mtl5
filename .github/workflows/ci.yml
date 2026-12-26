@@ -377,7 +377,7 @@ jobs:
           -DMTL5_WITH_LAPACK=${{ matrix.lapack }}
 
       - name: Build the Metal library and tests
-        run: cmake --build build --parallel 2 --target mtl5_metal metal_test_metal metal_test_metal_row_reduce metal_test_metal_row_softmax metal_test_metal_row_norm metal_test_metal_epilogue metal_test_metal_mult_batched metal_test_metal_block_gemv metal_test_metal_block_gemm metal_test_metal_block_gather metal_test_metal_rope metal_test_metal_attention metal_test_metal_row_split
+        run: cmake --build build --parallel 2 --target mtl5_metal metal_test_metal metal_test_metal_row_reduce metal_test_metal_row_softmax metal_test_metal_row_norm metal_test_metal_epilogue metal_test_metal_mult_batched metal_test_metal_block_gemv metal_test_metal_block_gemm metal_test_metal_block_gather metal_test_metal_rope metal_test_metal_pixel_shuffle metal_test_metal_attention metal_test_metal_row_split
 
       - name: Test
         env:
@@ -416,7 +416,7 @@ jobs:
           -DCUDAToolkit_ROOT=/usr/local/cuda-12.9
 
       - name: Build the CUDA tests
-        run: cmake --build build --parallel 4 --target cuda_test_cuda cuda_test_cuda_row_reduce cuda_test_cuda_row_softmax cuda_test_cuda_row_norm cuda_test_cuda_epilogue cuda_test_cuda_mult_batched cuda_test_cuda_block_gemv cuda_test_cuda_block_gemm cuda_test_cuda_block_gather cuda_test_cuda_rope cuda_test_cuda_attention cuda_test_cuda_row_split
+        run: cmake --build build --parallel 4 --target cuda_test_cuda cuda_test_cuda_row_reduce cuda_test_cuda_row_softmax cuda_test_cuda_row_norm cuda_test_cuda_epilogue cuda_test_cuda_mult_batched cuda_test_cuda_block_gemv cuda_test_cuda_block_gemm cuda_test_cuda_block_gather cuda_test_cuda_rope cuda_test_cuda_pixel_shuffle cuda_test_cuda_attention cuda_test_cuda_row_split
 
       - name: Run (each test skips without a device)
         run: ctest --test-dir build --output-on-failure -R '^cuda_'
@@ -456,7 +456,7 @@ jobs:
           -DCMAKE_PREFIX_PATH=/opt/rocm
 
       - name: Build the HIP tests
-        run: cmake --build build --parallel 4 --target hip_test_hip hip_test_hip_row_reduce hip_test_hip_row_softmax hip_test_hip_row_norm hip_test_hip_epilogue hip_test_hip_mult_batched hip_test_hip_block_gemv hip_test_hip_block_gemm hip_test_hip_block_gather hip_test_hip_rope hip_test_hip_attention hip_test_hip_row_split
+        run: cmake --build build --parallel 4 --target hip_test_hip hip_test_hip_row_reduce hip_test_hip_row_softmax hip_test_hip_row_norm hip_test_hip_epilogue hip_test_hip_mult_batched hip_test_hip_block_gemv hip_test_hip_block_gemm hip_test_hip_block_gather hip_test_hip_rope hip_test_hip_pixel_shuffle hip_test_hip_attention hip_test_hip_row_split
 
       - name: Run (each test skips without a device)
         run: ctest --test-dir build --output-on-failure -R '^hip_'
@@ -490,7 +490,7 @@ jobs:
           -DMTL5_WITH_VULKAN=ON
 
       - name: Build the Vulkan library and tests
-        run: cmake --build build --parallel 4 --target mtl5_vulkan vulkan_test_vulkan vulkan_test_vulkan_device_lost vulkan_test_vulkan_row_reduce vulkan_test_vulkan_row_softmax vulkan_test_vulkan_row_norm vulkan_test_vulkan_epilogue vulkan_test_vulkan_mult_batched vulkan_test_vulkan_block_gemv vulkan_test_vulkan_block_gemm vulkan_test_vulkan_block_gather vulkan_test_vulkan_rope vulkan_test_vulkan_attention vulkan_test_vulkan_row_split
+        run: cmake --build build --parallel 4 --target mtl5_vulkan vulkan_test_vulkan vulkan_test_vulkan_device_lost vulkan_test_vulkan_row_reduce vulkan_test_vulkan_row_softmax vulkan_test_vulkan_row_norm vulkan_test_vulkan_epilogue vulkan_test_vulkan_mult_batched vulkan_test_vulkan_block_gemv vulkan_test_vulkan_block_gemm vulkan_test_vulkan_block_gather vulkan_test_vulkan_rope vulkan_test_vulkan_pixel_shuffle vulkan_test_vulkan_attention vulkan_test_vulkan_row_split
 
       - name: Test
         env:

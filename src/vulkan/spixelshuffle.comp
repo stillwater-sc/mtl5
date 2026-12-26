@@ -1,0 +1,35 @@
+#version 450
+// MTL5 -- the patch merge of vision encoders, for the Vulkan backend
+// (mtl::pixel_shuffle, #1148)
+//
+// X is m x n, m = grid_w * grid_h patch rows, patch (x, y) at row x + grid_w
+// * y; Y is m / s^2 x s^2 n. Row r of Y, block (bx, by) = (r % bw, r / bw)
+// with bw = grid_w / s, holds patch (bx s + dx, by s + dy) at columns (dy s +
+// dx) n. Each is addressed by an element offset and a row and a column
+// stride (see sgemm.comp). X is binding 0, read only; binding 1 is not read;
+// Y is binding 2, written. The values are copied, bit for bit.
+//
+// One invocation an element of Y, in a grid-stride loop in Y's storage order
+// (y_col_major), so that neighbouring invocations write neighbouring words.
+layout(local_size_x = 128) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer X_ { float xv[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer Y_ { float yv[]; };
+
+layout(push_constant) uniform Shape {
+    uint m, n;
+    uint x_off, x_rs, x_cs;
+    uint y_off, y_rs, y_cs;
+    uint grid_w, s, y_col_major;
+} p;
+
+void main() {
+    const uint ss = p.s * p.s, ym = p.m / ss, yn = p.n * ss, bw = p.grid_w / p.s, total = ym * yn;
+    const uint step = gl_NumWorkGroups.x * 128u;
+    for (uint k = gl_GlobalInvocationID.x; k < total; k += step) {
+        const uint r = p.y_col_major != 0u ? k % ym : k / yn, c = p.y_col_major != 0u ? k / ym : k % yn;
+        const uint q = c / p.n, j = c % p.n, dy = q / p.s, dx = q % p.s;
+        const uint src = ((r % bw) * p.s + dx) + p.grid_w * ((r / bw) * p.s + dy);
+        yv[p.y_off + r * p.y_rs + c * p.y_cs] = xv[p.x_off + src * p.x_rs + j * p.x_cs];
+    }
+}
