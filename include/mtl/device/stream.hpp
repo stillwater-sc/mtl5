@@ -9,7 +9,7 @@
 // Each overload here takes a stream as its last argument and runs the
 // operation of the same name with its device work enqueued on the stream:
 // kernels, library calls, zero fills, copies, and the frees of its
-// temporaries: on the stream, from a stream-ordered pool, or else at
+// temporaries: on the stream, from the stream's own pool, or else at
 // stream::wait(). An operand in another runtime's memory than the stream's
 // does not compile. Operations on one stream run in
 // order. Until wait() returns, the host must not read or write their operands,

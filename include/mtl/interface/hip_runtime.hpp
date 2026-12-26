@@ -16,6 +16,7 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <cstdint>
 #include <vector>
 
 #if !defined(__HIP_PLATFORM_AMD__) && !defined(__HIP_PLATFORM_NVIDIA__)
@@ -90,15 +91,18 @@ struct hip {
     /// has its own, made by hip.hpp on first use and destroyed with the
     /// stream through release_libraries.
     ///
-    /// Device memory a scope allocates comes from the device's stream-ordered
-    /// pool where it has one (pools): hipMallocAsync on the stream, and freed
-    /// by hipFreeAsync on it, which waits for no other work. Shared memory,
+    /// Device memory a scope allocates comes from the stream's own
+    /// stream-ordered pool, where the device has pools: hipMallocFromPoolAsync
+    /// on the stream, and freed by hipFreeAsync on it, which waits for no other
+    /// work. The pool is the stream's alone, so reusing a block never makes the
+    /// stream wait for another stream's free, as the device's default pool may. Shared memory,
     /// and device memory without a pool, wait in pending for wait(), whose
     /// hipFree synchronizes the whole device.
     struct stream_state {
         hipStream_t       handle = nullptr;
         int                device = 0;
         bool               pools  = false;
+        hipMemPool_t       pool   = nullptr;   // the stream's own, when pools
         std::vector<void*> pending;
         std::vector<void*> ordered;   // from hipMallocAsync on this stream, not yet freed
         void*              blas   = nullptr;
@@ -223,7 +227,7 @@ private:
             } catch (...) {
                 return hipMalloc(p, bytes);
             }
-            const hipError_t rc = hipMallocAsync(p, bytes, s->handle);
+            const hipError_t rc = hipMallocFromPoolAsync(p, bytes, s->pool, s->handle);
             if (rc == hipSuccess) s->ordered.push_back(*p);
             return rc;
         }
@@ -297,13 +301,12 @@ public:
 
     stream() {
         runtime::hip::check(hipGetDevice(&s_.device), "hipGetDevice");
-        int pools = 0;
-        if (hipDeviceGetAttribute(&pools, hipDeviceAttributeMemoryPoolsSupported, s_.device) != hipSuccess) {
-            (void)hipGetLastError();
-            pools = 0;
+        s_.pool  = make_pool(s_.device);
+        s_.pools = s_.pool != nullptr;
+        if (const auto rc = hipStreamCreate(&s_.handle); rc != hipSuccess) {
+            if (s_.pool != nullptr) (void)hipMemPoolDestroy(s_.pool);
+            runtime::hip::check(rc, "hipStreamCreate");
         }
-        s_.pools = pools != 0;
-        runtime::hip::check(hipStreamCreate(&s_.handle), "hipStreamCreate");
     }
     stream(const stream&)            = delete;
     stream& operator=(const stream&) = delete;
@@ -320,6 +323,8 @@ public:
             if (restore) (void)hipSetDevice(current);
         }
         (void)hipStreamDestroy(s_.handle);
+        // Released by the runtime once any block still out is freed.
+        if (s_.pool != nullptr) (void)hipMemPoolDestroy(s_.pool);
         (void)hipGetLastError();
     }
 
@@ -382,6 +387,30 @@ private:
     // After the stream's wait: frees what waited for it. A stream-ordered
     // allocation still recorded outlived its call (an operand the call
     // resized, say); its owner frees it, by hipFree, which takes pool memory too.
+    /// A pool of device memory for this stream alone, keeping its freed
+    /// blocks for reuse until the stream goes; nullptr where the device has no
+    /// pools or one cannot be made, and the scope then allocates as without one.
+    static hipMemPool_t make_pool(int device) noexcept {
+        int supported = 0;
+        if (hipDeviceGetAttribute(&supported, hipDeviceAttributeMemoryPoolsSupported, device) != hipSuccess || supported == 0) {
+            (void)hipGetLastError();
+            return nullptr;
+        }
+        hipMemPoolProps props{};
+        props.allocType     = hipMemAllocationTypePinned;
+        props.location.type = hipMemLocationTypeDevice;
+        props.location.id   = device;
+        hipMemPool_t pool = nullptr;
+        if (hipMemPoolCreate(&pool, &props) != hipSuccess) {
+            (void)hipGetLastError();
+            return nullptr;
+        }
+        std::uint64_t keep = ~std::uint64_t{0};
+        (void)hipMemPoolSetAttribute(pool, hipMemPoolAttrReleaseThreshold, &keep);
+        (void)hipGetLastError();
+        return pool;
+    }
+
     void free_pending() noexcept {
         for (void* p : s_.pending) (void)hipFree(p);
         s_.pending.clear();

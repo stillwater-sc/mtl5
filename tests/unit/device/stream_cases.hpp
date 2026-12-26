@@ -410,24 +410,30 @@ static_assert(!::mtl::detail::fits_stream_v<other_runtime, fmat<dev>>);
 TEST_CASE("waiting for a stream does not wait for another stream's work (#1136)", "[stream][1136]" STREAM_TAG) {
     using namespace stream_cases;
     stream_backend::require_device();
-    // s1's device temporaries come from the stream-ordered pool and are freed
-    // on s1, so its wait() does not wait for the whole device, where s2 is
-    // held behind a gate. Without a pool, wait()'s free does wait for it.
+    // s1's device temporaries come from its own stream-ordered pool and are
+    // freed on s1, so its wait() does not wait for the whole device, where s2
+    // is held behind a gate, nor for s2's temporary of the same size, which a
+    // shared pool could hand s1 once s2 frees it. Without pools, wait()'s free
+    // does wait for the whole device.
     const hmat HA = filled(64, 64, 33), HB = filled(64, 64, 34);
     const auto B = copy_to<dev>(HB);
     auto       C1 = copy_to<dev>(HA);
     auto       C2 = copy_to<dev>(HA);
+    auto       C3 = copy_to<dev>(HA);
     mult(C1, B, C1);
     strm s2;
     strm s1;
     if (!s1.stream_ordered_pool()) SKIP("the device has no stream-ordered pool");
     {
         const gate held(s2);
+        mult(C3, B, C3, s2);   // its temporary, freed on s2 behind the gate
         mult(C2, B, C2, s1);
         s1.wait();
         CHECK_FALSE(held.fired());
     }
+    s2.wait();
     check_same(to_host(C2), to_host(C1), 1e-5);
+    check_same(to_host(C3), to_host(C1), 1e-5);
 }
 
 TEST_CASE("a stream with nothing on it is ready, and waits at once (#1136)", "[stream][1136]" STREAM_TAG) {

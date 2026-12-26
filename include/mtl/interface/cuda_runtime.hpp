@@ -16,6 +16,7 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <cstdint>
 #include <vector>
 
 #include <cuda_runtime_api.h>
@@ -88,15 +89,18 @@ struct cuda {
     /// has its own, made by cuda.hpp on first use and destroyed with the
     /// stream through release_libraries.
     ///
-    /// Device memory a scope allocates comes from the device's stream-ordered
-    /// pool where it has one (pools): cudaMallocAsync on the stream, and freed
-    /// by cudaFreeAsync on it, which waits for no other work. Shared memory,
+    /// Device memory a scope allocates comes from the stream's own
+    /// stream-ordered pool, where the device has pools: cudaMallocFromPoolAsync
+    /// on the stream, and freed by cudaFreeAsync on it, which waits for no other
+    /// work. The pool is the stream's alone, so reusing a block never makes the
+    /// stream wait for another stream's free, as the device's default pool may. Shared memory,
     /// and device memory without a pool, wait in pending for wait(), whose
     /// cudaFree synchronizes the whole device.
     struct stream_state {
         cudaStream_t       handle = nullptr;
         int                device = 0;
         bool               pools  = false;
+        cudaMemPool_t       pool   = nullptr;   // the stream's own, when pools
         std::vector<void*> pending;
         std::vector<void*> ordered;   // from cudaMallocAsync on this stream, not yet freed
         void*              blas   = nullptr;
@@ -221,7 +225,7 @@ private:
             } catch (...) {
                 return cudaMalloc(p, bytes);
             }
-            const cudaError_t rc = cudaMallocAsync(p, bytes, s->handle);
+            const cudaError_t rc = cudaMallocFromPoolAsync(p, bytes, s->pool, s->handle);
             if (rc == cudaSuccess) s->ordered.push_back(*p);
             return rc;
         }
@@ -295,13 +299,12 @@ public:
 
     stream() {
         runtime::cuda::check(cudaGetDevice(&s_.device), "cudaGetDevice");
-        int pools = 0;
-        if (cudaDeviceGetAttribute(&pools, cudaDevAttrMemoryPoolsSupported, s_.device) != cudaSuccess) {
-            (void)cudaGetLastError();
-            pools = 0;
+        s_.pool  = make_pool(s_.device);
+        s_.pools = s_.pool != nullptr;
+        if (const auto rc = cudaStreamCreate(&s_.handle); rc != cudaSuccess) {
+            if (s_.pool != nullptr) (void)cudaMemPoolDestroy(s_.pool);
+            runtime::cuda::check(rc, "cudaStreamCreate");
         }
-        s_.pools = pools != 0;
-        runtime::cuda::check(cudaStreamCreate(&s_.handle), "cudaStreamCreate");
     }
     stream(const stream&)            = delete;
     stream& operator=(const stream&) = delete;
@@ -318,6 +321,8 @@ public:
             if (restore) (void)cudaSetDevice(current);
         }
         (void)cudaStreamDestroy(s_.handle);
+        // Released by the runtime once any block still out is freed.
+        if (s_.pool != nullptr) (void)cudaMemPoolDestroy(s_.pool);
         (void)cudaGetLastError();
     }
 
@@ -380,6 +385,30 @@ private:
     // After the stream's wait: frees what waited for it. A stream-ordered
     // allocation still recorded outlived its call (an operand the call
     // resized, say); its owner frees it, by cudaFree, which takes pool memory too.
+    /// A pool of device memory for this stream alone, keeping its freed
+    /// blocks for reuse until the stream goes; nullptr where the device has no
+    /// pools or one cannot be made, and the scope then allocates as without one.
+    static cudaMemPool_t make_pool(int device) noexcept {
+        int supported = 0;
+        if (cudaDeviceGetAttribute(&supported, cudaDevAttrMemoryPoolsSupported, device) != cudaSuccess || supported == 0) {
+            (void)cudaGetLastError();
+            return nullptr;
+        }
+        cudaMemPoolProps props{};
+        props.allocType     = cudaMemAllocationTypePinned;
+        props.location.type = cudaMemLocationTypeDevice;
+        props.location.id   = device;
+        cudaMemPool_t pool = nullptr;
+        if (cudaMemPoolCreate(&pool, &props) != cudaSuccess) {
+            (void)cudaGetLastError();
+            return nullptr;
+        }
+        std::uint64_t keep = ~std::uint64_t{0};
+        (void)cudaMemPoolSetAttribute(pool, cudaMemPoolAttrReleaseThreshold, &keep);
+        (void)cudaGetLastError();
+        return pool;
+    }
+
     void free_pending() noexcept {
         for (void* p : s_.pending) (void)cudaFree(p);
         s_.pending.clear();
