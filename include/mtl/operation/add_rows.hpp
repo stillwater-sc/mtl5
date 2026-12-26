@@ -12,8 +12,11 @@
 // Each entry is X(i, j) + T(i, j), in the type that sum has, then converted
 // to Y's value type.
 //
-// Y may be X itself: each entry is read before it is written. Any other Y
-// that shares storage with X or T (a block table's encoded bytes included),
+// Y may be X itself, or a dense T itself, or both: each entry is read before
+// it is written, and the sum runs in place (Metal and Vulkan run a Y that is
+// both X and T through a temporary: their kernels bind one buffer in place,
+// and that operand twice would alias). Any other Y that shares storage with
+// X or T (a block table's encoded bytes included),
 // a Y that shows no storage (a writable adapter, which may be over an
 // operand's elements), or an X or T that shows none (an expression, which
 // reads its operands each time an entry is asked for), is computed into a

@@ -93,6 +93,18 @@ TEST_CASE("add_rows in place, and a Y over the table's or X's storage (#1148)", 
     fill(T, te);
     add_rows(X, T, X);   // Y = X: each entry read before it is written
     CHECK(sums(X));
+    fill(X, xe);
+    add_rows(X, T, T);   // Y = T, likewise
+    CHECK(sums(T));
+    fill(T, te);
+    mat::dense2D<float> B(4, 6);
+    fill(B, xe);
+    add_rows(B, B, B);   // Y = X = T: each entry twice itself
+    bool doubled = true;
+    for (std::size_t i = 0; i < 4; ++i)
+        for (std::size_t j = 0; j < 6; ++j)
+            if (B(i, j) != 2.0f * xe(i, j)) doubled = false;
+    CHECK(doubled);
     // A column-major Y over the row-major table's buffer: written in place,
     // Y(1, 0) (the table's second element) would change T(0, 1) before it
     // is read.

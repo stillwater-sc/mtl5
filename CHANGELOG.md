@@ -103,14 +103,14 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 - **`add_rows(X, T, Y)`: the learned position embeddings of vision encoders, on the host and on the CUDA, HIP, Metal and Vulkan backends** (the second of issue 1148's three operations, for the vision encoder of branes-ai/synapse).
   - **What it computes:** `Y(i, :) = X(i, :) + T(i, :)` for every row `i` of `X`. The table `T` has at least `X`'s rows, as synapse's tables do (`max_batch` rows). It is any matrix, or a block-quantized `block_matrix_view` or `block_matrix`, each row decoded as `decode_row` decodes it.
-  - **Checks:** `T` too short or of other columns, or `Y` not `X`'s shape, throws `std::invalid_argument` before anything is written. `Y` may be `X`. These go through a temporary:
+  - **Checks:** `T` too short or of other columns, or `Y` not `X`'s shape, throws `std::invalid_argument` before anything is written. `Y` may be `X`, or a dense `T`, and the sum then runs in place, on the host and on every backend (Metal and Vulkan through their in-place kernels, below). A `Y` that is both `X` and `T` runs in place on the host, CUDA and HIP, and through a temporary on Metal and Vulkan. These go through a temporary everywhere:
     - any other `Y` over `X`'s or `T`'s storage, including a block table's encoded bytes;
     - a `Y` that shows no storage, such as a writable adapter;
     - an expression `X` or `T`.
   - **On the GPU:**
     - A dense table: `X`, `T` and `Y` `dense2D` of one value type, float everywhere and also double on CUDA and HIP. The kernels are `mtl5_{s,d}add_rows`, Metal's `saddrows` and `src/vulkan/saddrows.comp`.
     - A block table: a `block_matrix` with `X` and `Y` `dense2D<float>`, in any scheme the block gemm decodes. The kernels are `mtl5_block_add_rows`, Metal's `sblockaddrows`, and Vulkan's `sblockgather.comp` built with `ADD_ROWS`, which reuses the row gather's decoder. Each weight is decoded as `gather_rows` decodes it.
-    - Metal and Vulkan assume that separate buffer arguments do not alias. So a `Y` that is `X` or the table runs an in-place variant, `saddrows_inplace` or `sblockaddrows_inplace`, which reads and writes through the one buffer, as the in-place softmax does.
+    - Metal and Vulkan assume that separate buffer arguments do not alias. So a `Y` that is `X` or the table runs an in-place variant, `saddrows_inplace` or `sblockaddrows_inplace`, which reads and writes through the one buffer, as the in-place softmax does. CUDA and HIP make no such assumption, and their one kernel runs every in-place case.
     - The Vulkan profile counts the two kernels, either variant, as kernels 19 and 20.
   - **Tests:** `tests/unit/operation/test_add_rows.cpp` covers the host. `tests/unit/device/add_rows_cases.hpp` is shared by `test_{cuda,hip,metal,vulkan}_add_rows.cpp`. They cover every orientation, a 4096 × 1152 case (Gemma 3's patch grid), `Y` = `X`, a `Y` over the table's or `X`'s own buffer (a block table's bytes too), a `Y` that shows no storage, and all nine block schemes.
 - **`pixel_shuffle(X, grid_w, s, Y)`: the patch merge of vision encoders, on the host and on the CUDA, HIP, Metal and Vulkan backends** (the first of issue 1148's three operations, for the vision encoder of branes-ai/synapse).
