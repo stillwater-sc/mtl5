@@ -230,6 +230,7 @@ operation/matrix_properties.hpp     exempt  structural predicates (is_symmetric,
 operation/vector_properties.hpp     exempt  predicates (is_finite, has_nan, ...)
 operation/trans.hpp                 exempt  a view: no work until it is used, and then the user's op is measured
 operation/reorder.hpp               exempt  permuted copies: data movement, as the STREAM probes measure
+operation/pixel_shuffle.hpp         exempt  a permuted copy of patch rows (#1148): data movement, as the STREAM probes measure
 operation/lazy.hpp                  exempt  expression materialization: the expression's ops are measured
 operation/fuse.hpp                  exempt  expression evaluation into a target: likewise
 operation/operators.hpp             exempt  umbrella include for the operator overloads
