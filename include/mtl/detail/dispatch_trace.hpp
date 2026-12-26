@@ -119,6 +119,10 @@ enum class path : std::size_t {
     block_add_rows_cuda,          ///< interface::cuda::block_add_rows, MTL5's kernel, NVRTC (#1148)
     block_add_rows_hip,           ///< interface::hip::block_add_rows, MTL5's kernel, hipRTC (#1148)
     block_add_rows_vulkan,        ///< interface::vulkan::block_add_rows, MTL5's shader (#1148)
+    self_attention_metal,         ///< interface::metal::self_attention, the attention kernel over float K and V (#1148)
+    self_attention_cuda,          ///< interface::cuda::self_attention, MTL5's kernel, NVRTC (#1148)
+    self_attention_hip,           ///< interface::hip::self_attention, MTL5's kernel, hipRTC (#1148)
+    self_attention_vulkan,        ///< interface::vulkan::self_attention, MTL5's shader (#1148)
     count_
 };
 

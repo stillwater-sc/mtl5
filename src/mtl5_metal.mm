@@ -676,12 +676,6 @@ struct attention_shape {
     float scale;
 };
 
-inline float attention_score(threadgroup const float* qs, device const ushort* kh, uint hd, float scale) {
-    float dot = 0.0f;
-    for (uint d = 0; d < hd; ++d) dot += qs[d] * from_fp16(kh[d]);
-    return dot * scale;
-}
-
 // The reduction (op as in combine) of one value from each of 128 threads,
 // returned to every thread; partial is free again on return.
 inline float reduce128(threadgroup float* partial, uint op, float v, uint t) {
@@ -696,14 +690,83 @@ inline float reduce128(threadgroup float* partial, uint op, float v, uint t) {
     return r;
 }
 
-// O(i, head h) = softmax_t(scale q . K_t) V_t over the cache rows t <= pos0
-// + i, query head h on KV head h / (n_heads / n_kv) (#1137), as
-// operation/attention.hpp gives it: q rounded to binary16, the
-// probabilities rounded to binary16 before they weight V. One threadgroup of
-// 128 a (row, head), in three passes over the positions: the maximum score,
-// the sum of exp(score - max), then 128 positions at a time, their
-// probabilities in threadgroup memory and each thread's two output elements
-// (hd <= 256) accumulated over them. The library's precise exp.
+// K and V's element at index e: a cache's binary16 bits, or a float. The
+// query and the probabilities are rounded to binary16 alongside a binary16
+// cache (#1137), and kept as they are alongside float K and V (#1148).
+inline float kv_load(device const ushort* p, uint e) { return from_fp16(p[e]); }
+inline float kv_load(device const float* p, uint e) { return p[e]; }
+inline float kv_round(device const ushort*, float x) { return from_fp16(to_fp16(x)); }
+inline float kv_round(device const float*, float x) { return x; }
+
+// The score of a position: scale times the dot of the query head qs with K's
+// head at kh, its elements kcs apart.
+template <typename KV>
+inline float attention_score(threadgroup const float* qs, device const KV* kh, uint kcs, uint hd, float scale) {
+    float dot = 0.0f;
+    for (uint d = 0; d < hd; ++d) dot += qs[d] * kv_load(kh, d * kcs);
+    return dot * scale;
+}
+
+// The operands of attention_rows: Q is m x n_heads * hd and O the same, K and
+// V rows of n_kv * hd, each by an offset (in elements) and row and column
+// strides. With causal, row i's positions end at pos0 + i (#1137); without,
+// every one of the n rows (#1148).
+struct attention_rows_shape {
+    uint m, n_heads, n_kv, hd, causal, pos0_or_n;
+    uint q_off, q_rs, q_cs, k_off, k_rs, k_cs, v_off, v_rs, v_cs, o_off, o_rs, o_cs;
+    float scale;
+};
+
+// O(i, head h) = softmax_s(scale q . K_s) V_s over row i's positions, query
+// head h on KV head h / (n_heads / n_kv). One threadgroup of 128 a (row,
+// head), in three passes over the positions: the maximum score, the sum of
+// exp(score - max), then 128 positions at a time, their probabilities in
+// threadgroup memory and each thread's two output elements (hd <= 256)
+// accumulated over them. The library's precise exp.
+template <typename KV>
+inline void attention_rows(device const float* q, device const KV* k, device const KV* v, device float* o,
+                           thread const attention_rows_shape& p, uint t, uint g, uint groups,
+                           threadgroup float* qs, threadgroup float* partial, threadgroup float* ps) {
+    const uint group = p.n_heads / p.n_kv;
+    for (uint b = g; b < p.m * p.n_heads; b += groups) {
+        const uint i = b / p.n_heads, h = b % p.n_heads, ko = h / group * p.hd;
+        const uint n_pos = p.causal != 0u ? p.pos0_or_n + i + 1u : p.pos0_or_n;
+        device const KV* kb = k + p.k_off + ko * p.k_cs;
+        device const KV* vb = v + p.v_off + ko * p.v_cs;
+        for (uint d = t; d < p.hd; d += 128u) qs[d] = kv_round(k, q[p.q_off + i * p.q_rs + (h * p.hd + d) * p.q_cs]);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float mx = -INFINITY;
+        for (uint s = t; s < n_pos; s += 128u)
+            mx = combine(0u, mx, attention_score(qs, kb + s * p.k_rs, p.k_cs, p.hd, p.scale));
+        mx = reduce128(partial, 0u, mx, t);
+        float sum = 0.0f;
+        for (uint s = t; s < n_pos; s += 128u) sum += exp(attention_score(qs, kb + s * p.k_rs, p.k_cs, p.hd, p.scale) - mx);
+        sum = reduce128(partial, 1u, sum, t);
+        const float inv = 1.0f / sum;
+        float acc0 = 0.0f, acc1 = 0.0f;
+        for (uint s0 = 0; s0 < n_pos; s0 += 128u) {
+            const uint s = s0 + t;
+            ps[t] = s < n_pos ? kv_round(k, exp(attention_score(qs, kb + s * p.k_rs, p.k_cs, p.hd, p.scale) - mx) * inv)
+                              : 0.0f;
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+            const uint cnt = min(n_pos - s0, 128u);
+            for (uint j = 0; j < cnt; ++j) {
+                device const KV* vh = vb + (s0 + j) * p.v_rs;
+                if (t < p.hd) acc0 += ps[j] * kv_load(vh, t * p.v_cs);
+                if (t + 128u < p.hd) acc1 += ps[j] * kv_load(vh, (t + 128u) * p.v_cs);
+            }
+            threadgroup_barrier(mem_flags::mem_threadgroup);
+        }
+        if (t < p.hd) o[p.o_off + i * p.o_rs + (h * p.hd + t) * p.o_cs] = acc0;
+        if (t + 128u < p.hd) o[p.o_off + i * p.o_rs + (h * p.hd + t + 128u) * p.o_cs] = acc1;
+        threadgroup_barrier(mem_flags::mem_threadgroup);   // qs is the next (row, head)'s
+    }
+}
+
+// Causal attention over the binary16 caches (mtl::causal_attention, #1137),
+// as operation/attention.hpp gives it: q rounded to binary16, the
+// probabilities rounded to binary16 before they weight V. The caches are
+// row-major, rows of n_kv * hd.
 kernel void sattention(device const float* q [[buffer(0)]], device const ushort* kc [[buffer(1)]],
                        device const ushort* vc [[buffer(2)]], device float* o [[buffer(3)]],
                        constant attention_shape& p [[buffer(4)]],
@@ -712,37 +775,26 @@ kernel void sattention(device const float* q [[buffer(0)]], device const ushort*
     threadgroup float qs[256];
     threadgroup float partial[128];
     threadgroup float ps[128];
-    const uint group = p.n_heads / p.n_kv, row = p.n_kv * p.hd;
-    for (uint b = g; b < p.m * p.n_heads; b += groups) {
-        const uint i = b / p.n_heads, h = b % p.n_heads, ko = h / group * p.hd, n_pos = p.pos0 + i + 1u;
-        device const ushort* kb = kc + p.kc_off + ko;
-        device const ushort* vb = vc + p.vc_off + ko;
-        for (uint d = t; d < p.hd; d += 128u) qs[d] = from_fp16(to_fp16(q[p.q_off + i * p.q_rs + (h * p.hd + d) * p.q_cs]));
-        threadgroup_barrier(mem_flags::mem_threadgroup);
-        float mx = -INFINITY;
-        for (uint s = t; s < n_pos; s += 128u) mx = combine(0u, mx, attention_score(qs, kb + s * row, p.hd, p.scale));
-        mx = reduce128(partial, 0u, mx, t);
-        float sum = 0.0f;
-        for (uint s = t; s < n_pos; s += 128u) sum += exp(attention_score(qs, kb + s * row, p.hd, p.scale) - mx);
-        sum = reduce128(partial, 1u, sum, t);
-        const float inv = 1.0f / sum;
-        float acc0 = 0.0f, acc1 = 0.0f;
-        for (uint s0 = 0; s0 < n_pos; s0 += 128u) {
-            const uint s = s0 + t;
-            ps[t] = s < n_pos ? from_fp16(to_fp16(exp(attention_score(qs, kb + s * row, p.hd, p.scale) - mx) * inv)) : 0.0f;
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-            const uint cnt = min(n_pos - s0, 128u);
-            for (uint j = 0; j < cnt; ++j) {
-                device const ushort* vh = vb + (s0 + j) * row;
-                if (t < p.hd) acc0 += ps[j] * from_fp16(vh[t]);
-                if (t + 128u < p.hd) acc1 += ps[j] * from_fp16(vh[t + 128u]);
-            }
-            threadgroup_barrier(mem_flags::mem_threadgroup);
-        }
-        if (t < p.hd) o[p.o_off + i * p.o_rs + (h * p.hd + t) * p.o_cs] = acc0;
-        if (t + 128u < p.hd) o[p.o_off + i * p.o_rs + (h * p.hd + t + 128u) * p.o_cs] = acc1;
-        threadgroup_barrier(mem_flags::mem_threadgroup);   // qs is the next (row, head)'s
-    }
+    const uint row = p.n_kv * p.hd;
+    const attention_rows_shape r{p.m, p.n_heads, p.n_kv, p.hd, 1u, p.pos0, p.q_off, p.q_rs, p.q_cs, p.kc_off, row, 1u,
+                                 p.vc_off, row, 1u, p.o_off, p.o_rs, p.o_cs, p.scale};
+    attention_rows(q, kc, vc, o, r, t, g, groups, qs, partial, ps);
+}
+
+// Bidirectional attention over float K and V of n rows (mtl::self_attention,
+// #1148): every row attends to every position, nothing rounded. Metal
+// assumes buffer arguments do not alias, and the caller passes an O that
+// overlaps no operand.
+kernel void sself_attention(device const float* q [[buffer(0)]], device const float* k [[buffer(1)]],
+                            device const float* v [[buffer(2)]], device float* o [[buffer(3)]],
+                            constant attention_rows_shape& p [[buffer(4)]],
+                            uint t [[thread_position_in_threadgroup]], uint g [[threadgroup_position_in_grid]],
+                            uint groups [[threadgroups_per_grid]]) {
+    threadgroup float qs[256];
+    threadgroup float partial[128];
+    threadgroup float ps[128];
+    const attention_rows_shape r = p;
+    attention_rows(q, k, v, o, r, t, g, groups, qs, partial, ps);
 }
 
 kernel void srownorm(device const float* x [[buffer(0)]], device float* y [[buffer(1)]],
@@ -1354,6 +1406,11 @@ struct kvappend_shape {
 };
 struct attention_shape {
     std::uint32_t m, n_heads, n_kv, hd, pos0, q_off, q_rs, q_cs, o_off, o_rs, o_cs, kc_off, vc_off;
+    float         scale;
+};
+struct attention_rows_shape {
+    std::uint32_t m, n_heads, n_kv, hd, causal, pos0_or_n;
+    std::uint32_t q_off, q_rs, q_cs, k_off, k_rs, k_cs, v_off, v_rs, v_cs, o_off, o_rs, o_cs;
     float         scale;
 };
 struct pixelshuffle_shape {
@@ -2306,6 +2363,53 @@ int mtl5_metal_sattention(std::size_t m, std::size_t n_heads, std::size_t n_kv, 
         [enc setBuffer:buffer_of(q) offset:0 atIndex:0];
         [enc setBuffer:buffer_of(kc) offset:0 atIndex:1];
         [enc setBuffer:buffer_of(vc) offset:0 atIndex:2];
+        [enc setBuffer:buffer_of(o) offset:0 atIndex:3];
+        [enc setBytes:&shape length:sizeof shape atIndex:4];
+        [enc dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];
+        [enc endEncoding];
+        return run(cb, what);
+    }
+}
+
+/// Bidirectional attention of q's m rows over every row of k and v (n rows
+/// of n_kv * hd floats), inside sself_attention (#1148): query head h on KV
+/// head h / (n_heads / n_kv). Offsets are in bytes; o overlaps no operand.
+int mtl5_metal_sself_attention(std::size_t m, std::size_t n, std::size_t n_heads, std::size_t n_kv, std::size_t hd,
+                               int q_col_major, const void* q, std::size_t q_off, int k_col_major, const void* k,
+                               std::size_t k_off, int v_col_major, const void* v, std::size_t v_off,
+                               int o_col_major, void* o, std::size_t o_off, float scale) {
+    @autoreleasepool {
+        const char* what = "mtl5_metal_sself_attention";
+        if (m == 0 || n_heads == 0) return 0;
+        if (hd == 0 || hd > 256 || n_kv == 0 || n_heads % n_kv != 0 || n == 0)
+            return fail(4, "mtl5_metal_sself_attention: head_dim must be 1 .. 256, n_kv divide n_heads, and n be "
+                           "at least 1");
+        constexpr std::size_t u32 = 0xffffffffu;
+        const std::size_t qc = n_heads * hd, kc = n_kv * hd, work = m * n_heads;
+        // 32-bit indices: each operand's last element, the (row, head) count
+        // plus a grid's step, and the positions plus the kernel's step of 128,
+        // so no loop over them wraps.
+        if (m > u32 || n > u32 - 128 || qc / hd != n_heads || qc > u32 / m || kc / hd != n_kv || kc > u32 / n ||
+            work / m != n_heads || q_off / 4 > u32 - m * qc || o_off / 4 > u32 - m * qc || k_off / 4 > u32 - n * kc ||
+            v_off / 4 > u32 - n * kc || work > u32 - 65535)
+            return fail(4, "mtl5_metal_sself_attention: a size or offset exceeds 32 bits");
+        id<MTLComputePipelineState> p = pipeline("sself_attention");
+        if (p == nil) return 4;
+        const auto u = [](std::size_t x) { return static_cast<std::uint32_t>(x); };
+        const attention_rows_shape shape{u(m), u(n_heads), u(n_kv), u(hd), 0u, u(n),
+                                         u(q_off / 4), u(q_col_major ? 1 : qc), u(q_col_major ? m : 1),
+                                         u(k_off / 4), u(k_col_major ? 1 : kc), u(k_col_major ? n : 1),
+                                         u(v_off / 4), u(v_col_major ? 1 : kc), u(v_col_major ? n : 1),
+                                         u(o_off / 4), u(o_col_major ? 1 : qc), u(o_col_major ? m : 1), scale};
+        const std::size_t groups = std::min<std::size_t>(work, 65535);
+        id<MTLCommandBuffer> cb = [ctx().queue commandBuffer];
+        if (cb == nil) return fail(5, what);
+        id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+        if (enc == nil) return fail(5, what);
+        [enc setComputePipelineState:p];
+        [enc setBuffer:buffer_of(q) offset:0 atIndex:0];
+        [enc setBuffer:buffer_of(k) offset:0 atIndex:1];
+        [enc setBuffer:buffer_of(v) offset:0 atIndex:2];
         [enc setBuffer:buffer_of(o) offset:0 atIndex:3];
         [enc setBytes:&shape length:sizeof shape atIndex:4];
         [enc dispatchThreadgroups:MTLSizeMake(groups, 1, 1) threadsPerThreadgroup:MTLSizeMake(128, 1, 1)];

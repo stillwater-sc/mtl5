@@ -19,11 +19,29 @@
 // in shared memory and each invocation's two output elements (hd <= 256)
 // accumulated over them. The conversions are integer arithmetic, so
 // subnormal halves are kept whatever the device's half support.
+//
+// Built also with SELF (sself_attention, mtl::self_attention, #1148):
+// bidirectional attention over float K and V of n rows, each by an offset
+// and row and column strides (K binding 1, V binding 3). Every row attends to
+// every position, and nothing is rounded.
 layout(local_size_x = 128) in;
 
 layout(std430, set = 0, binding = 0) readonly buffer Q_ { float qv[]; };
-layout(std430, set = 0, binding = 1) readonly buffer KC_ { uint kcv[]; };
 layout(std430, set = 0, binding = 2) writeonly buffer O_ { float ov[]; };
+#ifdef SELF
+layout(std430, set = 0, binding = 1) readonly buffer K_ { float kv[]; };
+layout(std430, set = 0, binding = 3) readonly buffer V_ { float vv[]; };
+
+layout(push_constant) uniform Shape {
+    uint m, n_heads, n_kv, hd, n;
+    uint q_off, q_rs, q_cs;
+    uint o_off, o_rs, o_cs;
+    uint k_off, k_rs, k_cs, v_off, v_rs, v_cs;
+    uint b0, b1;
+    float scale;
+} p;
+#else
+layout(std430, set = 0, binding = 1) readonly buffer KC_ { uint kcv[]; };
 layout(std430, set = 0, binding = 3) readonly buffer VC_ { uint vcv[]; };
 
 layout(push_constant) uniform Shape {
@@ -34,6 +52,7 @@ layout(push_constant) uniform Shape {
     uint b0, b1;
     float scale;
 } p;
+#endif
 
 shared float qs[256];
 shared float partial[128];
@@ -73,13 +92,29 @@ float from_fp16(uint h) {
     return uintBitsToFloat(sign | (b << 23) | ((f & 0x3ffu) << 13));
 }
 
-float k_at(uint h) { return from_fp16((kcv[h >> 1] >> ((h & 1u) * 16u)) & 0xffffu); }
-float v_at(uint h) { return from_fp16((vcv[h >> 1] >> ((h & 1u) * 16u)) & 0xffffu); }
+#ifdef SELF
+// Element d of position s's head at ko, of K and of V; rounding is a no-op.
+float k_at(uint s, uint ko, uint d) { return kv[p.k_off + s * p.k_rs + (ko + d) * p.k_cs]; }
+float v_at(uint s, uint ko, uint d) { return vv[p.v_off + s * p.v_rs + (ko + d) * p.v_cs]; }
+float rounded(float x) { return x; }
+#else
+// A cache's half index of element d of position s's head at ko, its halves
+// starting at 2 * off + odd.
+float k_at(uint s, uint ko, uint d) {
+    const uint h = 2u * p.kc_off + p.kc_odd + ko + s * (p.n_kv * p.hd) + d;
+    return from_fp16((kcv[h >> 1] >> ((h & 1u) * 16u)) & 0xffffu);
+}
+float v_at(uint s, uint ko, uint d) {
+    const uint h = 2u * p.vc_off + p.vc_odd + ko + s * (p.n_kv * p.hd) + d;
+    return from_fp16((vcv[h >> 1] >> ((h & 1u) * 16u)) & 0xffffu);
+}
+float rounded(float x) { return from_fp16(to_fp16(x)); }
+#endif
 
-// The score of position s: scale times q's dot with K head kh (a half index).
-float score(uint kh) {
+// The score of position s: scale times q's dot with K's head at ko.
+float score(uint s, uint ko) {
     float dot = 0.0;
-    for (uint d = 0u; d < p.hd; ++d) dot += qs[d] * k_at(kh + d);
+    for (uint d = 0u; d < p.hd; ++d) dot += qs[d] * k_at(s, ko, d);
     return dot * p.scale;
 }
 
@@ -106,29 +141,32 @@ float reduce128(uint op, float v, uint t) {
 
 void main() {
     const uint t = gl_LocalInvocationID.x;
-    const uint group = p.n_heads / p.n_kv, row = p.n_kv * p.hd;
+    const uint group = p.n_heads / p.n_kv;
     for (uint b = p.b0 + gl_WorkGroupID.x; b < p.b1; b += gl_NumWorkGroups.x) {
-        const uint i = b / p.n_heads, h = b % p.n_heads, ko = h / group * p.hd, n_pos = p.pos0 + i + 1u;
-        const uint kb = 2u * p.kc_off + p.kc_odd + ko, vb = 2u * p.vc_off + p.vc_odd + ko;
-        for (uint d = t; d < p.hd; d += 128u) qs[d] = from_fp16(to_fp16(qv[p.q_off + i * p.q_rs + (h * p.hd + d) * p.q_cs]));
+        const uint i = b / p.n_heads, h = b % p.n_heads, ko = h / group * p.hd;
+#ifdef SELF
+        const uint n_pos = p.n;
+#else
+        const uint n_pos = p.pos0 + i + 1u;
+#endif
+        for (uint d = t; d < p.hd; d += 128u) qs[d] = rounded(qv[p.q_off + i * p.q_rs + (h * p.hd + d) * p.q_cs]);
         barrier();
         float mx = uintBitsToFloat(0xff800000u);
-        for (uint s = t; s < n_pos; s += 128u) mx = combine(0u, mx, score(kb + s * row));
+        for (uint s = t; s < n_pos; s += 128u) mx = combine(0u, mx, score(s, ko));
         mx = reduce128(0u, mx, t);
         float sum = 0.0;
-        for (uint s = t; s < n_pos; s += 128u) sum += exp(score(kb + s * row) - mx);
+        for (uint s = t; s < n_pos; s += 128u) sum += exp(score(s, ko) - mx);
         sum = reduce128(1u, sum, t);
         const float inv = 1.0 / sum;
         float acc0 = 0.0, acc1 = 0.0;
         for (uint s0 = 0u; s0 < n_pos; s0 += 128u) {
             const uint s = s0 + t;
-            ps[t] = s < n_pos ? from_fp16(to_fp16(exp(score(kb + s * row) - mx) * inv)) : 0.0;
+            ps[t] = s < n_pos ? rounded(exp(score(s, ko) - mx) * inv) : 0.0;
             barrier();
             const uint cnt = min(n_pos - s0, 128u);
             for (uint j = 0u; j < cnt; ++j) {
-                const uint vh = vb + (s0 + j) * row;
-                if (t < p.hd) acc0 += ps[j] * v_at(vh + t);
-                if (t + 128u < p.hd) acc1 += ps[j] * v_at(vh + t + 128u);
+                if (t < p.hd) acc0 += ps[j] * v_at(s0 + j, ko, t);
+                if (t + 128u < p.hd) acc1 += ps[j] * v_at(s0 + j, ko, t + 128u);
             }
             barrier();
         }

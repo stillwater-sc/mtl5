@@ -224,6 +224,15 @@ struct attention_shape {
     std::uint32_t b0, b1;
     float         scale;
 };
+/// The push constants of sattention.comp built with SELF (#1148).
+struct self_attention_shape {
+    std::uint32_t m, n_heads, n_kv, hd, n;
+    std::uint32_t q_off, q_rs, q_cs;
+    std::uint32_t o_off, o_rs, o_cs;
+    std::uint32_t k_off, k_rs, k_cs, v_off, v_rs, v_cs;
+    std::uint32_t b0, b1;
+    float         scale;
+};
 /// The push constants of spixelshuffle.comp (#1148).
 struct pixelshuffle_shape {
     std::uint32_t m, n;
@@ -424,6 +433,8 @@ struct context {
     VkPipeline                       addrows_inplace_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 blockaddrows_inplace_layout = VK_NULL_HANDLE;
     VkPipeline                       blockaddrows_inplace_pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout                 selfattention_layout = VK_NULL_HANDLE;
+    VkPipeline                       selfattention_pipeline = VK_NULL_HANDLE;
     VkPipeline                       epilogue_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 trsm_layout = VK_NULL_HANDLE;
     VkPipeline                       trsm_pipeline = VK_NULL_HANDLE;
@@ -835,6 +846,10 @@ std::string context::init() {
                                       blockaddrows_inplace_layout, blockaddrows_inplace_pipeline);
         !e.empty())
         return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_sself_attention_spv, sizeof(mtl5_vulkan_sself_attention_spv),
+                                      sizeof(self_attention_shape), selfattention_layout, selfattention_pipeline);
+        !e.empty())
+        return e;
     return {};
 }
 
@@ -869,6 +884,7 @@ void context::teardown() {
         vkDestroyPipeline(device, blockaddrows_pipeline, nullptr);
         vkDestroyPipeline(device, addrows_inplace_pipeline, nullptr);
         vkDestroyPipeline(device, blockaddrows_inplace_pipeline, nullptr);
+        vkDestroyPipeline(device, selfattention_pipeline, nullptr);
         for (auto& row : gemm_pipeline)
             for (VkPipeline p : row) vkDestroyPipeline(device, p, nullptr);
         vkDestroyPipelineLayout(device, gemv_layout, nullptr);
@@ -897,6 +913,7 @@ void context::teardown() {
         vkDestroyPipelineLayout(device, blockaddrows_layout, nullptr);
         vkDestroyPipelineLayout(device, addrows_inplace_layout, nullptr);
         vkDestroyPipelineLayout(device, blockaddrows_inplace_layout, nullptr);
+        vkDestroyPipelineLayout(device, selfattention_layout, nullptr);
         for (auto& row : gemm_layout)
             for (VkPipelineLayout l : row) vkDestroyPipelineLayout(device, l, nullptr);
         vkDestroyQueryPool(device, call_queries, nullptr);
@@ -959,6 +976,8 @@ void context::teardown() {
     addrows_inplace_layout        = VK_NULL_HANDLE;
     blockaddrows_inplace_pipeline = VK_NULL_HANDLE;
     blockaddrows_inplace_layout   = VK_NULL_HANDLE;
+    selfattention_pipeline        = VK_NULL_HANDLE;
+    selfattention_layout          = VK_NULL_HANDLE;
     trsm_pipeline  = VK_NULL_HANDLE;
     trsm_layout    = VK_NULL_HANDLE;
     for (int i = 0; i < 2; ++i)
@@ -1196,7 +1215,7 @@ bool profiling = false;
 /// dispatches' totals: phase_call outside one.
 int current_phase = 0;
 // profile_kernels is vulkan_profile::kernels (vulkan_runtime.hpp), kept equal by hand.
-constexpr int profile_kernels = 20, profile_phases = 5, profile_host_timers = 5;
+constexpr int profile_kernels = 21, profile_phases = 5, profile_host_timers = 5;
 double      gpu_ms[profile_phases][profile_kernels]     = {};
 std::size_t dispatch_count[profile_phases][profile_kernels] = {};
 double      host_ms[profile_host_timers]                 = {};
@@ -1237,7 +1256,7 @@ struct host_scope {
 /// 9 sepilogue.comp, 10 sblockgemv.comp, 11 sblockgemm.comp, 12 sblockgather.comp,
 /// 13 srope.comp, 14 skvappend.comp, 15 sattention.comp, 16 sgemmfew.comp,
 /// 17 spixelshuffle.comp, 18 saddrows.comp (either variant), 19 sblockgather.comp
-/// with ADD_ROWS (either variant).
+/// with ADD_ROWS (either variant), 20 sattention.comp with SELF.
 int kernel_of(VkPipeline pipeline);
 
 /// Adds the time between two timestamps to the totals of `kernel` in `ph`.
@@ -1787,6 +1806,7 @@ int kernel_of(VkPipeline pipeline) {
     if (pipeline == c.pixelshuffle_pipeline) return 17;
     if (pipeline == c.addrows_pipeline || pipeline == c.addrows_inplace_pipeline) return 18;
     if (pipeline == c.blockaddrows_pipeline || pipeline == c.blockaddrows_inplace_pipeline) return 19;
+    if (pipeline == c.selfattention_pipeline) return 20;
     return 5;   // strsm.comp, the only other
 }
 
@@ -3393,6 +3413,74 @@ int mtl5_vulkan_sattention(std::size_t m, std::size_t n_heads, std::size_t n_kv,
                                 operand_of({alloc_of(o), o_off / 4, o_rs, o_cs}, m, qc, &shape.o_off)};
         if (int rc = dispatch_locked(ctx().attention_pipeline, ctx().attention_layout, ops, &shape, sizeof shape,
                                      static_cast<std::uint32_t>(std::min(groups, b1 - b0)), 1, what, cost, &vc_op);
+            rc != 0)
+            return rc;
+        b0 = b1;
+    }
+    return 0;
+}
+
+/// Bidirectional attention of q's m rows over every row of k and v (n rows
+/// of n_kv * hd floats), inside sattention.comp built with SELF (#1148):
+/// query head h on KV head h / (n_heads / n_kv). Offsets are in bytes; o
+/// overlaps no operand.
+int mtl5_vulkan_sself_attention(std::size_t m, std::size_t n, std::size_t n_heads, std::size_t n_kv, std::size_t hd,
+                                int q_col_major, const void* q, std::size_t q_off, int k_col_major, const void* k,
+                                std::size_t k_off, int v_col_major, const void* v, std::size_t v_off,
+                                int o_col_major, void* o, std::size_t o_off, float scale) {
+    const char* what = "mtl5_vulkan_sself_attention";
+    if (!ready()) return not_ready(what);
+    if (m == 0 || n_heads == 0) return 0;
+    if (hd == 0 || hd > 256 || n_kv == 0 || n_heads % n_kv != 0 || n == 0)
+        return fail(unsupported, std::string(what) + ": head_dim must be 1 .. 256, n_kv divide n_heads, and n be at least 1");
+    const std::size_t qc = n_heads * hd, kc = n_kv * hd, work = m * n_heads;
+    std::lock_guard<std::mutex> lock(ctx().mutex);
+    if (ctx().lost.load()) return not_ready(what);   // lost while waiting for the lock
+    const std::size_t groups = std::min<std::size_t>(work, ctx().props.limits.maxComputeWorkGroupCount[0]);
+    // 32-bit indices: each operand's elements, the (row, head) count plus a
+    // grid's step, and the positions plus the shader's step of 128, so no
+    // loop over them wraps.
+    if (qc / hd != n_heads || kc / hd != n_kv || work / m != n_heads || qc > 0xffffffffu / m ||
+        kc > 0xffffffffu / n || n > 0xffffffffu - 128u ||
+        !fits_u32({work + groups, q_off / 4 + m * qc, o_off / 4 + m * qc, k_off / 4 + n * kc, v_off / 4 + n * kc}))
+        return fail(unsupported, std::string(what) + ": a size or offset exceeds 32 bits");
+    const auto u32 = [](std::size_t x) { return static_cast<std::uint32_t>(x); };
+    std::size_t q_rs, q_cs, k_rs, k_cs, v_rs, v_cs, o_rs, o_cs;
+    strides(q_col_major != 0, q_col_major != 0 ? m : qc, q_rs, q_cs);
+    strides(k_col_major != 0, k_col_major != 0 ? n : kc, k_rs, k_cs);
+    strides(v_col_major != 0, v_col_major != 0 ? n : kc, v_rs, v_cs);
+    strides(o_col_major != 0, o_col_major != 0 ? m : qc, o_rs, o_cs);
+    const self_attention_shape base{u32(m),         u32(n_heads),   u32(n_kv),      u32(hd),   u32(n),
+                                    u32(q_off / 4), u32(q_rs),      u32(q_cs),      u32(o_off / 4),
+                                    u32(o_rs),      u32(o_cs),      u32(k_off / 4), u32(k_rs), u32(k_cs),
+                                    u32(v_off / 4), u32(v_rs),      u32(v_cs),      0u,        0u,
+                                    scale};
+    // A driver resets a job that runs too long (see dispatch_budget_flops):
+    // the (row, head) pairs are split into submissions of at most the budget,
+    // each pair counted as the shader computes it, three passes of scores and
+    // one of the weighted sum over its n positions; a submission is never
+    // less than one pair. dispatch_locked rebases the offsets, so each
+    // submission's shape starts from the same elements.
+    const double budget = dispatch_budget_flops.load();
+    const double pair   = double(n) * (8.0 * double(hd) + 5.0);
+    for (std::size_t b0 = 0; b0 < work;) {
+        std::size_t b1   = b0;
+        double      cost = 0;
+        while (b1 < work) {
+            if (b1 > b0 && !(cost + pair <= budget)) break;
+            cost += pair;
+            ++b1;
+        }
+        self_attention_shape shape = base;
+        shape.b0                   = u32(b0);
+        shape.b1                   = u32(b1);
+        const operand v_op = operand_of({alloc_of(v), v_off / 4, v_rs, v_cs}, n, kc, &shape.v_off);
+        const operand ops[3] = {operand_of({alloc_of(q), q_off / 4, q_rs, q_cs}, m, qc, &shape.q_off),
+                                operand_of({alloc_of(k), k_off / 4, k_rs, k_cs}, n, kc, &shape.k_off),
+                                operand_of({alloc_of(o), o_off / 4, o_rs, o_cs}, m, qc, &shape.o_off)};
+        if (int rc = dispatch_locked(ctx().selfattention_pipeline, ctx().selfattention_layout, ops, &shape,
+                                     sizeof shape, static_cast<std::uint32_t>(std::min(groups, b1 - b0)), 1, what,
+                                     cost, &v_op);
             rc != 0)
             return rc;
         b0 = b1;

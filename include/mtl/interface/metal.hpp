@@ -569,6 +569,12 @@ template <typename MQ, typename MKc, typename MVc, typename MO>
 inline constexpr bool attention_dispatches_v = detail::is_metal_dense2D_float<MQ>::value && detail::is_metal_dense2D_float<MO>::value
                                                && detail::is_metal_half_cache<MKc>::value && detail::is_metal_half_cache<MVc>::value;
 
+/// Whether self_attention runs on Metal (#1148): Q, K, V and O dense2D<float>
+/// in Metal memory, in any orientation.
+template <typename MQ, typename MK, typename MV, typename MO>
+inline constexpr bool self_attention_dispatches_v = detail::is_metal_dense2D_float<MQ>::value && detail::is_metal_dense2D_float<MK>::value
+                                                    && detail::is_metal_dense2D_float<MV>::value && detail::is_metal_dense2D_float<MO>::value;
+
 /// Rows pos0 .. of the caches = K and V, rounded to binary16, through MTL5's
 /// kernel. The caller (mtl::kv_append) has checked the sizes, and that K has
 /// rows and columns. K or V over a cache's storage is copied first.
@@ -723,6 +729,32 @@ void attention(const MQ& Q, const MKc& Kc, const MVc& Vc, std::size_t head_dim, 
                                                hq.object, hq.offset, hkc.object, hkc.offset, hvc.object, hvc.offset,
                                                std::is_same_v<typename MO::orientation, tag::col_major> ? 1 : 0,
                                                ho.object, ho.offset, static_cast<float>(scale)));
+}
+
+/// Bidirectional attention of Q's rows over every row of K and V, through
+/// MTL5's kernel, the causal one's built for float K and V: one workgroup a
+/// (row, head). The caller (mtl::self_attention) has checked the sizes, and
+/// that Q has rows and columns. An O over Q's, K's or V's storage is computed
+/// into a temporary first.
+template <typename MQ, typename MK, typename MV, typename MO>
+void self_attention(const MQ& Q, const MK& K, const MV& V, std::size_t head_dim, double scale, MO& O) {
+    if (head_dim > 256)
+        throw std::invalid_argument("mtl::self_attention on Metal: head_dim " + std::to_string(head_dim) +
+                                    " exceeds the kernel's 256");
+    if (detail::shares_storage(O, Q) || detail::shares_storage(O, K) || detail::shares_storage(O, V)) {
+        detail::temporary_of_t<MO> t(O.num_rows(), O.num_cols());
+        ::mtl::interface::metal::self_attention(Q, K, V, head_dim, scale, t);   // qualified: ADL finds mtl::self_attention
+        ::mtl::copy(t, O);
+        return;
+    }
+    const auto hq = Q.data(), hk = K.data(), hv = V.data(), ho = O.data();
+    const auto qc = static_cast<std::size_t>(Q.num_cols()), kc = static_cast<std::size_t>(K.num_cols());
+    runtime::metal::check(mtl5_metal_sself_attention(
+        static_cast<std::size_t>(Q.num_rows()), static_cast<std::size_t>(K.num_rows()), qc / head_dim, kc / head_dim,
+        head_dim, std::is_same_v<typename MQ::orientation, tag::col_major> ? 1 : 0, hq.object, hq.offset,
+        std::is_same_v<typename MK::orientation, tag::col_major> ? 1 : 0, hk.object, hk.offset,
+        std::is_same_v<typename MV::orientation, tag::col_major> ? 1 : 0, hv.object, hv.offset,
+        std::is_same_v<typename MO::orientation, tag::col_major> ? 1 : 0, ho.object, ho.offset, static_cast<float>(scale)));
 }
 
 namespace detail {

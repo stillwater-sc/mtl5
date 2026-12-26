@@ -84,6 +84,7 @@ operation/block_mult.hpp            bench   blas2/block_gemv/    # GGML Q4_K and
 operation/gather_rows.hpp           class   blas2/block_gemv/    # an embedding lookup: rows decoded as the block gemv decodes them, with no products
 operation/rope.hpp                  bench   elementwise/rope/      # each pair of every head rotated in place
 operation/attention.hpp             bench   elementwise/attention/ # a decode step over a binary16 KV cache; kv_append fills it
+operation/self_attention.hpp        bench   elementwise/self_attention/ # a ViT-B layer: 12 heads of 64, every query over every key
 operation/symm.hpp                  bench   blas3/symm/
 operation/syrk.hpp                  bench   blas3/syrk/
 operation/syr2k.hpp                 bench   blas3/syr2k/
