@@ -3,7 +3,9 @@
 // has returned; then the work reads an address no allocation owns,
 // which faults on the device and leaves the process's HIP context unusable,
 // so this test has an executable of its own. It skips itself without a
-// HIP device, unless MTL5_REQUIRE_HIP is set.
+// HIP device, unless MTL5_REQUIRE_HIP is set, and on HIP before 7.0, which
+// aborts the process on such a fault. With HIP's core dumps enabled it would
+// abort there too: run it without them.
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -35,6 +37,11 @@ TEST_CASE("an error in a stream's work throws from wait(), not from the call (#1
         if (std::getenv("MTL5_REQUIRE_HIP") != nullptr) FAIL("MTL5_REQUIRE_HIP is set, but no HIP device");
         SKIP("no HIP device");
     }
+    // Before HIP 7.0 a kernel's fault aborts the process instead of returning
+    // an error, and from 7.0 on it still does with core dumps enabled.
+    int version = 0;
+    rt::check(hipRuntimeGetVersion(&version), "hipRuntimeGetVersion");
+    if (version < 70000000) SKIP("HIP before 7.0 aborts on a kernel fault (runtime " << version << ")");
     fmat C(64, 64), Y(64, 64);
     fmat bad(64, 64, reinterpret_cast<float*>(std::uintptr_t{0x1000}));   // a view of no allocation
     row_softmax(C, C);   // compiles the softmax kernel, so the stream's call only enqueues

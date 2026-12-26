@@ -117,14 +117,22 @@ inline std::vector<std::byte> q8_0_blocks(std::size_t blocks, unsigned seed) {
 // did, so a call that waited for its work shows as one that returned late.
 class gate {
 public:
+    // The watchdog first: should it fail to start, nothing is on the stream
+    // yet; should the gate then fail to enqueue, the watchdog is stopped.
     explicit gate(strm& s) : s_(s) {
-        stream_backend::enqueue_gate(s.native_handle(), open_);
         watchdog_ = std::thread([this] {
             const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(10);
             while (!open_.load() && std::chrono::steady_clock::now() < end)
                 std::this_thread::sleep_for(std::chrono::milliseconds(1));
             if (!open_.exchange(true)) fired_ = true;
         });
+        try {
+            stream_backend::enqueue_gate(s.native_handle(), open_);
+        } catch (...) {
+            open_ = true;
+            watchdog_.join();
+            throw;
+        }
     }
     gate(const gate&)            = delete;
     gate& operator=(const gate&) = delete;
