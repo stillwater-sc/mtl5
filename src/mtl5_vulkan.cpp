@@ -1616,12 +1616,20 @@ struct recorder {
     /// use buffers the caller frees once this returns.
     int wait() {
         const int submit_rc = submit();
+        // The submission's own diagnostics, which a failed wait below would
+        // replace: moved out (no allocation) and back for the code returned.
+        std::string submit_error = submit_rc != 0 ? std::move(last_error) : std::string();
+        const auto  submit_failed = [&] {
+            last_error = std::move(submit_error);
+            last_code  = submit_rc;
+            return submit_rc;
+        };
         for (; waited < submitted; ++waited)
             if (int rc = wait_fence_locked(fences[waited], what); rc != 0) {
                 ++waited;   // complete or lost: not waited for again
-                return submit_rc != 0 ? submit_rc : rc;
+                return submit_rc != 0 ? submit_failed() : rc;
             }
-        if (submit_rc != 0) return submit_rc;
+        if (submit_rc != 0) return submit_failed();
         return dispatches.empty() ? 0 : read_timings();
     }
 };
@@ -1695,19 +1703,29 @@ int drain_locked(stream_impl& s, bool destroying = false) {
         no_deferral() { deferred_frees = nullptr; }
         ~no_deferral() { deferred_frees = saved; }
     } const suspended;
+    // On every path, a throw while a message is built included: the old
+    // recorder waits for its work and goes, then the buffers and events
+    // that waited for it are freed, and the new recorder takes its place.
+    // None of this allocates or throws.
+    struct cleanup {
+        stream_impl&               s;
+        std::unique_ptr<recorder>& fresh;
+        ~cleanup() {
+            s.error = 0;
+            s.rec.reset();   // its destructor waits for anything still submitted
+            for (allocation* a : s.pending) release(a);
+            s.pending.clear();
+            for (const auto& e : s.gates) vkDestroyEvent(ctx().device, *e, nullptr);
+            s.gates.clear();
+            s.rec = std::move(fresh);
+        }
+    } const done{s, fresh};
     int rc = s.rec->wait();
     if (rc == 0 && s.error != 0) {
-        rc = s.error;
-        last_error = s.error_message;
+        rc         = s.error;
         last_code  = rc;
+        last_error = s.error_message;
     }
-    s.error = 0;
-    s.rec.reset();   // its destructor waits for anything still submitted
-    for (allocation* a : s.pending) release(a);
-    s.pending.clear();
-    for (const auto& e : s.gates) vkDestroyEvent(ctx().device, *e, nullptr);
-    s.gates.clear();
-    s.rec = std::move(fresh);
     return rc;
 }
 
