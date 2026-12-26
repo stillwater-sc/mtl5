@@ -416,7 +416,7 @@ jobs:
           -DCUDAToolkit_ROOT=/usr/local/cuda-12.9
 
       - name: Build the CUDA tests
-        run: cmake --build build --parallel 4 --target cuda_test_cuda cuda_test_cuda_row_reduce cuda_test_cuda_row_softmax cuda_test_cuda_row_norm cuda_test_cuda_epilogue cuda_test_cuda_mult_batched cuda_test_cuda_block_gemv cuda_test_cuda_block_gemm cuda_test_cuda_block_gather cuda_test_cuda_rope cuda_test_cuda_attention
+        run: cmake --build build --parallel 4 --target cuda_test_cuda cuda_test_cuda_row_reduce cuda_test_cuda_row_softmax cuda_test_cuda_row_norm cuda_test_cuda_epilogue cuda_test_cuda_mult_batched cuda_test_cuda_block_gemv cuda_test_cuda_block_gemm cuda_test_cuda_block_gather cuda_test_cuda_rope cuda_test_cuda_attention cuda_test_cuda_row_split
 
       - name: Run (each test skips without a device)
         run: ctest --test-dir build --output-on-failure -R '^cuda_'
@@ -456,7 +456,7 @@ jobs:
           -DCMAKE_PREFIX_PATH=/opt/rocm
 
       - name: Build the HIP tests
-        run: cmake --build build --parallel 4 --target hip_test_hip hip_test_hip_row_reduce hip_test_hip_row_softmax hip_test_hip_row_norm hip_test_hip_epilogue hip_test_hip_mult_batched hip_test_hip_block_gemv hip_test_hip_block_gemm hip_test_hip_block_gather hip_test_hip_rope hip_test_hip_attention
+        run: cmake --build build --parallel 4 --target hip_test_hip hip_test_hip_row_reduce hip_test_hip_row_softmax hip_test_hip_row_norm hip_test_hip_epilogue hip_test_hip_mult_batched hip_test_hip_block_gemv hip_test_hip_block_gemm hip_test_hip_block_gather hip_test_hip_rope hip_test_hip_attention hip_test_hip_row_split
 
       - name: Run (each test skips without a device)
         run: ctest --test-dir build --output-on-failure -R '^hip_'

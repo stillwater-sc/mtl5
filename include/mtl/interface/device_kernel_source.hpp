@@ -316,6 +316,310 @@ MTL5_ROW_NORM(mtl5_srow_norm, float, sqrtf, fabsf, frexpf, ldexpf, 3.402823466e+
 MTL5_ROW_NORM(mtl5_drow_norm, double, sqrt, fabs, frexp, ldexp, 1.7976931348623157e+308, 1.0020841800044864e-292,
               1022)
 
+// The row reductions, softmax and norms above with a row longer than one
+// block (#1174): many blocks of 128 threads share the row, as the Vulkan
+// _split shaders of #1170 do. Partial results go to the scratch s, and each
+// stage is its own launch, so a stage reads what the one before wrote. A
+// launch takes its work items, blocks of a row or rows, grid-stride: the
+// host caps the grid (see device_row_split.hpp). Each block of a row sums at
+// most 64 * 1024 / 128 terms a thread, so a running sum suffices.
+template <typename T>
+struct mtl5_split_math;
+template <>
+struct mtl5_split_math<float> {
+    static __device__ float ex(float v) { return expf(v); }
+    static __device__ float ab(float v) { return fabsf(v); }
+    static __device__ float sq(float v) { return sqrtf(v); }
+    static __device__ float fr(float v, int* e) { return frexpf(v, e); }
+    static __device__ float ld(float v, int e) { return ldexpf(v, e); }
+    static __device__ float big() { return 3.402823466e+38f; }
+    static __device__ float tiny() { return 9.86076132e-32f; }   // as MTL5_ROW_NORM's TINY
+    static __device__ int   emax() { return 126; }
+};
+template <>
+struct mtl5_split_math<double> {
+    static __device__ double ex(double v) { return exp(v); }
+    static __device__ double ab(double v) { return fabs(v); }
+    static __device__ double sq(double v) { return sqrt(v); }
+    static __device__ double fr(double v, int* e) { return frexp(v, e); }
+    static __device__ double ld(double v, int e) { return ldexp(v, e); }
+    static __device__ double big() { return 1.7976931348623157e+308; }
+    static __device__ double tiny() { return 1.0020841800044864e-292; }
+    static __device__ int    emax() { return 1022; }
+};
+
+// Stage 0, a work item a block of a row: its reduction into s[row * blocks +
+// w]; stage 1, a work item a row: the reduction of its blocks' into r.
+template <typename T>
+__device__ void mtl5_row_reduce_split(const T* a, T* r, T* s, unsigned long long m, unsigned long long n,
+                                      unsigned long long rs, unsigned long long cs, unsigned op,
+                                      unsigned long long block, unsigned long long blocks, unsigned stage,
+                                      T* partial) {
+    const unsigned t = threadIdx.x;
+    const unsigned long long total = stage == 1u ? m : m * blocks;
+    for (unsigned long long idx = blockIdx.x; idx < total; idx += gridDim.x) {
+        const unsigned long long row = stage == 1u ? idx : idx / blocks;
+        const T* base = a + row * rs;
+        // A maximum starts from the row's first element, a sum from 0.
+        T acc = op == 0u ? base[0] : T(0);
+        if (stage == 1u) {
+            for (unsigned long long w = t; w < blocks; w += 128) acc = mtl5_combine(op, acc, s[row * blocks + w]);
+        } else {
+            const unsigned long long w = idx - row * blocks, j0 = w * block;
+            const unsigned long long j1 = n - j0 > block ? j0 + block : n;
+            for (unsigned long long j = j0 + t; j < j1; j += 128) {
+                const T v = base[j * cs];
+                acc = mtl5_combine(op, acc, op == 2u ? v * v : v);
+            }
+        }
+        acc = mtl5_block_reduce(partial, op, acc);
+        if (t == 0) {
+            if (stage == 1u) r[row] = acc;
+            else s[idx] = acc;
+        }
+    }
+}
+
+// The softmax of MTL5_ROW_SOFTMAX in five stages over s, which holds 2
+// values a row (the maximum, the sum), then one a block of every row:
+//   stage 0  each block: its maximum over the row's kept columns;
+//   stage 1  each row: the maximum, from its blocks';
+//   stage 2  each block: the sum of exp(x - max) over its kept columns;
+//   stage 3  each row: the sum, from its blocks';
+//   stage 4  each block: y = exp(x - max) / sum, and 0 past the mask.
+// y may be x: stage 4 alone writes, each element after the same thread reads
+// it.
+template <typename T>
+__device__ void mtl5_row_softmax_split(const T* x, T* y, T* s, unsigned long long m, unsigned long long n,
+                                       unsigned long long xrs, unsigned long long xcs, unsigned long long yrs,
+                                       unsigned long long ycs, unsigned masked, unsigned long long offset,
+                                       unsigned long long block, unsigned long long blocks, unsigned stage,
+                                       T* partial) {
+    const unsigned t = threadIdx.x;
+    const bool per_row = stage == 1u || stage == 3u;
+    const unsigned long long total = per_row ? m : m * blocks;
+    for (unsigned long long idx = blockIdx.x; idx < total; idx += gridDim.x) {
+        const unsigned long long row = per_row ? idx : idx / blocks;
+        const T* xr = x + row * xrs;
+        const unsigned long long k =
+            (masked == 0u || offset >= n || row >= n - 1 - offset) ? n : row + offset + 1;
+        T* part = s + 2 * m + row * blocks;
+        if (per_row) {
+            const unsigned op = stage == 1u ? 0u : 1u;
+            // A row's first element is always kept: the start of its maximum.
+            T v = op == 0u ? xr[0] : T(0);
+            for (unsigned long long w = t; w < blocks; w += 128) v = mtl5_combine(op, v, part[w]);
+            v = mtl5_block_reduce(partial, op, v);
+            if (t == 0) s[2 * row + op] = v;
+            continue;
+        }
+        const unsigned long long w = idx - row * blocks, j0 = w * block;
+        const unsigned long long j1 = n - j0 > block ? j0 + block : n;
+        const unsigned long long kb = j1 < k ? j1 : k;   // the block's kept columns end here
+        if (stage == 0u) {
+            T mx = xr[0];
+            for (unsigned long long j = j0 + t; j < kb; j += 128) mx = mtl5_combine(0u, mx, xr[j * xcs]);
+            mx = mtl5_block_reduce(partial, 0u, mx);
+            if (t == 0) part[w] = mx;
+            continue;
+        }
+        const T mx = s[2 * row];
+        if (stage == 2u) {
+            T sum = T(0);
+            for (unsigned long long j = j0 + t; j < kb; j += 128) sum += mtl5_split_math<T>::ex(xr[j * xcs] - mx);
+            sum = mtl5_block_reduce(partial, 1u, sum);
+            if (t == 0) part[w] = sum;
+            continue;
+        }
+        const T sum = s[2 * row + 1];
+        T* yr = y + row * yrs;
+        for (unsigned long long j = j0 + t; j < j1; j += 128)
+            yr[j * ycs] = j < k ? mtl5_split_math<T>::ex(xr[j * xcs] - mx) / sum : T(0);
+    }
+}
+
+// The layer norm (op 0) and RMS norm (op 1) of MTL5_ROW_NORM, in stages over
+// s, which holds 8 values a row (the statistics below), then 3 a block of
+// every row:
+//   stage 0  each block: the sum of x * sc - shift (layer norm), and in
+//            round 0 its largest finite magnitude and whether it holds a NaN
+//            or an infinity;
+//   stage 1  each row: the mean, from its blocks' sums;
+//   stage 2  each block: the sums of d and d^2, d = (x * sc - shift) - mean;
+//   stage 3  each row: q and the correction, as mtl5_norm_moments does, and
+//            in round 0 whether the row is summed again, scaled, as
+//            MTL5_ROW_NORM decides;
+//   stage 4  each block: y = (((x * sc - shift) - mean) - corr) * inv * g (+ b).
+// The host launches stages 0 to 3 twice, round 0 and round 1, then stage 4.
+// Round 1 does nothing for a row that round 0 did not mark. y may be x:
+// stage 4 alone writes, each element after the same thread reads it.
+template <typename T>
+__device__ void mtl5_row_norm_split(const T* x, const T* g, const T* b, T* y, T* s, unsigned long long m,
+                                    unsigned long long n, unsigned long long xrs, unsigned long long xcs,
+                                    unsigned long long yrs, unsigned long long ycs, unsigned op, T eps,
+                                    unsigned long long block, unsigned long long blocks, unsigned stage,
+                                    unsigned round, T* partial) {
+    typedef mtl5_split_math<T> M;
+    const unsigned SC = 0, EPS_S = 1, SHIFT = 2, MEAN = 3, CORR = 4, INV = 5, AMAX = 6, REDO = 7;
+    const unsigned t = threadIdx.x;
+    const bool per_row = stage == 1u || stage == 3u;
+    const unsigned long long total = per_row ? m : m * blocks;
+    for (unsigned long long idx = blockIdx.x; idx < total; idx += gridDim.x) {
+        const unsigned long long row = per_row ? idx : idx / blocks;
+        T* st = s + row * 8;
+        if (round == 1u && stage < 4u && st[REDO] == T(0)) continue;   // the whole block
+        const T* xr = x + row * xrs;
+        T* part = s + m * 8 + row * blocks * 3;
+
+        if (stage == 1u) {
+            T sum = T(0), a = T(0), bad = T(0);
+            for (unsigned long long w = t; w < blocks; w += 128) {
+                sum += part[w * 3];
+                a = part[w * 3 + 1] > a ? part[w * 3 + 1] : a;
+                bad += part[w * 3 + 2];
+            }
+            sum = mtl5_block_reduce(partial, 1u, sum);
+            if (round == 0u) {
+                a   = mtl5_block_reduce(partial, 0u, a);
+                bad = mtl5_block_reduce(partial, 1u, bad);
+            }
+            if (t == 0) {
+                if (round == 0u) {
+                    st[SC]    = T(1);
+                    st[EPS_S] = eps;
+                    st[AMAX]  = bad == T(0) ? a : T(-1);   // -1: keep the unscaled sums
+                    st[REDO]  = T(0);
+                }
+                st[SHIFT] = op == 0u ? xr[0] * st[SC] : T(0);
+                st[MEAN]  = op == 0u ? sum / T(n) : T(0);
+            }
+            continue;
+        }
+        if (stage == 3u) {
+            T q = T(0), s1 = T(0);
+            for (unsigned long long w = t; w < blocks; w += 128) {
+                q += part[w * 3];
+                s1 += part[w * 3 + 1];
+            }
+            q  = mtl5_block_reduce(partial, 1u, q);
+            s1 = mtl5_block_reduce(partial, 1u, s1);
+            if (t == 0) {
+                const T mean = st[MEAN];
+                T corr = T(0);
+                if (op == 0u) {   // the corrected two-pass algorithm (see mtl::row_layer_norm)
+                    corr = s1 / T(n);
+                    q -= s1 * (s1 / T(n));
+                    if (q < T(0)) q = T(0);
+                }
+                const T eps_s = st[EPS_S];
+                T redo = T(0);
+                if (round == 0u &&
+                    (!(M::ab(mean) <= M::big()) || !(q <= M::big()) || !(q / T(n) + eps <= M::big()) || q < M::tiny())) {
+                    const T a = st[AMAX];
+                    if (a > T(0)) {   // no NaN or infinity, and not all zeros
+                        int e = 0;
+                        M::fr(a, &e);
+                        e = e > M::emax() ? M::emax() : (e < -M::emax() ? -M::emax() : e);
+                        const T sc = M::ld(T(1), -e);
+                        const T es = eps * sc * sc;
+                        if (es <= M::big()) {
+                            st[SC]    = sc;
+                            st[EPS_S] = es;
+                            redo      = T(1);
+                        }
+                    }
+                }
+                st[REDO] = redo;
+                const T rr = M::sq(q / T(n) + eps_s);
+                st[CORR] = corr;
+                st[INV]  = rr == T(0) ? T(0) : T(1) / rr;
+            }
+            continue;
+        }
+
+        // Stages 0, 2 and 4: the block w of the row, columns [j0, j1).
+        const unsigned long long w = idx - row * blocks, j0 = w * block;
+        const unsigned long long j1 = n - j0 > block ? j0 + block : n;
+        const T sc = round == 0u && stage == 0u ? T(1) : st[SC];
+        if (stage == 0u) {
+            const T shift = op == 0u ? xr[0] * sc : T(0);
+            T sum = T(0), a = T(0), bad = T(0);
+            for (unsigned long long j = j0 + t; j < j1; j += 128) {
+                const T v = xr[j * xcs];
+                if (op == 0u) sum += v * sc - shift;
+                if (round == 0u) {
+                    const T av = M::ab(v);
+                    if (av <= M::big()) a = av > a ? av : a;
+                    else bad = T(1);
+                }
+            }
+            sum = mtl5_block_reduce(partial, 1u, sum);
+            if (round == 0u) {
+                a   = mtl5_block_reduce(partial, 0u, a);
+                bad = mtl5_block_reduce(partial, 1u, bad);
+            }
+            if (t == 0) {
+                part[w * 3]     = sum;
+                part[w * 3 + 1] = a;
+                part[w * 3 + 2] = bad;
+            }
+            continue;
+        }
+        const T shift = st[SHIFT], mean = st[MEAN];
+        if (stage == 2u) {
+            T q = T(0), s1 = T(0);
+            for (unsigned long long j = j0 + t; j < j1; j += 128) {
+                const T d = (xr[j * xcs] * sc - shift) - mean;
+                q += d * d;
+                s1 += d;
+            }
+            q  = mtl5_block_reduce(partial, 1u, q);
+            s1 = mtl5_block_reduce(partial, 1u, s1);
+            if (t == 0) {
+                part[w * 3]     = q;
+                part[w * 3 + 1] = s1;
+            }
+            continue;
+        }
+        // Stage 4.
+        const T corr = st[CORR], inv = st[INV];
+        T* yr = y + row * yrs;
+        for (unsigned long long j = j0 + t; j < j1; j += 128) {
+            const T v = (((xr[j * xcs] * sc - shift) - mean) - corr) * inv * g[j];
+            yr[j * ycs] = op == 0u ? v + b[j] : v;
+        }
+    }
+}
+
+#define MTL5_ROW_SPLIT(PRE, T)                                                                         \
+    extern "C" __global__ void mtl5_##PRE##row_reduce_split(                                          \
+        const T* a, T* r, T* s, unsigned long long m, unsigned long long n, unsigned long long rs,     \
+        unsigned long long cs, unsigned op, unsigned long long block, unsigned long long blocks,       \
+        unsigned stage) {                                                                              \
+        __shared__ T partial[128];                                                                     \
+        mtl5_row_reduce_split(a, r, s, m, n, rs, cs, op, block, blocks, stage, partial);               \
+    }                                                                                                  \
+    extern "C" __global__ void mtl5_##PRE##row_softmax_split(                                         \
+        const T* x, T* y, T* s, unsigned long long m, unsigned long long n, unsigned long long xrs,    \
+        unsigned long long xcs, unsigned long long yrs, unsigned long long ycs, unsigned masked,       \
+        unsigned long long offset, unsigned long long block, unsigned long long blocks, unsigned stage) { \
+        __shared__ T partial[128];                                                                     \
+        mtl5_row_softmax_split(x, y, s, m, n, xrs, xcs, yrs, ycs, masked, offset, block, blocks, stage,  \
+                               partial);                                                               \
+    }                                                                                                  \
+    extern "C" __global__ void mtl5_##PRE##row_norm_split(                                            \
+        const T* x, const T* g, const T* b, T* y, T* s, unsigned long long m, unsigned long long n,     \
+        unsigned long long xrs, unsigned long long xcs, unsigned long long yrs, unsigned long long ycs, \
+        unsigned op, T eps, unsigned long long block, unsigned long long blocks, unsigned stage,       \
+        unsigned round) {                                                                              \
+        __shared__ T partial[128];                                                                     \
+        mtl5_row_norm_split(x, g, b, y, s, m, n, xrs, xcs, yrs, ycs, op, eps, block, blocks, stage, round, \
+                            partial);                                                                  \
+    }
+
+MTL5_ROW_SPLIT(s, float)
+MTL5_ROW_SPLIT(d, double)
+
 // y = W x for block-quantized W (#1124), rows x cols, each row row_bytes
 // bytes of encoded blocks at w, as block_matrix stores them. scheme is
 // device_block_scheme_v (detail/device_block_schemes.hpp):

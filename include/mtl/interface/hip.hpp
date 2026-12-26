@@ -60,6 +60,7 @@
 #include <mtl/detail/same_object.hpp>
 #include <mtl/interface/hip_rtc.hpp>
 #include <mtl/interface/device_fallback.hpp>
+#include <mtl/interface/device_row_split.hpp>
 #include <mtl/mat/block_matrix.hpp>
 #include <mtl/mat/dense2D.hpp>
 #include <mtl/memory/copy.hpp>
@@ -145,6 +146,14 @@ inline rocblas_handle handle() {
         h.entries.push_back({d, nullptr});
     check_lib(rocblas_create_handle(&h.entries.back().handle), "rocblas_create_handle");
     return h.entries.back().handle;
+}
+
+/// Runs kernel name on a grid of blocks of row_reduce_threads threads: the
+/// launch function of device_row_split.hpp.
+inline void launch_rows(const char* name, unsigned grid, void** args) {
+    runtime::hip::check(hipModuleLaunchKernel(kernel(name), grid, 1, 1, interface::detail::row_reduce_threads, 1, 1, 0,
+                                              nullptr, args, nullptr),
+                        name);
 }
 
 /// Device scratch of n elements, freed on scope exit.
@@ -605,6 +614,17 @@ void gemv(const M& A, const VIn& x, VOut& y) {
     detail::finish("mult");
 }
 
+/// A row longer than the row block (default 16 * 1024) is split across
+/// blocks of threads in the row reductions, softmax and norms, when the
+/// matrix has fewer than 64 rows (#1174, device_row_split.hpp). For tests:
+/// set_row_block takes a multiple of 64 in [64, 65536] and returns the
+/// previous block, or 0 for another value; row_split_runs counts the
+/// operations that ran split.
+inline std::size_t set_row_block(std::size_t block) {
+    return interface::detail::row_split_set_block<runtime::hip>(block);
+}
+inline std::size_t row_split_runs() { return interface::detail::row_split_state<runtime::hip>::runs.load(); }
+
 /// Whether row_max, row_sum and row_sum_squares<Accumulator>(A, r) run on
 /// HIP (#1123): a dense2D and a dense_vector of one value type, float or
 /// double, in HIP memory the GPU reads, under the default accumulator.
@@ -648,6 +668,16 @@ void row_reduce(const M& A, V& r, row_reduction kind) {
     const T* a = A.data();
     T*       out = r.data();
     unsigned op = static_cast<unsigned>(kind);
+    using split = interface::detail::row_split_state<runtime::hip>;
+    if (const std::size_t block = interface::detail::row_split_block<runtime::hip>(m, n); block != 0) {   // #1174
+        detail::scratch<T> s(interface::detail::row_reduce_split_scratch(m, interface::detail::row_split_blocks(n, block)));
+        interface::detail::row_reduce_split(detail::launch_rows,
+                                            std::is_same_v<T, float> ? "mtl5_srow_reduce_split" : "mtl5_drow_reduce_split",
+                                            a, out, s.p, m, n, rs, cs, op, block);
+        detail::finish("row reduction");
+        split::runs.fetch_add(1);
+        return;
+    }
     void* args[] = {&a, &out, &m, &n, &rs, &cs, &op};
     const hipFunction_t f = detail::kernel(std::is_same_v<T, float> ? "mtl5_srow_reduce" : "mtl5_drow_reduce");
     runtime::hip::check(hipModuleLaunchKernel(f, static_cast<unsigned>(m), 1, 1, interface::detail::row_reduce_threads,
@@ -851,6 +881,16 @@ void row_softmax(const MX& X, MY& Y, bool masked, std::size_t offset) {
     T*       y = Y.data();
     unsigned           mask = masked ? 1u : 0u;
     unsigned long long off  = offset;
+    using split = interface::detail::row_split_state<runtime::hip>;
+    if (const std::size_t block = interface::detail::row_split_block<runtime::hip>(m, n); block != 0) {   // #1174
+        detail::scratch<T> s(interface::detail::row_softmax_split_scratch(m, interface::detail::row_split_blocks(n, block)));
+        interface::detail::row_softmax_split(detail::launch_rows,
+                                             std::is_same_v<T, float> ? "mtl5_srow_softmax_split" : "mtl5_drow_softmax_split",
+                                             x, y, s.p, m, n, xrs, xcs, yrs, ycs, mask, off, block);
+        detail::finish("row softmax");
+        split::runs.fetch_add(1);
+        return;
+    }
     void* args[] = {&x, &y, &m, &n, &xrs, &xcs, &yrs, &ycs, &mask, &off};
     const hipFunction_t f = detail::kernel(std::is_same_v<T, float> ? "mtl5_srow_softmax" : "mtl5_drow_softmax");
     runtime::hip::check(hipModuleLaunchKernel(f, static_cast<unsigned>(m), 1, 1, interface::detail::row_reduce_threads,
@@ -901,6 +941,16 @@ void row_norm(const MX& X, const VG& gamma, const VB* beta, MY& Y, typename MX::
     T*       y = Y.data();
     unsigned op = beta != nullptr ? 0u : 1u;
     T        e  = eps;
+    using split = interface::detail::row_split_state<runtime::hip>;
+    if (const std::size_t block = interface::detail::row_split_block<runtime::hip>(m, n); block != 0) {   // #1174
+        detail::scratch<T> s(interface::detail::row_norm_split_scratch(m, interface::detail::row_split_blocks(n, block)));
+        interface::detail::row_norm_split(detail::launch_rows,
+                                          std::is_same_v<T, float> ? "mtl5_srow_norm_split" : "mtl5_drow_norm_split",
+                                          x, g, b, y, s.p, m, n, xrs, xcs, yrs, ycs, op, e, block);
+        detail::finish("row norm");
+        split::runs.fetch_add(1);
+        return;
+    }
     void* args[] = {&x, &g, &b, &y, &m, &n, &xrs, &xcs, &yrs, &ycs, &op, &e};
     const hipFunction_t f = detail::kernel(std::is_same_v<T, float> ? "mtl5_srow_norm" : "mtl5_drow_norm");
     runtime::hip::check(hipModuleLaunchKernel(f, static_cast<unsigned>(m), 1, 1, interface::detail::row_reduce_threads,
