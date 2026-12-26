@@ -91,9 +91,12 @@ TEST_CASE("metal: a factorization inside a stream's scope waits for the stream f
             std::this_thread::sleep_for(std::chrono::milliseconds(200));
             held.open();
         });
-        {
+        try {
             const strm::scope on(s);
             info = lu_factor(A, piv);
+        } catch (...) {   // a joinable thread may not be destroyed
+            opener.join();
+            throw;
         }
         opener.join();
         CHECK_FALSE(held.fired());
