@@ -105,6 +105,7 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
   - **`tools/build_aocl.ps1`** builds AOCL-BLAS, AOCL-Utils and AOCL-LAPACK from AMD's GitHub sources at a release tag (6.0.0 by default), as `tools/build_aocl.sh` does on Linux, with Visual Studio's clang-cl and Ninja (AOCL-BLAS's CMake build supports only clang-cl on Windows). OpenMP threads come from Visual Studio's LLVM `libomp`, since both libraries default to a standalone LLVM's. The DLLs are copied to `<prefix>\bin`.
   - **`benchmarks/run_sweeps.ps1` has an `aocl` variant**, the vendor build on a Ryzen, next to `openblas` and `mkl`.
   - **Tested** on a Ryzen 9 8945HS: configure reports AOCL-BLAS with per-thread control, and all 346 unit tests pass with MSVC.
+  - **Measured** against OpenBLAS on the Ryzen 9, single-threaded, at ed5a2ac (`benchmarks/data/ryzen-9-8945hs-aocl/`, a section of the Ryzen 9 page). AOCL is faster for GEMM up to N = 945, the triangular solves, LU and Cholesky (about 1.2 times); OpenBLAS for QR (1.5 to 2.1 times), the symmetric eigensolver and the level-2 updates.
 
 - **AMD's AOCL as a BLAS/LAPACK backend** (part of issue 1113; the Ryzen measurement and the downstream vendor build stay open).
   - **No code of its own.** CMake 3.27 or later finds AOCL with `BLA_VENDOR=AOCL` or `AOCL_mt`: AOCL-BLAS (`libblis`, `libblis-mt`) and AOCL-LAPACK (`libflame`). AOCL-BLAS exports BLIS's per-thread thread control, so MTL5 treats it as BLIS 1.x and caps it to one thread inside MTL5 regions (#640). It also exports `?gemmt`, which passes MTL5's probe.
