@@ -342,6 +342,103 @@ jobs:
           BLIS_NUM_THREADS: ${{ matrix.threads || '' }}
         run: ctest --test-dir build --output-on-failure
 
+  # -- AOCL lane: AMD's AOCL-BLAS and AOCL-LAPACK (#1113) ------------------
+  # Builds AOCL from AMD's open-source tags (tools/build_aocl.sh: AOCL-BLAS for
+  # every Zen generation with OpenMP threads, AOCL-Utils, AOCL-LAPACK linked
+  # to that AOCL-BLAS) and caches the install, keyed on the version and the
+  # script. MTL5 finds it with CMake's BLA_VENDOR=AOCL_mt and reports it as
+  # BLIS, capped in MTL5 regions as BLIS is (#640). Functional correctness
+  # only: this lane publishes no AOCL performance numbers. A hosted runner
+  # may be an Intel or an AMD CPU; AOCL runs on both. AOCL is built with gcc
+  # for both entries. The clang entry needs clang's OpenMP runtime (FindLAPACK
+  # links AOCL with -fopenmp), and it checks that the per-thread probe links
+  # BLAS alone: clang's link keeps libflame, which then cannot load its
+  # libaoclutils.so at configure time, and MTL5 used to fall back to not
+  # capping AOCL.
+  aocl:
+    name: Linux x64 AOCL ${{ matrix.aocl }} (${{ matrix.cxx }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cc: gcc-13
+            cxx: g++-13
+            aocl: 6.0.0
+          - cc: clang-18
+            cxx: clang++-18
+            aocl: 6.0.0
+            packages: libomp-18-dev
+
+    env:
+      SCCACHE_LAUNCHER: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'sccache' || '' }}
+      AOCL_PREFIX: ${{ github.workspace }}/aocl
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up sccache
+        if: >-
+          github.event_name != 'pull_request' ||
+          github.event.pull_request.head.repo.full_name == github.repository
+        uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+
+      - name: Cache the AOCL build
+        id: aocl-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: aocl
+          key: aocl-${{ runner.os }}-${{ runner.arch }}-${{ matrix.aocl }}-gcc-13-${{ hashFiles('tools/build_aocl.sh') }}
+
+      - name: Install clang's OpenMP runtime
+        if: matrix.packages
+        run: sudo apt-get update && sudo apt-get install -y ${{ matrix.packages }}
+
+      - name: Build AOCL
+        if: steps.aocl-cache.outputs.cache-hit != 'true'
+        env:
+          CC: gcc-13
+          CXX: g++-13
+          JOBS: 4
+        run: tools/build_aocl.sh ${{ matrix.aocl }} "$AOCL_PREFIX"
+
+      - name: Configure
+        run: >
+          cmake -B build
+          -DCMAKE_CXX_STANDARD=20
+          -DCMAKE_C_COMPILER=${{ matrix.cc }}
+          -DCMAKE_CXX_COMPILER=${{ matrix.cxx }}
+          -DCMAKE_C_COMPILER_LAUNCHER=${{ env.SCCACHE_LAUNCHER }}
+          -DCMAKE_CXX_COMPILER_LAUNCHER=${{ env.SCCACHE_LAUNCHER }}
+          -DCMAKE_BUILD_TYPE=Release
+          -DMTL5_WITH_BLAS=ON
+          -DMTL5_WITH_LAPACK=ON
+          -DBLA_VENDOR=AOCL_mt
+          -DCMAKE_PREFIX_PATH="$AOCL_PREFIX"
+          2>&1 | tee configure.log
+
+      # The lane is worthless if CMake fell back to another BLAS, or did not
+      # recognise AOCL's per-thread control.
+      - name: Check that AOCL was found
+        run: |
+          grep -E "Found BLAS: .*/aocl/lib/libblis-mt" configure.log
+          grep -E "Found LAPACK: .*/aocl/lib/libflame" configure.log
+          grep -F "BLAS/LAPACK vendor: blis (AOCL-BLAS, per-thread control" configure.log
+
+      - name: Build
+        run: cmake --build build --parallel 2
+
+      # libflame.so finds its libaoclutils.so only through LD_LIBRARY_PATH.
+      - name: Test
+        env:
+          MTL5_NUM_THREADS: 4
+          BLIS_NUM_THREADS: 4
+        run: |
+          export LD_LIBRARY_PATH="$AOCL_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          ctest --test-dir build --output-on-failure
+
   # -- Metal lane: Apple GPUs through Metal and MPS (#1021) ----------------
   # Builds MTL5::metal (src/mtl5_metal.mm) and runs tests/unit/metal on the
   # hosted runners' GPU. They expose a paravirtual Metal device that MPS

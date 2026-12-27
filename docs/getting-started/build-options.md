@@ -42,6 +42,7 @@ with `BLA_VENDOR`:
 cmake -B build -DMTL5_WITH_BLAS=ON -DBLA_VENDOR=FLAME          # BLIS
 cmake -B build -DMTL5_WITH_BLAS=ON -DBLA_VENDOR=Intel10_64lp   # threaded MKL
 cmake -B build -DMTL5_WITH_BLAS=ON -DBLA_VENDOR=OpenBLAS
+cmake -B build -DMTL5_WITH_BLAS=ON -DBLA_VENDOR=AOCL_mt        # AMD's AOCL, threaded
 ```
 
 OpenBLAS's thread count can only be set for the whole process, so MTL5 leaves
@@ -49,6 +50,38 @@ it alone. With a threaded MTL5, set `OPENBLAS_NUM_THREADS=1`; with a threaded
 OpenBLAS, leave `MTL5_NUM_THREADS` at 1. The other variables are
 `BLIS_NUM_THREADS`, `MKL_NUM_THREADS` and `OMP_NUM_THREADS`. See
 [On-node threading](../algorithms/on-node-threading.md#vendor-libraries-inside-a-region).
+
+### AMD's AOCL
+
+[AOCL](https://www.amd.com/en/developer/aocl.html) is AMD's linear algebra for
+its Zen CPUs, as MKL is Intel's: AOCL-BLAS, AMD's BLIS, and AOCL-LAPACK, AMD's
+libflame. MTL5 needs no code of its own for it. CMake 3.27 or later finds it
+with `BLA_VENDOR=AOCL` (single-threaded `libblis`) or `AOCL_mt` (OpenMP,
+`libblis-mt`), and `libflame` for LAPACK. AOCL-BLAS exports BLIS's per-thread
+control, so MTL5 treats it as BLIS 1.x: the configure log reads
+`BLAS/LAPACK vendor: blis (AOCL-BLAS, per-thread control: capped in MTL5 regions)`,
+and its threads follow `BLIS_NUM_THREADS`.
+
+On Linux, `tools/build_aocl.sh` builds AOCL from AMD's GitHub sources at a
+release tag (6.0.0 by default) and installs it under one prefix; the AOCL CI
+lane runs it. Then:
+
+```bash
+tools/build_aocl.sh 6.0.0 $HOME/aocl/install
+cmake -B build -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON -DBLA_VENDOR=AOCL_mt \
+      -DCMAKE_PREFIX_PATH=$HOME/aocl/install
+export LD_LIBRARY_PATH=$HOME/aocl/install/lib:$LD_LIBRARY_PATH
+ctest --test-dir build
+```
+
+`libflame.so` finds its own dependency, `libaoclutils.so`, only through
+`LD_LIBRARY_PATH` (or the system's library path), so set it before running
+anything linked to AOCL. CMake's AOCL search links with `-fopenmp`, so clang
+needs its OpenMP runtime (`libomp-dev` on Debian and Ubuntu) to find
+AOCL-LAPACK, even when AOCL was built with gcc. With AMD's packaged release instead, point
+`CMAKE_PREFIX_PATH` at its install. On Windows, AMD's installer provides the
+same libraries; the same `BLA_VENDOR` applies, with the install's `lib`
+directory on `PATH`. That path has not been tested here.
 
 ### Matrix Market I/O: gzip and large files
 
