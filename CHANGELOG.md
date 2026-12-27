@@ -101,6 +101,11 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Added
 
+- **AOCL on Windows** (part of issue 1113).
+  - **`tools/build_aocl.ps1`** builds AOCL-BLAS, AOCL-Utils and AOCL-LAPACK from AMD's GitHub sources at a release tag (6.0.0 by default), as `tools/build_aocl.sh` does on Linux, with Visual Studio's clang-cl and Ninja (AOCL-BLAS's CMake build supports only clang-cl on Windows). OpenMP threads come from Visual Studio's LLVM `libomp`, since both libraries default to a standalone LLVM's. The DLLs are copied to `<prefix>\bin`.
+  - **`benchmarks/run_sweeps.ps1` has an `aocl` variant**, the vendor build on a Ryzen, next to `openblas` and `mkl`.
+  - **Tested** on a Ryzen 9 8945HS: configure reports AOCL-BLAS with per-thread control, and all 346 unit tests pass with MSVC.
+
 - **AMD's AOCL as a BLAS/LAPACK backend** (part of issue 1113; the Ryzen measurement and the downstream vendor build stay open).
   - **No code of its own.** CMake 3.27 or later finds AOCL with `BLA_VENDOR=AOCL` or `AOCL_mt`: AOCL-BLAS (`libblis`, `libblis-mt`) and AOCL-LAPACK (`libflame`). AOCL-BLAS exports BLIS's per-thread thread control, so MTL5 treats it as BLIS 1.x and caps it to one thread inside MTL5 regions (#640). It also exports `?gemmt`, which passes MTL5's probe.
   - **The configure log names it:** `BLAS/LAPACK vendor: blis (AOCL-BLAS, per-thread control: capped in MTL5 regions)`, found by a symbol only AOCL-BLAS exports. `mtl::interface::blas_vendor()` returns `"aocl"` for it, so a benchmark sidecar or a downstream result names the library it measured; its thread handling is BLIS's.
@@ -178,6 +183,8 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
   - Tests: `tests/unit/operation/test_epilogue.cpp` (the multiplied residual and `glu`, one-based and over a custom number type; the temperature against synapse's formula, one-based; the activations over a type with no `log`, the temperature over one with no `exp`), `tests/unit/operation/test_gather_rows.cpp`, and the shared device cases `tests/unit/device/epilogue_cases.hpp` and `tests/unit/device/block_gather_cases.hpp`, instantiated for each backend (`test_<backend>_block_gather.cpp`, new CI targets).
 
 ### Fixed
+
+- **Windows: a BLAS or LAPACK given by its path no longer breaks configure** (part of issue 1113). A library given as `-DBLAS_LIBRARIES=C:\...\x.lib`, as `benchmarks/run_sweeps.ps1` gives every vendor, kept its backslashes, and the configure probes (since `gemmt`'s, #660) write it into a generated CMakeLists.txt, where `\U` is a syntax error (seen with CMake 4.4). `BLAS_LIBRARIES` and `LAPACK_LIBRARIES` now take forward slashes on Windows, after FindLAPACK too, which sets `BLAS_LIBRARIES` from the cache again.
 
 - **mtl5_bench capability card:** even-count medians now average the two middle values; cards written before this fix overstate them (issue 1011).
 - **Vulkan: a long row no longer loses the Adreno's device in the row norms, softmax and reductions** (issue 1170).

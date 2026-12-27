@@ -14,7 +14,9 @@
         of physical core 0 (its SMT sibling is left idle). Discover masks for
         your machine with topology_probe (physical core -> logical mask).
       * BLIS is not built: it has no native MSVC support. The comparison is
-        native / native-fast / openblas / mkl (BLIS is a Linux-only curve).
+        native / native-fast / openblas / mkl / aocl (BLIS is a Linux-only
+        curve; AOCL-BLAS, AMD's BLIS, is built with clang-cl by
+        tools\build_aocl.ps1).
 
 .PARAMETER Sweep
     Sweep spec passed to bench_all (default 65:1025:80, all-odd / non-power-of-2).
@@ -25,8 +27,10 @@
 
 .PARAMETER Variants
     Which backends to build and run (default native,native-fast,openblas,mkl).
-    Missing dependencies (vcpkg for openblas, oneAPI for mkl) are skipped with a
-    warning rather than failing the run.
+    aocl, AMD's AOCL (#1113), is the vendor build on a Ryzen: give it with
+    -Variants native,native-fast,openblas,aocl. Missing dependencies (vcpkg for
+    openblas, oneAPI for mkl, tools\build_aocl.ps1's install for aocl) are
+    skipped with a warning rather than failing the run.
 
 .PARAMETER PinMask
     Hex/int affinity mask for single-thread runs (default 0x1 = core 0, one thread).
@@ -56,6 +60,9 @@ param(
     # and BLAS-only, so it is not usable as a reference. Point this at the unzipped
     # OpenBLAS-<ver>-x64 dir (contains lib\libopenblas.lib and bin\libopenblas.dll).
     [string]$OpenBlasRoot = "C:\Users\tomtz\dev\openblas-win",
+    # AMD's AOCL as tools\build_aocl.ps1 installs it: AOCL-BLAS and AOCL-LAPACK
+    # import libraries in lib\, their DLLs and LLVM's libomp in bin\.
+    [string]$AoclRoot = $(Join-Path $env:USERPROFILE "aocl\install"),
     # REQUIRED, one directory PER MACHINE (e.g. benchmarks\data\ryzen-9-8945hs).
     # There is deliberately no default: the CSVs are named by backend, not by
     # machine, so a shared default silently overwrites another machine's
@@ -253,6 +260,22 @@ foreach ($v in $Variants) {
             $Built += [pscustomobject]@{ Label = "mkl"; Exe = (Build-Variant "build-mkl" @(
                 "-DMTL5_WITH_BLAS=ON", "-DMTL5_WITH_LAPACK=ON",
                 "-DBLAS_LIBRARIES=$mklLib", "-DLAPACK_LIBRARIES=$mklLib")) }
+        }
+        "aocl" {
+            $blisLib  = Join-Path $AoclRoot "lib\AOCL-LibBlis-Win-MT-dll.lib"
+            $flameLib = Join-Path $AoclRoot "lib\AOCL-LibFlame-Win-MT-dll.lib"
+            $aoclBin  = Join-Path $AoclRoot "bin"
+            if (-not (Test-Path $blisLib) -or -not (Test-Path $flameLib)) {
+                Write-Host "=== aocl: SKIPPED (no $blisLib or $flameLib; run tools\build_aocl.ps1) ==="; break
+            }
+            Write-Host "=== aocl (AMD's AOCL-BLAS and AOCL-LAPACK, built from source) ==="
+            # The DLLs on PATH before configure: MTL5's configure runs a probe
+            # of BLIS's per-thread thread control against them (#640, #1113).
+            # BLIS_NUM_THREADS=1 in Invoke-Pinned keeps the runs single-threaded.
+            $env:PATH = "$aoclBin;$env:PATH"
+            $Built += [pscustomobject]@{ Label = "aocl"; Exe = (Build-Variant "build-aocl" @(
+                "-DMTL5_WITH_BLAS=ON", "-DMTL5_WITH_LAPACK=ON",
+                "-DBLAS_LIBRARIES=$blisLib", "-DLAPACK_LIBRARIES=$flameLib;$blisLib")) }
         }
         default { Write-Warning "unknown variant '$v', skipping" }
     }

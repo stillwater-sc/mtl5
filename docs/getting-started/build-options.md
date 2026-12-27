@@ -81,9 +81,26 @@ ctest --test-dir build
 anything linked to AOCL. CMake's AOCL search links with `-fopenmp`, so clang
 needs its OpenMP runtime (`libomp-dev` on Debian and Ubuntu) to find
 AOCL-LAPACK, even when AOCL was built with gcc. With AMD's packaged release instead, point
-`CMAKE_PREFIX_PATH` at its install. On Windows, AMD's installer provides the
-same libraries; the same `BLA_VENDOR` applies, with the install's `lib`
-directory on `PATH`. That path has not been tested here.
+`CMAKE_PREFIX_PATH` at its install.
+
+On Windows, `tools\build_aocl.ps1` builds the same release from AMD's
+sources with the clang-cl and Ninja that Visual Studio ships ("C++ Clang
+tools for Windows"), with OpenMP threads from Visual Studio's LLVM
+`libomp`. It installs the import libraries in `<prefix>\lib` and every DLL
+AOCL needs in `<prefix>\bin`, which must be on `PATH`. MTL5, built with
+MSVC, links them by name:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\build_aocl.ps1   # into %USERPROFILE%\aocl\install
+$a = "$env:USERPROFILE\aocl\install"; $env:PATH = "$a\bin;$env:PATH"
+cmake -B build -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON `
+      "-DBLAS_LIBRARIES=$a\lib\AOCL-LibBlis-Win-MT-dll.lib" `
+      "-DLAPACK_LIBRARIES=$a\lib\AOCL-LibFlame-Win-MT-dll.lib;$a\lib\AOCL-LibBlis-Win-MT-dll.lib"
+```
+
+On a Ryzen 9 8945HS (Windows 11, Visual Studio 18), configure reports
+`blis (AOCL-BLAS, per-thread control: capped in MTL5 regions)`, and all 346
+unit tests pass. `benchmarks\run_sweeps.ps1 -Variants ...,aocl` measures it.
 
 ### Matrix Market I/O: gzip and large files
 
