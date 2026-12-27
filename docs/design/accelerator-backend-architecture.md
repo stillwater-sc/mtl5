@@ -35,8 +35,8 @@ The names matter because they end up in every user's type aliases. Four rules sh
 | `runtime::cuda`, `hip`, `sycl`, `metal`, `opencl`, `vulkan`, `domain_flow` | The runtime tags, one per programming model, each defined by its backend header | new |
 | `runtime::preferred` | The build's chosen runtime: an alias for one of the tags | new |
 | `runtime::emulated` | A host-backed test runtime whose memory the host may not touch | new (tests) |
-| `stream<R>` | An in-order sequence of work on one device of runtime `R` | new |
-| `copy(src, dst)` / `copy(s, src, dst)` | Element-exact transfer between any two spaces, blocking or ordered on a stream | new |
+| `device::stream<R>` | An in-order sequence of work on one device of runtime `R` | new (#1136) |
+| `copy(src, dst)` / `copy(src, dst, s)` | Element-exact transfer between any two spaces, blocking or ordered on a stream | new |
 | `copy_to<Space>(x)`, `to_host(x)` | A new owning container holding `x`'s elements in `Space` (or host memory) | new |
 | `std::execution::seq`, `par` as a first argument | Run an operation on the host, overriding placement | new use of standard names |
 | `handle_type<T>` | What a space stores to name its storage: `T*` by default | new |
@@ -104,7 +104,7 @@ A runtime tag is an empty type, defined by its backend's header in `include/mtl/
 | `allocate<Kind, T>(n)`, `deallocate<Kind, T>(h, n)` | Allocation for each kind the runtime supports; a kind it lacks is a compile error |
 | `device_handle<T>`, `shared_handle<T>`, `offset(h, i)`, `address(h)`, `overlaps(a, b, bytes)` | How the runtime names storage, when not by a pointer (next section) |
 | `copy_bytes(q, src, dst, bytes)` | The transfer primitive `copy` is built on |
-| `stream_type`, `default_stream()`, `wait(s)` | Ordering and completion |
+| a specialization of `mtl::device::stream<R>`, with `wait()`, `ready()`, `native_handle()` | Ordering and completion (#1136); a runtime without one has only the waiting operations |
 | `supports<T>` | Whether the runtime's devices can compute in `T` (see [Precision](#precision-and-the-host-fallback)) |
 
 | Runtime tag | Programming model | Libraries or engine a backend calls | Kinds | Issue |
@@ -138,7 +138,7 @@ Following mdspan's contract rather than inventing one means a container's handle
 
 ```cpp
 copy(src, dst);          // blocking: when it returns, dst holds src's elements
-copy(s, src, dst);       // ordered on stream s; complete after the next wait(s)
+copy(src, dst, s);       // ordered on stream s; complete after the next s.wait() (#1136)
 auto d = copy_to<memory_space::device<>>(h);   // a new owning container in the device space
 auto h2 = to_host(d);                          // copy_to<memory_space::host>(d)
 ```
@@ -167,46 +167,59 @@ Rule 1 is tried before rule 2. So `shared<R>` operands go to `R`'s library when 
 
 **Why no execution space.** Kokkos separates memory spaces from execution spaces and asks `SpaceAccessibility<Exec, Mem>` whether they can meet, because its users write kernels and choose where each runs. MTL5's users call operations, and the library chooses. The operands already say where the data is, and a second parameter would only add combinations to reject. A user who wants a different placement says so with a first argument, below.
 
-### Overriding placement: a first argument
+### Overriding placement: an execution policy or a stream
 
-An operation takes an optional first argument that states where it runs, as `std::linalg` takes an execution policy:
+An operation can take an argument that states where it runs. An execution policy comes first, as `std::linalg` takes one; a stream comes last, as shipped in #1136:
 
 ```cpp
 mult(A, x, y);                         // the placement rule decides
-mult(s, A, x, y);                      // ordered on stream s, on its device
-mult(std::execution::par, A, x, y);    // on the host, threaded
-mult(std::execution::seq, A, x, y);    // on the host, sequential
+mult(A, x, y, s);                      // ordered on stream s, on its device (#1136)
+mult(std::execution::par, A, x, y);    // on the host, threaded (not yet implemented)
+mult(std::execution::seq, A, x, y);    // on the host, sequential (not yet implemented)
 ```
 
 - **A standard execution policy means the host.** `seq` runs the host rungs single-threaded, `par` lets them use MTL5's thread pool. Every operand must be host-accessible; a `device<R>` operand is a compile error. Reusing the standard's policy objects adds no MTL5 name, and gives MTL5's existing host threading a standard spelling.
-- **A stream means its device.** Every operand must be device-accessible to the stream's runtime.
+- **A stream means its device.** Every operand must be in the stream's runtime's memory or host-accessible; an operand in another runtime's memory does not compile. The stream is the last argument, so each operation's existing trailing defaults (`eps`, a mask, an activation) keep their place before it.
 - **No argument means the placement rule.** This is the common case, and today's code is unchanged by it.
 
 ### Ordering and synchronization
 
 **Phase 1 is synchronous.** Every device operation and every `copy` without a stream returns only when its work is complete. That keeps two rules simple: shared memory is safe for the host to read after any MTL5 call, and exceptions are thrown where the error happened.
 
-**Streams come next.** `stream<R>` is **an in-order sequence of device work**: work submitted to one stream runs in submission order, and work on different streams may overlap. It wraps the programming model's ordering object: a CUDA or HIP stream, an in-order SYCL queue, a Metal or OpenCL command queue, a Vulkan queue with the barriers that make it in-order, or a domain-flow work sequence. Operations and copies that take a stream as their first argument are ordered on it and return immediately, as with an execution policy in the standard algorithms. `wait(s)` completes them.
+**Streams (#1136).** `mtl::device::stream<R>` is **an in-order sequence of device work** on runtime `R`: work given to one stream runs in the order it was given. It is shipped for CUDA, HIP, Metal and Vulkan. An operation given a stream, as its last argument, enqueues its work and returns at once; `s.wait()` completes everything enqueued so far.
 
 ```cpp
-stream<> s0, s1;                              // two in-order sequences on the device
-for (std::size_t k = 0; k < tiles; ++k) {     // upload tile k+1 while tile k multiplies
-    auto& s = (k % 2 == 0) ? s0 : s1;
-    copy(s, h_tile[k], d_tile[k]);            // upload tile k
-    mult(s, d_tile[k], d_B, d_out[k]);        // after the upload: same stream
-    copy(s, d_out[k], h_out[k]);              // after the multiply
-}
-wait(s0); wait(s1);
+#include <mtl/mtl.hpp>
 
-stream<> upload, compute;                     // a dependency between two streams
-copy(upload, h_A, d_A);
-compute.wait_for(record(upload));             // compute does not pass this point before the upload
-lu_factor(compute, d_A, d_piv);
-
-stream<runtime::cuda> adopted(my_cuda_stream);   // adopt the application's native object
+mtl::device::stream<mtl::runtime::cuda> s;   // a CUDA stream on the current device
+mtl::mult(W, X, Y, s);                       // enqueues, returns at once
+mtl::row_rms_norm(Y, gamma, Z, eps, s);      // runs after the mult
+mtl::copy(Z, host_z, s);                     // after the norm
+s.wait();                                    // one synchronization for all three
 ```
 
-Until a wait, the host must not touch shared memory that in-flight work writes; this is the same contract as Kokkos's asynchronous `deep_copy`, which is ordered only with respect to its execution-space instance.
+- **The operations that take one** (`include/mtl/device/stream.hpp`): `mult` (gemm and gemv, dense or block-quantized), `row_softmax`, `row_layer_norm`, `row_rms_norm`, `epilogue`, `glu`, `bias_add`, `residual_add`, `residual_mul`, and `copy(src, dst, s)`. The overloads without a stream keep phase 1's behaviour and wait. The factorizations, solves and eigensolvers have no stream overloads, since they read pivots or info back.
+- **Order and access.** Until `wait()` returns, the host must not touch the operands of the stream's work, host ones included, and every operand must outlive it, the same contract as Kokkos's asynchronous `deep_copy`. `ready()` says whether `wait()` would return at once. A stream is neither copied nor moved, and is used by one thread at a time.
+- **Errors.** An error in enqueueing throws at the call. An error in the work, a kernel's or the device's, throws `std::runtime_error` from `wait()`.
+- **Temporaries** an operation needs, such as the one a product takes when its result shares storage with an operand, live until the stream's work that uses them is done: stream-ordered frees where the runtime has them, else the stream's list of pending frees, released by `wait()`.
+- **The mapping:** a native stream on CUDA and HIP; a command queue on Metal, its command buffers committed on `wait()` or when a batch fills; a queue on Vulkan, with a command buffer recorded until `wait()`. `native_handle()` returns the native object, for the caller's own work. Each backend page has the details: [CUDA](../architecture/cuda-backend.md), [HIP](../architecture/hip-backend.md), [Metal](../architecture/metal-backend.md), [Vulkan](../architecture/vulkan-backend.md).
+
+**Not yet implemented.** Events between streams (a `record` on one stream that another waits for), adopting an application's native stream, a `stream<>` with a default runtime, and SYCL and domain-flow streams remain design. With them, double-buffered uploads would read:
+
+```cpp
+stream<runtime::cuda> s0, s1;                 // two in-order sequences on the device
+for (std::size_t k = 0; k < tiles; ++k) {     // upload tile k+1 while tile k multiplies
+    auto& s = (k % 2 == 0) ? s0 : s1;
+    copy(h_tile[k], d_tile[k], s);            // upload tile k
+    mult(d_tile[k], d_B, d_out[k], s);        // after the upload: same stream
+    copy(d_out[k], h_out[k], s);              // after the multiply
+}
+s0.wait(); s1.wait();                         // this part works today
+
+stream<runtime::cuda> upload, compute;        // a dependency between two streams: design only
+copy(h_A, d_A, upload);
+compute.wait_for(record(upload));             // compute does not pass this point before the upload
+```
 
 **Why `stream` and not `queue`.** Every example above depends on the in-order guarantee, and `stream` is the word that promises it: CUDA and HIP streams are always in order. A queue promises only a submission point. A `sycl::queue` is out of order unless created `in_order`, and Vulkan queue submissions may overlap without semaphores or barriers, so a SYCL or Vulkan programmer reading `queue<R>` would reasonably assume the wrong semantics. `stream<runtime::sycl>` therefore requires, or creates, an in-order `sycl::queue`. The cost is that "stream" also means iostreams, which `mtl::io` uses throughout; documentation writes it as `mtl::stream<R>`.
 
@@ -284,11 +297,11 @@ GitHub's hosted runners have no GPUs (the macOS ARM64 runners might expose Metal
 |---|---|---|---|
 | Where data lives | `View<T, Layout, MemorySpace>`; one space per vendor kind (`CudaSpace`, `CudaUVMSpace`, `HIPSpace`, `HIPManagedSpace`, `SYCLDeviceUSMSpace`, `SYCLSharedUSMSpace`, …) | Not modelled. An mdspan's accessor decides how a handle is dereferenced | Container parameter: a kind applied to a runtime, `device<R>`, `shared<R>`, `pinned<R>`, `host` |
 | Vendor-neutral "shared memory" | `Kokkos::SharedSpace`, an alias to the backend's shared space | — | `shared<>` with `runtime::preferred` |
-| Where code runs | Execution spaces, separate from memory spaces; `SpaceAccessibility<Exec, Mem>` | An execution policy argument | Derived from the operands' spaces; an optional first argument (a stream, or a standard execution policy for the host) overrides it |
+| Where code runs | Execution spaces, separate from memory spaces; `SpaceAccessibility<Exec, Mem>` | An execution policy argument | Derived from the operands' spaces; a stream as the last argument, or (planned) a standard execution policy as the first for the host, overrides it |
 | Non-pointer handles | Views hold pointers | `data_handle_type`, need not be a pointer | `handle_type<T>`, mdspan's contract |
 | Transfers | `deep_copy(dst, src)`, optionally on an execution-space instance | `copy(x, y)` copies `x` into `y`; no notion of spaces | `copy(src, dst)`, optionally on a `stream<R>`; shapes must match |
 | Host mirror | `create_mirror_view` (aliases when host-accessible), `create_mirror` (always copies) | — | `to_host` (always copies); shared and pinned memory need no mirror |
-| Asynchrony | Execution-space instances; ordered per instance | Execution policies | Synchronous in phase 1; then `stream<R>` overloads, in order per stream |
+| Asynchrony | Execution-space instances; ordered per instance | Execution policies | Synchronous without a stream; the `stream<R>` overloads (#1136) are in order per stream |
 | Vendor libraries | Kokkos Kernels: native kernels, or cuBLAS/rocBLAS/oneMKL TPLs per routine | Implementation's choice (NVIDIA: cuBLAS) | `interface/` backends per runtime, in the compile-time ladder |
 | Custom number types | Templates over `T`; no special support | Templates over the element type; no special support | Generic host path; domain flow on the KPU for device execution (#251) |
 | Mismatched operands | Run-time error, or a compile error for an inaccessible execution space | Undefined behaviour | Compile error |
@@ -350,7 +363,9 @@ Metal (#1021) was the first backend built on this core. Its layer is short: two 
 4. **HIP (#1019).** AMD GPUs through rocBLAS and rocSOLVER, header-only like CUDA. Written directly against ROCm rather than sharing a HIP code path with NVIDIA: `runtime::hip` and `runtime::cuda` stay separate runtimes behind one dispatch layer.
    - **Done:** `runtime::hip` (device, shared and pinned memory), copies, `mult`, LU and Cholesky for `float` and `double`; see [the HIP backend](../architecture/hip-backend.md).
    - **Next:** a run on an AMD GPU (a cloud instance on ROCm's support list, or a Ryzen NUC's 780M with the `gfx1100` override); CI compiles and loads the tests only.
-5. **Streams:** `stream<R>` and the stream overloads, once one backend shows where asynchrony pays.
+5. **Streams (#1136).** `device::stream<R>` and the stream overloads, asked for by synapse's decode step (branes-ai/synapse#100).
+   - **Done:** CUDA and HIP (#1185), Metal (#1188), Vulkan (#1191); see *Ordering and synchronization* above.
+   - **Next:** events between streams, adopting a native stream, and SYCL and domain-flow streams.
 6. **Vulkan for Qualcomm Adreno (#1022).** Vulkan compute was chosen over OpenCL for the first target, an Adreno 623 on Mesa's Turnip driver; the reasons are in [the Vulkan backend](../architecture/vulkan-backend.md#the-decision-vulkan-not-opencl). There is no vendor library, so the kernels are MTL5's own GLSL shaders.
    - **Done:** `runtime::vulkan` (device and shared memory, named by a buffer and an offset), copies, and `mult` for `float` in every orientation; tested on the Adreno 623 and, in CI, on Mesa's lavapipe.
    - **Next:** faster shaders, benchmarks, and LU and Cholesky as MTL5's own shaders.
