@@ -1610,12 +1610,18 @@ struct recorder {
         // Should it fail, the command buffer's timestamps are never written,
         // and wait() must not read them: Vulkan forbids reading a query that
         // was not written, and VK_QUERY_RESULT_WAIT_BIT could wait forever.
-        const auto unsubmitted = [&](int rc) {
-            dispatches.resize(timed_before_open);
-            return rc;
-        };
-        if (VkResult r = vkEndCommandBuffer(cbs.back()); r != VK_SUCCESS) return unsubmitted(fail_vk(r, what));
-        if (int rc = queue_submit_locked(cbs.back(), fences.back(), what); rc != 0) return unsubmitted(rc);
+        // Dropped on every path but success, a throw while a message is
+        // built included; shrinking allocates nothing.
+        struct unsubmitted {
+            recorder& r;
+            bool      armed = true;
+            ~unsubmitted() {
+                if (armed) r.dispatches.resize(r.timed_before_open);
+            }
+        } undo{*this};
+        if (VkResult r = vkEndCommandBuffer(cbs.back()); r != VK_SUCCESS) return fail_vk(r, what);
+        if (int rc = queue_submit_locked(cbs.back(), fences.back(), what); rc != 0) return rc;
+        undo.armed = false;
         if (!on_stream) ++off_stream_submissions;
         broken = false;
         submitted = cbs.size();
@@ -1626,7 +1632,15 @@ struct recorder {
     /// also when that submission fails: the earlier submissions may still
     /// use buffers the caller frees once this returns.
     int wait() {
-        const int submit_rc = submit();
+        // A submission whose message could not be built has still failed,
+        // and the earlier submissions must still be waited for.
+        int submit_rc = 0;
+        try {
+            submit_rc = submit();
+        } catch (...) {
+            submit_rc = vulkan_error;
+            last_error.clear();   // not an earlier call's message
+        }
         // The submission's own diagnostics, which a failed wait below would
         // replace: moved out (no allocation) and back for the code returned.
         std::string submit_error = submit_rc != 0 ? std::move(last_error) : std::string();
