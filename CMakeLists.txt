@@ -466,10 +466,11 @@ if(MTL5_WITH_BLAS OR MTL5_WITH_LAPACK)
         int main() { bli_thread_set_num_threads(1); return 0; }]] MTL5_BLAS_HAS_BLIS_THREADS)
     # AMD's AOCL-BLAS is a BLIS (#1113): its thread control is BLIS's, and it
     # is treated as BLIS. Only its own symbols tell it apart, for the message.
+    # The probe calls the symbol, so the link needs it; it is not run.
     if(MTL5_BLAS_HAS_BLIS_THREADS)
         check_cxx_source_compiles([[
             extern "C" bool bli_aocl_enable_instruction_query(void);
-            int main() { return &bli_aocl_enable_instruction_query != nullptr ? 0 : 1; }]] MTL5_BLAS_IS_AOCL)
+            int main() { return bli_aocl_enable_instruction_query() ? 0 : 1; }]] MTL5_BLAS_IS_AOCL)
     endif()
     check_cxx_source_compiles([[
         extern "C" void openblas_set_num_threads(int);

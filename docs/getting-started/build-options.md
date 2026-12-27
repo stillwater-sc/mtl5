@@ -70,6 +70,7 @@ lane runs it. Then:
 tools/build_aocl.sh 6.0.0 $HOME/aocl/install
 cmake -B build -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON -DBLA_VENDOR=AOCL_mt \
       -DCMAKE_PREFIX_PATH=$HOME/aocl/install
+cmake --build build --parallel
 export LD_LIBRARY_PATH=$HOME/aocl/install/lib:$LD_LIBRARY_PATH
 ctest --test-dir build
 ```

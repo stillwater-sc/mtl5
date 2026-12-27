@@ -332,6 +332,14 @@ jobs:
           -DCMAKE_BUILD_TYPE=Release
           -DMTL5_WITH_BLAS=ON
           ${{ matrix.cmake_extra }}
+          2>&1 | tee configure.log
+
+      # Upstream BLIS is BLIS with per-thread control, and not AOCL-BLAS: the
+      # AOCL probe must need its symbol at link time (#1113).
+      - name: Check the BLIS vendor
+        if: matrix.vendor == 'BLIS'
+        run: |
+          grep -F "BLAS/LAPACK vendor: blis (per-thread control: capped in MTL5 regions)" configure.log
 
       - name: Build
         run: cmake --build build --parallel 2

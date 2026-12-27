@@ -22,6 +22,10 @@ version="${1:-6.0.0}"
 prefix="${2:-$HOME/aocl/install}"
 jobs="${JOBS:-4}"
 
+# Absolute, since each component is built from its own directory.
+mkdir -p "$prefix"
+prefix="$(cd "$prefix" && pwd)"
+
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
@@ -39,8 +43,10 @@ done
 )
 
 # AOCL-Utils, which AOCL-LAPACK needs
+# Into lib, not lib64 where GNUInstallDirs would put it on Fedora or RHEL:
+# AOCL-LAPACK is pointed at lib below, and the docs put lib on LD_LIBRARY_PATH.
 cmake -S "$work/aocl-utils" -B "$work/aocl-utils/build" -DCMAKE_BUILD_TYPE=Release \
-    -DCMAKE_INSTALL_PREFIX="$prefix"
+    -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib
 cmake --build "$work/aocl-utils/build" -j"$jobs"
 cmake --install "$work/aocl-utils/build"
 
@@ -49,7 +55,7 @@ cmake -S "$work/libflame" -B "$work/libflame/build" -DCMAKE_BUILD_TYPE=Release \
     -DENABLE_AMD_FLAGS=ON -DENABLE_AOCL_BLAS=ON -DAOCL_ROOT="$prefix" \
     -DLIBAOCLUTILS_INCLUDE_PATH="$prefix/include" \
     -DLIBAOCLUTILS_LIBRARY_PATH="$prefix/lib/libaoclutils.so" \
-    -DCMAKE_INSTALL_PREFIX="$prefix"
+    -DCMAKE_INSTALL_PREFIX="$prefix" -DCMAKE_INSTALL_LIBDIR=lib
 cmake --build "$work/libflame/build" -j"$jobs"
 cmake --install "$work/libflame/build"
 
