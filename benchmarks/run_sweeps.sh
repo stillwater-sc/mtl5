@@ -52,7 +52,10 @@ cd "$ROOT"
 SWEEP="${1:-${BENCH_SWEEP:-65:1025:80}}"
 SUITES="${BENCH_SUITES:-blas lapack}"
 MKL_SETVARS="${MKL_SETVARS:-/opt/intel/oneapi/setvars.sh}"
-VARIANTS=" ${BENCH_VARIANTS:-native native-fast openblas blis mkl} "
+# Split once (any whitespace), and rejoin with single spaces, so that the
+# validation below and want() see the same names.
+read -r -a _variants <<< "$(printf '%s' "${BENCH_VARIANTS:-native native-fast openblas blis mkl}" | tr -s '[:space:]' ' ')"
+VARIANTS=" ${_variants[*]} "
 AOCL_ROOT="${AOCL_ROOT:-$HOME/aocl/install}"
 for v in $VARIANTS; do
     case "$v" in
