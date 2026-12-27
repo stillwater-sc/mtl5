@@ -49,6 +49,7 @@
 #include <new>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include "mtl5_vulkan_spirv.h"
@@ -453,6 +454,13 @@ struct context {
     // The queue family's timestampValidBits: 0 when its queues cannot write
     // timestamps, and mtl5_vulkan_profile cannot be turned on.
     std::uint32_t                    timestamp_bits = 0;
+    // VK_KHR_timeline_semaphore, enabled where the device offers it: the test
+    // gate of mtl5_vulkan_stream_hold, whose wait is submitted before the
+    // host signals it. A host-set event may not be (VUID-vkSetEvent-event-09543).
+    bool                             timeline = false;
+#if defined(VK_KHR_timeline_semaphore)
+    PFN_vkSignalSemaphoreKHR         signal_semaphore = nullptr;
+#endif
     // Two timestamps for a dispatch submitted on its own, made when profiling
     // is first turned on (under the mutex).
     VkQueryPool                      call_queries = VK_NULL_HANDLE;
@@ -638,14 +646,16 @@ std::string context::init() {
     // path only.
     const char* instance_extensions[2];
     std::uint32_t instance_extension_count = 0;
+    // VK_KHR_timeline_semaphore needs VK_KHR_get_physical_device_properties2
+    // at Vulkan 1.0.
+    const bool properties2 = has_instance_extension(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
 #if defined(VK_KHR_portability_enumeration)
     if (has_instance_extension(VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME)) {
         instance_extensions[instance_extension_count++] = VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME;
         ici.flags |= VK_INSTANCE_CREATE_ENUMERATE_PORTABILITY_BIT_KHR;
-        if (has_instance_extension(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME))
-            instance_extensions[instance_extension_count++] = VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME;
     }
 #endif
+    if (properties2) instance_extensions[instance_extension_count++] = VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME;
     ici.enabledExtensionCount   = instance_extension_count;
     ici.ppEnabledExtensionNames = instance_extension_count != 0 ? instance_extensions : nullptr;
     // Each handle below is created in a local and stored only on success: a
@@ -676,14 +686,35 @@ std::string context::init() {
     dci.pQueueCreateInfos    = &qci;
     // A device that implements only a subset of Vulkan must be created with
     // VK_KHR_portability_subset enabled.
-    const char* device_extensions[1];
-    if (has_device_extension(physical, "VK_KHR_portability_subset")) {
-        device_extensions[0]        = "VK_KHR_portability_subset";
-        dci.enabledExtensionCount   = 1;
-        dci.ppEnabledExtensionNames = device_extensions;
-    }
+    const char*   device_extensions[2];
+    std::uint32_t device_extension_count = 0;
+    if (has_device_extension(physical, "VK_KHR_portability_subset"))
+        device_extensions[device_extension_count++] = "VK_KHR_portability_subset";
+    dci.enabledExtensionCount   = device_extension_count;
+    dci.ppEnabledExtensionNames = device_extension_count != 0 ? device_extensions : nullptr;
     VkDevice new_device = VK_NULL_HANDLE;
-    if (vkCreateDevice(physical, &dci, nullptr, &new_device) != VK_SUCCESS) return "vkCreateDevice failed";
+#if defined(VK_KHR_timeline_semaphore)
+    // Its feature is required where the extension is offered; a device that
+    // refuses it anyway is created without it, and the gate is unsupported.
+    if (properties2 && has_device_extension(physical, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME)) {
+        VkPhysicalDeviceTimelineSemaphoreFeaturesKHR tf{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES_KHR};
+        tf.timelineSemaphore = VK_TRUE;
+        VkDeviceCreateInfo with = dci;
+        with.pNext              = &tf;
+        device_extensions[device_extension_count] = VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME;
+        with.enabledExtensionCount   = device_extension_count + 1;
+        with.ppEnabledExtensionNames = device_extensions;
+        if (vkCreateDevice(physical, &with, nullptr, &new_device) == VK_SUCCESS) {
+            signal_semaphore = reinterpret_cast<PFN_vkSignalSemaphoreKHR>(
+                vkGetDeviceProcAddr(new_device, "vkSignalSemaphoreKHR"));
+            timeline = signal_semaphore != nullptr;
+        } else {
+            new_device = VK_NULL_HANDLE;
+        }
+    }
+#endif
+    if (new_device == VK_NULL_HANDLE && vkCreateDevice(physical, &dci, nullptr, &new_device) != VK_SUCCESS)
+        return "vkCreateDevice failed";
     device = new_device;
     vkGetDeviceQueue(device, family, 0, &queue);
 
@@ -1326,11 +1357,28 @@ int wait_fence_locked(VkFence fence, const char* what) {
 /// Submit the recorded command buffer `cb`, to signal `fence`. The caller
 /// holds the mutex. The submission is made unless fault site 4 is armed and
 /// `fence` is not the context's (a recorder's submission), for tests.
-int queue_submit_locked(VkCommandBuffer cb, VkFence fence, const char* what) {
+int queue_submit_locked(VkCommandBuffer cb, VkFence fence, const char* what, VkSemaphore wait = VK_NULL_HANDLE) {
     auto& c = ctx();
     VkSubmitInfo si{VK_STRUCTURE_TYPE_SUBMIT_INFO};
     si.commandBufferCount = 1;
     si.pCommandBuffers    = &cb;
+#if defined(VK_KHR_timeline_semaphore)
+    // A timeline wait (the test gate): for value 1, at the stages the
+    // command buffer's first barrier waits in.
+    const std::uint64_t                  wait_value = 1;
+    const VkPipelineStageFlags           wait_stage = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT;
+    VkTimelineSemaphoreSubmitInfoKHR     tsi{VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO_KHR};
+    if (wait != VK_NULL_HANDLE) {
+        tsi.waitSemaphoreValueCount = 1;
+        tsi.pWaitSemaphoreValues    = &wait_value;
+        si.pNext                    = &tsi;
+        si.waitSemaphoreCount       = 1;
+        si.pWaitSemaphores          = &wait;
+        si.pWaitDstStageMask        = &wait_stage;
+    }
+#else
+    (void)wait;
+#endif
     // VK_ERROR_UNKNOWN (-13), as for fault site 2; site 5 reports a lost
     // device instead of submitting.
     const VkResult r = fence != c.fence && take_fault(fault_batch_submit) ? static_cast<VkResult>(-13)
@@ -1439,6 +1487,7 @@ struct recorder {
     std::size_t                   waited    = 0;   // and [0, waited) have completed
     bool                          open      = false;   // cbs.back() is recording
     bool                          broken    = false;   // a submission failed: nothing more is recorded
+    VkSemaphore                   wait_semaphore = VK_NULL_HANDLE;   // the next submission waits for it (value 1)
     bool                          on_stream = false;   // a stream's, which off_stream_submissions leaves out
     double                        flops     = 0;       // in the open command buffer
     // Profiling: pools of query_slots timestamps, two per dispatch, and the
@@ -1604,6 +1653,7 @@ struct recorder {
     /// Submit the open command buffer, if any, without waiting for it.
     int submit() {
         if (!open) return 0;
+        const VkSemaphore wait = std::exchange(wait_semaphore, VK_NULL_HANDLE);
         if (ctx().lost.load()) return not_ready(what);
         open = false;
         broken = true;   // until the submission is made
@@ -1620,7 +1670,7 @@ struct recorder {
             }
         } undo{*this};
         if (VkResult r = vkEndCommandBuffer(cbs.back()); r != VK_SUCCESS) return fail_vk(r, what);
-        if (int rc = queue_submit_locked(cbs.back(), fences.back(), what); rc != 0) return rc;
+        if (int rc = queue_submit_locked(cbs.back(), fences.back(), what, wait); rc != 0) return rc;
         undo.armed = false;
         if (!on_stream) ++off_stream_submissions;
         broken = false;
@@ -1682,19 +1732,18 @@ struct recording_scope {
 // buffer. A call that reads or writes memory from the host first waits for
 // the stream (host_section).
 
-/// A gate of mtl5_vulkan_stream_hold: its event, and whether
-/// mtl5_vulkan_stream_release has finished setting it. Vulkan wants host
-/// access to an event externally synchronized, so the stream's wait()
-/// destroys the event only once the releasing thread is done with it.
+/// A gate of mtl5_vulkan_stream_hold: its timeline semaphore, and whether
+/// mtl5_vulkan_stream_release has finished signaling it. The stream's wait()
+/// destroys the semaphore only once the releasing thread is done with it.
 struct stream_gate {
-    VkEvent           event = VK_NULL_HANDLE;
+    VkSemaphore       semaphore = VK_NULL_HANDLE;
     std::atomic<bool> set{false};
 };
 
 struct stream_impl {
     std::unique_ptr<recorder> rec;
     std::vector<allocation*>  pending;   // freed by wait()
-    // The gates' events, destroyed by wait(); each at a stable address,
+    // The gates, destroyed by wait(); each at a stable address,
     // which mtl5_vulkan_stream_hold hands out.
     std::vector<std::unique_ptr<stream_gate>> gates;
     std::size_t               commands = 0;   // recorded, for tests
@@ -1758,11 +1807,11 @@ int drain_locked(stream_impl& s, bool destroying = false) {
             for (allocation* a : s.pending) release(a);
             s.pending.clear();
             for (auto& g : s.gates) {
-                // Its work is complete, so the event is set, though the
-                // releasing thread may still be inside vkSetEvent.
+                // Its work is complete, so the semaphore is signaled, though
+                // the releasing thread may still be inside vkSignalSemaphore.
                 while (!g->set.load(std::memory_order_acquire) && !ctx().lost.load()) std::this_thread::yield();
                 if (g->set.load(std::memory_order_acquire))
-                    vkDestroyEvent(ctx().device, g->event, nullptr);
+                    vkDestroySemaphore(ctx().device, g->semaphore, nullptr);
                 else
                     (void)g.release();   // lost, and not yet released: the thread may still use it
             }
@@ -3135,14 +3184,22 @@ std::size_t mtl5_vulkan_stream_pending_frees(const void* stream) {
     return static_cast<const stream_impl*>(stream)->pending.size();
 }
 
-/// Submits to stream a command buffer that waits on an event, which
-/// mtl5_vulkan_stream_release sets: the stream's later work waits for it.
-/// For tests. Returns the event, or nullptr.
+/// Submits to stream a command buffer whose batch waits on a timeline
+/// semaphore, which mtl5_vulkan_stream_release signals: the stream's later
+/// work waits for it. A timeline semaphore may be waited on before the host
+/// signals it; a host-set event may not (VUID-vkSetEvent-event-09543). For
+/// tests. Returns the gate, or nullptr: with code unsupported where the
+/// device lacks VK_KHR_timeline_semaphore.
 void* mtl5_vulkan_stream_hold(void* stream) {
     auto& s = *static_cast<stream_impl*>(stream);
     auto& c = ctx();
     std::lock_guard<std::mutex> lock(c.mutex);
     if (c.lost.load()) { not_ready("mtl5_vulkan_stream_hold"); return nullptr; }
+    if (!c.timeline) {
+        fail(unsupported, "mtl5_vulkan_stream_hold: the device lacks VK_KHR_timeline_semaphore");
+        return nullptr;
+    }
+#if defined(VK_KHR_timeline_semaphore)
     stream_gate* g = nullptr;
     try {
         s.gates.reserve(s.gates.size() + 1);
@@ -3152,31 +3209,52 @@ void* mtl5_vulkan_stream_hold(void* stream) {
         fail(vulkan_error, "mtl5_vulkan_stream_hold: out of host memory");
         return nullptr;
     }
-    VkEventCreateInfo eci{VK_STRUCTURE_TYPE_EVENT_CREATE_INFO};
-    if (VkResult r = vkCreateEvent(c.device, &eci, nullptr, &g->event); r != VK_SUCCESS) {
+    VkSemaphoreTypeCreateInfoKHR sti{VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO_KHR};
+    sti.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE_KHR;
+    sti.initialValue  = 0;
+    VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+    sci.pNext = &sti;
+    if (VkResult r = vkCreateSemaphore(c.device, &sci, nullptr, &g->semaphore); r != VK_SUCCESS) {
         s.gates.pop_back();
         fail_vk(r, "mtl5_vulkan_stream_hold");
         return nullptr;
     }
-    // A gate that is not handed out is released by nobody: the stream's
-    // wait() then destroys its event at once.
-    const auto not_handed_out = [g] {
-        g->set.store(true, std::memory_order_release);
-        return nullptr;
-    };
-    if (s.rec->reserve(0) != 0) return not_handed_out();
-    vkCmdWaitEvents(s.rec->cb(), 1, &g->event, VK_PIPELINE_STAGE_HOST_BIT,
-                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, 0, nullptr, 0, nullptr, 0,
-                    nullptr);
+    // A gate that is not handed out, on any path a throw included, is
+    // released by nobody: the stream's wait() then destroys it at once.
+    struct handoff {
+        stream_gate* g;
+        bool         armed = true;
+        ~handoff() {
+            if (armed) g->set.store(true, std::memory_order_release);
+        }
+    } guard{g};
+    // What the stream recorded before the gate does not wait for it.
+    if (s.rec->open && s.rec->submit() != 0) return nullptr;
+    if (s.rec->reserve(0) != 0) return nullptr;
+    // The barrier's first scope takes in the semaphore wait's stages, so the
+    // later work, in this submission and after it, waits for the signal.
     full_barrier(s.rec->cb());
-    if (s.rec->submit() != 0) return not_handed_out();
+    s.rec->wait_semaphore = g->semaphore;
+    if (s.rec->submit() != 0) return nullptr;
+    guard.armed = false;
     return g;
+#else
+    (void)s;
+    return nullptr;
+#endif
 }
 
 void mtl5_vulkan_stream_release(void* gate) {
-    auto& g = *static_cast<stream_gate*>(gate);
-    vkSetEvent(ctx().device, g.event);
+#if defined(VK_KHR_timeline_semaphore)
+    auto&                    g = *static_cast<stream_gate*>(gate);
+    VkSemaphoreSignalInfoKHR ssi{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO_KHR};
+    ssi.semaphore = g.semaphore;
+    ssi.value     = 1;
+    (void)ctx().signal_semaphore(ctx().device, &ssi);
     g.set.store(true, std::memory_order_release);
+#else
+    (void)gate;
+#endif
 }
 
 void mtl5_vulkan_free(void* buf) {

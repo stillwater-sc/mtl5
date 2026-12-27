@@ -27,12 +27,14 @@ inline void require_device() {
     SKIP("no Vulkan device: " << rt::init_error());
 }
 
-/// Submits to s a command buffer that waits on an event, which a thread sets
-/// once open is true. The thread reads open only until then, and the gate
+/// Submits to s a command buffer that waits on a timeline semaphore, which a
+/// thread signals once open is true; skips where the device has none. The thread reads open only until then, and the gate
 /// outlives the stream's work, so it never reads a gone flag.
 template <typename S>
 void enqueue_gate(S& s, std::atomic<bool>& open) {
     void* gate = mtl5_vulkan_stream_hold(s.state());
+    if (gate == nullptr && mtl5_vulkan_last_error_code() == 6)   // unsupported
+        SKIP("no VK_KHR_timeline_semaphore for the test gate");
     if (gate == nullptr) rt::check(mtl5_vulkan_last_error_code() != 0 ? mtl5_vulkan_last_error_code() : 5);
     try {
         std::thread([gate, &open] {
@@ -85,6 +87,30 @@ TEST_CASE("vulkan: a temporary freed on a stream is freed by its wait (#1136)", 
     s.wait();
     CHECK(s.pending_frees() == 0);
     check_same(to_host(C2), to_host(C1), 1e-5);
+}
+
+TEST_CASE("vulkan: work behind a gate does not run until the gate opens (#1136)", "[stream][1136][vulkan]") {
+    using namespace stream_cases;
+    stream_backend::require_device();
+    // The other cases rely on the gate holding the stream's later work. A
+    // small product takes well under 200 ms, so a stream still not ready
+    // then is held, and its result is not yet written.
+    const hmat HA = filled(32, 32, 111), HB = filled(32, 32, 112);
+    const auto A = copy_to<dev>(HA), B = copy_to<dev>(HB);
+    fmat<dev>  C1(32, 32), C2(32, 32);
+    mult(A, B, C1);
+    strm s;
+    {
+        gate held(s);
+        mult(A, B, C2, s);
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        CHECK_FALSE(s.ready());
+        CHECK_FALSE(held.fired());
+        held.open();
+        s.wait();
+    }
+    CHECK(s.ready());
+    check_same(to_host(C2), to_host(C1), 0.0);
 }
 
 TEST_CASE("vulkan: a factorization inside a stream's scope waits for the stream first (#1136)",

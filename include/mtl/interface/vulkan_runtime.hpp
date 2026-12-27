@@ -140,7 +140,8 @@ int         mtl5_vulkan_spotrf(int col_major, std::size_t n, void* a, std::size_
 // factorization wait for the stream first. stream_commands counts the
 // commands recorded on a stream, off_stream_submissions the submissions made
 // outside any; stream_hold submits work that waits until stream_release is
-// called on what it returns, for tests.
+// called on what it returns, for tests (it needs VK_KHR_timeline_semaphore,
+// and returns nullptr with code 6 without it).
 void*       mtl5_vulkan_stream_create();
 void        mtl5_vulkan_stream_destroy(void* stream);
 int         mtl5_vulkan_stream_wait(void* stream);
