@@ -446,8 +446,11 @@ if(MTL5_WITH_LAPACK)
     # benchmarks/run_sweeps.ps1 does) keeps its backslashes, and the probes
     # below write LAPACK_LIBRARIES into a generated CMakeLists.txt, where "\U"
     # is a syntax error (#1113). CMake paths use forward slashes.
+    # FindLAPACK runs FindBLAS again, which sets BLAS_LIBRARIES from the
+    # cache once more: both are normalized here.
     if(WIN32)
         string(REPLACE "\\" "/" LAPACK_LIBRARIES "${LAPACK_LIBRARIES}")
+        string(REPLACE "\\" "/" BLAS_LIBRARIES "${BLAS_LIBRARIES}")
     endif()
     target_compile_definitions(mtl5 INTERFACE MTL5_HAS_LAPACK)
     target_link_libraries(mtl5 INTERFACE ${LAPACK_LIBRARIES})
