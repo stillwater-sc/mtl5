@@ -1734,7 +1734,8 @@ int drain_locked(stream_impl& s, bool destroying = false) {
     if (rc == 0 && s.error != 0) {
         rc         = s.error;
         last_code  = rc;
-        last_error = s.error_message;
+        last_error = s.error_message.empty() ? std::string("stream::wait: a free inside the stream could not wait for its work")
+                                             : s.error_message;
     }
     return rc;
 }
@@ -1748,6 +1749,12 @@ int current_stream_wait() noexcept {
     try {
         rc = s.rec->wait();
     } catch (...) {   // a message that could not be built, perhaps before a wait
+        // Completion is unknown, and a failed submission may be behind the
+        // throw: the stream's wait() reports it. Clearing allocates nothing.
+        if (s.error == 0) {
+            s.error = vulkan_error;
+            s.error_message.clear();
+        }
         return -1;
     }
     if (rc != 0 && s.error == 0) {
@@ -1755,6 +1762,7 @@ int current_stream_wait() noexcept {
         try {
             s.error_message = last_error;
         } catch (...) {   // the code alone, then
+            s.error_message.clear();
         }
     }
     return rc;
@@ -3056,6 +3064,7 @@ void mtl5_vulkan_stream_leave(void* previous) {
             try {
                 s->error_message = last_error;
             } catch (...) {   // the code alone, then
+                s->error_message.clear();
             }
         }
     }
