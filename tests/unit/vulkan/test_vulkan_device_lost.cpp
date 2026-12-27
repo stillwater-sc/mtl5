@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 #include <mtl/mtl.hpp>
 #include <mtl/interface/vulkan.hpp>
@@ -51,9 +52,31 @@ TEST_CASE("vulkan: a lost device disables the backend, and says why (#1104)", "[
     mult(dA, dB, dC);
     CHECK(vulkan::address(sA.data()) != nullptr);
 
-    mtl5_vulkan_inject_fault(5);
-    CHECK_THROWS_AS(mult(dA, dB, dC), std::runtime_error);
-    CHECK(mtl5_vulkan_inject_fault(0) == 0);   // the fault was taken
+    // The loss comes from another thread while a stream's scope has work
+    // recorded and not submitted. That work is never submitted now, so the
+    // stream is ready: its wait() returns at once (#1136).
+    device::stream<vulkan> s;
+    {
+        const device::stream<vulkan>::scope on(s);
+        const auto hc = dC.data();
+        const auto ha = dA.data();
+        REQUIRE(mtl5_vulkan_copy_buffer(hc.object, hc.offset, ha.object, ha.offset, 9 * sizeof(float)) == 0);
+        CHECK(mtl5_vulkan_stream_ready(s.state()) == 0);   // recorded, not submitted
+        bool        threw = false;
+        std::thread other([&] {
+            mtl5_vulkan_inject_fault(5);
+            try {
+                mult(dA, dB, dC);
+            } catch (const std::runtime_error&) {
+                threw = true;
+            }
+        });
+        other.join();
+        CHECK(threw);
+        CHECK(mtl5_vulkan_inject_fault(0) == 0);   // the fault was taken
+        CHECK(mtl5_vulkan_stream_ready(s.state()) == 1);
+    }
+    CHECK(s.ready());
 
     // Lost for good: not available, with the reason, and every later call
     // refused rather than run.
