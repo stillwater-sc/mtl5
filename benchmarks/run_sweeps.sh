@@ -47,6 +47,7 @@ set -euo pipefail
 # Resolve repo root from this script's location (portable).
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+CALLER_DIR="$PWD"
 cd "$ROOT"
 
 SWEEP="${1:-${BENCH_SWEEP:-65:1025:80}}"
@@ -57,7 +58,16 @@ MKL_SETVARS="${MKL_SETVARS:-/opt/intel/oneapi/setvars.sh}"
 read -r -a _variants <<< "$(printf '%s' "${BENCH_VARIANTS:-native native-fast openblas blis mkl}" | tr -s '[:space:]' ' ')"
 VARIANTS=" ${_variants[*]} "
 AOCL_ROOT="${AOCL_ROOT:-$HOME/aocl/install}"
-for v in $VARIANTS; do
+# Absolute roots: a relative library path would reach CMake as a library name,
+# and a relative LD_LIBRARY_PATH would mean another directory in CMake's probes.
+# Both are read from the caller's directory, where they were typed.
+(cd "$CALLER_DIR" && [[ -d "$AOCL_ROOT" ]]) && AOCL_ROOT="$(cd "$CALLER_DIR" && cd "$AOCL_ROOT" && pwd)"
+if [[ -n "${OPENBLAS_ROOT:-}" ]]; then
+    _ob_root="$(cd "$CALLER_DIR" && cd "$OPENBLAS_ROOT" 2>/dev/null && pwd)" ||
+        { echo "OPENBLAS_ROOT: no directory $OPENBLAS_ROOT" >&2; exit 2; }
+    OPENBLAS_ROOT="$_ob_root"
+fi
+for v in "${_variants[@]}"; do
     case "$v" in
         native|native-fast|openblas|blis|mkl|aocl) ;;
         *) echo "unknown variant '$v' in BENCH_VARIANTS" >&2; exit 2 ;;
@@ -214,14 +224,15 @@ fi
 # the variant's lib/ is on it at configure time (CMake's link probes) and at
 # run time. CMake 3.27 or later knows BLA_VENDOR=AOCL_mt.
 if want aocl; then
-    if [[ -f "$AOCL_ROOT/lib/libblis-mt.so" && -f "$AOCL_ROOT/lib/libflame.so" ]]; then
+    if [[ -f "$AOCL_ROOT/lib/libblis-mt.so" && -f "$AOCL_ROOT/lib/libflame.so" &&
+          -f "$AOCL_ROOT/lib/libaoclutils.so" ]]; then
         aenv="LD_LIBRARY_PATH=$AOCL_ROOT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
         LD_LIBRARY_PATH="${aenv#LD_LIBRARY_PATH=}" configure_build build-aocl \
             -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON -DBLA_VENDOR=AOCL_mt \
             -DCMAKE_PREFIX_PATH="$AOCL_ROOT"
         LABELS+=(aocl); DIRS+=(build-aocl); ENVS+=("$aenv")
     else
-        echo "=== aocl: SKIPPED (no libblis-mt.so and libflame.so in $AOCL_ROOT/lib; run tools/build_aocl.sh) ==="
+        echo "=== aocl: SKIPPED (needs libblis-mt.so, libflame.so and libaoclutils.so in $AOCL_ROOT/lib; run tools/build_aocl.sh) ==="
     fi
 fi
 
