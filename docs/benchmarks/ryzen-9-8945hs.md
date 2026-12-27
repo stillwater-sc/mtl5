@@ -313,6 +313,64 @@ is the slowest native case at under 1 GFLOP/s.
 eigensolver (27.6 vs 14.3) and ~1.3× on Cholesky — again the AMD dispatch
 penalty, now on the LAPACK side.
 
+## AOCL against OpenBLAS (#1113)
+
+AMD's own libraries, AOCL 6.0.0 (AOCL-BLAS and AOCL-LAPACK), are this machine's
+vendor build, as MKL is the i7's. They are built from source with
+`tools/build_aocl.ps1` (clang-cl, LLVM's OpenMP) and measured by
+`run_sweeps.ps1 -Variants openblas,aocl`. Both backends were built and measured in
+one session, at ed5a2ac, with the sweep and pinning of the sections above:
+single-threaded, on core 0. The data is in `benchmarks/data/ryzen-9-8945hs-aocl/`.
+The tables above are from an earlier session, so compare within each table.
+
+![AOCL and OpenBLAS, BLAS GFLOP/s vs N](../img/benchmarks/amd-ryzen-9-8945hs/aocl-blas-sweep-gflops.png)
+
+GEMM and the triangular solves, GFLOP/s:
+
+| N | gemm openblas | gemm aocl | trsm openblas | trsm aocl | trsv openblas | trsv aocl |
+|---:|---:|---:|---:|---:|---:|---:|
+| 65 | 49.0 | **70.4** | 14.5 | **52.8** | 6.0 | **7.0** |
+| 145 | 43.3 | **75.3** | 30.4 | **66.3** | 11.1 | **14.0** |
+| 305 | 71.6 | **77.2** | 37.4 | **71.9** | 16.6 | **21.6** |
+| 465 | 73.5 | **78.1** | 39.6 | **54.7** | 17.2 | **21.2** |
+| 705 | 73.3 | **77.2** | 46.5 | **60.1** | 18.2 | **21.7** |
+| 1025 | **73.3** | 72.9 | **52.3** | 45.4 | 19.9 | **21.8** |
+
+- **AOCL wins GEMM at every size up to 945,** by 1.7 times at N = 145 and 2–10%
+  from N = 225, and ties at 1025.
+- **The triangular solves gain most.** `trsm` is up to 3.6 times faster at
+  N = 65 and 1.2–1.3 times at 625–945, though OpenBLAS is 15% faster at N = 1025.
+  `trsv` is 1.1–1.3 times faster at every size, and `trmv` 1.1–1.9 times.
+- **OpenBLAS keeps the rank updates and the symmetric product:** `ger` is 2–9%
+  faster on OpenBLAS from N = 305 (1.6 times at 65), and `symv` 1.1–1.3 times.
+  `symm`, `syrk`, `syr2k` and `trmm` are within 9% from N = 305, except `syrk`
+  at N = 385 (12%).
+- **Level 1 is not a vendor comparison.** Since #773, a BLAS build runs `dot`,
+  `axpy`, `nrm2` and `scal` through MTL5's own SIMD loops, so both builds time the
+  same code. Their CSV rows are kept, but they say nothing about either vendor.
+
+![AOCL and OpenBLAS, LAPACK GFLOP/s vs N](../img/benchmarks/amd-ryzen-9-8945hs/aocl-lapack-sweep-gflops.png)
+
+GFLOP/s:
+
+| Operation | N = 145 openblas | N = 145 aocl | N = 465 openblas | N = 465 aocl | N = 1025 openblas | N = 1025 aocl |
+|---|---:|---:|---:|---:|---:|---:|
+| `lu_factor` | 15.7 | **24.5** | 34.5 | **42.3** | 44.0 | **51.3** |
+| `qr_factor` | **15.7** | 10.1 | **41.0** | 23.5 | **47.6** | 32.1 |
+| `cholesky` | 22.4 | **33.2** | 29.4 | **41.7** | 43.7 | **54.2** |
+| `eig_sym` | **9.2** | 7.4 | **20.7** | 17.7 | **29.0** | 24.8 |
+
+- **AOCL-LAPACK is faster for LU and Cholesky:** LU by about 1.2 times from
+  N = 225 (1.6 at 65 and 145), Cholesky by 1.2 to 1.5 times from N = 145.
+- **It is slower for QR,** by 1.5 to 2.1 times from N = 145. OpenBLAS's QR is close
+  to its LU, while AOCL's is two thirds of OpenBLAS's at N = 1025. The symmetric
+  eigensolver runs at 0.80 to 0.97 times OpenBLAS's speed from N = 145.
+- **So neither vendor wins outright on this CPU:** AOCL for the BLAS-3 kernels,
+  LU and Cholesky, OpenBLAS for QR, the eigensolver and the level-2 updates.
+  OpenBLAS stays the Ryzen's `blas` build, and AOCL is its vendor build (#1113).
+- **Not measured:** multi-threaded AOCL. `run_scaling.ps1` has no `aocl` variant
+  yet. The power scheme was Balanced, as the harness's preflight recorded.
+
 ## Multi-core GEMM scaling
 
 GEMM at N = 2048, threads pinned to the first T physical cores (SMT siblings
@@ -465,6 +523,9 @@ $env:VCPKG_ROOT = "C:\path\to\vcpkg"
 benchmarks\run_sweeps.ps1  -Variants native,native-fast,openblas,mkl -Suites blas   -Sweep 65:1025:80 -OutDir benchmarks\data\ryzen-9-8945hs
 benchmarks\run_sweeps.ps1  -Variants native,openblas,mkl             -Suites lapack -Sweep 65:1025:80 -OutDir benchmarks\data\ryzen-9-8945hs
 benchmarks\run_scaling.ps1 -Variants native-fast,openblas,mkl -Threads 1,2,4,8 -Sizes 2048 -OutDir benchmarks\data\ryzen-9-8945hs
+tools\build_aocl.ps1   # once: AOCL 6.0.0 into %USERPROFILE%\aocl\install
+benchmarks\run_sweeps.ps1  -Variants openblas,aocl -Suites blas   -Sweep 65:1025:80 -OutDir benchmarks\data\ryzen-9-8945hs-aocl
+benchmarks\run_sweeps.ps1  -Variants openblas,aocl -Suites lapack -Sweep 65:1025:80 -OutDir benchmarks\data\ryzen-9-8945hs-aocl
 ```
 
 The CSVs backing every table are committed under
