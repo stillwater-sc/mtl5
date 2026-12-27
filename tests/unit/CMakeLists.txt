@@ -320,6 +320,8 @@ compile_all("true" "tensor" "Tests/tensor" "MTL5::mtl5;Catch2::Catch2WithMain" $
 file(GLOB UTIL_SRC "util/*.cpp")
 compile_all("true" "util" "Tests/util" "MTL5::mtl5;Catch2::Catch2WithMain" ${UTIL_SRC})
 
+target_include_directories(util_test_bench_median PRIVATE ${PROJECT_SOURCE_DIR})
+
 # -- Provenance escaping probe (#443) ----------------------------------------
 # util/test_provenance_escaping.cpp asserts that a value survives cmake/
 # GitInfo.cmake byte for byte. Generate the header it checks, from a value
