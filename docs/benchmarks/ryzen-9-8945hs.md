@@ -346,8 +346,10 @@ GEMM and the triangular solves, GFLOP/s:
   `symm`, `syrk`, `syr2k` and `trmm` are within 9% from N = 305, except `syrk`
   at N = 385 (12%).
 - **Level 1 is not a vendor comparison.** Since #773, a BLAS build runs `dot`,
-  `axpy`, `nrm2` and `scal` through MTL5's own SIMD loops, so both builds time the
+  `axpy`, `nrm2` and `scal` through MTL5's own loops, so both builds time the
   same code. Their CSV rows are kept, but they say nothing about either vendor.
+  These builds have no SIMD backend (`simd_backend=scalar` in the sidecars), so
+  that loop is MTL5's scalar fallback, about 1.5 ns per element.
 
 ![AOCL and OpenBLAS, LAPACK GFLOP/s vs N](../img/benchmarks/amd-ryzen-9-8945hs/aocl-lapack-sweep-gflops.png)
 
@@ -370,6 +372,67 @@ GFLOP/s:
   OpenBLAS stays the Ryzen's `blas` build, and AOCL is its vendor build (#1113).
 - **Not measured:** multi-threaded AOCL. `run_scaling.ps1` has no `aocl` variant
   yet. The power scheme was Balanced, as the harness's preflight recorded.
+
+### The same comparison under Linux (WSL 2)
+
+The same sweeps ran under Linux on the same machine: Ubuntu 24.04 in WSL 2,
+with GCC 13.3, at 41bd677, through `run_sweeps.sh`, pinned to CPU 0 and
+single-threaded. The libraries were built from source in WSL:
+
+- **OpenBLAS 0.3.34,** the version of the Windows binary, with `DYNAMIC_ARCH`.
+  There was no Fortran compiler, so its LAPACK is OpenBLAS's C translation, where
+  the Windows binary's is compiled from Fortran.
+- **AOCL 6.0.0,** built with `tools/build_aocl.sh`.
+
+The data is in `benchmarks/data/ryzen-9-8945hs-wsl-aocl/`. No CI job ran on the
+machine's runner during the measurements.
+
+Geometric means over N = 225 to 1025:
+
+| Kernel | Linux / Windows, openblas | Linux / Windows, aocl | aocl / openblas, Windows | aocl / openblas, Linux |
+|---|---:|---:|---:|---:|
+| `gemm` | 1.04 | 0.98 | 1.05 | 1.00 |
+| `trsm` | 1.08 | 1.08 | 1.38 | 1.38 |
+| `trsv` | 1.02 | 1.07 | 1.20 | 1.25 |
+| `trmv` | 1.03 | 1.05 | 1.25 | 1.28 |
+| `symv` | 1.00 | 0.94 | 0.86 | 0.81 |
+| `ger` | 1.02 | 1.05 | 0.95 | 0.97 |
+| `syr2k` | 1.00 | 0.98 | 0.95 | 0.93 |
+| `lu_factor` | 1.05 | 1.15 | 1.22 | 1.34 |
+| `qr_factor` | 1.11 | 0.98 | 0.60 | 0.53 |
+| `cholesky` | 1.20 | 1.20 | 1.32 | 1.32 |
+| `eig_sym` | 1.03 | 1.03 | 0.88 | 0.88 |
+
+`gemv`, `symm`, `syrk` and `trmm` are within 5% in every column.
+
+- **The vendor comparison does not depend on the OS.** Every ratio of AOCL to
+  OpenBLAS moves by at most 0.12 from its Windows value. Every kernel that one
+  vendor leads by more than 5% under Windows has the same leader under Linux:
+  AOCL is faster for the triangular kernels, LU and Cholesky, and OpenBLAS for
+  QR, the symmetric eigensolver and `symv`.
+- **Each library is as fast under Linux as under Windows, to within 8%** for
+  every BLAS kernel. The exceptions are the factorizations:
+  - Cholesky is 1.2 times faster under Linux with both libraries.
+  - AOCL's LU is 1.15 times faster under Linux.
+  - OpenBLAS's QR is 1.11 times faster under Linux. Its LAPACK is a different
+    build there, the C translation.
+  - The factorizations' share of MTL5's own code is compiled by GCC rather than
+    MSVC, which may account for part of it. That was not measured separately.
+- **Small sizes differ more:**
+  - OpenBLAS's `gemm` takes 85 µs at N = 145 under Linux and 141 µs under Windows.
+  - AOCL's `gemm` at N = 145 takes 103 µs under Linux and 81 µs under Windows.
+  - At N = 1025, AOCL's `gemm` is 65 GFLOP/s under Linux and 73 under Windows,
+    its one large-size gap.
+- **Level 1** is MTL5's scalar loop on both OSes. Under Linux both builds take the
+  same time, as the same code should. Under Windows the `aocl` build's loops are
+  1.3 to 1.5 times faster than the `openblas` build's, which this session did not explain.
+
+The Linux session's commands, in WSL:
+
+```bash
+OPENBLAS_ROOT=$HOME/blas/openblas AOCL_ROOT=$HOME/blas/aocl BENCH_VARIANTS="openblas aocl" \
+    BENCH_CPU=0 OUTDIR=benchmarks/data/ryzen-9-8945hs-wsl-aocl benchmarks/run_sweeps.sh 65:1025:80
+```
 
 ## Multi-core GEMM scaling
 
