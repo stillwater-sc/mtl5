@@ -62,11 +62,6 @@ AOCL_ROOT="${AOCL_ROOT:-$HOME/aocl/install}"
 # and a relative LD_LIBRARY_PATH would mean another directory in CMake's probes.
 # Both are read from the caller's directory, where they were typed.
 (cd "$CALLER_DIR" && [[ -d "$AOCL_ROOT" ]]) && AOCL_ROOT="$(cd "$CALLER_DIR" && cd "$AOCL_ROOT" && pwd)"
-if [[ -n "${OPENBLAS_ROOT:-}" ]]; then
-    _ob_root="$(cd "$CALLER_DIR" && cd "$OPENBLAS_ROOT" 2>/dev/null && pwd)" ||
-        { echo "OPENBLAS_ROOT: no directory $OPENBLAS_ROOT" >&2; exit 2; }
-    OPENBLAS_ROOT="$_ob_root"
-fi
 for v in "${_variants[@]}"; do
     case "$v" in
         native|native-fast|openblas|blis|mkl|aocl) ;;
@@ -74,6 +69,12 @@ for v in "${_variants[@]}"; do
     esac
 done
 want() { [[ "$VARIANTS" == *" $1 "* ]]; }
+# Checked only when the openblas variant runs, which is the only one to use it.
+if want openblas && [[ -n "${OPENBLAS_ROOT:-}" ]]; then
+    _ob_root="$(cd "$CALLER_DIR" && cd "$OPENBLAS_ROOT" 2>/dev/null && pwd)" ||
+        { echo "OPENBLAS_ROOT: no directory $OPENBLAS_ROOT" >&2; exit 2; }
+    OPENBLAS_ROOT="$_ob_root"
+fi
 
 if [ -z "${OUTDIR:-}" ]; then
     echo "OUTDIR is required: give this machine its own directory, e.g." >&2
