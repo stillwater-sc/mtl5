@@ -27,11 +27,17 @@
 #   MKL_SETVARS  path to oneAPI setvars.sh (default /opt/intel/oneapi/setvars.sh);
 #                the MKL variant is skipped if it is not found.
 #   ALLOW_DIRTY=1  permit a dirty working tree (recorded as tree_git_dirty=1).
+#   BENCH_VARIANTS the variants to build and run (default
+#                "native native-fast openblas blis mkl"; aocl runs only when named).
+#   OPENBLAS_ROOT  an OpenBLAS install (lib/libopenblas.so) for the openblas
+#                variant, in place of the one CMake finds on the system.
+#   AOCL_ROOT    AMD's AOCL as tools/build_aocl.sh installs it (default
+#                $HOME/aocl/install); its lib/ goes on LD_LIBRARY_PATH.
 #
 # Variants: native (generic-only), native-fast (the blocked GEMM / SIMD GEMV
 # path: -DMTL5_NATIVE_FAST_GEMM + Highway + -march=native, no external BLAS),
-# openblas, blis (BLA_VENDOR=FLAME, if a BLIS BLAS is found), and mkl (if oneAPI
-# is present).
+# openblas, blis (BLA_VENDOR=FLAME, if a BLIS BLAS is found), mkl (if oneAPI
+# is present), and aocl (BLA_VENDOR=AOCL_mt, AOCL-BLAS and AOCL-LAPACK, #1113).
 #
 # Example (P-core 4, GEMM/GEMV/L1 gate only):
 #   OUTDIR=benchmarks/data/i7-12700k BENCH_CPU=4 BENCH_SUITES=blas \
@@ -46,6 +52,15 @@ cd "$ROOT"
 SWEEP="${1:-${BENCH_SWEEP:-65:1025:80}}"
 SUITES="${BENCH_SUITES:-blas lapack}"
 MKL_SETVARS="${MKL_SETVARS:-/opt/intel/oneapi/setvars.sh}"
+VARIANTS=" ${BENCH_VARIANTS:-native native-fast openblas blis mkl} "
+AOCL_ROOT="${AOCL_ROOT:-$HOME/aocl/install}"
+for v in $VARIANTS; do
+    case "$v" in
+        native|native-fast|openblas|blis|mkl|aocl) ;;
+        *) echo "unknown variant '$v' in BENCH_VARIANTS" >&2; exit 2 ;;
+    esac
+done
+want() { [[ "$VARIANTS" == *" $1 "* ]]; }
 
 if [ -z "${OUTDIR:-}" ]; then
     echo "OUTDIR is required: give this machine its own directory, e.g." >&2
@@ -100,10 +115,12 @@ configure_build() {
 # them at the end.
 SIDECARS=()
 
-# run_variant <build-dir> <label>
-# Runs the suites named in $SUITES (blas and/or lapack), one CSV each.
+# run_variant <build-dir> <label> [VAR=value...]
+# Runs the suites named in $SUITES (blas and/or lapack), one CSV each, with the
+# variant's own environment (its library path) for these runs only.
 run_variant() {
-    local bin="$1/benchmarks/bench_all"; local label="$2"
+    local bin="$1/benchmarks/bench_all"; local label="$2"; shift 2
+    local -a venv=("$@")
     local s csv flag
     for s in $SUITES; do
         case "$s" in
@@ -112,7 +129,7 @@ run_variant() {
             *) echo "  (unknown suite '$s' in BENCH_SUITES, skipping)"; continue ;;
         esac
         echo ">> $label: $s sweep"
-        OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 BLIS_NUM_THREADS=1 \
+        env ${venv[@]+"${venv[@]}"} OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 BLIS_NUM_THREADS=1 \
             "${PIN[@]}" "$bin" --suite "$s" "$flag" "$SWEEP" \
             --label "$label" --csv "$csv"
         SIDECARS+=("$csv.sysinfo")
@@ -125,33 +142,52 @@ run_variant() {
 # own binary, while the next one compiled during the previous one's cooldown --
 # a per-arm bias in a comparison whose whole purpose is comparing arms.
 echo "=== building all variants (nothing is measured yet) ==="
-LABELS=(); DIRS=(); MKL_ARM=-1
+LABELS=(); DIRS=(); ENVS=(); MKL_ARM=-1
 
-configure_build build-native
-LABELS+=(native); DIRS+=(build-native)
+if want native; then
+    configure_build build-native
+    LABELS+=(native); DIRS+=(build-native); ENVS+=("")
+fi
 
-configure_build build-native-fast \
-    -DMTL5_NATIVE_FAST_GEMM=ON -DMTL5_WITH_HIGHWAY=ON -DMTL5_NATIVE_ARCH=ON
-LABELS+=(native-fast); DIRS+=(build-native-fast)
+if want native-fast; then
+    configure_build build-native-fast \
+        -DMTL5_NATIVE_FAST_GEMM=ON -DMTL5_WITH_HIGHWAY=ON -DMTL5_NATIVE_ARCH=ON
+    LABELS+=(native-fast); DIRS+=(build-native-fast); ENVS+=("")
+fi
 
-configure_build build-openblas -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON
-LABELS+=(openblas); DIRS+=(build-openblas)
+if want openblas; then
+    if [[ -n "${OPENBLAS_ROOT:-}" ]]; then
+        ob="$OPENBLAS_ROOT/lib/libopenblas.so"
+        [[ -f "$ob" ]] || { echo "OPENBLAS_ROOT: no $ob" >&2; exit 2; }
+        configure_build build-openblas -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON \
+            -DBLAS_LIBRARIES="$ob" -DLAPACK_LIBRARIES="$ob"
+        ENVS+=("LD_LIBRARY_PATH=$OPENBLAS_ROOT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}")
+    else
+        configure_build build-openblas -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON
+        ENVS+=("")
+    fi
+    LABELS+=(openblas); DIRS+=(build-openblas)
+fi
 
 # BLIS (BLAS-compatible; selected via CMake FindBLAS BLA_VENDOR=FLAME). BLIS is a
 # BLAS-only library (LAPACK would come from libflame, not wired here), so it is
 # configured with BLAS only -- the BLAS L1/L2/L3 suites are the point of the
 # comparison. Skipped if a FLAME/BLIS BLAS cannot be located at configure time.
-if cmake -B build-blis-probe -DMTL5_BUILD_BENCHMARKS=ON -DCMAKE_BUILD_TYPE=Release \
+if ! want blis; then
+    :
+elif cmake -B build-blis-probe -DMTL5_BUILD_BENCHMARKS=ON -DCMAKE_BUILD_TYPE=Release \
         -DMTL5_WITH_BLAS=ON -DBLA_VENDOR=FLAME >/dev/null 2>&1; then
     rm -rf build-blis-probe
     configure_build build-blis -DMTL5_WITH_BLAS=ON -DBLA_VENDOR=FLAME
-    LABELS+=(blis); DIRS+=(build-blis)
+    LABELS+=(blis); DIRS+=(build-blis); ENVS+=("")
 else
     rm -rf build-blis-probe
     echo "=== blis: SKIPPED (no FLAME/BLIS BLAS found; install libblis-dev or set BLA_VENDOR) ==="
 fi
 
-if [[ -f "$MKL_SETVARS" ]]; then
+if ! want mkl; then
+    :
+elif [[ -f "$MKL_SETVARS" ]]; then
     # oneAPI's setvars.sh references unset variables, which would trip `set -u`
     # and abort mid-source, and it may return non-zero under `set -e`. It is also
     # sourced in a SUBSHELL, here and at run time: sourcing it into this shell
@@ -164,11 +200,29 @@ if [[ -f "$MKL_SETVARS" ]]; then
       set -u -e
       configure_build build-mkl -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON \
                       -DBLA_VENDOR=Intel10_64lp )
-    LABELS+=(mkl); DIRS+=(build-mkl)
+    LABELS+=(mkl); DIRS+=(build-mkl); ENVS+=("")
     MKL_ARM=$(( ${#LABELS[@]} - 1 ))
 else
     echo "=== mkl: SKIPPED (no $MKL_SETVARS) ==="
 fi
+
+# AMD's AOCL (#1113), only when named: AOCL-BLAS (libblis-mt) and AOCL-LAPACK
+# (libflame). libflame finds its libaoclutils only through LD_LIBRARY_PATH, so
+# the variant's lib/ is on it at configure time (CMake's link probes) and at
+# run time. CMake 3.27 or later knows BLA_VENDOR=AOCL_mt.
+if want aocl; then
+    if [[ -f "$AOCL_ROOT/lib/libblis-mt.so" && -f "$AOCL_ROOT/lib/libflame.so" ]]; then
+        aenv="LD_LIBRARY_PATH=$AOCL_ROOT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        LD_LIBRARY_PATH="${aenv#LD_LIBRARY_PATH=}" configure_build build-aocl \
+            -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON -DBLA_VENDOR=AOCL_mt \
+            -DCMAKE_PREFIX_PATH="$AOCL_ROOT"
+        LABELS+=(aocl); DIRS+=(build-aocl); ENVS+=("$aenv")
+    else
+        echo "=== aocl: SKIPPED (no libblis-mt.so and libflame.so in $AOCL_ROOT/lib; run tools/build_aocl.sh) ==="
+    fi
+fi
+
+[[ ${#LABELS[@]} -gt 0 ]] || { echo "no variant to run (BENCH_VARIANTS=${BENCH_VARIANTS:-})" >&2; exit 2; }
 
 # ── measurement phase ───────────────────────────────────────────────────────
 # Gate again now the builds are done: this is the temperature and the load the
@@ -195,6 +249,8 @@ for i in "${!LABELS[@]}"; do
                 lapack) SIDECARS+=("$DATA/lapack_sweep_${LABELS[$i]}.csv.sysinfo") ;;
             esac
         done
+    elif [[ -n "${ENVS[$i]}" ]]; then
+        run_variant "${DIRS[$i]}" "${LABELS[$i]}" "${ENVS[$i]}"
     else
         run_variant "${DIRS[$i]}" "${LABELS[$i]}"
     fi
