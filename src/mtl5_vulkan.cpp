@@ -48,6 +48,7 @@
 #include <mutex>
 #include <new>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "mtl5_vulkan_spirv.h"
@@ -1667,12 +1668,21 @@ struct recording_scope {
 // buffer. A call that reads or writes memory from the host first waits for
 // the stream (host_section).
 
+/// A gate of mtl5_vulkan_stream_hold: its event, and whether
+/// mtl5_vulkan_stream_release has finished setting it. Vulkan wants host
+/// access to an event externally synchronized, so the stream's wait()
+/// destroys the event only once the releasing thread is done with it.
+struct stream_gate {
+    VkEvent           event = VK_NULL_HANDLE;
+    std::atomic<bool> set{false};
+};
+
 struct stream_impl {
     std::unique_ptr<recorder> rec;
     std::vector<allocation*>  pending;   // freed by wait()
     // The gates' events, destroyed by wait(); each at a stable address,
-    // which mtl5_vulkan_stream_hold hands out (a VkEvent need not be a pointer).
-    std::vector<std::unique_ptr<VkEvent>> gates;
+    // which mtl5_vulkan_stream_hold hands out.
+    std::vector<std::unique_ptr<stream_gate>> gates;
     std::size_t               commands = 0;   // recorded, for tests
     int                       error    = 0;   // a failed submission at leave(), reported by wait()
     std::string               error_message;
@@ -1703,6 +1713,14 @@ int drain_locked(stream_impl& s, bool destroying = false) {
         try {
             fresh = std::make_unique<recorder>("stream::wait");
         } catch (const std::bad_alloc&) {
+            // No recorder to take the old one's place: it stays, with the
+            // frees and gates, for a later wait. Its work is waited for now
+            // all the same, since the caller may free the operands once this
+            // returns.
+            try {
+                (void)s.rec->wait();
+            } catch (...) {   // a message that could not be built
+            }
             return fail(vulkan_error, "stream::wait: out of host memory");
         }
         fresh->on_stream = true;
@@ -1725,7 +1743,15 @@ int drain_locked(stream_impl& s, bool destroying = false) {
             s.rec.reset();   // its destructor waits for anything still submitted
             for (allocation* a : s.pending) release(a);
             s.pending.clear();
-            for (const auto& e : s.gates) vkDestroyEvent(ctx().device, *e, nullptr);
+            for (auto& g : s.gates) {
+                // Its work is complete, so the event is set, though the
+                // releasing thread may still be inside vkSetEvent.
+                while (!g->set.load(std::memory_order_acquire) && !ctx().lost.load()) std::this_thread::yield();
+                if (g->set.load(std::memory_order_acquire))
+                    vkDestroyEvent(ctx().device, g->event, nullptr);
+                else
+                    (void)g.release();   // lost, and not yet released: the thread may still use it
+            }
             s.gates.clear();
             s.rec = std::move(fresh);
         }
@@ -3024,6 +3050,7 @@ void mtl5_vulkan_stream_destroy(void* stream) {
 int mtl5_vulkan_stream_ready(const void* stream) {
     const auto& s = *static_cast<const stream_impl*>(stream);
     std::lock_guard<std::mutex> lock(ctx().mutex);
+    if (ctx().lost.load()) return 1;   // an open command buffer is never submitted then
     const recorder& r = *s.rec;
     if (r.open) return 0;
     // Done only when each fence is signaled, or the device lost; a failed
@@ -3102,32 +3129,40 @@ void* mtl5_vulkan_stream_hold(void* stream) {
     auto& c = ctx();
     std::lock_guard<std::mutex> lock(c.mutex);
     if (c.lost.load()) { not_ready("mtl5_vulkan_stream_hold"); return nullptr; }
-    VkEvent* e = nullptr;
+    stream_gate* g = nullptr;
     try {
         s.gates.reserve(s.gates.size() + 1);
-        s.gates.push_back(std::make_unique<VkEvent>(VK_NULL_HANDLE));   // destroyed by the stream's wait
-        e = s.gates.back().get();
+        s.gates.push_back(std::make_unique<stream_gate>());   // destroyed by the stream's wait
+        g = s.gates.back().get();
     } catch (const std::bad_alloc&) {
         fail(vulkan_error, "mtl5_vulkan_stream_hold: out of host memory");
         return nullptr;
     }
     VkEventCreateInfo eci{VK_STRUCTURE_TYPE_EVENT_CREATE_INFO};
-    if (VkResult r = vkCreateEvent(c.device, &eci, nullptr, e); r != VK_SUCCESS) {
+    if (VkResult r = vkCreateEvent(c.device, &eci, nullptr, &g->event); r != VK_SUCCESS) {
         s.gates.pop_back();
         fail_vk(r, "mtl5_vulkan_stream_hold");
         return nullptr;
     }
-    if (s.rec->reserve(0) != 0) return nullptr;
-    vkCmdWaitEvents(s.rec->cb(), 1, e, VK_PIPELINE_STAGE_HOST_BIT,
+    // A gate that is not handed out is released by nobody: the stream's
+    // wait() then destroys its event at once.
+    const auto not_handed_out = [g] {
+        g->set.store(true, std::memory_order_release);
+        return nullptr;
+    };
+    if (s.rec->reserve(0) != 0) return not_handed_out();
+    vkCmdWaitEvents(s.rec->cb(), 1, &g->event, VK_PIPELINE_STAGE_HOST_BIT,
                     VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT, 0, nullptr, 0, nullptr, 0,
                     nullptr);
     full_barrier(s.rec->cb());
-    if (s.rec->submit() != 0) return nullptr;
-    return e;
+    if (s.rec->submit() != 0) return not_handed_out();
+    return g;
 }
 
 void mtl5_vulkan_stream_release(void* gate) {
-    vkSetEvent(ctx().device, *static_cast<VkEvent*>(gate));
+    auto& g = *static_cast<stream_gate*>(gate);
+    vkSetEvent(ctx().device, g.event);
+    g.set.store(true, std::memory_order_release);
 }
 
 void mtl5_vulkan_free(void* buf) {
