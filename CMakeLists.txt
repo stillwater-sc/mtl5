@@ -457,12 +457,21 @@ if(MTL5_WITH_BLAS OR MTL5_WITH_LAPACK)
     unset(MTL5_BLAS_HAS_MKL_THREADS CACHE)
     unset(MTL5_BLAS_HAS_BLIS_THREADS CACHE)
     unset(MTL5_BLAS_HAS_OPENBLAS_THREADS CACHE)
+    unset(MTL5_BLAS_IS_AOCL CACHE)
     check_cxx_source_compiles([[
         extern "C" int MKL_Set_Num_Threads_Local(int);
         int main() { return MKL_Set_Num_Threads_Local(0); }]] MTL5_BLAS_HAS_MKL_THREADS)
     check_cxx_source_compiles([[
         extern "C" void bli_thread_set_num_threads(long long);
         int main() { bli_thread_set_num_threads(1); return 0; }]] MTL5_BLAS_HAS_BLIS_THREADS)
+    # AMD's AOCL-BLAS is a BLIS (#1113): its thread control is BLIS's, and it
+    # is treated as BLIS. Only its own symbols tell it apart, for the message.
+    # The probe calls the symbol, so the link needs it; it is not run.
+    if(MTL5_BLAS_HAS_BLIS_THREADS)
+        check_cxx_source_compiles([[
+            extern "C" bool bli_aocl_enable_instruction_query(void);
+            int main() { return bli_aocl_enable_instruction_query() ? 0 : 1; }]] MTL5_BLAS_IS_AOCL)
+    endif()
     check_cxx_source_compiles([[
         extern "C" void openblas_set_num_threads(int);
         int main() { openblas_set_num_threads(1); return 0; }]] MTL5_BLAS_HAS_OPENBLAS_THREADS)
@@ -476,6 +485,13 @@ if(MTL5_WITH_BLAS OR MTL5_WITH_LAPACK)
     if(MTL5_BLAS_HAS_BLIS_THREADS AND NOT CMAKE_CROSSCOMPILING)
         include(CheckCXXSourceRuns)
         find_package(Threads REQUIRED)
+        # BLAS alone, where BLIS's thread control is: this program runs, and
+        # a LAPACK that needs a library found only on LD_LIBRARY_PATH would
+        # stop it loading. AOCL-LAPACK (libflame) needs its libaoclutils.so so
+        # (#1113); gcc's --as-needed on Ubuntu dropped it, clang's link kept it.
+        if(BLAS_LIBRARIES)
+            set(CMAKE_REQUIRED_LIBRARIES ${BLAS_LIBRARIES})
+        endif()
         list(APPEND CMAKE_REQUIRED_LIBRARIES Threads::Threads)
         unset(MTL5_BLAS_BLIS_THREAD_LOCAL CACHE)
         check_cxx_source_runs([[
@@ -505,11 +521,15 @@ if(MTL5_WITH_BLAS OR MTL5_WITH_LAPACK)
     if(MTL5_BLAS_VENDOR)
         string(TOUPPER "${MTL5_BLAS_VENDOR}" _vendor)
         target_compile_definitions(mtl5 INTERFACE MTL5_BLAS_VENDOR_${_vendor})
+        set(_blis_kind "")
+        if(MTL5_BLAS_IS_AOCL)
+            set(_blis_kind "AOCL-BLAS, ")
+        endif()
         if(MTL5_BLAS_VENDOR STREQUAL "blis" AND MTL5_BLAS_BLIS_PER_THREAD)
             target_compile_definitions(mtl5 INTERFACE MTL5_BLAS_BLIS_PER_THREAD)
-            message(STATUS "BLAS/LAPACK vendor: blis (per-thread control: capped in MTL5 regions)")
+            message(STATUS "BLAS/LAPACK vendor: blis (${_blis_kind}per-thread control: capped in MTL5 regions)")
         elseif(MTL5_BLAS_VENDOR STREQUAL "blis")
-            message(STATUS "BLAS/LAPACK vendor: blis (process-wide control: not capped in MTL5 regions)")
+            message(STATUS "BLAS/LAPACK vendor: blis (${_blis_kind}process-wide control: not capped in MTL5 regions)")
         else()
             message(STATUS "BLAS/LAPACK vendor: ${MTL5_BLAS_VENDOR}")
         endif()
