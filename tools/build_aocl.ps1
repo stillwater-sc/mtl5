@@ -45,6 +45,9 @@ $ProgressPreference = 'SilentlyContinue'
 function Invoke-Checked {
     param([string]$What, [scriptblock]$Block)
     Write-Host "=== $What"
+    # A command that never starts (not on PATH) sets no exit code, and
+    # LASTEXITCODE would keep an earlier step's 0: start from a failure.
+    $global:LASTEXITCODE = -1
     & $Block
     if ($LASTEXITCODE -ne 0) { Write-Host "build_aocl.ps1: $What failed ($LASTEXITCODE)"; exit 1 }
 }
@@ -69,7 +72,9 @@ $ompLib = Join-Path $vs "VC\Tools\Llvm\x64\lib\libomp.lib"
 $ompDll = Join-Path $llvm "libomp.dll"
 if (-not (Test-Path $ompLib) -or -not (Test-Path $ompDll)) { Write-Host "build_aocl.ps1: no libomp in $vs\VC\Tools\Llvm\x64"; exit 1 }
 $O = $ompLib -replace '\\', '/'
-if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) { Write-Host "build_aocl.ps1: no ninja on PATH"; exit 1 }
+foreach ($tool in 'cmake', 'ninja', 'git') {
+    if (-not (Get-Command $tool -ErrorAction SilentlyContinue)) { Write-Host "build_aocl.ps1: no $tool on PATH"; exit 1 }
+}
 
 New-Item -ItemType Directory -Force -Path $Prefix, $Work | Out-Null
 $Prefix = (Resolve-Path $Prefix).Path
