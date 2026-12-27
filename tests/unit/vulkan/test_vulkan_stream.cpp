@@ -93,17 +93,28 @@ TEST_CASE("vulkan: work behind a gate does not run until the gate opens (#1136)"
     using namespace stream_cases;
     stream_backend::require_device();
     // The other cases rely on the gate holding the stream's later work. A
-    // small product takes well under 200 ms, so a stream still not ready
-    // then is held, and its result is not yet written.
+    // small product takes well under 200 ms, so its result, in zero-filled
+    // shared memory, is still zero then if the gate holds it. The result is
+    // read through its mapping, which does not wait for the stream; ready()
+    // would not do, since it also counts the gate's own submission.
     const hmat HA = filled(32, 32, 111), HB = filled(32, 32, 112);
     const auto A = copy_to<dev>(HA), B = copy_to<dev>(HB);
-    fmat<dev>  C1(32, 32), C2(32, 32);
+    fmat<dev>  C1(32, 32);
+    fmat<shrd> C2(32, 32);
     mult(A, B, C1);
+    const volatile float* c2 = rt::address(C2.data());
+    REQUIRE(c2 != nullptr);
+    const auto written = [c2] {
+        std::size_t n = 0;
+        for (std::size_t i = 0; i < 32 * 32; ++i) n += c2[i] != 0.0f ? 1 : 0;
+        return n;
+    };
     strm s;
     {
         gate held(s);
         mult(A, B, C2, s);
         std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        CHECK(written() == 0);
         CHECK_FALSE(s.ready());
         CHECK_FALSE(held.fired());
         held.open();
