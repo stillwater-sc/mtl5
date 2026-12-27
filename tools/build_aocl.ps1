@@ -81,6 +81,13 @@ foreach ($repo in 'blis', 'aocl-utils', 'libflame') {
     if (-not (Test-Path $dir)) {
         Invoke-Checked "clone $repo $Version" { git clone --quiet --depth 1 --branch $Version "https://github.com/amd/$repo.git" $dir 2>&1 | Out-Null }
     }
+    # A checkout kept from an earlier run must be the release asked for, or
+    # the build would install another release under this one's name.
+    $head = (git -C $dir rev-parse HEAD 2>$null)
+    $want = (git -C $dir rev-parse --verify --quiet "refs/tags/$Version^{commit}" 2>$null)
+    if (-not $want -or $head -ne $want) {
+        Write-Host "build_aocl.ps1: $dir is not at tag $Version; remove it, or give -Work a new directory"; exit 1
+    }
 }
 $common = @("-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_C_COMPILER=clang-cl",
             "-DCMAKE_CXX_COMPILER=clang-cl", "-DCMAKE_INSTALL_PREFIX=$P")
@@ -97,24 +104,31 @@ Invoke-Checked "configure AOCL-Utils" { cmake -S (Join-Path $Work "aocl-utils") 
 Invoke-Checked "build AOCL-Utils" { cmake --build $u -j $Jobs }
 Invoke-Checked "install AOCL-Utils" { cmake --install $u }
 
-$utilsLib = Get-ChildItem (Join-Path $Prefix "lib") -Filter "*aoclutils*.lib" | Select-Object -First 1
+$utilsLib = Get-ChildItem (Join-Path $Prefix "lib") -Filter "libaoclutils.lib" | Select-Object -First 1
 if (-not $utilsLib) { Write-Host "build_aocl.ps1: no AOCL-Utils import library in $Prefix\lib"; exit 1 }
+$U = $utilsLib.FullName -replace '\\', '/'
 $f = Join-Path $Work "libflame\build-win"
 Invoke-Checked "configure AOCL-LAPACK" { cmake -S (Join-Path $Work "libflame") -B $f @common `
     -DENABLE_AMD_FLAGS=ON -DENABLE_AOCL_BLAS=ON -DAOCL_ROOT="$P" -DBUILD_SHARED_LIBS=ON `
     -DOpenMP_libomp_LIB="$O" `
     -DLIBAOCLUTILS_INCLUDE_PATH="$P/include" `
-    -DLIBAOCLUTILS_LIBRARY_PATH=($utilsLib.FullName -replace '\\', '/') -DCMAKE_INSTALL_LIBDIR=lib }
+    "-DLIBAOCLUTILS_LIBRARY_PATH=$U" -DCMAKE_INSTALL_LIBDIR=lib }
 Invoke-Checked "build AOCL-LAPACK" { cmake --build $f -j $Jobs }
 Invoke-Checked "install AOCL-LAPACK" { cmake --install $f }
 
 # AOCL-BLAS and AOCL-LAPACK install their DLLs in <prefix>\lib, beside the
 # import libraries. Copy them, and the OpenMP runtime, to <prefix>\bin, so that
 # directory on PATH is enough.
+# A copy that fails (a DLL held open by a running program) stops the script.
 $bin = Join-Path $Prefix "bin"
-New-Item -ItemType Directory -Force -Path $bin | Out-Null
-Get-ChildItem (Join-Path $Prefix "lib") -Filter "*.dll" | Copy-Item -Destination $bin -Force
-Copy-Item $ompDll $bin -Force
+try {
+    New-Item -ItemType Directory -Force -Path $bin -ErrorAction Stop | Out-Null
+    Get-ChildItem (Join-Path $Prefix "lib") -Filter "*.dll" -ErrorAction Stop |
+        Copy-Item -Destination $bin -Force -ErrorAction Stop
+    Copy-Item $ompDll $bin -Force -ErrorAction Stop
+} catch {
+    Write-Host "build_aocl.ps1: copying the DLLs to $bin failed: $_"; exit 1
+}
 Write-Host "AOCL $Version installed in $Prefix"
 Get-ChildItem (Join-Path $Prefix "lib"), (Join-Path $Prefix "bin") -ErrorAction SilentlyContinue |
     Where-Object Name -match '\.(lib|dll)$' | ForEach-Object { "  $($_.FullName)" }
