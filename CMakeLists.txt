@@ -373,6 +373,13 @@ endif()
 
 if(MTL5_WITH_BLAS)
     find_package(BLAS REQUIRED)
+    # A library given by hand on Windows (-DBLAS_LIBRARIES=C:\...\x.lib, as
+    # benchmarks/run_sweeps.ps1 does) keeps its backslashes, and the probes
+    # below write BLAS_LIBRARIES into a generated CMakeLists.txt, where "\U"
+    # is a syntax error (#1113). CMake paths use forward slashes.
+    if(WIN32)
+        string(REPLACE "\\" "/" BLAS_LIBRARIES "${BLAS_LIBRARIES}")
+    endif()
     target_compile_definitions(mtl5 INTERFACE MTL5_HAS_BLAS)
     target_link_libraries(mtl5 INTERFACE ${BLAS_LIBRARIES})
 endif()
@@ -435,6 +442,13 @@ endif()
 
 if(MTL5_WITH_LAPACK)
     find_package(LAPACK REQUIRED)
+    # A library given by hand on Windows (-DLAPACK_LIBRARIES=C:\...\x.lib, as
+    # benchmarks/run_sweeps.ps1 does) keeps its backslashes, and the probes
+    # below write LAPACK_LIBRARIES into a generated CMakeLists.txt, where "\U"
+    # is a syntax error (#1113). CMake paths use forward slashes.
+    if(WIN32)
+        string(REPLACE "\\" "/" LAPACK_LIBRARIES "${LAPACK_LIBRARIES}")
+    endif()
     target_compile_definitions(mtl5 INTERFACE MTL5_HAS_LAPACK)
     target_link_libraries(mtl5 INTERFACE ${LAPACK_LIBRARIES})
 endif()
