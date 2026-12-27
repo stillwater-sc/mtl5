@@ -60,7 +60,8 @@ with `BLA_VENDOR=AOCL` (single-threaded `libblis`) or `AOCL_mt` (OpenMP,
 `libblis-mt`), and `libflame` for LAPACK. AOCL-BLAS exports BLIS's per-thread
 control, so MTL5 treats it as BLIS 1.x: the configure log reads
 `BLAS/LAPACK vendor: blis (AOCL-BLAS, per-thread control: capped in MTL5 regions)`,
-and its threads follow `BLIS_NUM_THREADS`.
+and its threads follow `BLIS_NUM_THREADS`. `mtl::interface::blas_vendor()`
+returns `"aocl"`, so benchmark sidecars name it apart from upstream BLIS.
 
 On Linux, `tools/build_aocl.sh` builds AOCL from AMD's GitHub sources at a
 release tag (6.0.0 by default) and installs it under one prefix; the AOCL CI

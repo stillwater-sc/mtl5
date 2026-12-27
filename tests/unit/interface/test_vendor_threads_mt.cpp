@@ -53,7 +53,14 @@ TEST_CASE("interface: the detected BLAS vendor is reported consistently",
           "[interface][blas][threads]") {
     const std::string v = iface::blas_vendor();
     INFO("vendor: '" << v << "'");
-    REQUIRE((v.empty() || v == "mkl" || v == "blis" || v == "openblas"));
+    REQUIRE((v.empty() || v == "mkl" || v == "blis" || v == "aocl" || v == "openblas"));
+    // AOCL-BLAS is a BLIS (#1113): BLIS's handling, its own name.
+#if defined(MTL5_BLAS_VENDOR_BLIS) && defined(MTL5_BLAS_BLIS_AOCL)
+    REQUIRE(v == "aocl");
+#elif defined(MTL5_BLAS_VENDOR_BLIS)
+    REQUIRE(v == "blis");
+#endif
+    const bool blis = v == "blis" || v == "aocl";
     // BLIS is capped only where configure measured a per-thread setting
     // (BLIS 1.0+); BLIS 0.9's setting is process-wide.
 #if defined(MTL5_BLAS_BLIS_PER_THREAD)
@@ -61,7 +68,7 @@ TEST_CASE("interface: the detected BLAS vendor is reported consistently",
 #else
     constexpr bool blis_per_thread = false;
 #endif
-    REQUIRE(iface::blas_capped_in_region() == (v == "mkl" || (v == "blis" && blis_per_thread)));
+    REQUIRE(iface::blas_capped_in_region() == (v == "mkl" || (blis && blis_per_thread)));
     REQUIRE((v.empty() == (iface::blas_vendor_threads() == 0)));
 }
 
