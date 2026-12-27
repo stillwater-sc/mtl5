@@ -522,7 +522,10 @@ if(MTL5_WITH_BLAS OR MTL5_WITH_LAPACK)
         string(TOUPPER "${MTL5_BLAS_VENDOR}" _vendor)
         target_compile_definitions(mtl5 INTERFACE MTL5_BLAS_VENDOR_${_vendor})
         set(_blis_kind "")
-        if(MTL5_BLAS_IS_AOCL)
+        if(MTL5_BLAS_VENDOR STREQUAL "blis" AND MTL5_BLAS_IS_AOCL)
+            # The name only (#1113): AOCL-BLAS is handled as BLIS in every other
+            # way, but a result must say which library it measured.
+            target_compile_definitions(mtl5 INTERFACE MTL5_BLAS_BLIS_AOCL)
             set(_blis_kind "AOCL-BLAS, ")
         endif()
         if(MTL5_BLAS_VENDOR STREQUAL "blis" AND MTL5_BLAS_BLIS_PER_THREAD)

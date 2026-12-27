@@ -55,10 +55,14 @@ int openblas_get_num_threads(void);
 
 namespace mtl::interface {
 
-/// The BLAS/LAPACK vendor CMake detected: "mkl", "blis", "openblas" or "".
+/// The BLAS/LAPACK vendor CMake detected: "mkl", "blis", "aocl", "openblas"
+/// or "". "aocl" is AMD's AOCL-BLAS, a BLIS that is handled as BLIS in every
+/// other way here (MTL5_BLAS_VENDOR_BLIS); only its name differs (#1113).
 constexpr const char* blas_vendor() noexcept {
 #if defined(MTL5_BLAS_VENDOR_MKL)
     return "mkl";
+#elif defined(MTL5_BLAS_VENDOR_BLIS) && defined(MTL5_BLAS_BLIS_AOCL)
+    return "aocl";
 #elif defined(MTL5_BLAS_VENDOR_BLIS)
     return "blis";
 #elif defined(MTL5_BLAS_VENDOR_OPENBLAS)
