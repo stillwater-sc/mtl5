@@ -104,6 +104,7 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 - **AOCL on Windows** (part of issue 1113).
   - **`tools/build_aocl.ps1`** builds AOCL-BLAS, AOCL-Utils and AOCL-LAPACK from AMD's GitHub sources at a release tag (6.0.0 by default), as `tools/build_aocl.sh` does on Linux, with Visual Studio's clang-cl and Ninja (AOCL-BLAS's CMake build supports only clang-cl on Windows). OpenMP threads come from Visual Studio's LLVM `libomp`, since both libraries default to a standalone LLVM's. The DLLs are copied to `<prefix>\bin`.
   - **`benchmarks/run_sweeps.ps1` has an `aocl` variant**, the vendor build on a Ryzen, next to `openblas` and `mkl`.
+  - **`benchmarks/run_sweeps.sh` has one too**, for Linux and WSL: `BENCH_VARIANTS` selects the variants (the default set is unchanged; `aocl` runs only when named), `AOCL_ROOT` locates AOCL (default `$HOME/aocl/install`), and `OPENBLAS_ROOT` points the `openblas` variant at a given install in place of the system's.
   - **Tested** on a Ryzen 9 8945HS: configure reports AOCL-BLAS with per-thread control, and all 346 unit tests pass with MSVC.
   - **Measured** against OpenBLAS on the Ryzen 9, single-threaded, at ed5a2ac (`benchmarks/data/ryzen-9-8945hs-aocl/`, a section of the Ryzen 9 page). AOCL is faster for GEMM up to N = 945, the triangular solves, LU and Cholesky (about 1.2 times); OpenBLAS for QR (1.5 to 2.1 times), the symmetric eigensolver and the level-2 updates.
 
