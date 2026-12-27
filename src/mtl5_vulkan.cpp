@@ -3250,7 +3250,15 @@ void mtl5_vulkan_stream_release(void* gate) {
     VkSemaphoreSignalInfoKHR ssi{VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO_KHR};
     ssi.semaphore = g.semaphore;
     ssi.value     = 1;
-    (void)ctx().signal_semaphore(ctx().device, &ssi);
+    // Unsignaled, the submission that waits for it never completes, and the
+    // stream's wait would hang: as for a GPU wait that cannot be established
+    // (wait_fence_locked), abort with the reason. Only tests make gates.
+    if (const VkResult r = ctx().signal_semaphore(ctx().device, &ssi); r != VK_SUCCESS) {
+        std::fprintf(stderr, "MTL5 Vulkan backend: mtl5_vulkan_stream_release: vkSignalSemaphoreKHR failed (VkResult %d); "
+                             "aborting rather than leave the stream's work waiting forever\n",
+                     static_cast<int>(r));
+        std::abort();
+    }
     g.set.store(true, std::memory_order_release);
 #else
     (void)gate;
