@@ -214,6 +214,18 @@ foreach ($v in $VariantList) {
     Write-Host "== build $v"
     if ((Invoke-Native 'cmake' $cfg (Join-Path $Logs "$v.configure")) -ne 0) {
         if ($v -eq 'blas') {
+            # Since issue 1203 the blas build also takes Highway, which can fail
+            # on its own (no network to fetch it). Configure with the BLAS flags
+            # alone: if that works, BLAS is there and the failure is a real one.
+            if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+            $blasOnly = @('-S', $RepoRoot, '-B', $dir, '-DCMAKE_BUILD_TYPE=Release', '-DMTL5_BUILD_BENCHMARKS=ON',
+                          '-DMTL5_BUILD_TESTS=OFF', '-DMTL5_BUILD_EXAMPLES=OFF', '-DMTL5_WITH_BLAS=ON', '-DMTL5_WITH_LAPACK=ON')
+            $blasFound = (Invoke-Native 'cmake' $blasOnly (Join-Path $Logs "$v.configure-blas-only")) -eq 0
+            if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+            if ($blasFound) {
+                Write-Host "   configure FAILED, though BLAS/LAPACK was found: the SIMD flags (see $Logs\$v.configure.err.log)"
+                $Skipped += "${v}: configure failed"; $Failed = 1; continue
+            }
             Write-Host "   skipped: no BLAS/LAPACK found (see logs\$v.configure.err.log)"
             $Skipped += "${v}: no BLAS/LAPACK found"; continue
         }

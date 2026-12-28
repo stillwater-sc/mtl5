@@ -284,6 +284,19 @@ for v in "${VARIANT_LIST[@]}"; do
            -DMTL5_BUILD_TESTS=OFF -DMTL5_BUILD_EXAMPLES=OFF ${extra[@]+"${extra[@]}"} \
            > "$OUT/logs/$v.configure.log" 2>&1; then
         if [ "$v" = blas ]; then
+            # Since issue 1203 the blas build also takes Highway, which can fail
+            # on its own (no network to fetch it). Configure with the BLAS flags
+            # alone: if that works, BLAS is there and the failure is a real one.
+            rm -rf "$dir"
+            if cmake -S "$ROOT" -B "$dir" -DCMAKE_BUILD_TYPE=Release -DMTL5_BUILD_BENCHMARKS=ON \
+                   -DMTL5_BUILD_TESTS=OFF -DMTL5_BUILD_EXAMPLES=OFF \
+                   -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON \
+                   > "$OUT/logs/$v.configure-blas-only.log" 2>&1; then
+                rm -rf "$dir"
+                echo "   configure FAILED, though BLAS/LAPACK was found: the SIMD flags (see $OUT/logs/$v.configure.log)" >&2
+                SKIPPED+=("$v: configure failed"); failed=1; continue
+            fi
+            rm -rf "$dir"
             echo "   skipped: no BLAS/LAPACK found (see logs/$v.configure.log)"
             SKIPPED+=("$v: no BLAS/LAPACK found")
             continue
