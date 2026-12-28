@@ -297,7 +297,15 @@ for v in "${VARIANT_LIST[@]}"; do
                 SKIPPED+=("$v: configure failed"); failed=1; continue
             fi
             rm -rf "$dir"
-            echo "   skipped: no BLAS/LAPACK found (see logs/$v.configure.log)"
+            # Skip only when CMake says BLAS or LAPACK is missing: FindBLAS and
+            # FindLAPACK's "Could NOT find", or older CMake's "A required library
+            # with ... API not found". Any other failure (a full disk, say) is one.
+            if ! grep -Eq "Could NOT find (BLAS|LAPACK)|required library with (BLAS|LAPACK) API not found" \
+                    "$OUT/logs/$v.configure-blas-only.log"; then
+                echo "   configure FAILED, and not for a missing BLAS/LAPACK (see $OUT/logs/$v.configure-blas-only.log)" >&2
+                SKIPPED+=("$v: configure failed"); failed=1; continue
+            fi
+            echo "   skipped: no BLAS/LAPACK found (see logs/$v.configure-blas-only.log)"
             SKIPPED+=("$v: no BLAS/LAPACK found")
             continue
         fi

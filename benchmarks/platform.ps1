@@ -226,7 +226,18 @@ foreach ($v in $VariantList) {
                 Write-Host "   configure FAILED, though BLAS/LAPACK was found: the SIMD flags (see $Logs\$v.configure.err.log)"
                 $Skipped += "${v}: configure failed"; $Failed = 1; continue
             }
-            Write-Host "   skipped: no BLAS/LAPACK found (see logs\$v.configure.err.log)"
+            # Skip only when CMake says BLAS or LAPACK is missing (FindBLAS and
+            # FindLAPACK's "Could NOT find", or older CMake's "A required library
+            # with ... API not found"). Any other failure (a full disk, say) is one.
+            $blasLogs = @("$v.configure-blas-only.out.log", "$v.configure-blas-only.err.log") |
+                ForEach-Object { Join-Path $Logs $_ } | Where-Object { Test-Path $_ }
+            $missing = $blasLogs -and (Select-String -Path $blasLogs -Quiet -Pattern `
+                'Could NOT find (BLAS|LAPACK)|required library with (BLAS|LAPACK) API not found')
+            if (-not $missing) {
+                Write-Host "   configure FAILED, and not for a missing BLAS/LAPACK (see $Logs\$v.configure-blas-only.err.log)"
+                $Skipped += "${v}: configure failed"; $Failed = 1; continue
+            }
+            Write-Host "   skipped: no BLAS/LAPACK found (see logs\$v.configure-blas-only.err.log)"
             $Skipped += "${v}: no BLAS/LAPACK found"; continue
         }
         Write-Host "   configure FAILED (see $Logs\$v.configure.err.log)"
