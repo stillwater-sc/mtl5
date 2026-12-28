@@ -219,6 +219,11 @@ Write-Host "Data -> $DataDir"
 Write-Host "=== building all variants (nothing is measured yet) ===`n"
 
 $Built = @()
+# Every vendor variant gets native-fast's SIMD flags, without the native GEMM
+# (#1203). Level 1 never calls BLAS (#773), so without Highway a vendor build's
+# dot/axpy/nrm2/scal rows time MTL5's scalar fallback. Levels 2 and 3 still go
+# to the vendor: only MTL5_NATIVE_FAST_GEMM routes them to MTL5's kernels.
+$VendorSimd = @("-DMTL5_WITH_HIGHWAY=ON", "-DMTL5_NATIVE_ARCH=ON")
 foreach ($v in $Variants) {
     switch ($v) {
         "native" {
@@ -240,9 +245,9 @@ foreach ($v in $Variants) {
             # The official mingw build bundles LAPACK, so libopenblas.lib resolves
             # both BLAS and the Fortran LAPACK symbols; put its DLL on PATH.
             $env:PATH = "$obBin;$env:PATH"
-            $Built += [pscustomobject]@{ Label = "openblas"; Exe = (Build-Variant "build-openblas" @(
+            $Built += [pscustomobject]@{ Label = "openblas"; Exe = (Build-Variant "build-openblas" ($VendorSimd + @(
                 "-DMTL5_WITH_BLAS=ON", "-DMTL5_WITH_LAPACK=ON",
-                "-DBLAS_LIBRARIES=$obLib", "-DLAPACK_LIBRARIES=$obLib")) }
+                "-DBLAS_LIBRARIES=$obLib", "-DLAPACK_LIBRARIES=$obLib"))) }
         }
         "mkl" {
             $mklLib = Join-Path $MklRoot "lib\mkl_rt.lib"
@@ -257,9 +262,9 @@ foreach ($v in $Variants) {
             # exports the Fortran BLAS/LAPACK symbols MTL5 needs), and put its
             # DLL dir on PATH so the benchmark resolves it at runtime.
             $env:PATH = "$mklBin;$env:PATH"
-            $Built += [pscustomobject]@{ Label = "mkl"; Exe = (Build-Variant "build-mkl" @(
+            $Built += [pscustomobject]@{ Label = "mkl"; Exe = (Build-Variant "build-mkl" ($VendorSimd + @(
                 "-DMTL5_WITH_BLAS=ON", "-DMTL5_WITH_LAPACK=ON",
-                "-DBLAS_LIBRARIES=$mklLib", "-DLAPACK_LIBRARIES=$mklLib")) }
+                "-DBLAS_LIBRARIES=$mklLib", "-DLAPACK_LIBRARIES=$mklLib"))) }
         }
         "aocl" {
             $blisLib  = Join-Path $AoclRoot "lib\AOCL-LibBlis-Win-MT-dll.lib"
@@ -273,9 +278,9 @@ foreach ($v in $Variants) {
             # of BLIS's per-thread thread control against them (#640, #1113).
             # BLIS_NUM_THREADS=1 in Invoke-Pinned keeps the runs single-threaded.
             $env:PATH = "$aoclBin;$env:PATH"
-            $Built += [pscustomobject]@{ Label = "aocl"; Exe = (Build-Variant "build-aocl" @(
+            $Built += [pscustomobject]@{ Label = "aocl"; Exe = (Build-Variant "build-aocl" ($VendorSimd + @(
                 "-DMTL5_WITH_BLAS=ON", "-DMTL5_WITH_LAPACK=ON",
-                "-DBLAS_LIBRARIES=$blisLib", "-DLAPACK_LIBRARIES=$flameLib;$blisLib")) }
+                "-DBLAS_LIBRARIES=$blisLib", "-DLAPACK_LIBRARIES=$flameLib;$blisLib"))) }
         }
         default { Write-Warning "unknown variant '$v', skipping" }
     }

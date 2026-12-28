@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import cpu_page  # noqa: E402
 
 GEMM = ("blas3", "gemm", "f64")
+DOT = ("blas1", "dot", "f64")
 LU = ("factor", "lu", "f64")
 
 
@@ -108,6 +109,29 @@ class CpuPage(unittest.TestCase):
         write_session(self.data, "i7-12700k", "20260101T000000Z", 8, 10.0)
         self.ryzen_session(lu_all_cores=9.0, os_name="Linux")
         self.assertNotIn("lapack-thread-scaling.md", self.page())
+
+    def dot_session(self, machine, threads, backend):
+        for label in cpu_page.VARIANTS:
+            for t in (1, threads):
+                write_run(self.data, machine, "20260101T000000Z", label, t,
+                          {GEMM: 5.0 * t, DOT: 1.0 * t}, sidecar={"simd_backend": backend})
+
+    def test_scalar_blas_level1_note(self):
+        """Issue 1203: a blas build with simd_backend=scalar gets a note under dot,
+        naming only the machines whose blas runs were scalar."""
+        self.dot_session("i7-12700k", 8, "scalar")
+        self.dot_session("mac-mini-m2", 8, "highway")
+        page = self.page()
+        dot = page[page.index("## dot, f64"):]
+        note = next(l for l in dot.splitlines() if "simd_backend=scalar" in l)
+        self.assertIn("**blas on i7-12700k:**", note)
+        self.assertNotIn("mac-mini-m2", note)
+        gemm = page[page.index("## gemm, f64"):page.index("## dot, f64")]
+        self.assertNotIn("simd_backend=scalar", gemm)
+
+    def test_no_scalar_blas_note_with_simd(self):
+        self.dot_session("i7-12700k", 8, "highway")
+        self.assertNotIn("simd_backend=scalar", self.page())
 
     def test_newest_medium_session_with_every_variant(self):
         write_session(self.data, "i7-12700k", "20260101T000000Z", 8, 10.0)

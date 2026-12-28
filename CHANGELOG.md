@@ -187,6 +187,11 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Fixed
 
+- **Benchmarks: the vendor builds' level-1 rows time MTL5's SIMD loops, not its scalar fallback** (issue 1203).
+  - **The cause:** since #773 a BLAS build runs `dot`, `axpy`, `nrm2` and `scal` through MTL5's own loops, but `run_sweeps.sh`, `run_sweeps.ps1`, `platform.sh` and `platform.ps1` built the vendor variants without Highway. Their sidecars say `simd_backend=scalar`, and their level-1 rows timed the scalar loop, the same in every vendor build.
+  - **The change:** the vendor variants (`openblas`, `blis`, `mkl`, `aocl`, and the platform harness's `blas`) get each script's `native-fast` SIMD flags, Highway and the arch flags, without `MTL5_NATIVE_FAST_GEMM`, so levels 2 and 3 still call the vendor.
+  - **The published pages:** `cpu_page.py` notes under `dot` the machines whose `blas` session was scalar; that is all five on `unified-memory-cpus.md` until they are measured again.
+
 - **Windows: a BLAS or LAPACK given by its path no longer breaks configure** (part of issue 1113). A library given as `-DBLAS_LIBRARIES=C:\...\x.lib`, as `benchmarks/run_sweeps.ps1` gives every vendor, kept its backslashes, and the configure probes (since `gemmt`'s, #660) write it into a generated CMakeLists.txt, where `\U` is a syntax error (seen with CMake 4.4). `BLAS_LIBRARIES` and `LAPACK_LIBRARIES` now take forward slashes on Windows, after FindLAPACK too, which sets `BLAS_LIBRARIES` from the cache again.
 
 - **mtl5_bench capability card:** even-count medians now average the two middle values; cards written before this fix overstate them (issue 1011).

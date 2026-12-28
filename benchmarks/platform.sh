@@ -64,7 +64,7 @@
 #                                in every sidecar as clock_policy= (the machine
 #                                profiles in benchmarks/machines/*-platform.sh
 #                                set it)
-#   --arch FLAGS                 the native-fast build's arch flags in place of
+#   --arch FLAGS                 the native-fast and blas builds' arch flags in place of
 #                                -march=native (MTL5_NATIVE_ARCH_FLAGS), for a
 #                                compiler that under-detects the host: GCC 13
 #                                resolves -march=native to baseline Armv8.0-a on
@@ -225,25 +225,36 @@ fi
 has_sve=0
 grep -qw sve /proc/cpuinfo 2>/dev/null && has_sve=1
 
+simd_flags() {   # variant -> Highway and the arch flags, one per line
+    printf '%s\n' -DMTL5_WITH_HIGHWAY=ON
+    if [ -n "$ARCH" ]; then
+        echo "  $1: arch flags '$ARCH' (--arch), not -march=native." >&2
+        printf '%s\n' -DMTL5_NATIVE_ARCH=ON "-DMTL5_NATIVE_ARCH_FLAGS=$ARCH"
+    elif [ "$has_sve" -eq 1 ]; then
+        echo "  $1: SVE hardware -- not using -march=native, which demotes" >&2
+        echo "  the SIMD batch to one lane with GCC (#720); baseline NEON instead." >&2
+    elif [ "$(uname -s)" = Darwin ]; then
+        echo "  $1: macOS -- baseline target, no -march=native." >&2
+    else
+        echo -DMTL5_NATIVE_ARCH=ON
+    fi
+}
+
 variant_flags() {   # variant -> cmake args on stdout, one per line
     case "$1" in
         native) ;;
         native-fast)
-            printf '%s\n' -DMTL5_WITH_HIGHWAY=ON -DMTL5_NATIVE_FAST_GEMM=ON
-            if [ -n "$ARCH" ]; then
-                echo "  native-fast: arch flags '$ARCH' (--arch), not -march=native." >&2
-                printf '%s\n' -DMTL5_NATIVE_ARCH=ON "-DMTL5_NATIVE_ARCH_FLAGS=$ARCH"
-            elif [ "$has_sve" -eq 1 ]; then
-                echo "  native-fast: SVE hardware -- not using -march=native, which demotes" >&2
-                echo "  the SIMD batch to one lane with GCC (#720); baseline NEON instead." >&2
-            elif [ "$(uname -s)" = Darwin ]; then
-                echo "  native-fast: macOS -- baseline target, no -march=native." >&2
-            else
-                echo -DMTL5_NATIVE_ARCH=ON
-            fi ;;
+            simd_flags native-fast
+            printf '%s\n' -DMTL5_NATIVE_FAST_GEMM=ON ;;
         # The direct-solver reference entries (CHOLMOD, MKL PARDISO, #810) run
-        # here, each where its library is found; elsewhere they are listed as skipped.
-        blas) printf '%s\n' -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON -DMTL5_BENCH_REFERENCES=ON ;;
+        # here, each where its library is found; elsewhere they are listed as
+        # skipped. native-fast's SIMD flags too, without the native GEMM
+        # (#1203): level 1 never calls BLAS (#773), so without them the blas
+        # card's dot/axpy/nrm2/scal rows time MTL5's scalar fallback. Levels 2
+        # and 3 still go to BLAS.
+        blas)
+            simd_flags blas
+            printf '%s\n' -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON -DMTL5_BENCH_REFERENCES=ON ;;
         # A device variant's host rows should be the best host library on the
         # machine, so it also links BLAS/LAPACK; the build loop retries without
         # them where none is found.

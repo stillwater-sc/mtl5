@@ -13,7 +13,8 @@ The PowerShell counterpart of benchmarks/platform.sh, and the same contract:
        native       generic C++
        native-fast  Highway SIMD + MTL5's blocked GEMM (MSVC has no
                     -march=native; the Highway baseline target is used)
-       blas         system BLAS/LAPACK, if CMake finds one (else skipped)
+       blas         system BLAS/LAPACK, if CMake finds one (else skipped),
+                    with Highway SIMD for MTL5's own level-1 loops
   3. preflight again, after the builds.
   4. Runs every variant at every thread count, writing <variant>-t<T>.json with
      its .sysinfo (machine state appended) and <variant>-t<T>.md (the card), and
@@ -206,7 +207,10 @@ foreach ($v in $VariantList) {
     if ($v -eq 'native-fast') { $cfg += @('-DMTL5_WITH_HIGHWAY=ON', '-DMTL5_NATIVE_FAST_GEMM=ON') }
     # The direct-solver reference entries (#810): CHOLMOD where found; PARDISO is
     # loaded only on Linux and macOS, so on Windows it is listed as skipped.
-    if ($v -eq 'blas')        { $cfg += @('-DMTL5_WITH_BLAS=ON', '-DMTL5_WITH_LAPACK=ON', '-DMTL5_BENCH_REFERENCES=ON') }
+    # Highway as in native-fast, without the native GEMM (#1203): level 1 never
+    # calls BLAS (#773), so without it the blas card's dot/axpy/nrm2/scal rows
+    # time MTL5's scalar fallback. Levels 2 and 3 still go to BLAS.
+    if ($v -eq 'blas')        { $cfg += @('-DMTL5_WITH_HIGHWAY=ON', '-DMTL5_WITH_BLAS=ON', '-DMTL5_WITH_LAPACK=ON', '-DMTL5_BENCH_REFERENCES=ON') }
     Write-Host "== build $v"
     if ((Invoke-Native 'cmake' $cfg (Join-Path $Logs "$v.configure")) -ne 0) {
         if ($v -eq 'blas') {
