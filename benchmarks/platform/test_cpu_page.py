@@ -131,7 +131,10 @@ class CpuPage(unittest.TestCase):
 
     def test_no_scalar_blas_note_with_simd(self):
         self.dot_session("i7-12700k", 8, "highway")
-        self.assertNotIn("simd_backend=scalar", self.page())
+        self.dot_session("mac-mini-m2", 8, "highway")
+        page = self.page()
+        self.assertIn("## dot, f64", page)
+        self.assertNotIn("simd_backend=scalar", page)
 
     def test_newest_medium_session_with_every_variant(self):
         write_session(self.data, "i7-12700k", "20260101T000000Z", 8, 10.0)
