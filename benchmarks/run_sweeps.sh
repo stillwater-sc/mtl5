@@ -38,6 +38,10 @@
 # path: -DMTL5_NATIVE_FAST_GEMM + Highway + -march=native, no external BLAS),
 # openblas, blis (BLA_VENDOR=FLAME, if a BLIS BLAS is found), mkl (if oneAPI
 # is present), and aocl (BLA_VENDOR=AOCL_mt, AOCL-BLAS and AOCL-LAPACK, #1113).
+# The vendor variants are built with native-fast's SIMD flags too (Highway and
+# -march=native, VENDOR_SIMD below), without the native GEMM: level 1 never
+# calls BLAS (#773), so without them a vendor build's dot/axpy/nrm2/scal rows
+# time MTL5's scalar fallback (#1203). The sidecars record simd_backend=.
 #
 # Example (P-core 4, GEMM/GEMV/L1 gate only):
 #   OUTDIR=benchmarks/data/i7-12700k BENCH_CPU=4 BENCH_SUITES=blas \
@@ -158,6 +162,12 @@ run_variant() {
 echo "=== building all variants (nothing is measured yet) ==="
 LABELS=(); DIRS=(); ENVS=(); MKL_ARM=-1
 
+# Every vendor variant gets these (#1203). A BLAS build runs level 1 through
+# MTL5's own loops (#773); with these they use Highway at the host's width, as
+# in native-fast. Levels 2 and 3 still go to the vendor: only
+# MTL5_NATIVE_FAST_GEMM routes them to MTL5's kernels.
+VENDOR_SIMD=(-DMTL5_WITH_HIGHWAY=ON -DMTL5_NATIVE_ARCH=ON)
+
 if want native; then
     configure_build build-native
     LABELS+=(native); DIRS+=(build-native); ENVS+=("")
@@ -173,11 +183,11 @@ if want openblas; then
     if [[ -n "${OPENBLAS_ROOT:-}" ]]; then
         ob="$OPENBLAS_ROOT/lib/libopenblas.so"
         [[ -f "$ob" ]] || { echo "OPENBLAS_ROOT: no $ob" >&2; exit 2; }
-        configure_build build-openblas -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON \
+        configure_build build-openblas "${VENDOR_SIMD[@]}" -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON \
             -DBLAS_LIBRARIES="$ob" -DLAPACK_LIBRARIES="$ob"
         ENVS+=("LD_LIBRARY_PATH=$OPENBLAS_ROOT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}")
     else
-        configure_build build-openblas -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON
+        configure_build build-openblas "${VENDOR_SIMD[@]}" -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON
         ENVS+=("")
     fi
     LABELS+=(openblas); DIRS+=(build-openblas)
@@ -192,7 +202,7 @@ if ! want blis; then
 elif cmake -B build-blis-probe -DMTL5_BUILD_BENCHMARKS=ON -DCMAKE_BUILD_TYPE=Release \
         -DMTL5_WITH_BLAS=ON -DBLA_VENDOR=FLAME >/dev/null 2>&1; then
     rm -rf build-blis-probe
-    configure_build build-blis -DMTL5_WITH_BLAS=ON -DBLA_VENDOR=FLAME
+    configure_build build-blis "${VENDOR_SIMD[@]}" -DMTL5_WITH_BLAS=ON -DBLA_VENDOR=FLAME
     LABELS+=(blis); DIRS+=(build-blis); ENVS+=("")
 else
     rm -rf build-blis-probe
@@ -212,7 +222,7 @@ elif [[ -f "$MKL_SETVARS" ]]; then
       # shellcheck disable=SC1090
       source "$MKL_SETVARS" >/dev/null 2>&1 || true
       set -u -e
-      configure_build build-mkl -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON \
+      configure_build build-mkl "${VENDOR_SIMD[@]}" -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON \
                       -DBLA_VENDOR=Intel10_64lp )
     LABELS+=(mkl); DIRS+=(build-mkl); ENVS+=("")
     MKL_ARM=$(( ${#LABELS[@]} - 1 ))
@@ -229,7 +239,7 @@ if want aocl; then
           -f "$AOCL_ROOT/lib/libaoclutils.so" ]]; then
         aenv="LD_LIBRARY_PATH=$AOCL_ROOT/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
         LD_LIBRARY_PATH="${aenv#LD_LIBRARY_PATH=}" configure_build build-aocl \
-            -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON -DBLA_VENDOR=AOCL_mt \
+            "${VENDOR_SIMD[@]}" -DMTL5_WITH_BLAS=ON -DMTL5_WITH_LAPACK=ON -DBLA_VENDOR=AOCL_mt \
             -DCMAKE_PREFIX_PATH="$AOCL_ROOT"
         LABELS+=(aocl); DIRS+=(build-aocl); ENVS+=("$aenv")
     else

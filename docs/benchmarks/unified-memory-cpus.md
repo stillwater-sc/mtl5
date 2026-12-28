@@ -131,6 +131,8 @@ Problem: `n=4096`.
 
 Problem: `n=8388608`.
 
+- **blas on i7-12700k, ryzen-9-8945hs, mac-mini-m2, jetson-orin, arduino-ventuno-q:** MTL5's own scalar loop, not the BLAS library. A BLAS build runs level 1 through MTL5's loops (issue 773), and these sessions' blas builds had no SIMD backend (`simd_backend=scalar`). platform.sh builds the blas variant with Highway since issue 1203.
+
 ## LU, f64
 
 | machine | native, 1 thread | native-fast, 1 thread | blas, 1 thread | native, all cores | native-fast, all cores | blas, all cores |

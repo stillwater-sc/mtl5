@@ -20,6 +20,14 @@ backend:
 | `blis`     | `-DMTL5_WITH_BLAS=ON -DBLA_VENDOR=FLAME` | BLIS (BLAS-only; `libblis`) |
 | `mkl`      | `… -DBLA_VENDOR=Intel10_64lp` (oneAPI sourced) | Intel MKL |
 
+The vendor builds (`openblas`, `blis`, `mkl`, `aocl`) also get `native-fast`'s
+SIMD flags, `-DMTL5_WITH_HIGHWAY=ON -DMTL5_NATIVE_ARCH=ON`, but not
+`MTL5_NATIVE_FAST_GEMM`, so levels 2 and 3 still go to the vendor. Level 1
+(`dot`, `axpy`, `nrm2`, `scal`) never calls BLAS (#773): it is MTL5's own loop
+in every build, and without Highway a vendor build's level-1 rows time MTL5's
+scalar fallback. Sessions published before #1203 were built that way; their
+sidecars say `simd_backend=scalar`.
+
 BLIS is selected through CMake's `FindBLAS` `BLA_VENDOR=FLAME` and requires a
 BLIS BLAS on the system (e.g. `apt install libblis-dev`, or build BLIS and point
 CMake at it). It is a **BLAS-only** library, so the `blis` variant runs the BLAS
@@ -130,7 +138,9 @@ benchmarks/platform.sh                # Windows: .\benchmarks\platform.ps1
    - `native`;
    - `native-fast` (Highway and the blocked GEMM, with `-march=native` except
      on SVE hardware (#720) and macOS);
-   - `blas` (if CMake finds a system BLAS/LAPACK; skipped otherwise). It is
+   - `blas` (if CMake finds a system BLAS/LAPACK; skipped otherwise), with
+     `native-fast`'s Highway and arch flags for MTL5's own level-1 loops (#1203)
+     but not the blocked GEMM. It is
      configured with `-DMTL5_BENCH_REFERENCES=ON`, which adds the CHOLMOD and
      MKL PARDISO reference entries for the direct solvers (#810); see
      [Direct-solver references](#direct-solver-references).

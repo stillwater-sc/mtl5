@@ -13,7 +13,8 @@ The PowerShell counterpart of benchmarks/platform.sh, and the same contract:
        native       generic C++
        native-fast  Highway SIMD + MTL5's blocked GEMM (MSVC has no
                     -march=native; the Highway baseline target is used)
-       blas         system BLAS/LAPACK, if CMake finds one (else skipped)
+       blas         system BLAS/LAPACK, if CMake finds one (else skipped),
+                    with Highway SIMD for MTL5's own level-1 loops
   3. preflight again, after the builds.
   4. Runs every variant at every thread count, writing <variant>-t<T>.json with
      its .sysinfo (machine state appended) and <variant>-t<T>.md (the card), and
@@ -206,11 +207,37 @@ foreach ($v in $VariantList) {
     if ($v -eq 'native-fast') { $cfg += @('-DMTL5_WITH_HIGHWAY=ON', '-DMTL5_NATIVE_FAST_GEMM=ON') }
     # The direct-solver reference entries (#810): CHOLMOD where found; PARDISO is
     # loaded only on Linux and macOS, so on Windows it is listed as skipped.
-    if ($v -eq 'blas')        { $cfg += @('-DMTL5_WITH_BLAS=ON', '-DMTL5_WITH_LAPACK=ON', '-DMTL5_BENCH_REFERENCES=ON') }
+    # Highway as in native-fast, without the native GEMM (#1203): level 1 never
+    # calls BLAS (#773), so without it the blas card's dot/axpy/nrm2/scal rows
+    # time MTL5's scalar fallback. Levels 2 and 3 still go to BLAS.
+    if ($v -eq 'blas')        { $cfg += @('-DMTL5_WITH_HIGHWAY=ON', '-DMTL5_WITH_BLAS=ON', '-DMTL5_WITH_LAPACK=ON', '-DMTL5_BENCH_REFERENCES=ON') }
     Write-Host "== build $v"
     if ((Invoke-Native 'cmake' $cfg (Join-Path $Logs "$v.configure")) -ne 0) {
         if ($v -eq 'blas') {
-            Write-Host "   skipped: no BLAS/LAPACK found (see logs\$v.configure.err.log)"
+            # Since issue 1203 the blas build also takes Highway, which can fail
+            # on its own (no network to fetch it). Configure with the BLAS flags
+            # alone: if that works, BLAS is there and the failure is a real one.
+            if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+            $blasOnly = @('-S', $RepoRoot, '-B', $dir, '-DCMAKE_BUILD_TYPE=Release', '-DMTL5_BUILD_BENCHMARKS=ON',
+                          '-DMTL5_BUILD_TESTS=OFF', '-DMTL5_BUILD_EXAMPLES=OFF', '-DMTL5_WITH_BLAS=ON', '-DMTL5_WITH_LAPACK=ON')
+            $blasFound = (Invoke-Native 'cmake' $blasOnly (Join-Path $Logs "$v.configure-blas-only")) -eq 0
+            if (Test-Path $dir) { Remove-Item -Recurse -Force $dir }
+            if ($blasFound) {
+                Write-Host "   configure FAILED, though BLAS/LAPACK was found: the SIMD flags (see $Logs\$v.configure.err.log)"
+                $Skipped += "${v}: configure failed"; $Failed = 1; continue
+            }
+            # Skip only when CMake says BLAS or LAPACK is missing (FindBLAS and
+            # FindLAPACK's "Could NOT find", or older CMake's "A required library
+            # with ... API not found"). Any other failure (a full disk, say) is one.
+            $blasLogs = @("$v.configure-blas-only.out.log", "$v.configure-blas-only.err.log") |
+                ForEach-Object { Join-Path $Logs $_ } | Where-Object { Test-Path $_ }
+            $missing = $blasLogs -and (Select-String -Path $blasLogs -Quiet -Pattern `
+                'Could NOT find (BLAS|LAPACK)|required library with (BLAS|LAPACK) API not found')
+            if (-not $missing) {
+                Write-Host "   configure FAILED, and not for a missing BLAS/LAPACK (see $Logs\$v.configure-blas-only.err.log)"
+                $Skipped += "${v}: configure failed"; $Failed = 1; continue
+            }
+            Write-Host "   skipped: no BLAS/LAPACK found (see logs\$v.configure-blas-only.err.log)"
             $Skipped += "${v}: no BLAS/LAPACK found"; continue
         }
         Write-Host "   configure FAILED (see $Logs\$v.configure.err.log)"

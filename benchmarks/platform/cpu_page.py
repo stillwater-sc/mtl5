@@ -108,6 +108,24 @@ OP_NOTES = {
 }
 
 
+# Issue 1203: a BLAS build runs level 1 through MTL5's own loops (issue 773), so
+# its blas1 rows time MTL5's SIMD backend, not the library. platform.sh built
+# the blas variant without Highway until issue 1203; those sessions' sidecars
+# say simd_backend=scalar, and their blas1 rows are MTL5's scalar loop.
+def scalar_blas_machines(present):
+    """The machines whose blas runs on the page recorded simd_backend=scalar."""
+    return [s["machine"] for s in present
+            if any(s["runs"][("blas", t)]["sidecar"].get("simd_backend") == "scalar"
+                   for t in (1, s["threads"]))]
+
+
+def scalar_blas_note(machines):
+    return (f"**blas on {', '.join(machines)}:** MTL5's own scalar loop, not the BLAS library. "
+            "A BLAS build runs level 1 through MTL5's loops (issue 773), and these sessions' "
+            "blas builds had no SIMD backend (`simd_backend=scalar`). platform.sh builds the "
+            "blas variant with Highway since issue 1203.")
+
+
 def read_sidecar(path):
     out = {}
     if path.is_file():
@@ -351,6 +369,10 @@ def op_table(sessions, key):
     by_machine = {s["machine"]: s for s in present}
     out += [f"- {text}" for m, holds, text in OP_NOTES.get(key, ())
             if m in by_machine and holds(by_machine[m], key)]
+    if key[0] == "blas1":
+        scalar = scalar_blas_machines(present)
+        if scalar:
+            out.append(f"- {scalar_blas_note(scalar)}")
     if out[-1] != "":
         out.append("")
     return out
