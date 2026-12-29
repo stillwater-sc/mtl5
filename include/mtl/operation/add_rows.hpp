@@ -75,14 +75,6 @@ inline void check_add_rows(std::size_t rows, std::size_t cols, std::size_t t_row
                                              shape(rows, cols)));
 }
 
-/// Whether c shows any storage (an expression, or a view of one, shows none).
-template <typename C>
-bool shows_storage(const C& c) {
-    bool visible = false;
-    for_each_storage_range(c, [&](const unsigned char*, const unsigned char*) { visible = true; });
-    return visible;
-}
-
 /// Whether A may change under Y's writes, other than entry for entry: A
 /// is not Y itself, and its storage overlaps Y's, or either shows none (A an
 /// expression, Y a writable adapter that may be over A's elements).

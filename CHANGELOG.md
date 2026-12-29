@@ -187,6 +187,10 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Fixed
 
+- **`pixel_shuffle` goes through a temporary for a result that shows no storage** (issue 1190).
+  - **The cause:** its host path took an `X` with no visible storage (an expression) as possibly overlapping `Y`, but not a `Y` with none, such as a writable adapter over `X`'s elements. The copy then wrote `Y`'s rows over patches of `X` not yet read.
+  - **The change:** `pixel_shuffle_may_alias` takes either side showing no storage as overlapping, as `add_rows` and `self_attention` do. The check `detail::shows_storage` moves to `detail/same_object.hpp`, replacing the copies in `add_rows.hpp` and `self_attention.hpp`. The GPU dispatch takes only `dense2D` results, so it cannot reach such a `Y`.
+
 - **Benchmarks: the vendor builds' level-1 rows time MTL5's SIMD loops, not its scalar fallback** (issue 1203).
   - **The cause:** since #773 a BLAS build runs `dot`, `axpy`, `nrm2` and `scal` through MTL5's own loops, but `run_sweeps.sh`, `run_sweeps.ps1`, `platform.sh` and `platform.ps1` built the vendor variants without Highway. Their sidecars say `simd_backend=scalar`, and their level-1 rows timed the scalar loop, the same in every vendor build.
   - **The change:** the vendor variants (`openblas`, `blis`, `mkl`, `aocl`, and the platform harness's `blas`) get each script's `native-fast` SIMD flags, Highway and the arch flags, without `MTL5_NATIVE_FAST_GEMM`, so levels 2 and 3 still call the vendor.

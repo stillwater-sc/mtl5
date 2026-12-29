@@ -162,6 +162,17 @@ void for_each_storage_range(const T& t, F&& f) {
     }
 }
 
+/// Whether c shows any storage (an expression, or a view of one, shows none).
+/// A writable result that shows none may be an adapter over another
+/// operand's elements, so the operations that write in place take it as
+/// overlapping (#1148, #1190).
+template <typename C>
+bool shows_storage(const C& c) {
+    bool visible = false;
+    for_each_storage_range(c, [&](const unsigned char*, const unsigned char*) { visible = true; });
+    return visible;
+}
+
 /// Whether a and b may share storage (#840, #855): the same object, or element
 /// storage whose byte ranges overlap -- a vector over part of another's buffer,
 /// as zero-copy views make easy; a vector over a sparse matrix's values or

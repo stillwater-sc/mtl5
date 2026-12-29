@@ -145,14 +145,6 @@ void self_attention_host(const MQ& Q, const MK& K, const MV& V, std::size_t hd, 
         }
 }
 
-/// Whether c shows any storage (an expression, or a view of one, shows none).
-template <typename C>
-bool self_attention_shows_storage(const C& c) {
-    bool visible = false;
-    for_each_storage_range(c, [&](const unsigned char*, const unsigned char*) { visible = true; });
-    return visible;
-}
-
 } // namespace detail
 
 /// Bidirectional multi-head attention of Q's rows over every row of K and V
@@ -175,9 +167,9 @@ void self_attention(const MQ& Q, const MK& K, const MV& V, std::size_t head_dim,
         // row of K and V: an O over an operand would change values not yet
         // read. So may an O that shows no storage, or an operand that shows
         // none.
-        using detail::self_attention_shows_storage;
-        if (!self_attention_shows_storage(Q) || !self_attention_shows_storage(K) ||
-            !self_attention_shows_storage(V) || !self_attention_shows_storage(O) ||
+        using detail::shows_storage;
+        if (!shows_storage(Q) || !shows_storage(K) ||
+            !shows_storage(V) || !shows_storage(O) ||
             detail::storage_overlaps(O, Q) || detail::storage_overlaps(O, K) || detail::storage_overlaps(O, V)) {
             mat::dense2D<typename MO::value_type> t(Q.num_rows(), Q.num_cols());
             detail::self_attention_host(Q, K, V, head_dim, scale, t);
