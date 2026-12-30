@@ -10,10 +10,6 @@
 # entry here HAS a sidecar, so a stale exemption cannot sit here unnoticed.
 #
 # Blank lines and #-comments are ignored.
-benchmarks/data/gemm_scaling_blis.csv
-benchmarks/data/gemm_scaling_mkl.csv
-benchmarks/data/gemm_scaling_native-fast.csv
-benchmarks/data/gemm_scaling_openblas.csv
 benchmarks/data/klu_scoreboard.csv
 benchmarks/data/lapack_sweep_mkl.csv
 benchmarks/data/lapack_sweep_native.csv
