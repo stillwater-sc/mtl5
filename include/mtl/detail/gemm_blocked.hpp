@@ -798,16 +798,28 @@ void gemm_blocked_tiled(std::size_t m, std::size_t n, std::size_t k,
     // any call, so the serial paths see MC unchanged.
     std::size_t MC_eff = balanced_mc(m, MC, 1, MR);
 
-    // beta: scale (or zero) C once up front; the nest then purely accumulates.
-    if (beta == TC(0)) {
-        for (std::size_t i = 0; i < m; ++i)
-            for (std::size_t j = 0; j < n; ++j) C[i * ldc + j] = TC(0);
-    } else if (!(beta == TC(1))) {
-        for (std::size_t i = 0; i < m; ++i)
-            for (std::size_t j = 0; j < n; ++j) C[i * ldc + j] = beta * C[i * ldc + j];
-    }
+    // beta: C <- beta*C on the rows [r0, r0+rows) and columns [c0, c0+cols)
+    // (zeroing it when beta == 0, so a NaN in C does not survive); the nest then
+    // purely accumulates. Each ic-block scales its own C macro-block at the first
+    // pc step, just before its first micro-kernel call (#412). It used to be one
+    // pass over all of C up front, on the calling thread alone: at 2048^2 doubles
+    // that is 1.45 ms of serial time on an i7-12700K, 0.6% of a one-thread call
+    // and ~4% of the eight-thread speedup. Every C element belongs to exactly one
+    // (ic, jc) block, so each is still scaled once with the same operation, and
+    // the result is unchanged and the same for any thread grid.
+    auto scale_C = [&](std::size_t r0, std::size_t rows, std::size_t c0, std::size_t cols) {
+        if (beta == TC(1)) return;
+        for (std::size_t i = r0; i < r0 + rows; ++i) {
+            TC* Crow = C + i * ldc + c0;
+            if (beta == TC(0))
+                for (std::size_t j = 0; j < cols; ++j) Crow[j] = TC(0);
+            else
+                for (std::size_t j = 0; j < cols; ++j) Crow[j] = beta * Crow[j];
+        }
+    };
 
-    if (m == 0 || n == 0 || k == 0) return;
+    if (m == 0 || n == 0) return;
+    if (k == 0) { scale_C(0, m, 0, n); return; }   // no block runs: scale here
 
     const std::size_t kc_max = std::min(KC, k);
     const std::size_t mc_max = std::min(MC, m);
@@ -820,6 +832,7 @@ void gemm_blocked_tiled(std::size_t m, std::size_t n, std::size_t k,
                            std::size_t npanels, std::size_t kci, std::size_t pc,
                            const TB* Bpack, TA* Acbuf) {
         const std::size_t mci = std::min(MC_eff, m - ic);
+        if (pc == 0) scale_C(ic, mci, jc, nci);           // this block's beta, once
         const TA* Ablock = A + static_cast<std::ptrdiff_t>(ic) * a_rs
                              + static_cast<std::ptrdiff_t>(pc) * a_cs;
         if constexpr (QUAD) {
