@@ -131,7 +131,7 @@ float c00 = sC(0, 0);                     // read in place
     | `A` column-major, 4 columns, gemm | 115 | 69 | 58 | | 55 | 55 |
 
   - **8 sums always:** both compute 8 columns whatever `n` is, reading `B`'s last column again for the missing ones. With a loop bounded by `n`, the sums apparently left the registers on the Adreno: the `TRANSPOSED` variant took 6.6 ms for 8 columns at 2048, where it now takes 3.9.
-  - **The bound:** `mtl5_vulkan_sgemm` routes a product whose fewer dimension is at most 8, one dispatch. `mtl5_vulkan_set_few_columns` changes the bound, for tests and measurements; wider products run in groups of 8 columns. `mtl5_vulkan_sgemmfew_submissions` counts the dispatches.
+  - **The bound:** `mtl5_vulkan_sgemm` routes a product whose fewer dimension is at most 8, one dispatch for each group of up to 8 columns and each block of rows (by rows, blocks within the dispatch budget, above). `mtl5_vulkan_set_few_columns` changes the bound, for tests and measurements; wider products run in groups of 8 columns. `mtl5_vulkan_sgemmfew_submissions` counts the dispatches.
   - **Adreno 623, best of 11, ms:**
 
     | product, columns (or rows) | 2 | 4 | 8 | 12 | 16 |
