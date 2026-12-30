@@ -135,7 +135,8 @@ std::atomic<std::size_t> sgemm_staged_submissions{0};
 /// among them (#1139), for tests of the shader choice.
 std::atomic<std::size_t> sgemv_submissions{0};
 /// The sgemmfew.comp dispatches completed so far (#1160), one per group of
-/// up to eight columns, for tests of the shader choice.
+/// up to eight columns and block of rows (#1197), for tests of the shader
+/// choice.
 std::atomic<std::size_t> sgemmfew_submissions{0};
 /// The dispatches of sgemv.comp's and sgemmfew.comp's TRANSPOSED variants
 /// so far, for tests of the variant choice (review of #1160).
@@ -2860,12 +2861,15 @@ int spotrf_locked(strided A, strided upper, std::size_t n, float* diag, int* sta
 
 /// C = A B through sgemmfew.comp (#1160), for a B of n <= few_columns_bound
 /// columns: A rows x k, B k x n and C rows x n, as strided views. The columns
-/// go in groups of eight, one dispatch each. Returns -1, having run nothing,
+/// go in groups of eight, and by A's rows, the rows in blocks within the
+/// dispatch budget (#1197), one dispatch each. Returns -1, having run nothing,
 /// when an operand's binding would exceed maxStorageBufferRange or a size or
 /// offset 32 bits, or when the default variant would run with an inner index
-/// shorter than few_min_inner: the caller then runs the gemm shaders, which
-/// bind a block of rows and a part of the inner index.
-int few_columns(std::size_t rows, std::size_t n, std::size_t k, const strided& a, const strided& b, const strided& c) {
+/// shorter than few_min_inner and `gemm_can_run` (the gemm's workgroups across
+/// fit the device): the caller then runs the gemm shaders, which bind a block
+/// of rows and a part of the inner index.
+int few_columns(std::size_t rows, std::size_t n, std::size_t k, const strided& a, const strided& b, const strided& c,
+                bool gemm_can_run) {
     constexpr std::size_t nc = 8;   // NC in sgemmfew.comp
     auto&             cx     = ctx();
     const std::size_t limit  = cx.props.limits.maxStorageBufferRange;
@@ -2886,27 +2890,55 @@ int few_columns(std::size_t rows, std::size_t n, std::size_t k, const strided& a
     // By A's rows when they are contiguous, else by its stored rows, unless
     // the inner index is too long for that (transposed_max_inner).
     const int         t      = a.cs == 1 || k > transposed_max_inner ? 0 : 1;
-    if (t == 0 && k < few_min_inner.load()) return -1;   // by rows, a short k: the gemm is faster (#1197)
-    const std::size_t groups = t == 1 ? (rows + 63) / 64 : (rows + 3) / 4;
-    const std::size_t max_x  = cx.props.limits.maxComputeWorkGroupCount[0];
-    const std::size_t gx = std::min(groups, max_x), gy = (groups + gx - 1) / gx;
+    // By rows with a short k, the gemm is faster (#1197).
+    if (t == 0 && k < few_min_inner.load() && gemm_can_run) return -1;
+    const std::size_t per_group = t == 1 ? 64 : 4;   // rows of C a workgroup computes
+    const std::size_t groups    = (rows + per_group - 1) / per_group;
+    // The default variant's rows go in blocks, each its own submission within
+    // the dispatch budget (#1197). A workgroup of 4 rows took about 1.45 us +
+    // 1.9 ns k on the Adreno 623. Counted as 2 * 64 * (k + 650) FLOPs, as if
+    // each of its 64 invocations made a multiply-add per step of k and 650
+    // steps' worth of its own work, a block takes about the time the budget
+    // allows the gemm there (4 GFLOP, 70 ms): 69 ms at k = 4, 61 at 4096. The
+    // blocks are even, as the gemm's are. TRANSPOSED computes 64 rows a
+    // workgroup and runs in one: the longest dispatch one binding allows took
+    // 70 ms there.
+    std::size_t block_groups = groups;
+    if (t == 0) {
+        const double fit = dispatch_budget_flops.load() / (2.0 * 64.0 * (static_cast<double>(k) + 650.0));
+        const std::size_t most = fit >= static_cast<double>(groups) ? groups
+                               : !(fit >= 1.0)                      ? std::size_t{1}
+                                                                    : static_cast<std::size_t>(fit);
+        const std::size_t blocks = (groups - 1) / most + 1;
+        block_groups = (groups - 1) / blocks + 1;
+    }
+    const double      block_work = t == 0 ? 2.0 * 64.0 * (static_cast<double>(k) + 650.0) * block_groups : 0.0;
+    const std::size_t block_rows = block_groups * per_group;
+    const std::size_t max_x      = cx.props.limits.maxComputeWorkGroupCount[0];
+    const std::size_t gx = std::min(block_groups, max_x), gy = (block_groups + gx - 1) / gx;
     if (gy > cx.props.limits.maxComputeWorkGroupCount[1]) return -1;
     std::lock_guard<std::mutex> lock(cx.mutex);
     if (cx.lost.load()) return not_ready("mtl5_vulkan_sgemm");   // lost while waiting for the lock
+    const auto u = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
     for (std::size_t c0 = 0; c0 < n; c0 += nc) {
         const std::size_t w = std::min(nc, n - c0);
-        const strided     bs{b.a, b.off + c0 * b.cs, b.rs, b.cs}, cs{c.a, c.off + c0 * c.cs, c.rs, c.cs};
-        const auto        u = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
-        gemm_shape shape{u(rows), u(w), u(k), u(a.off), u(a.rs), u(a.cs), u(bs.off), u(bs.rs), u(bs.cs),
-                         u(cs.off), u(cs.rs), u(cs.cs)};
-        const operand ops[3] = {operand_of(a, rows, k, &shape.a_off), operand_of(bs, k, w, &shape.b_off),
-                                operand_of(cs, rows, w, &shape.c_off)};
-        if (const int rc = dispatch_locked(cx.few_pipeline[t], cx.few_layout[t], ops, &shape, sizeof shape,
-                                           u(gx), u(gy), "mtl5_vulkan_sgemm");
-            rc != 0)
-            return rc;
-        sgemmfew_submissions.fetch_add(1);
-        if (t == 1) transposed_submissions.fetch_add(1);
+        for (std::size_t r0 = 0; r0 < rows; r0 += block_rows) {
+            const std::size_t mb = std::min(block_rows, rows - r0), bg = (mb + per_group - 1) / per_group;
+            const std::size_t bx = std::min(bg, max_x), by = (bg + bx - 1) / bx;
+            const strided as{a.a, a.off + r0 * a.rs, a.rs, a.cs};
+            const strided bs{b.a, b.off + c0 * b.cs, b.rs, b.cs};
+            const strided cs{c.a, c.off + r0 * c.rs + c0 * c.cs, c.rs, c.cs};
+            gemm_shape shape{u(mb),     u(w),     u(k),     u(as.off), u(as.rs), u(as.cs), u(bs.off), u(bs.rs),
+                             u(bs.cs), u(cs.off), u(cs.rs), u(cs.cs)};
+            const operand ops[3] = {operand_of(as, mb, k, &shape.a_off), operand_of(bs, k, w, &shape.b_off),
+                                    operand_of(cs, mb, w, &shape.c_off)};
+            if (const int rc = dispatch_locked(cx.few_pipeline[t], cx.few_layout[t], ops, &shape, sizeof shape,
+                                               u(bx), u(by), "mtl5_vulkan_sgemm", block_work);
+                rc != 0)
+                return rc;
+            sgemmfew_submissions.fetch_add(1);
+            if (t == 1) transposed_submissions.fetch_add(1);
+        }
     }
     return 0;
 }
@@ -3019,7 +3051,8 @@ std::size_t mtl5_vulkan_sgemm_staged_submissions() { return sgemm_staged_submiss
 std::size_t mtl5_vulkan_sgemv_submissions() { return sgemv_submissions.load(); }
 
 /// For tests: the sgemmfew.comp dispatches since the process started, one
-/// per group of up to eight columns of a product with a few columns (#1160).
+/// per group of up to eight columns of a product with a few columns (#1160)
+/// and block of its rows (#1197).
 std::size_t mtl5_vulkan_sgemmfew_submissions() { return sgemmfew_submissions.load(); }
 
 /// For tests: the dispatches since the process started that ran the
@@ -3399,9 +3432,14 @@ int mtl5_vulkan_sgemm(int trans_a, int trans_b, std::size_t m, std::size_t n, st
     // A few columns, or a few rows as C^T = op(B)^T op(A)^T (#1160).
     if (const std::size_t few = few_columns_bound.load(); std::min(m, n) <= few) {
         const strided sa{alloc_of(a), a_off / 4, a_rs, a_cs}, sb{alloc_of(b), b_off / 4, b_rs, b_cs};
-        const int rc = n <= m ? few_columns(m, n, k, sa, sb, {alloc_of(c), c_off / 4, n, 1})
+        // Whether sgemm_locked could run the product: its workgroups across
+        // must fit the device. Where they do not, a short inner index stays
+        // on sgemmfew, whose two-dimensional grid takes any number of rows.
+        const std::size_t gemm_gx = (gemm_x_cols(m, n, sa, sb) + gemm_tile_cols - 1) / gemm_tile_cols;
+        const bool gemm_can_run = gemm_gx <= ctx().props.limits.maxComputeWorkGroupCount[0];
+        const int rc = n <= m ? few_columns(m, n, k, sa, sb, {alloc_of(c), c_off / 4, n, 1}, gemm_can_run)
                               : few_columns(n, m, k, {sb.a, sb.off, sb.cs, sb.rs}, {sa.a, sa.off, sa.cs, sa.rs},
-                                            {alloc_of(c), c_off / 4, 1, n});
+                                            {alloc_of(c), c_off / 4, 1, n}, gemm_can_run);
         if (rc != -1) return rc;
     }
     if (!fits_u32({m, n, k, a_off / 4, a_cols, b_off / 4, b_cols, c_off / 4}))

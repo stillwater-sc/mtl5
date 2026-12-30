@@ -402,6 +402,27 @@ TEST_CASE("vulkan: a few columns by A's rows with a short inner index run the ge
         // TRANSPOSED: sgemmfew at a short k too.
         CHECK(ran([&] { check_gemm<dev, C, R, R>(200, 4, n); }) == std::array<std::size_t, 2>{1, 0});
     }
+    // A short k stays on sgemmfew where the gemm cannot run the product: 2
+    // rows times a column-major B of 65535 * 128 + 1 columns is C^T = B^T A^T
+    // by B's rows for sgemmfew, but the gemm's tiles across would be 65536,
+    // past the 65535 workgroups Vulkan guarantees (review of #1197).
+    // Its 2,097,121 workgroups go in blocks within the dispatch budget: in
+    // one dispatch they took about 3 s on the Adreno 623 and lost the device.
+    const std::size_t wide = std::size_t{65535} * 128 + 1;
+    CHECK_NOTHROW(check_gemm<dev, R, C, R>(2, 2, wide));
+    // The blocks: 50 workgroups of 4 rows at k = 128, each counted as
+    // 2 * 64 * (128 + 650) FLOPs. A budget of 10 workgroups' gives 5 dispatches
+    // a group of columns, a budget of 0 one dispatch a workgroup.
+    struct budget_guard {
+        double previous;
+        ~budget_guard() { mtl5_vulkan_set_dispatch_budget(previous); }
+    } guard{mtl5_vulkan_set_dispatch_budget(10 * 2.0 * 64.0 * (128 + 650))};
+    CHECK(ran([&] { check_gemm<dev, R, R, R>(200, 128, 4); }) == std::array<std::size_t, 2>{5, 0});
+    CHECK(ran([&] { check_gemm<dev, R, R, R>(199, 128, 8); }) == std::array<std::size_t, 2>{5, 0});
+    mtl5_vulkan_set_dispatch_budget(0);
+    CHECK(ran([&] { check_gemm<dev, R, R, R>(20, 128, 2); }) == std::array<std::size_t, 2>{5, 0});
+    // TRANSPOSED is not split.
+    CHECK(ran([&] { check_gemm<dev, C, R, R>(200, 128, 4); }) == std::array<std::size_t, 2>{1, 0});
     mtl5_vulkan_set_few_columns(bound);
     mtl5_vulkan_set_few_min_inner(inner);
 }
