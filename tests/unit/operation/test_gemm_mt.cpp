@@ -7,10 +7,17 @@
 // ic-blocks, both operand orientations, and alpha/beta.
 //
 // Run under TSan (-DMTL5_SANITIZE=thread) to confirm race-freedom.
+//
+// The pool is sized once, at its first use, from MTL5_NUM_THREADS, and is one
+// thread when that is unset; gemm_blocked clamps its thread count to the pool.
+// So this file sets MTL5_NUM_THREADS=4 before anything uses the pool, as
+// test_mult_generic_mt.cpp does. Without it every "MT" case here ran serial and
+// compared the serial nest with itself (found in #412).
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/catch_template_test_macros.hpp>
 
 #include <mtl/detail/gemm_blocked.hpp>
+#include <mtl/detail/thread_pool.hpp>
 
 #include <cstddef>
 #include <cstdint>
@@ -18,8 +25,20 @@
 #include <vector>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
+#include <limits>
+#include <thread>
 
 namespace {
+
+const int g_set_threads = [] {
+#if defined(_WIN32)
+    _putenv_s("MTL5_NUM_THREADS", "4");
+#else
+    setenv("MTL5_NUM_THREADS", "4", /*overwrite=*/1);
+#endif
+    return 0;
+}();
 
 // Fill row-major (rs=cols,cs=1) or col-major (rs=1,cs=rows) storage with random
 // values; return the (ptr-relative) strides for gemm_blocked.
@@ -263,4 +282,83 @@ TEMPLATE_TEST_CASE("serial GEMM spans multiple ic-blocks correctly (#408)",
             }
     INFO("first mismatching row = " << bad_row);
     REQUIRE(bad_row == m);
+}
+
+TEST_CASE("MT GEMM tests run on a pool with workers", "[operation][gemm][mt]") {
+    // Guards the setenv above: with a one-thread pool every MT case is serial.
+    (void)g_set_threads;
+    if (std::thread::hardware_concurrency() < 2) SKIP("one hardware thread");
+    REQUIRE(mtl::parallel::pool().size() >= 2);
+}
+
+// #412 moved C <- beta*C from one serial pass over C, before the threads start,
+// into each ic-block's first pc step. These check what that move could break:
+// every element is still scaled once, beta == 0 still overwrites rather than
+// scales (a NaN in C must not survive), and nothing outside the m x n block of
+// a wider ldc is touched -- serial and threaded, bit-identical to each other.
+TEMPLATE_TEST_CASE("MT GEMM: beta == 0 overwrites a NaN or infinite C in every block (#412)",
+                   "[operation][gemm][mt][regression]", float, double) {
+    using T = TestType;
+    constexpr auto bp = mtl::simd::default_blocking<T>;
+    const std::size_t m = bp.mc * 3 + bp.mr + 1;   // several ic-blocks, a ragged last one
+    const std::size_t n = bp.nr * 2 + 1;           // a ragged last panel
+    const std::size_t k = bp.kc + 5;               // two pc steps
+    std::vector<T> A, B;
+    fill_random(A, m, k, true, 412);
+    fill_random(B, k, n, true, 413);
+    std::vector<T> poisoned(m * n, std::numeric_limits<T>::quiet_NaN());
+    for (std::size_t t = 0; t < poisoned.size(); t += 7) poisoned[t] = std::numeric_limits<T>::infinity();
+
+    for (unsigned nt : {1u, 4u}) {
+        INFO("nt=" << nt << " m=" << m << " n=" << n << " k=" << k);
+        std::vector<T> C = poisoned, Cz(m * n, T(0));
+        mtl::detail::gemm_blocked<T>(m, n, k, T(1), A.data(), (std::ptrdiff_t)k, 1,
+                                     B.data(), (std::ptrdiff_t)n, 1, T(0), C.data(), n, nt);
+        mtl::detail::gemm_blocked<T>(m, n, k, T(1), A.data(), (std::ptrdiff_t)k, 1,
+                                     B.data(), (std::ptrdiff_t)n, 1, T(0), Cz.data(), n, nt);
+        std::size_t bad = m * n;
+        for (std::size_t t = 0; t < m * n && bad == m * n; ++t)
+            if (!std::isfinite(C[t])) bad = t;
+        INFO("first non-finite element = " << bad);
+        CHECK(bad == m * n);
+        CHECK(C == Cz);   // bit-exact: a preset C does not leak through beta == 0
+    }
+}
+
+TEMPLATE_TEST_CASE("MT GEMM: beta touches only the m x n block of a wider ldc (#412)",
+                   "[operation][gemm][mt][regression]", float, double) {
+    using T = TestType;
+    constexpr auto bp = mtl::simd::default_blocking<T>;
+    const std::size_t m = bp.mc * 2 + 3, n = bp.nr * 3 + 2, k = bp.kc + 9;
+    const std::size_t ldc = n + 5;
+    const T sentinel = T(12345);
+    std::vector<T> A, B;
+    fill_random(A, m, k, true, 4120);
+    fill_random(B, k, n, true, 4121);
+
+    for (T beta : {T(0), T(0.5)}) {
+        std::vector<T> C0(m * ldc, sentinel);
+        { std::mt19937_64 rng(4122); std::uniform_real_distribution<double> d(-1.0, 1.0);
+          for (std::size_t i = 0; i < m; ++i)
+              for (std::size_t j = 0; j < n; ++j) C0[i * ldc + j] = static_cast<T>(d(rng)); }
+        std::vector<T> C1 = C0, C4 = C0;
+        mtl::detail::gemm_blocked<T>(m, n, k, T(1), A.data(), (std::ptrdiff_t)k, 1,
+                                     B.data(), (std::ptrdiff_t)n, 1, beta, C1.data(), ldc, 1);
+        mtl::detail::gemm_blocked<T>(m, n, k, T(1), A.data(), (std::ptrdiff_t)k, 1,
+                                     B.data(), (std::ptrdiff_t)n, 1, beta, C4.data(), ldc, 4);
+        INFO("beta=" << beta);
+        bool pad_ok = true;
+        for (std::size_t i = 0; i < m; ++i)
+            for (std::size_t j = n; j < ldc; ++j)
+                pad_ok = pad_ok && C1[i * ldc + j] == sentinel && C4[i * ldc + j] == sentinel;
+        CHECK(pad_ok);
+        CHECK(C1 == C4);
+        // beta*C really was applied: against a reference with beta folded in by hand.
+        std::vector<T> Cref(m * ldc, sentinel);
+        for (std::size_t i = 0; i < m; ++i)
+            for (std::size_t j = 0; j < n; ++j) Cref[i * ldc + j] = beta * C0[i * ldc + j];
+        mtl::detail::gemm_blocked<T>(m, n, k, T(1), A.data(), (std::ptrdiff_t)k, 1,
+                                     B.data(), (std::ptrdiff_t)n, 1, T(1), Cref.data(), ldc, 1);
+        CHECK(C1 == Cref);
+    }
 }

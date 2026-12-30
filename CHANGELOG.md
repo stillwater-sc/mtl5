@@ -7,6 +7,19 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Changed
 
+- **The threaded native-fast GEMM scales C by `beta` inside its threads** (issue 412).
+  - **The cause:** `gemm_blocked` zeroed C, or scaled it by `beta`, in one pass on the calling thread before the threads started. At 2048 × 2048 doubles on the i7-12700K that pass took 1.45 ms. It is 0.6% of a one-thread call, but at eight threads it is about 4% of the call.
+  - **The change:** each ic-block scales its own C block at its first `pc` step, just before its first micro-kernel call. Every element is still scaled once, with the same operation, so the result is unchanged and is the same for any thread grid. With `k == 0`, where no block runs, C is still scaled in one pass.
+  - **i7-12700K, `mtl::mult` on `dense2D<double>`, eight P-cores, interleaved runs of main and this change:**
+
+    | n | 1 thread | 8 threads | speedup over 1 thread |
+    |---:|---:|---:|---:|
+    | 1024 | 30.40 → 30.26 ms | 4.463 → 4.306 ms | 6.81× → 7.03× |
+    | 2048 | 248.1 → 247.5 ms | 35.84 → 34.65 ms | 6.92× → 7.14× |
+
+  - **What the time went to:** per-thread timers in the parallel region (scratch only, not in the library) found the work balanced to 0.3% and both team barriers under 0.5% of the call. On the Jetson Orin Nano and both Ryzen NUCs the threaded call also ran within 1% of two independent one-thread processes running at once.
+  - **Tests:** `test_gemm_mt.cpp` now sets `MTL5_NUM_THREADS=4` before the pool's first use. The pool is one thread when that variable is unset, so every threaded comparison in the file had been comparing the serial nest with itself. A new case checks that the pool has workers. Two more check that `beta == 0` overwrites a NaN or infinite C in every block, and that `beta` touches nothing past column `n` of a wider `ldc`, serial and threaded.
+
 - **CUDA and HIP: the row norms, softmax and reductions split a long row across blocks of threads** (issue 1174, after Metal in the same issue and Vulkan in issue 1170).
   - **The cause:** the kernels of `device_kernel_source.hpp` give a row to one block of 128 threads. On the Jetson Orin Nano a layer norm of one row of 2^25 took 386 ms that way, a softmax 601 ms.
   - **The change:** a matrix of fewer than 64 rows, with rows longer than 16 * 1024 elements, runs new `_split` kernels, in float and double, shared by CUDA and HIP. Each block of 16 * 1024 is its own block of threads, then one per row combines the blocks' results, each stage its own launch. The layer norm's rescan of a row that overflows or underflows runs on the device, as on Vulkan and Metal. The host side is `include/mtl/interface/device_row_split.hpp`. Other matrices keep the one-block kernels, and their results are unchanged. A split row's sums run in a different order, so its results may change in the last bits.
