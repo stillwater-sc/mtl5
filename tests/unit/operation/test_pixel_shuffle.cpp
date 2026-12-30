@@ -109,6 +109,34 @@ TEST_CASE("pixel_shuffle of an expression over Y's own storage goes through a te
         for (std::size_t c = 0; c < 4; ++c) CHECK(Y(r, c) == want[r][c]);
 }
 
+// A writable adapter that shows no storage: a rows x cols row-major matrix
+// over a float buffer, as a caller reshaping one activation buffer would
+// make it without a dense2D.
+struct reshaped {
+    using value_type = float;
+    using size_type  = std::size_t;
+    float* p;
+    size_type rows, cols;
+    size_type num_rows() const { return rows; }
+    size_type num_cols() const { return cols; }
+    size_type size() const { return rows * cols; }
+    float operator()(size_type i, size_type j) const { return p[i * cols + j]; }
+    float& operator()(size_type i, size_type j) { return p[i * cols + j]; }
+};
+
+TEST_CASE("pixel_shuffle into a Y that shows no storage goes through a temporary (#1190)", "[pixel_shuffle][1190]") {
+    // Y over X's buffer, seen only through the adapter: written in place, row
+    // 0 of Y (patches 0 1 4 5) would overwrite patches 2 and 3 before row 1
+    // reads them.
+    mat::dense2D<float> X(8, 1);
+    for (std::size_t p = 0; p < 8; ++p) X(p, 0) = float(p);
+    reshaped Y{X.data(), 2, 4};
+    pixel_shuffle(X, 4, 2, Y);
+    const float want[2][4] = {{0, 1, 4, 5}, {2, 3, 6, 7}};
+    for (std::size_t r = 0; r < 2; ++r)
+        for (std::size_t c = 0; c < 4; ++c) CHECK(Y(r, c) == want[r][c]);
+}
+
 TEST_CASE("pixel_shuffle refuses a grid not made of s x s blocks, or a wrong Y (#1148)", "[pixel_shuffle][1148]") {
     mat::dense2D<float> X(12, 2), Y(3, 8);   // a 4 x 3 grid
     CHECK_THROWS_AS(pixel_shuffle(X, 4, 2, Y), std::invalid_argument);   // grid_h 3 is odd

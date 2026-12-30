@@ -13,7 +13,8 @@
 // (grid_w / s) (grid_h / s) x s^2 n (std::invalid_argument), checked before
 // anything is written. A Y that shares storage with X is filled through a
 // temporary, as is any Y when X is an expression, whose operands the
-// overlap check cannot see. The elements are copied, so the result is X's
+// overlap check cannot see, and a Y that shows no storage (a writable
+// adapter, which may be over X's elements). The elements are copied, so the result is X's
 // values exactly.
 //
 // Where X and Y are dense2D of one value type in a GPU backend's memory (float
@@ -63,12 +64,11 @@ inline void check_pixel_shuffle(std::size_t rows, std::size_t cols, std::size_t 
 
 /// Whether X may read Y's storage while Y is written: their storage overlaps,
 /// or X shows none (an expression, or a view of one), which reads its
-/// operands each time an element is asked for.
+/// operands each time an element is asked for, or Y shows none (a writable
+/// adapter, which may be over X's elements) (#1190).
 template <typename MX, typename MY>
 bool pixel_shuffle_may_alias(const MX& X, const MY& Y) {
-    bool visible = false;
-    for_each_storage_range(X, [&](const unsigned char*, const unsigned char*) { visible = true; });
-    return !visible || storage_overlaps(X, Y);
+    return !shows_storage(X) || !shows_storage(Y) || storage_overlaps(X, Y);
 }
 
 /// The host copy (see the header), each side from its own index base.
