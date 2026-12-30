@@ -35,6 +35,7 @@ std::size_t mtl5_vulkan_sblockgemv_submissions();
 std::size_t mtl5_vulkan_row_split_runs();
 std::size_t mtl5_vulkan_set_row_block(std::size_t block);
 std::size_t mtl5_vulkan_set_few_columns(std::size_t bound);
+std::size_t mtl5_vulkan_set_few_min_inner(std::size_t k);
 int         mtl5_vulkan_profile(int on);
 int         mtl5_vulkan_profile_supported();
 void        mtl5_vulkan_profile_read(double* gpu_ms, std::size_t* dispatches, double* host_ms);

@@ -187,6 +187,11 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Fixed
 
+- **Vulkan: a product of a few columns by `A`'s rows with an inner index below 128 runs the gemm, not `sgemmfew.comp`** (issue 1197).
+  - **The cause:** the #1104 test's tall product, 4,194,305 × 4 times 4 × 4, lost the Adreno 623 intermittently. Since #1160 it ran `sgemmfew.comp`, not the gemm the test was written for, in one dispatch of about 1.5 s: that shader's default variant computes 4 rows a workgroup whatever `k` is, at about 1.45 µs each from k = 4 to 64. The Adreno's driver loses the device after about a second.
+  - **The change:** `mtl5_vulkan_sgemm` runs the gemm when the default variant would see `k` below 128. The gemm was faster there, at 2 to 8 columns (50 ms against 97-101 at k = 64 with a 64 MiB `A`), and the two tied at 128. The gemm keeps each submission within the dispatch budget: the test's product is 2 submissions of 53 ms. From 128 on, the longest `sgemmfew` dispatch one binding allows took 107 ms. The `TRANSPOSED` variant, 64 rows a workgroup, runs at any `k`. `mtl5_vulkan_set_few_min_inner` changes the bound, for tests and measurements.
+  - **Tests:** the #1104 test checks that its product ran as 2 gemm submissions, which it did not before; a new test checks the route on each side of 128; the #1160 test sets the bound to 0, so it still covers `sgemmfew.comp` at every `k`.
+
 - **`pixel_shuffle` goes through a temporary for a result that shows no storage** (issue 1190).
   - **The cause:** its host path took an `X` with no visible storage (an expression) as possibly overlapping `Y`, but not a `Y` with none, such as a writable adapter over `X`'s elements. The copy then wrote `Y`'s rows over patches of `X` not yet read.
   - **The change:** `pixel_shuffle_may_alias` takes either side showing no storage as overlapping, as `add_rows` and `self_attention` do. The check `detail::shows_storage` moves to `detail/same_object.hpp`, replacing the copies in `add_rows.hpp` and `self_attention.hpp`. The GPU dispatch takes only `dense2D` results, so it cannot reach such a `Y`.

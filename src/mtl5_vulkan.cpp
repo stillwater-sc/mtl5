@@ -161,6 +161,20 @@ std::atomic<std::size_t> row_split_runs{0};
 /// gemm won by rows. mtl5_vulkan_set_few_columns changes it, for tests and
 /// measurements.
 std::atomic<std::size_t> few_columns_bound{8};
+/// The shortest inner index for which sgemmfew.comp's default variant, by
+/// rows, runs a product (#1197); below it the gemm shaders run. A workgroup of
+/// that variant computes 4 rows of C whatever k is, so with a short k its time
+/// is the workgroup's own: about 1.45 us each on the Adreno 623 from k = 4 to
+/// 64. The tall product of the #1104 test, 4,194,305 x 4 times 4 x 4, was one
+/// dispatch of about 1.5 s, past the second after which the driver loses the
+/// device, where the gemm took 2 submissions of 53 ms. With a 64 MiB A and 2
+/// to 8 columns, sgemmfew took 97-101 ms at k = 64 against the gemm's 50, 50-53
+/// at 128 against 49-52, and 28-33 at 256 against 50-54. From 128 on, the
+/// longest dispatch one binding allows (an A of 128 MiB) took 107 ms. The
+/// TRANSPOSED variant computes 64 rows a workgroup and is not limited: 14-31
+/// ms at k = 4 to 1024 for that A, where the gemm took 55-115.
+/// mtl5_vulkan_set_few_min_inner changes it, for tests and measurements.
+std::atomic<std::size_t> few_min_inner{128};
 /// Every submission to the queue so far, for tests of the factorizations'
 /// batching.
 std::atomic<std::size_t> queue_submissions{0};
@@ -2848,8 +2862,9 @@ int spotrf_locked(strided A, strided upper, std::size_t n, float* diag, int* sta
 /// columns: A rows x k, B k x n and C rows x n, as strided views. The columns
 /// go in groups of eight, one dispatch each. Returns -1, having run nothing,
 /// when an operand's binding would exceed maxStorageBufferRange or a size or
-/// offset 32 bits: the caller then runs the gemm shaders, which bind a block
-/// of rows and a part of the inner index.
+/// offset 32 bits, or when the default variant would run with an inner index
+/// shorter than few_min_inner: the caller then runs the gemm shaders, which
+/// bind a block of rows and a part of the inner index.
 int few_columns(std::size_t rows, std::size_t n, std::size_t k, const strided& a, const strided& b, const strided& c) {
     constexpr std::size_t nc = 8;   // NC in sgemmfew.comp
     auto&             cx     = ctx();
@@ -2871,6 +2886,7 @@ int few_columns(std::size_t rows, std::size_t n, std::size_t k, const strided& a
     // By A's rows when they are contiguous, else by its stored rows, unless
     // the inner index is too long for that (transposed_max_inner).
     const int         t      = a.cs == 1 || k > transposed_max_inner ? 0 : 1;
+    if (t == 0 && k < few_min_inner.load()) return -1;   // by rows, a short k: the gemm is faster (#1197)
     const std::size_t groups = t == 1 ? (rows + 63) / 64 : (rows + 3) / 4;
     const std::size_t max_x  = cx.props.limits.maxComputeWorkGroupCount[0];
     const std::size_t gx = std::min(groups, max_x), gy = (groups + gx - 1) / gx;
@@ -3030,6 +3046,11 @@ std::size_t mtl5_vulkan_set_row_block(std::size_t block) {
 /// For tests and measurements: the widest product that runs sgemmfew.comp
 /// (see few_columns_bound); 0 or 1 turns it off. Returns the previous bound.
 std::size_t mtl5_vulkan_set_few_columns(std::size_t bound) { return few_columns_bound.exchange(bound); }
+
+/// For tests and measurements: the shortest inner index for which
+/// sgemmfew.comp's default variant, by rows, runs a product (see
+/// few_min_inner); 0 lets it run any. Returns the previous value.
+std::size_t mtl5_vulkan_set_few_min_inner(std::size_t k) { return few_min_inner.exchange(k); }
 
 int mtl5_vulkan_available() { return ready() ? 1 : 0; }
 
