@@ -339,6 +339,7 @@ TEST_CASE("vulkan: a product with a few columns or rows runs sgemmfew.comp, in e
     using R = tag::row_major;
     using C = tag::col_major;
     const std::size_t bound = mtl5_vulkan_set_few_columns(16);
+    const std::size_t inner = mtl5_vulkan_set_few_min_inner(0);   // every k, to test the shader (#1197)
     // `groups` sgemmfew dispatches and no sgemm or sgemv one.
     auto ran_few = [](std::size_t groups, auto&& run) {
         const std::size_t f = mtl5_vulkan_sgemmfew_submissions(), g = mtl5_vulkan_sgemm_submissions(),
@@ -369,6 +370,61 @@ TEST_CASE("vulkan: a product with a few columns or rows runs sgemmfew.comp, in e
     check_gemm<dev, R, R, R>(70, 45, 2);
     CHECK(mtl5_vulkan_sgemmfew_submissions() == f);
     mtl5_vulkan_set_few_columns(bound);
+    mtl5_vulkan_set_few_min_inner(inner);
+}
+
+TEST_CASE("vulkan: a few columns by A's rows with a short inner index run the gemm (#1197)", "[vulkan][1197]") {
+    // sgemmfew.comp's default variant computes 4 rows a workgroup whatever k
+    // is: with k below 128 the gemm was faster, and a tall product was one
+    // dispatch long enough to lose the Adreno 623. Its TRANSPOSED variant, for
+    // an A with adjacent columns, still runs at any k.
+    require_vulkan();
+    using R = tag::row_major;
+    using C = tag::col_major;
+    const std::size_t bound = mtl5_vulkan_set_few_columns(8);
+    const std::size_t inner = mtl5_vulkan_set_few_min_inner(128);
+    // The sgemmfew and the sgemm submissions that `run` makes.
+    auto counts = [] {
+        return std::array<std::size_t, 2>{mtl5_vulkan_sgemmfew_submissions(), mtl5_vulkan_sgemm_submissions()};
+    };
+    auto ran = [&](auto&& run) {
+        const auto before = counts();
+        run();
+        const auto after = counts();
+        return std::array<std::size_t, 2>{after[0] - before[0], after[1] - before[1]};
+    };
+    for (const std::size_t n : {std::size_t{2}, std::size_t{8}}) {
+        INFO("n = " << n);
+        // By rows: the gemm below 128, sgemmfew from 128 on.
+        CHECK(ran([&] { check_gemm<dev, R, R, R>(200, 4, n); }) == std::array<std::size_t, 2>{0, 1});
+        CHECK(ran([&] { check_gemm<dev, R, R, R>(200, 127, n); }) == std::array<std::size_t, 2>{0, 1});
+        CHECK(ran([&] { check_gemm<dev, R, R, R>(200, 128, n); }) == std::array<std::size_t, 2>{1, 0});
+        // TRANSPOSED: sgemmfew at a short k too.
+        CHECK(ran([&] { check_gemm<dev, C, R, R>(200, 4, n); }) == std::array<std::size_t, 2>{1, 0});
+    }
+    // A short k stays on sgemmfew where the gemm cannot run the product: 2
+    // rows times a column-major B of 65535 * 128 + 1 columns is C^T = B^T A^T
+    // by B's rows for sgemmfew, but the gemm's tiles across would be 65536,
+    // past the 65535 workgroups Vulkan guarantees (review of #1197).
+    // Its 2,097,121 workgroups go in blocks within the dispatch budget: in
+    // one dispatch they took about 3 s on the Adreno 623 and lost the device.
+    const std::size_t wide = std::size_t{65535} * 128 + 1;
+    CHECK_NOTHROW(check_gemm<dev, R, C, R>(2, 2, wide));
+    // The blocks: 50 workgroups of 4 rows at k = 128, each counted as
+    // 2 * 64 * (128 + 650) FLOPs. A budget of 10 workgroups' gives 5 dispatches
+    // a group of columns, a budget of 0 one dispatch a workgroup.
+    struct budget_guard {
+        double previous;
+        ~budget_guard() { mtl5_vulkan_set_dispatch_budget(previous); }
+    } guard{mtl5_vulkan_set_dispatch_budget(10 * 2.0 * 64.0 * (128 + 650))};
+    CHECK(ran([&] { check_gemm<dev, R, R, R>(200, 128, 4); }) == std::array<std::size_t, 2>{5, 0});
+    CHECK(ran([&] { check_gemm<dev, R, R, R>(199, 128, 8); }) == std::array<std::size_t, 2>{5, 0});
+    mtl5_vulkan_set_dispatch_budget(0);
+    CHECK(ran([&] { check_gemm<dev, R, R, R>(20, 128, 2); }) == std::array<std::size_t, 2>{5, 0});
+    // TRANSPOSED is not split.
+    CHECK(ran([&] { check_gemm<dev, C, R, R>(200, 128, 4); }) == std::array<std::size_t, 2>{1, 0});
+    mtl5_vulkan_set_few_columns(bound);
+    mtl5_vulkan_set_few_min_inner(inner);
 }
 
 TEST_CASE("vulkan: a long inner index runs the default variants, not TRANSPOSED (review of #1160)",
@@ -1919,7 +1975,15 @@ TEST_CASE("vulkan: a product taller than the device's workgroup grid runs in blo
     const auto dA = copy_to<dev>(A);
     const auto dB = copy_to<dev>(B);
     mat_in<dev> dC(m, n);
+    // The gemm, in blocks of rows: two where the device allows the minimum
+    // of workgroups in y, fewer blocks where it allows more. Four columns by
+    // A's rows with k = 4 do not run sgemmfew.comp, which took the whole
+    // product in one dispatch of about 1.5 s on the Adreno 623 and lost the
+    // device (#1197).
+    const std::size_t gemms = mtl5_vulkan_sgemm_submissions(), few = mtl5_vulkan_sgemmfew_submissions();
     mult(dA, dB, dC);
+    CHECK(mtl5_vulkan_sgemm_submissions() - gemms >= 1);
+    CHECK(mtl5_vulkan_sgemmfew_submissions() == few);
     const auto C = to_host(dC);
     std::size_t wrong = 0;   // small integers: every sum is exact
     for (std::size_t i = 0; i < m; ++i)
