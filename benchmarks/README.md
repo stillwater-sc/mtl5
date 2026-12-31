@@ -685,6 +685,15 @@ authoritative list is always `bench_all --help`.
 `gemm-rect`, `ewise`, `eig-small` and `null-vector` carry their own built-in shape sets and ignore
 `--sizes` / `--sweep`.
 
+`--warmup-sizes <n,...>` runs the chosen suite at those sizes first, into results that are thrown
+away, then runs the measured sizes exactly as without it (issue 1210). The first size a fresh process
+measures otherwise pays for the process's start: the thread pool's first wake-ups, first-touch page
+faults and per-thread workspaces. Three warm-up calls per size do not cover that, and on the
+i7-12700K a threaded GEMM at the first size read 3-6% low. The sidecar records `warmup_sizes`
+(`none` without the option). The four fixed-shape suites above refuse it. `run_scaling.sh`
+(`SCALE_WARMUP`) and `run_scaling.ps1` (`-Warmup`) pass the first of their sizes by default; `none`
+turns it off.
+
 `int`, `eig-small` and `null-vector` are deliberately **not** part of `all`: adding arms to the default run
 would change every machine's committed CSV and break comparison with the
 existing baselines. Ask for it by name.

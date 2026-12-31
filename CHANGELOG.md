@@ -131,6 +131,12 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Added
 
+- **`bench_all --warmup-sizes` runs the suite once, unmeasured, before the measured sizes** (issue 1210).
+  - **Why:** the first size a fresh `bench_all` process measures pays for the process's start. On the i7-12700K, native-fast GEMM at N = 1024 on 8 threads read 470–484 GFLOP/s in four `run_scaling.sh` sessions, the first size each process measures, against about 500 once warmed up.
+  - **What it does:** the suite runs at the warm-up sizes into a reporter that is thrown away, then at the measured sizes exactly as before. The sidecar records `warmup_sizes`. The fixed-shape suites (`gemm-rect`, `ewise`, `eig-small`, `null-vector`) refuse it.
+  - **The scaling scripts use it:** `run_scaling.sh` (`SCALE_WARMUP`) and `run_scaling.ps1` (`-Warmup`) warm up at the first of their sizes by default; `none` turns it off. Other harnesses are unchanged.
+  - **First session with it, i7-12700K, N = 1024, 8 threads:** native-fast 491.4 GFLOP/s (6.86×), against 483.9 (6.82×) the same morning without it. One session; the vendor libraries read 7.10–7.34×, so the rest of the gap is still open in issue 1210.
+
 - **AOCL on Windows** (part of issue 1113).
   - **`tools/build_aocl.ps1`** builds AOCL-BLAS, AOCL-Utils and AOCL-LAPACK from AMD's GitHub sources at a release tag (6.0.0 by default), as `tools/build_aocl.sh` does on Linux, with Visual Studio's clang-cl and Ninja (AOCL-BLAS's CMake build supports only clang-cl on Windows). OpenMP threads come from Visual Studio's LLVM `libomp`, since both libraries default to a standalone LLVM's. The DLLs are copied to `<prefix>\bin`.
   - **`benchmarks/run_sweeps.ps1` has an `aocl` variant**, the vendor build on a Ryzen, next to `openblas` and `mkl`.
