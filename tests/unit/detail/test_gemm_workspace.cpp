@@ -28,6 +28,7 @@
 #include <mtl/detail/gemm_workspace.hpp>
 #include <mtl/detail/thread_pool.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -84,6 +85,14 @@ constexpr shape ragged[] = {
 };
 constexpr shape poison = {256, 128, 520};   // at least each ragged shape, every dimension
 
+// The threaded nest runs only on a pool of two or more workers; on one, every
+// nt = 4 call falls back to the serial nest. The threaded checks then say so.
+bool pool_is_threaded() {
+    if (mtl::parallel::pool().size() >= 2) return true;
+    WARN("the pool has one worker: the threaded workspace slots are not exercised");
+    return false;
+}
+
 } // namespace
 
 TEST_CASE("gemm_workspace: grows, keeps, zeroes, aligns, releases", "[detail][gemm][workspace]") {
@@ -93,6 +102,8 @@ TEST_CASE("gemm_workspace: grows, keeps, zeroes, aligns, releases", "[detail][ge
 
     double* p = ws.get<double>(0, 100);
     REQUIRE(p != nullptr);
+    CHECK(ws.allocations() == 1);
+    CHECK(ws.slots_in_use() == 1);
     CHECK(aligned_to(p, 64));
     CHECK(ws.bytes() == 100 * sizeof(double));
     bool zero = true;
@@ -106,6 +117,7 @@ TEST_CASE("gemm_workspace: grows, keeps, zeroes, aligns, releases", "[detail][ge
     CHECK(q[0] == 3.5);
     CHECK(ws.get<double>(0, 100)[99] == -1.25);  // the same size: still kept
     CHECK(ws.bytes() == 100 * sizeof(double));
+    CHECK(ws.allocations() == 1);                // neither allocated
 
     double* r = ws.get<double>(0, 300);          // larger: a new, zeroed block
     REQUIRE(r != nullptr);
@@ -126,9 +138,11 @@ TEST_CASE("gemm_workspace: grows, keeps, zeroes, aligns, releases", "[detail][ge
     std::int8_t* s = ws.get<std::int8_t>(3, 7);   // slots 1 and 2 stay empty
     REQUIRE(s != nullptr);
     CHECK(ws.bytes() == 400 * sizeof(double) + 7);
+    CHECK(ws.slots_in_use() == 2);
 
     ws.release();
     CHECK(ws.bytes() == 0);
+    CHECK(ws.slots_in_use() == 0);
     CHECK(ws.get<double>(0, 4) != nullptr);
     CHECK(ws.bytes() == 4 * sizeof(double));
 }
@@ -161,8 +175,8 @@ TEST_CASE("gemm_workspace: only built-in arithmetic types", "[detail][gemm][work
 
 TEMPLATE_TEST_CASE("gemm_blocked: a second identical call allocates nothing more",
                    "[detail][gemm][workspace]", float, double) {
-    REQUIRE(mtl::parallel::pool().size() >= 1);
     gemm_workspace& ws = gemm_workspace::local();
+    const bool threaded = pool_is_threaded();
     for (unsigned nt : {1u, 4u}) {
         INFO("nt=" << nt);
         ws.release();
@@ -171,8 +185,11 @@ TEMPLATE_TEST_CASE("gemm_blocked: a second identical call allocates nothing more
         const auto B = random_values<TestType>(k * n, 2);
         const auto C1 = multiply<TestType, TestType, TestType, mtl::detail::gemm_kernel::widening>(m, n, k, A, B, nt);
         const std::size_t held = ws.bytes();
+        const std::size_t allocated = ws.allocations();
         CHECK(held > 0);
+        if (nt > 1 && threaded) CHECK(ws.slots_in_use() > 2);   // the threaded nest's slots
         const auto C2 = multiply<TestType, TestType, TestType, mtl::detail::gemm_kernel::widening>(m, n, k, A, B, nt);
+        CHECK(ws.allocations() == allocated);   // nothing allocated the second time
         CHECK(ws.bytes() == held);
         CHECK(C1 == C2);
     }
@@ -182,16 +199,20 @@ TEMPLATE_TEST_CASE("gemm_blocked: what an earlier call left in the workspace nev
                    "[detail][gemm][workspace]", float, double) {
     constexpr auto Kern = mtl::detail::gemm_kernel::widening;
     gemm_workspace& ws = gemm_workspace::local();
+    const bool threaded = pool_is_threaded();
     const TestType nan = std::numeric_limits<TestType>::quiet_NaN();
     for (unsigned nt : {1u, 4u}) {
         INFO("nt=" << nt);
         std::vector<std::vector<TestType>> As, Bs, fresh;
+        std::size_t most_slots = 0;
         for (const shape& s : ragged) {
             As.push_back(random_values<TestType>(s.m * s.k, 10 + s.m));
             Bs.push_back(random_values<TestType>(s.k * s.n, 20 + s.n));
             ws.release();   // each reference on new, zeroed slots
             fresh.push_back(multiply<TestType, TestType, TestType, Kern>(s.m, s.n, s.k, As.back(), Bs.back(), nt));
+            most_slots = std::max(most_slots, ws.slots_in_use());
         }
+        if (nt > 1 && threaded) CHECK(most_slots > 2);   // some shape ran the threaded nest
         // Poison: NaN in every slot the shapes use, serial and threaded. The
         // poison shape is at least as large as each shape in every dimension.
         const std::vector<TestType> PA(poison.m * poison.k, nan), PB(poison.k * poison.n, nan);
@@ -215,11 +236,13 @@ TEST_CASE("gemm_blocked quad kernel: what an earlier call left never reaches C",
     using TA = std::uint8_t;
     using TB = std::int8_t;
     gemm_workspace& ws = gemm_workspace::local();
+    const bool threaded = pool_is_threaded();
     for (unsigned nt : {1u, 4u}) {
         INFO("nt=" << nt);
         std::vector<std::vector<TA>> As;
         std::vector<std::vector<TB>> Bs;
         std::vector<std::vector<std::int32_t>> fresh;
+        std::size_t most_slots = 0;
         for (const shape& s : ragged) {
             std::vector<TA> A(s.m * s.k);
             std::vector<TB> B(s.k * s.n);
@@ -227,9 +250,11 @@ TEST_CASE("gemm_blocked quad kernel: what an earlier call left never reaches C",
             for (std::size_t i = 0; i < B.size(); ++i) B[i] = static_cast<TB>(static_cast<int>((i * 5) % 9) - 4);
             ws.release();
             fresh.push_back(multiply<std::int32_t, TA, TB, Kern>(s.m, s.n, s.k, A, B, nt));
+            most_slots = std::max(most_slots, ws.slots_in_use());
             As.push_back(std::move(A));
             Bs.push_back(std::move(B));
         }
+        if (nt > 1 && threaded) CHECK(most_slots > 2);   // some shape ran the threaded nest
         // Poison with the largest operands, so any stale element read into a
         // product changes the sum.
         const std::vector<TA> PA(poison.m * poison.k, TA(255));

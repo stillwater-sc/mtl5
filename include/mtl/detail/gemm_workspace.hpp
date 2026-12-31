@@ -81,12 +81,12 @@ public:
             std::memset(p, 0, size);
             free_block(b);
             b.p = p; b.size = size; b.align = al;
+            ++allocations_;
         }
-        // Start n objects of T in the storage, whatever type was there before.
-        // Default-initializing an arithmetic type does nothing, so this is free.
-        T* first = static_cast<T*>(b.p);
-        for (std::size_t i = 0; i < n; ++i) ::new (static_cast<void*>(first + i)) T;
-        return std::launder(first);
+        // Start an array of n T in the storage, whatever type was there before,
+        // so indexing the result is defined. The non-allocating array new adds
+        // no overhead, and default-initializing an arithmetic type does nothing.
+        return ::new (b.p) T[n];
     }
 
     /// Bytes this workspace holds, over all its slots.
@@ -95,6 +95,17 @@ public:
         for (const block& b : slots_) s += b.size;
         return s;
     }
+
+    /// Slots that hold storage.
+    std::size_t slots_in_use() const noexcept {
+        std::size_t s = 0;
+        for (const block& b : slots_) s += (b.p != nullptr) ? 1 : 0;
+        return s;
+    }
+
+    /// Blocks get() has allocated since this workspace was made; release()
+    /// does not reset it.
+    std::size_t allocations() const noexcept { return allocations_; }
 
     /// Frees every slot. The next get() allocates again.
     void release() noexcept {
@@ -113,6 +124,7 @@ private:
         b = block{};
     }
     std::vector<block> slots_;
+    std::size_t allocations_ = 0;
 };
 
 } // namespace mtl::detail
