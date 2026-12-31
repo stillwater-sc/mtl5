@@ -116,12 +116,16 @@ TEST_CASE("gemm_workspace: grows, keeps, zeroes, aligns, releases", "[detail][ge
 
     float* f = ws.get<float>(0, 10, 256);         // stronger alignment: reallocated
     CHECK(aligned_to(f, 256));
-    CHECK(ws.bytes() == 10 * sizeof(float));      // the slot now holds the 256-aligned block
+    CHECK(ws.bytes() == 300 * sizeof(double));    // ... at the size it had: never shrinks
     CHECK(ws.get<float>(0, 10, 64) == f);         // weaker alignment is met by what is there
+    double* g = ws.get<double>(0, 400);           // grows again, keeping the 256 alignment
+    CHECK(aligned_to(g, 256));
+    CHECK(ws.bytes() == 400 * sizeof(double));
+    CHECK(static_cast<void*>(ws.get<float>(0, 10, 256)) == static_cast<void*>(g));   // no reallocation
 
     std::int8_t* s = ws.get<std::int8_t>(3, 7);   // slots 1 and 2 stay empty
     REQUIRE(s != nullptr);
-    CHECK(ws.bytes() == 10 * sizeof(float) + 7);
+    CHECK(ws.bytes() == 400 * sizeof(double) + 7);
 
     ws.release();
     CHECK(ws.bytes() == 0);
@@ -143,6 +147,16 @@ TEST_CASE("gemm_workspace: each thread has its own", "[detail][gemm][workspace]"
     CHECK(other != &mine);
     CHECK(other_bytes == 0);
     CHECK(mine.bytes() == mine_bytes);
+}
+
+TEST_CASE("gemm_workspace: only built-in arithmetic types", "[detail][gemm][workspace]") {
+    struct number { double v; };   // trivially copyable, but a user type
+    static_assert(mtl::detail::gemm_workspace_type<double>);
+    static_assert(mtl::detail::gemm_workspace_type<float>);
+    static_assert(mtl::detail::gemm_workspace_type<std::int8_t>);
+    static_assert(mtl::detail::gemm_workspace_type<std::uint8_t>);
+    static_assert(mtl::detail::gemm_workspace_type<std::int32_t>);
+    static_assert(!mtl::detail::gemm_workspace_type<number>);
 }
 
 TEMPLATE_TEST_CASE("gemm_blocked: a second identical call allocates nothing more",

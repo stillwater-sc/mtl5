@@ -7,6 +7,22 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Changed
 
+- **The blocked GEMM keeps its packed panels from one call to the next** (issue 1210).
+  - **The cause:** `gemm_blocked` allocated its packed-A and packed-B buffers on every call, as value-initialized vectors. The calling thread zeroed them before the threads started, about 3 MB at 1024 × 1024 doubles on 8 threads. The packers write every element the micro-kernel reads, so the zeros were never used.
+  - **The change:** a new `detail::gemm_workspace` keeps per-thread, grow-only, aligned slots. Both nests take their panels from the calling thread's workspace, and the threaded one hands the pointers to its workers. New storage is zeroed once, when it is allocated. Only when A, B and C are all built-in arithmetic types: a number type's operators run while the panels are held, and one that started a GEMM on the same thread would be handed the same slots, so other types keep a vector per call.
+  - **The cost:** a thread that has multiplied keeps its panels until it exits, or until `gemm_workspace::local().release()`. That is a few MB at the sizes below.
+  - **i7-12700K, `mtl::mult` on `dense2D<double>`, median of 8 interleaved rounds, GFLOP/s:**
+
+    | | main | this change |
+    |---|---:|---:|
+    | 1024, 8 threads | 497.4 | 509.7 (+2.5%) |
+    | 1024, 8 threads, 30 warm-up calls | 499.1 | 510.9 (+2.4%) |
+    | 2048, 8 threads | 492.0 | 494.5 (+0.5%) |
+    | 1024, 1 thread | 70.8 | 71.5 (+1.0%) |
+
+    The gain is the same with 30 warm-up calls as with 3, so it comes from the per-call zeroing, not from the first calls of a process.
+  - **Tests:** `test_gemm_workspace.cpp` checks the workspace's contract, that a second identical GEMM allocates nothing more, and that only built-in arithmetic types use it. Its poison tests fill the slots through a large GEMM with NaN inputs, or the largest 8-bit operands, then multiply ragged shapes on the reused slots and compare them bit for bit with fresh slots, serial and threaded, for float, double and the quad kernel. The quad kernel's k tail is the padding that multiplies real data; a packer that skipped writing it fails the quad case.
+
 - **The threaded native-fast GEMM scales C by `beta` inside its threads** (issue 412).
   - **The cause:** `gemm_blocked` zeroed C, or scaled it by `beta`, in one pass on the calling thread before the threads started. At 2048 × 2048 doubles on the i7-12700K that pass took 1.45 ms. It is 0.6% of a one-thread call, but at eight threads it is about 4% of the call.
   - **The change:** each ic-block scales its own C block at its first `pc` step, just before its first micro-kernel call. Every element is still scaled once, with the same operation, so the result is unchanged and is the same for any thread grid. With `k == 0`, where no block runs, C is still scaled in one pass.

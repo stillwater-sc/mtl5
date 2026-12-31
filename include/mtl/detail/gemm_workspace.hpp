@@ -15,15 +15,23 @@
 //     pool's workers; a worker never touches its own workspace for that call.
 //   * A slot only grows. get() returns storage of at least the bytes asked for,
 //     at the alignment asked for, and keeps what it already has when that is
-//     enough. Growing allocates the new block before freeing the old, so a
-//     failed allocation (std::bad_alloc) leaves every slot as it was.
+//     enough. A slot that must grow keeps the larger of its old and the new
+//     size, and the stronger of the two alignments. Growing allocates the new
+//     block before freeing the old, so a failed allocation (std::bad_alloc)
+//     leaves every slot as it was.
+//   * get() starts the lifetimes of the n elements it returns, every call, so a
+//     slot reused for another element type (double, then float) holds objects
+//     of the type asked for. For these types that compiles to nothing.
 //   * New storage is zeroed once, when it is allocated. Storage that is reused
 //     holds whatever the previous call left there: callers must write every
 //     element they read, as the GEMM's packers do.
-//   * Only for element types that need no construction or destruction
-//     (gemm_workspace_type below); the GEMM keeps per-call vectors for others.
-//   * Not reentrant: one GEMM per thread at a time. The GEMM calls no user code
-//     while it holds the slots, because it uses them only for these types.
+//   * Only for built-in arithmetic types (gemm_workspace_type below), and the
+//     GEMM uses it only when its A, B and C element types all are; it keeps
+//     per-call vectors for the others.
+//   * Not reentrant: one GEMM per thread at a time. That holds because, with
+//     only built-in types, the GEMM runs no user code (an operator of a number
+//     type, say) while it holds the slots, so nothing can start another GEMM
+//     on the same thread before it is done.
 //   * The memory stays until the thread exits, or until release().
 #include <cstddef>
 #include <cstring>
@@ -35,12 +43,11 @@
 
 namespace mtl::detail {
 
-/// An element type the workspace can hold: storage from operator new needs no
-/// constructor to hold one, and no destructor to free it.
+/// An element type the workspace holds: a built-in arithmetic type. It needs no
+/// constructor or destructor, and its operators run no user code, which is what
+/// keeps a GEMM from re-entering the workspace it holds (see the contract).
 template <typename T>
-inline constexpr bool gemm_workspace_type =
-    std::is_trivially_default_constructible_v<T> && std::is_trivially_destructible_v<T>
-    && std::is_trivially_copyable_v<T>;
+inline constexpr bool gemm_workspace_type = std::is_arithmetic_v<T>;
 
 class gemm_workspace {
 public:
@@ -68,12 +75,18 @@ public:
         block& b = slots_[slot];
         const std::size_t bytes = n * sizeof(T);
         if (b.size < bytes || b.align < align) {
-            void* p = ::operator new(bytes, std::align_val_t(align));   // may throw: b unchanged
-            std::memset(p, 0, bytes);
+            const std::size_t size = bytes > b.size ? bytes : b.size;   // never shrink
+            const std::size_t al = align > b.align ? align : b.align;   // nor weaken
+            void* p = ::operator new(size, std::align_val_t(al));       // may throw: b unchanged
+            std::memset(p, 0, size);
             free_block(b);
-            b.p = p; b.size = bytes; b.align = align;
+            b.p = p; b.size = size; b.align = al;
         }
-        return static_cast<T*>(b.p);
+        // Start n objects of T in the storage, whatever type was there before.
+        // Default-initializing an arithmetic type does nothing, so this is free.
+        T* first = static_cast<T*>(b.p);
+        for (std::size_t i = 0; i < n; ++i) ::new (static_cast<void*>(first + i)) T;
+        return std::launder(first);
     }
 
     /// Bytes this workspace holds, over all its slots.

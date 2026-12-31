@@ -908,8 +908,10 @@ void gemm_blocked_tiled(std::size_t m, std::size_t n, std::size_t k,
     // from one call to the next (issue 1210): no allocation, and no zeroing,
     // once a thread has multiplied at this size. Every packer writes every
     // element the micro-kernel reads, padding included, so what an earlier call
-    // left in a reused slot is never read. Element types that need construction
-    // keep a vector per call. Slots: the serial nest uses 0 (A) and 1 (B); the
+    // left in a reused slot is never read. Unless A, B and C are all built-in
+    // arithmetic types, the nest keeps a vector per call: a number type's
+    // operators run while the slots are held (beta, alpha), and one that ran a
+    // GEMM on this thread would be handed the same slots. Slots: the serial nest uses 0 (A) and 1 (B); the
     // threaded nest uses 0 .. grid-1 (one A per thread), then one B per jc-team.
     const std::size_t A_elems = packed_A_size_for<QUAD>(mc_max, kc_max, MR);
     const std::size_t B_elems = packed_B_size_for<QUAD>(kc_max, nc_max, NR);
@@ -921,7 +923,7 @@ void gemm_blocked_tiled(std::size_t m, std::size_t n, std::size_t k,
         packed_buffer<TB> Bc_own;
         TA* Ac;
         TB* Bc;
-        if constexpr (gemm_workspace_type<TA> && gemm_workspace_type<TB>) {
+        if constexpr (gemm_workspace_type<TA> && gemm_workspace_type<TB> && gemm_workspace_type<TC>) {
             gemm_workspace& ws = gemm_workspace::local();
             Ac = ws.get<TA>(0, A_elems, block_alignment<TA>);
             Bc = ws.get<TB>(1, B_elems, block_alignment<TB>);
@@ -999,7 +1001,7 @@ void gemm_blocked_tiled(std::size_t m, std::size_t n, std::size_t k,
     std::vector<TA*> thr_A(grid);
     std::vector<packed_buffer<TB>> team_B_own;
     std::vector<packed_buffer<TA>> thr_A_own;
-    if constexpr (gemm_workspace_type<TA> && gemm_workspace_type<TB>) {
+    if constexpr (gemm_workspace_type<TA> && gemm_workspace_type<TB> && gemm_workspace_type<TC>) {
         gemm_workspace& ws = gemm_workspace::local();
         for (unsigned t = 0; t < grid; ++t)
             thr_A[t] = ws.get<TA>(t, A_elems, block_alignment<TA>);
