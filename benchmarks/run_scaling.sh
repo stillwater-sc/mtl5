@@ -51,7 +51,10 @@ cd "$ROOT"
 PCPUS="${BENCH_PCPUS:-0,2,4,6,8,10,12,14}"
 THREADS="${THREADS:-1 2 4 8}"
 SIZES="${SCALE_SIZES:-1024,2048}"
-WARMUP="${SCALE_WARMUP:-${SIZES%%,*}}"
+# The first nonempty entry of SIZES: bench_all skips empty ones, so ",1024" is
+# a valid size list and must not give an empty warm-up list.
+FIRST_SIZE=$(awk -F, '{for (i = 1; i <= NF; ++i) if ($i !~ /^[[:space:]]*$/) {print $i; exit}}' <<<"$SIZES")
+WARMUP="${SCALE_WARMUP:-${FIRST_SIZE:-none}}"
 WARMUP_ARGS=()
 [[ "$WARMUP" == none ]] || WARMUP_ARGS=(--warmup-sizes "$WARMUP")
 MKL_SETVARS="${MKL_SETVARS:-/opt/intel/oneapi/setvars.sh}"

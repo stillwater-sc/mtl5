@@ -64,8 +64,14 @@ param(
 if ($Variants.Count -eq 1 -and $Variants[0] -match ',') { $Variants = $Variants[0] -split ',' }
 [int[]]$PCoreList  = $PCores  -split ',' | ForEach-Object { [int]$_ }
 [int[]]$ThreadList = $Threads -split ',' | ForEach-Object { [int]$_ }
-if ($Warmup -eq "") { $Warmup = ($Sizes -split ',')[0] }
-$WarmupArg = if ($Warmup -eq "none") { "" } else { " --warmup-sizes $Warmup" }
+# The first nonempty entry of -Sizes: bench_all skips empty ones, so ",1024" is
+# a valid size list and must not give an empty warm-up list.
+if ($Warmup -eq "") {
+    $Warmup = $Sizes -split ',' | Where-Object { $_.Trim() -ne "" } | Select-Object -First 1
+    if (-not $Warmup) { $Warmup = "none" }
+}
+# Quoted, so a list written with spaces ("512, 1024") stays one argument.
+$WarmupArg = if ($Warmup -eq "none") { "" } else { " --warmup-sizes `"$Warmup`"" }
 
 # See run_sweeps.ps1 for why $ErrorActionPreference is left at Continue.
 $RepoRoot = Split-Path -Parent $PSScriptRoot
