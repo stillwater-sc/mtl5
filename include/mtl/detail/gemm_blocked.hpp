@@ -911,8 +911,10 @@ void gemm_blocked_tiled(std::size_t m, std::size_t n, std::size_t k,
     // left in a reused slot is never read. Unless A, B and C are all built-in
     // arithmetic types, the nest keeps a vector per call: a number type's
     // operators run while the slots are held (beta, alpha), and one that ran a
-    // GEMM on this thread would be handed the same slots. Slots: the serial nest uses 0 (A) and 1 (B); the
-    // threaded nest uses 0 .. grid-1 (one A per thread), then one B per jc-team.
+    // GEMM on this thread would be handed the same slots. So does a GEMM that
+    // runs after this thread's workspace is destroyed (a static destructor).
+    // Slots: the serial nest uses 0 (A) and 1 (B); the threaded nest uses
+    // 0 .. grid-1 (one A per thread), then one B per jc-team.
     const std::size_t A_elems = packed_A_size_for<QUAD>(mc_max, kc_max, MR);
     const std::size_t B_elems = packed_B_size_for<QUAD>(kc_max, nc_max, NR);
 
@@ -921,13 +923,17 @@ void gemm_blocked_tiled(std::size_t m, std::size_t n, std::size_t k,
     auto serial_nest = [&]() {
         packed_buffer<TA> Ac_own;
         packed_buffer<TB> Bc_own;
-        TA* Ac;
-        TB* Bc;
+        TA* Ac = nullptr;
+        TB* Bc = nullptr;
+        bool from_workspace = false;
         if constexpr (gemm_workspace_type<TA> && gemm_workspace_type<TB> && gemm_workspace_type<TC>) {
-            gemm_workspace& ws = gemm_workspace::local();
-            Ac = ws.get<TA>(0, A_elems, block_alignment<TA>);
-            Bc = ws.get<TB>(1, B_elems, block_alignment<TB>);
-        } else {
+            if (gemm_workspace* ws = gemm_workspace::local_if_alive()) {
+                Ac = ws->get<TA>(0, A_elems, block_alignment<TA>);
+                Bc = ws->get<TB>(1, B_elems, block_alignment<TB>);
+                from_workspace = true;
+            }
+        }
+        if (!from_workspace) {
             Ac_own.resize(A_elems);
             Bc_own.resize(B_elems);
             Ac = Ac_own.data();
@@ -1001,13 +1007,17 @@ void gemm_blocked_tiled(std::size_t m, std::size_t n, std::size_t k,
     std::vector<TA*> thr_A(grid);
     std::vector<packed_buffer<TB>> team_B_own;
     std::vector<packed_buffer<TA>> thr_A_own;
+    bool from_workspace = false;
     if constexpr (gemm_workspace_type<TA> && gemm_workspace_type<TB> && gemm_workspace_type<TC>) {
-        gemm_workspace& ws = gemm_workspace::local();
-        for (unsigned t = 0; t < grid; ++t)
-            thr_A[t] = ws.get<TA>(t, A_elems, block_alignment<TA>);
-        for (unsigned j = 0; j < jc_nt; ++j)
-            team_B[j] = ws.get<TB>(std::size_t{grid} + j, B_elems, block_alignment<TB>);
-    } else {
+        if (gemm_workspace* ws = gemm_workspace::local_if_alive()) {
+            for (unsigned t = 0; t < grid; ++t)
+                thr_A[t] = ws->get<TA>(t, A_elems, block_alignment<TA>);
+            for (unsigned j = 0; j < jc_nt; ++j)
+                team_B[j] = ws->get<TB>(std::size_t{grid} + j, B_elems, block_alignment<TB>);
+            from_workspace = true;
+        }
+    }
+    if (!from_workspace) {
         team_B_own.reserve(jc_nt);
         for (unsigned j = 0; j < jc_nt; ++j) {
             team_B_own.emplace_back(B_elems);

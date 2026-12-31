@@ -33,6 +33,10 @@
 //     type, say) while it holds the slots, so nothing can start another GEMM
 //     on the same thread before it is done.
 //   * The memory stays until the thread exits, or until release().
+//   * After a thread's workspace is destroyed (at thread exit; for the main
+//     thread, before static objects are destroyed), local_if_alive() returns
+//     nullptr, and a GEMM that still runs on that thread, from a static or
+//     thread_local destructor, uses per-call vectors as it did before.
 #include <cstddef>
 #include <cstring>
 #include <new>
@@ -54,13 +58,24 @@ public:
     gemm_workspace() = default;
     gemm_workspace(const gemm_workspace&) = delete;
     gemm_workspace& operator=(const gemm_workspace&) = delete;
-    ~gemm_workspace() { release(); }
-
-    /// This thread's workspace.
-    static gemm_workspace& local() noexcept {
-        thread_local gemm_workspace ws;
-        return ws;
+    ~gemm_workspace() {
+        release();
+        if (dead_ != nullptr) *dead_ = true;
     }
+
+    /// This thread's workspace, or nullptr once it has been destroyed. The flag
+    /// is a trivially destructible thread_local, so it is still there to read
+    /// when the workspace is not.
+    static gemm_workspace* local_if_alive() noexcept {
+        thread_local bool dead = false;
+        if (dead) return nullptr;
+        thread_local gemm_workspace ws(&dead);
+        return &ws;
+    }
+
+    /// This thread's workspace. Not after it has been destroyed: see
+    /// local_if_alive().
+    static gemm_workspace& local() noexcept { return *local_if_alive(); }
 
     /// Slot `slot`'s storage for `n` elements of T, aligned to at least
     /// `align` bytes and to alignof(T). Grows the slot when it is too small or
@@ -114,6 +129,8 @@ public:
     }
 
 private:
+    explicit gemm_workspace(bool* dead) noexcept : dead_(dead) {}
+
     struct block {
         void* p = nullptr;
         std::size_t size = 0;
@@ -125,6 +142,7 @@ private:
     }
     std::vector<block> slots_;
     std::size_t allocations_ = 0;
+    bool* dead_ = nullptr;   // set when this thread's workspace is destroyed
 };
 
 } // namespace mtl::detail

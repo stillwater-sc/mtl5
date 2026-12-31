@@ -173,6 +173,47 @@ TEST_CASE("gemm_workspace: only built-in arithmetic types", "[detail][gemm][work
     static_assert(!mtl::detail::gemm_workspace_type<number>);
 }
 
+namespace {
+// A thread_local whose destructor runs a GEMM. Declared before the thread's
+// first GEMM, it is constructed before that thread's workspace, so it is
+// destroyed after it, which is where a static destructor's GEMM runs too.
+struct late_gemm {
+    const std::vector<double>* A = nullptr;
+    const std::vector<double>* B = nullptr;
+    std::size_t m = 0, n = 0, k = 0;
+    std::vector<double>* out = nullptr;
+    bool* workspace_alive = nullptr;
+    ~late_gemm() {
+        if (out == nullptr) return;
+        *workspace_alive = gemm_workspace::local_if_alive() != nullptr;
+        *out = multiply<double, double, double, mtl::detail::gemm_kernel::widening>(m, n, k, *A, *B, 1);
+    }
+};
+} // namespace
+
+TEST_CASE("gemm_blocked: a GEMM after the thread's workspace is destroyed uses per-call storage",
+          "[detail][gemm][workspace]") {
+    const std::size_t m = 37, n = 21, k = 45;
+    const auto A = random_values<double>(m * k, 7);
+    const auto B = random_values<double>(k * n, 8);
+    const auto reference = multiply<double, double, double, mtl::detail::gemm_kernel::widening>(m, n, k, A, B, 1);
+    std::vector<double> late;
+    bool alive = true;
+    std::size_t held = 0;
+    std::thread t([&] {
+        thread_local late_gemm guard;
+        guard.A = &A; guard.B = &B; guard.m = m; guard.n = n; guard.k = k;
+        guard.out = &late; guard.workspace_alive = &alive;
+        // This thread's first GEMM constructs its workspace, after the guard.
+        (void)multiply<double, double, double, mtl::detail::gemm_kernel::widening>(m, n, k, A, B, 1);
+        held = gemm_workspace::local().bytes();
+    });
+    t.join();
+    CHECK(held > 0);            // the thread's GEMM used its workspace
+    CHECK_FALSE(alive);         // the late GEMM found the workspace gone ...
+    CHECK(late == reference);   // ... and multiplied on per-call storage
+}
+
 TEMPLATE_TEST_CASE("gemm_blocked: a second identical call allocates nothing more",
                    "[detail][gemm][workspace]", float, double) {
     gemm_workspace& ws = gemm_workspace::local();
