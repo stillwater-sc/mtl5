@@ -71,7 +71,21 @@ Decide whether issue 412 could close after #1208, with a fresh four-library scal
 - Publish the middle of the three sessions, with the range of all three on the page (the user asked for the August data to be replaced; the middle one was chosen by its N = 1024 cell).
 - Keep the packed panels between calls (the user, 2026-12-31). The cost is a few MB per thread that has multiplied, until it exits or calls `gemm_workspace::local().release()`.
 
+## Later the same day: the unmeasured warm-up size (PR 1214)
+
+- **A fresh scaling session at main `d2cd6377`**, with PR 1212 in it, read native-fast at N = 1024 on 8 threads as 483.9 GFLOP/s (6.82×). The three sessions before PR 1212 read 6.63-6.87×. The steady-state gain of PR 1212 does not reach that cell, because it is the first size each `bench_all` process measures.
+- **Three ways forward were offered:** more warm-up calls in `bench_all` for every library, an unmeasured warm-up size before the measured ones, or leaving the harness alone. The user chose the warm-up size.
+- **PR 1214 (`13bfeaf9`):**
+  - `bench_all --warmup-sizes <n,...>` runs the chosen suite at those sizes into a discarded reporter, then the measured sizes exactly as before.
+  - `run_scaling.sh` (`SCALE_WARMUP`) and `run_scaling.ps1` (`-Warmup`) default to their first size; `none` turns it off.
+  - The sidecar records `warmup_sizes`. The fixed-shape suites refuse the option.
+  - The suite dispatch moved into `run_suite()`, so the warm-up and the measured run share it.
+  - The README, the CHANGELOG, the run contract and the i7 page describe it.
+- **The first session with the warm-up** read 491.4 GFLOP/s (6.86×) for native-fast, against BLIS 7.10×, MKL 7.34× and OpenBLAS 7.17×. It took nine tries on the shared i7. Four were refused by the preflight check (a compile running, or the CPU too hot). Four measured, but other processes peaked at 108-1773% CPU, so they were discarded. The retry loop checks other processes' CPU inside the measuring window.
+- **Reviews:** CodeRabbit's GitHub review found three Minor issues in the scripts. Both scripts' default warm-up size was empty for a size list with a leading comma, and `run_scaling.ps1` split a warm-up list written with spaces. All three were fixed. The PowerShell change was not run, because PowerShell is not installed on the i7.
+- **A mistake:** the PR body said the change "does not close" the issue, followed by its number, and GitHub's keyword match closed issue 1210 on the merge. It was reopened at once.
+
 ## Still open
 
-- **Issue 1210.** The steady-state gap at N = 1024 on 8 threads is now about 1-2%. The first calls of a process are still slower. A fresh `run_scaling.sh` session decides whether issue 1210 can close, or whether the benchmark's 3 warm-up calls should be looked at.
+- **Issue 1210.** With the warm-up, native-fast reads about 491 GFLOP/s at N = 1024 on 8 threads in `run_scaling.sh`. The separate cold-start driver read about 510 after the same number of calls, and the vendor libraries read 7.10-7.34×. So the remaining gap is not only the cold start. What differs between `bench_all` and that driver is not yet known. The sessions are in `~/scaling-1210` on the i7, not published.
 - Untested directions from issue 1210: handing out ic-blocks as threads become free, a smaller `mc` or another grid at N = 1024, and a store-only micro-kernel path for `beta == 0`.
