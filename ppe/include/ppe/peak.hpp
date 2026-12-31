@@ -39,32 +39,48 @@
 //   int64  no 64-bit SIMD multiply before AVX-512DQ; emulated from 32-bit
 //          pieces across 4 lanes                                       = 8
 //
-// The sustained single-core clock is a property of the machine, supplied by the
-// caller rather than guessed here.
+// Those are the numbers when nothing is known about the machine, and the default
+// values of `machine` below. A machine profile (--machine, see profile.hpp)
+// replaces the unit count, the vector width and the clock with detected ones;
+// the structure of the table stays the same. The unit count applies to the
+// floating-point rows only: a second FMA pipe is not a second integer multiplier.
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <type_traits>
 
 namespace ppe {
 
+/// What the peak model multiplies. The defaults are the Alder Lake P-core above.
+struct machine {
+    double fma_units   = 2.0;
+    double vector_bits = 256.0;
+    double ops_per_fma = 2.0;      ///< 1 on a machine without fused multiply-add
+    double ghz         = 5.0;      ///< sustained single-core clock
+    std::string source = "built-in Alder Lake P-core model";
+    std::string note;              ///< anything assumed or claimed, for the report
+};
+
 /// Operations per cycle the ISA can retire for this operand type, under the
 /// model documented above.
 template <typename TA>
-constexpr double ops_per_cycle() {
-    if constexpr (std::is_same_v<TA, double>)             return 16.0;
-    else if constexpr (std::is_same_v<TA, float>)         return 32.0;
-    else if constexpr (std::is_same_v<TA, std::int64_t>)  return 8.0;
-    else if constexpr (std::is_same_v<TA, std::int32_t>)  return 16.0;
-    else if constexpr (std::is_same_v<TA, std::int16_t>)  return 32.0;
-    else if constexpr (std::is_same_v<TA, std::int8_t>)   return 32.0;
-    else                                                  return 32.0;  // _Float16 -> fp32 path
+double ops_per_cycle(const machine& m) {
+    const auto lanes = [&](double element_bits) { return m.vector_bits / element_bits; };
+
+    if constexpr (std::is_same_v<TA, double>)             return m.fma_units * lanes(64) * m.ops_per_fma;
+    else if constexpr (std::is_same_v<TA, float>)         return m.fma_units * lanes(32) * m.ops_per_fma;
+    else if constexpr (std::is_same_v<TA, std::int64_t>)  return lanes(64) * 2.0;
+    else if constexpr (std::is_same_v<TA, std::int32_t>)  return lanes(32) * 2.0;
+    else if constexpr (std::is_same_v<TA, std::int16_t>)  return lanes(16) * 2.0;
+    else if constexpr (std::is_same_v<TA, std::int8_t>)   return lanes(16) * 2.0;  // as int16
+    else return m.fma_units * lanes(32) * m.ops_per_fma;  // _Float16 -> fp32 path
 }
 
-/// Modelled single-core peak in GOP/s at a given sustained clock (GHz).
+/// Modelled single-core peak in GOP/s.
 template <typename TA>
-constexpr double peak_gops(double ghz) {
-    return ops_per_cycle<TA>() * ghz;
+double peak_gops(const machine& m) {
+    return ops_per_cycle<TA>(m) * m.ghz;
 }
 
 }  // namespace ppe
