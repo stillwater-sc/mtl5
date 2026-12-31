@@ -14,12 +14,12 @@ asked for eight threads on a six-core part.
 
 Where each harness stands, so no CSV is read as more gated than it was:
 
-| Harness | Preflight | Pins | Per-machine `OUTDIR` | Sidecar state | Interleaves |
-|---|---|---|---|---|---|
-| `run_blocking_ab.sh` / `.ps1` | yes | yes | yes | yes | yes |
-| `run_scaling.sh` / `.ps1` | yes | yes | yes | yes | **no** |
-| `run_sweeps.sh` / `.ps1` | yes | yes | yes | yes | **no** |
-| `run_scaling_297.sh` / `.ps1` | yes | yes | yes | yes | **no** |
+| Harness | Preflight | Pins | Per-machine `OUTDIR` | Sidecar state | Interleaves | Unmeasured warm-up size |
+|---|---|---|---|---|---|---|
+| `run_blocking_ab.sh` / `.ps1` | yes | yes | yes | yes | yes | not needed: min of reps |
+| `run_scaling.sh` / `.ps1` | yes | yes | yes | yes | **no** | yes, the first size |
+| `run_sweeps.sh` / `.ps1` | yes | yes | yes | yes | **no** | **no** |
+| `run_scaling_297.sh` / `.ps1` | yes | yes | yes | yes | **no** | **no** |
 
 **Why `run_scaling`, `run_sweeps` and `run_scaling_297` do not interleave.** Not an oversight, a
 dependency: `bench_all` truncates its `--csv` on every invocation, and
@@ -34,6 +34,18 @@ timed on a machine still hot from compiling its own binary while the next arm
 compiled during the previous one's cooldown — a per-arm bias in a comparison
 whose entire purpose is comparing arms. That is the largest order effect
 available to remove without the round support above.
+
+**The unmeasured warm-up size (issue 1210).** The first size a fresh `bench_all` process measures
+pays for the process's start: the thread pool's first wake-ups, first-touch page faults, and
+per-thread workspaces. `measure()` gives each size 3 warm-up calls, which do not cover it. On the
+i7-12700K, native-fast GEMM at N = 1024 on 8 threads, the first size of a `run_scaling.sh`
+process, read 470–484 GFLOP/s against about 500 once warmed up. `bench_all --warmup-sizes` runs
+the suite at the given sizes first into results that are thrown away. `run_scaling.sh`
+(`SCALE_WARMUP`) and `run_scaling.ps1` (`-Warmup`) pass their first size by default, and the
+sidecar records `warmup_sizes`. `run_blocking_ab` reports the minimum of its repetitions, so a
+slow first one does not reach its numbers. `run_sweeps` and `run_scaling_297` do not warm up, so
+the first size of each of their processes may read low. Their sidecars from before this change
+carry no `warmup_sizes` key. Read those CSVs as written without a warm-up.
 
 `run_scaling_297` met the contract last (#477). Its CSVs from before then have
 no machine state, and some no sidecar; [systems](systems.md#reading-a-csv-by-its-sidecar)

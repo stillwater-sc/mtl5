@@ -26,6 +26,11 @@
 .PARAMETER Sizes
     GEMM sizes (default "1024,2048").
 
+.PARAMETER Warmup
+    Sizes each bench_all process runs first, unmeasured (default: the first of
+    -Sizes; "none" to skip). Without it the first measured size pays for the
+    process's start, and a threaded GEMM there reads low (issue 1210).
+
 .EXAMPLE
     pwsh benchmarks/run_scaling.ps1 -Threads 1,2,4,8 -Sizes "1024,2048"
 #>
@@ -37,6 +42,7 @@ param(
     [string]$PCores = "0,2,4,6,8,10,12,14",
     [string]$Threads = "1,2,4,8",
     [string]$Sizes = "1024,2048",
+    [string]$Warmup = "",
     [string[]]$Variants = @("native-fast", "openblas", "mkl"),
     [string]$VcpkgToolchain = $(if ($env:VCPKG_ROOT) { Join-Path $env:VCPKG_ROOT "scripts\buildsystems\vcpkg.cmake" } else { "" }),
     [string]$MklRoot = "C:\Users\tomtz\dev\mkl-venv\Library",
@@ -58,6 +64,14 @@ param(
 if ($Variants.Count -eq 1 -and $Variants[0] -match ',') { $Variants = $Variants[0] -split ',' }
 [int[]]$PCoreList  = $PCores  -split ',' | ForEach-Object { [int]$_ }
 [int[]]$ThreadList = $Threads -split ',' | ForEach-Object { [int]$_ }
+# The first nonempty entry of -Sizes: bench_all skips empty ones, so ",1024" is
+# a valid size list and must not give an empty warm-up list.
+if ($Warmup -eq "") {
+    $Warmup = $Sizes -split ',' | Where-Object { $_.Trim() -ne "" } | Select-Object -First 1
+    if (-not $Warmup) { $Warmup = "none" }
+}
+# Quoted, so a list written with spaces ("512, 1024") stays one argument.
+$WarmupArg = if ($Warmup -eq "none") { "" } else { " --warmup-sizes `"$Warmup`"" }
 
 # See run_sweeps.ps1 for why $ErrorActionPreference is left at Continue.
 $RepoRoot = Split-Path -Parent $PSScriptRoot
@@ -130,7 +144,7 @@ function Run-Scaling {
 
         $psi = New-Object System.Diagnostics.ProcessStartInfo
         $psi.FileName = $Exe
-        $psi.Arguments = "--suite gemm --sizes $Sizes --label ${Backend}-t${T} --csv `"$tmp`""
+        $psi.Arguments = "--suite gemm --sizes $Sizes$WarmupArg --label ${Backend}-t${T} --csv `"$tmp`""
         $psi.UseShellExecute = $false
         $psi.RedirectStandardOutput = $true
         $p = [System.Diagnostics.Process]::Start($psi)

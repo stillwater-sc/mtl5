@@ -31,6 +31,10 @@
 #                (see: lscpu -e=CPU,CORE,MAXMHZ).
 #   THREADS      thread counts to sweep (default "1 2 4 8").
 #   SCALE_SIZES  GEMM sizes (default "1024,2048").
+#   SCALE_WARMUP sizes each bench_all process runs first, unmeasured (default:
+#                the first of SCALE_SIZES; "none" to skip). Without it the first
+#                measured size pays for the process's start, and a threaded
+#                GEMM there reads 3-6% low (issue 1210).
 #   MKL_SETVARS  oneAPI setvars.sh (default /opt/intel/oneapi/setvars.sh); mkl
 #                skipped if absent.
 #   ALLOW_DIRTY=1  permit a dirty working tree (recorded as tree_git_dirty=1).
@@ -47,6 +51,12 @@ cd "$ROOT"
 PCPUS="${BENCH_PCPUS:-0,2,4,6,8,10,12,14}"
 THREADS="${THREADS:-1 2 4 8}"
 SIZES="${SCALE_SIZES:-1024,2048}"
+# The first nonempty entry of SIZES: bench_all skips empty ones, so ",1024" is
+# a valid size list and must not give an empty warm-up list.
+FIRST_SIZE=$(awk -F, '{for (i = 1; i <= NF; ++i) if ($i !~ /^[[:space:]]*$/) {print $i; exit}}' <<<"$SIZES")
+WARMUP="${SCALE_WARMUP:-${FIRST_SIZE:-none}}"
+WARMUP_ARGS=()
+[[ "$WARMUP" == none ]] || WARMUP_ARGS=(--warmup-sizes "$WARMUP")
 MKL_SETVARS="${MKL_SETVARS:-/opt/intel/oneapi/setvars.sh}"
 
 if [ -z "${OUTDIR:-}" ]; then
@@ -113,7 +123,7 @@ run_scaling_for() {
         local tmp; tmp="$(mktemp)"
         echo "  $backend  T=$T  pinned to CPUs $pin"
         env "$tvar=$T" OMP_NUM_THREADS="$T" \
-            taskset -c "$pin" "$bin" --suite gemm --sizes "$SIZES" \
+            taskset -c "$pin" "$bin" --suite gemm --sizes "$SIZES" "${WARMUP_ARGS[@]}" \
             --label "${backend}-t${T}" --csv "$tmp" >/dev/null
         if [[ $first -eq 1 ]]; then
             cat "$tmp" > "$out"
