@@ -9,6 +9,7 @@
 // The reader below is written out rather than depended on, for the same reason.
 // It knows as much JSON as that file uses.
 
+#include <cerrno>
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
@@ -131,12 +132,20 @@ private:
 inline std::vector<int> allowed_cpus() {
     std::vector<int> cpus;
 #if defined(__linux__)
-    cpu_set_t set;
-    CPU_ZERO(&set);
-    if (::sched_getaffinity(0, sizeof(set), &set) == 0) {
-        for (int c = 0; c < CPU_SETSIZE; ++c) {
-            if (CPU_ISSET(static_cast<std::size_t>(c), &set)) cpus.push_back(c);
+    // The call fails with EINVAL while the set is smaller than the kernel's, and
+    // cpu_set_t stops at 1024 CPUs, so grow it.
+    for (int count = 1024; count <= (1 << 20); count *= 2) {
+        cpu_set_t* set = CPU_ALLOC(static_cast<std::size_t>(count));
+        if (set == nullptr) break;
+        const std::size_t bytes = CPU_ALLOC_SIZE(static_cast<std::size_t>(count));
+        CPU_ZERO_S(bytes, set);
+        const bool ok = ::sched_getaffinity(0, bytes, set) == 0;
+        const bool too_small = !ok && errno == EINVAL;
+        for (int c = 0; ok && c < count; ++c) {
+            if (CPU_ISSET_S(static_cast<std::size_t>(c), bytes, set)) cpus.push_back(c);
         }
+        CPU_FREE(set);
+        if (!too_small) break;
     }
 #endif
     return cpus;

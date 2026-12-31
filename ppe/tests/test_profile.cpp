@@ -75,6 +75,10 @@ int main() {
     check("an unknown clock is left for the caller",
           ppe::parse_machine(replaced(hybrid, clock2, unknown), {4}, m, error) && m.ghz == 0.0);
 
+#if defined(__linux__)
+    check("the CPUs this process may run on are known", !ppe::allowed_cpus().empty());
+#endif
+
     std::printf("Refused, with a reason and the model untouched:\n");
     check("CPUs of two kinds", refused(hybrid, {3, 4}));
     check("a CPU the profile does not list", refused(hybrid, {9}));

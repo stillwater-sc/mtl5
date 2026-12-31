@@ -120,7 +120,11 @@ int main(int argc, char** argv) {
         };
         if      (!std::strcmp(argv[i], "--sizes")) sizes = parse_sizes(next("--sizes"));
         else if (!std::strcmp(argv[i], "--ghz"))   ghz   = std::atof(next("--ghz"));
-        else if (!std::strcmp(argv[i], "--machine")) profile = next("--machine");
+        else if (!std::strcmp(argv[i], "--machine")) {
+            profile = next("--machine");
+            // An unset shell variable, say. Not a request for the built-in model.
+            if (profile.empty()) { std::fprintf(stderr, "--machine needs a file name\n"); return 2; }
+        }
         else if (!std::strcmp(argv[i], "--csv"))   csv   = next("--csv");
         else { std::fprintf(stderr, "unknown option: %s\n", argv[i]); return 2; }
     }
