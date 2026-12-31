@@ -56,6 +56,7 @@
 #include <mtl/detail/gemm_pack.hpp>
 #include <mtl/detail/gemm_quad_microkernel.hpp>
 #include <mtl/detail/gemm_quad_pack.hpp>
+#include <mtl/detail/gemm_workspace.hpp>
 #include <mtl/detail/nc_model.hpp>
 #include <mtl/detail/thread_pool.hpp>
 #include <mtl/simd/blocking.hpp>
@@ -903,11 +904,41 @@ void gemm_blocked_tiled(std::size_t m, std::size_t n, std::size_t k,
         }
     };
 
+    // The packed panels come from the calling thread's gemm_workspace, kept
+    // from one call to the next (issue 1210): no allocation, and no zeroing,
+    // once a thread has multiplied at this size. Every packer writes every
+    // element the micro-kernel reads, padding included, so what an earlier call
+    // left in a reused slot is never read. Unless A, B and C are all built-in
+    // arithmetic types, the nest keeps a vector per call: a number type's
+    // operators run while the slots are held (beta, alpha), and one that ran a
+    // GEMM on this thread would be handed the same slots. So does a GEMM that
+    // runs after this thread's workspace is destroyed (a static destructor).
+    // Slots: the serial nest uses 0 (A) and 1 (B); the threaded nest uses
+    // 0 .. grid-1 (one A per thread), then one B per jc-team.
+    const std::size_t A_elems = packed_A_size_for<QUAD>(mc_max, kc_max, MR);
+    const std::size_t B_elems = packed_B_size_for<QUAD>(kc_max, nc_max, NR);
+
     // Serial nest (also the fallback when the grid degenerates to one worker):
     // shared Ac/Bc buffers, jc -> pc -> ic exactly as the classic 5-loop order.
     auto serial_nest = [&]() {
-        packed_buffer<TA> Ac(packed_A_size_for<QUAD>(mc_max, kc_max, MR));
-        packed_buffer<TB> Bc(packed_B_size_for<QUAD>(kc_max, nc_max, NR));
+        packed_buffer<TA> Ac_own;
+        packed_buffer<TB> Bc_own;
+        TA* Ac = nullptr;
+        TB* Bc = nullptr;
+        bool from_workspace = false;
+        if constexpr (gemm_workspace_type<TA> && gemm_workspace_type<TB> && gemm_workspace_type<TC>) {
+            if (gemm_workspace* ws = gemm_workspace::local_if_alive()) {
+                Ac = ws->get<TA>(0, A_elems, block_alignment<TA>);
+                Bc = ws->get<TB>(1, B_elems, block_alignment<TB>);
+                from_workspace = true;
+            }
+        }
+        if (!from_workspace) {
+            Ac_own.resize(A_elems);
+            Bc_own.resize(B_elems);
+            Ac = Ac_own.data();
+            Bc = Bc_own.data();
+        }
         for (std::size_t jc = 0; jc < n; jc += NC) {
             const std::size_t nci = std::min(NC, n - jc);
             const std::size_t npanels = (nci + NR - 1) / NR;
@@ -916,15 +947,15 @@ void gemm_blocked_tiled(std::size_t m, std::size_t n, std::size_t k,
                 const TB* Bblock = B + static_cast<std::ptrdiff_t>(pc) * b_rs
                                      + static_cast<std::ptrdiff_t>(jc) * b_cs;
                 if constexpr (QUAD)
-                    pack_B_quad<TB, NR>(Bblock, b_rs, b_cs, kci, nci, Bc.data());
+                    pack_B_quad<TB, NR>(Bblock, b_rs, b_cs, kci, nci, Bc);
                 else
-                    pack_B<TB, NR>(Bblock, b_rs, b_cs, kci, nci, Bc.data());
+                    pack_B<TB, NR>(Bblock, b_rs, b_cs, kci, nci, Bc);
                 // MUST step by MC_eff, not MC: do_ic_block sizes its block as
                 // min(MC_eff, m - ic), so stepping by the larger cache bound
                 // would skip (MC - MC_eff) rows per block and silently drop
                 // them from C.
                 for (std::size_t ic = 0; ic < m; ic += MC_eff)
-                    do_ic_block(ic, jc, nci, npanels, kci, pc, Bc.data(), Ac.data());
+                    do_ic_block(ic, jc, nci, npanels, kci, pc, Bc, Ac);
             }
         }
     };
@@ -968,12 +999,36 @@ void gemm_blocked_tiled(std::size_t m, std::size_t n, std::size_t k,
     // barrier per team. Doing every allocation here means the region itself
     // never allocates -- so for the float/double fast path it cannot throw, and
     // a thread can never miss a barrier (which would deadlock the team).
-    std::vector<packed_buffer<TB>> team_B;   team_B.reserve(jc_nt);
-    for (unsigned j = 0; j < jc_nt; ++j)
-        team_B.emplace_back(packed_B_size_for<QUAD>(kc_max, nc_max, NR));
-    std::vector<packed_buffer<TA>> thr_A;    thr_A.reserve(grid);
-    for (unsigned t = 0; t < grid; ++t)
-        thr_A.emplace_back(packed_A_size_for<QUAD>(mc_max, kc_max, MR));
+    //
+    // The buffers are the CALLING thread's workspace slots: the workers get the
+    // pointers, never their own workspaces, so a worker's later GEMM of its own
+    // cannot collide with this one.
+    std::vector<TB*> team_B(jc_nt);
+    std::vector<TA*> thr_A(grid);
+    std::vector<packed_buffer<TB>> team_B_own;
+    std::vector<packed_buffer<TA>> thr_A_own;
+    bool from_workspace = false;
+    if constexpr (gemm_workspace_type<TA> && gemm_workspace_type<TB> && gemm_workspace_type<TC>) {
+        if (gemm_workspace* ws = gemm_workspace::local_if_alive()) {
+            for (unsigned t = 0; t < grid; ++t)
+                thr_A[t] = ws->get<TA>(t, A_elems, block_alignment<TA>);
+            for (unsigned j = 0; j < jc_nt; ++j)
+                team_B[j] = ws->get<TB>(std::size_t{grid} + j, B_elems, block_alignment<TB>);
+            from_workspace = true;
+        }
+    }
+    if (!from_workspace) {
+        team_B_own.reserve(jc_nt);
+        for (unsigned j = 0; j < jc_nt; ++j) {
+            team_B_own.emplace_back(B_elems);
+            team_B[j] = team_B_own.back().data();
+        }
+        thr_A_own.reserve(grid);
+        for (unsigned t = 0; t < grid; ++t) {
+            thr_A_own.emplace_back(A_elems);
+            thr_A[t] = thr_A_own.back().data();
+        }
+    }
     std::vector<std::unique_ptr<gemm_barrier>> team_bar(jc_nt);
     for (unsigned j = 0; j < jc_nt; ++j) team_bar[j] = std::make_unique<gemm_barrier>(ic_nt);
 
@@ -1005,8 +1060,8 @@ void gemm_blocked_tiled(std::size_t m, std::size_t n, std::size_t k,
     pool.run(grid, [&](unsigned tid) {
         const unsigned jc_id = tid / ic_nt;
         const unsigned ic_id = tid % ic_nt;
-        TA* Aloc = thr_A[tid].data();
-        TB* Bteam = team_B[jc_id].data();
+        TA* Aloc = thr_A[tid];
+        TB* Bteam = team_B[jc_id];
         gemm_barrier& bar = *team_bar[jc_id];
         for (std::size_t jb = jc_id; jb < njb; jb += jc_nt) {
             const std::size_t jc = jc_starts[jb];
