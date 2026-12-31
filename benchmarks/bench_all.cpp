@@ -1,6 +1,7 @@
 // MTL5 Benchmark Suite -- Policy-based backend comparison
 // Build with: cmake -B build -DMTL5_BUILD_BENCHMARKS=ON [-DMTL5_WITH_BLAS=ON ...]
 // Run:        ./build/benchmarks/bench_all [--csv out.csv] [--sizes ...] [--sweep ...]
+//                                          [--warmup-sizes ...]
 //
 // When compiled without BLAS/LAPACK, only the native backend is benchmarked.
 // When compiled with BLAS/LAPACK enabled, both native and accelerated paths
@@ -157,6 +158,8 @@ static void print_usage() {
         "  --int-sizes <n,...>     Explicit sizes for the integer dot suite\n"
         "  --int-sweep <spec>      Generated sizes for the integer dot suite\n"
         "  --suite <name>          Suite or group to run (default: all)\n"
+        "  --warmup-sizes <n,...>  Run the suite at these sizes first, unmeasured\n"
+        "                          (not with gemm-rect, ewise, eig-small, null-vector)\n"
         "  --label <name>          Backend label recorded in output\n"
         "                          (default: this build's config)\n"
         "\n"
@@ -179,16 +182,152 @@ static void print_usage() {
         "        int-dot, int-gemv, int-gemm\n";
 }
 
-int main(int argc, char* argv[]) {
-    std::vector<std::size_t> blas_sizes   = kDefaultBlasSizes;
-    std::vector<std::size_t> lapack_sizes = kDefaultLapackSizes;
+// The size lists the suites draw from. --sizes and --sweep set every list but
+// int_dot; the per-group options set one group.
+struct size_lists {
+    std::vector<std::size_t> blas;
+    std::vector<std::size_t> lapack;
     // The integer suite needs its own sizes: a streaming reduction has to be
     // swept by FOOTPRINT (L1 -> DRAM), which the BLAS list does not reach, and
     // an n x n gemv at those lengths would be n^2 elements.
-    std::vector<std::size_t> int_sizes      = mtl::bench::kDefaultIntSizes;
-    std::vector<std::size_t> gemv_int_sizes = kDefaultBlasSizes;
+    std::vector<std::size_t> int_dot;
+    std::vector<std::size_t> gemv_int;
     // GEMM is O(n^3): a separate, shorter list so `--suite int` stays runnable.
-    std::vector<std::size_t> gemm_int_sizes  = {128, 256, 512, 1024};
+    std::vector<std::size_t> gemm_int;
+};
+
+// Suites whose shapes are fixed in the runner: they take no size list.
+static bool suite_has_fixed_shapes(const std::string& suite) {
+    return suite == "gemm-rect" || suite == "ewise" || suite == "eig-small" ||
+           suite == "null-vector";
+}
+
+// Run one suite (or group) into rep. Returns false for an unknown suite name.
+static bool run_suite(mtl::bench::reporter& rep, const std::string& label,
+                      const std::string& suite, const size_lists& s) {
+    if (suite == "all") {
+        mtl::bench::run_all(rep, label, s.blas, s.lapack);
+    } else if (suite == "int") {
+        // Deliberately NOT part of `all`: adding arms to the default run would
+        // change every machine's existing CSV and break comparison with the
+        // committed baselines. Ask for it.
+        std::cout << "=== Integer arms (#451) ===" << std::endl;
+        std::cout << "  note: a dot is bandwidth-bound at large n, where int8 moves"
+                     " 1 byte/element\n        against fp64's 8. The small sizes"
+                     " isolate the instruction; the large\n        ones isolate the"
+                     " traffic. Read the curve, not a single ratio." << std::endl;
+        mtl::bench::bench_dot_int(rep, label, s.int_dot);
+        mtl::bench::bench_gemv_int(rep, label, s.gemv_int);
+        mtl::bench::bench_gemm_int(rep, label, s.gemm_int);
+    } else if (suite == "int-dot") {
+        mtl::bench::bench_dot_int(rep, label, s.int_dot);
+    } else if (suite == "int-gemv") {
+        mtl::bench::bench_gemv_int(rep, label, s.gemv_int);
+    } else if (suite == "int-gemm") {
+        mtl::bench::bench_gemm_int(rep, label, s.gemm_int);
+    } else if (suite == "blas") {
+        std::cout << "=== BLAS Level 1 ===" << std::endl;
+        mtl::bench::bench_dot(rep, label, s.blas);
+        mtl::bench::bench_nrm2(rep, label, s.blas);
+        mtl::bench::bench_axpy(rep, label, s.blas);
+        mtl::bench::bench_scal(rep, label, s.blas);
+        std::cout << "=== BLAS Level 2 ===" << std::endl;
+        mtl::bench::bench_gemv(rep, label, s.blas);
+        mtl::bench::bench_ger(rep, label, s.blas);
+        mtl::bench::bench_symv(rep, label, s.blas);
+        mtl::bench::bench_trmv(rep, label, s.blas);
+        mtl::bench::bench_trsv(rep, label, s.blas);
+        std::cout << "=== BLAS Level 3 ===" << std::endl;
+        mtl::bench::bench_gemm(rep, label, s.blas);
+        mtl::bench::bench_trmm(rep, label, s.blas);
+        mtl::bench::bench_trsm(rep, label, s.blas);
+        mtl::bench::bench_symm(rep, label, s.blas);
+        mtl::bench::bench_syrk(rep, label, s.blas);
+        mtl::bench::bench_syr2k(rep, label, s.blas);
+    } else if (suite == "l1") {
+        std::cout << "=== BLAS Level 1 ===" << std::endl;
+        mtl::bench::bench_dot(rep, label, s.blas);
+        mtl::bench::bench_nrm2(rep, label, s.blas);
+        mtl::bench::bench_axpy(rep, label, s.blas);
+        mtl::bench::bench_scal(rep, label, s.blas);
+    } else if (suite == "l2") {
+        std::cout << "=== BLAS Level 2 ===" << std::endl;
+        mtl::bench::bench_gemv(rep, label, s.blas);
+        mtl::bench::bench_ger(rep, label, s.blas);
+        mtl::bench::bench_symv(rep, label, s.blas);
+        mtl::bench::bench_trmv(rep, label, s.blas);
+        mtl::bench::bench_trsv(rep, label, s.blas);
+    } else if (suite == "l3") {
+        std::cout << "=== BLAS Level 3 ===" << std::endl;
+        mtl::bench::bench_gemm(rep, label, s.blas);
+        mtl::bench::bench_trmm(rep, label, s.blas);
+        mtl::bench::bench_trsm(rep, label, s.blas);
+        mtl::bench::bench_symm(rep, label, s.blas);
+        mtl::bench::bench_syrk(rep, label, s.blas);
+        mtl::bench::bench_syr2k(rep, label, s.blas);
+    } else if (suite == "lapack") {
+        std::cout << "=== LAPACK Factorizations ===" << std::endl;
+        mtl::bench::bench_lu(rep, label, s.lapack);
+        mtl::bench::bench_qr(rep, label, s.lapack);
+        mtl::bench::bench_cholesky(rep, label, s.lapack);
+        mtl::bench::bench_eigenvalue(rep, label, s.lapack);
+    } else if (suite == "dot") {
+        mtl::bench::bench_dot(rep, label, s.blas);
+    } else if (suite == "nrm2") {
+        mtl::bench::bench_nrm2(rep, label, s.blas);
+    } else if (suite == "axpy") {
+        mtl::bench::bench_axpy(rep, label, s.blas);
+    } else if (suite == "scal") {
+        mtl::bench::bench_scal(rep, label, s.blas);
+    } else if (suite == "gemv") {
+        mtl::bench::bench_gemv(rep, label, s.blas);
+    } else if (suite == "ger") {
+        mtl::bench::bench_ger(rep, label, s.blas);
+    } else if (suite == "symv") {
+        mtl::bench::bench_symv(rep, label, s.blas);
+    } else if (suite == "trmv") {
+        mtl::bench::bench_trmv(rep, label, s.blas);
+    } else if (suite == "trsv") {
+        mtl::bench::bench_trsv(rep, label, s.blas);
+    } else if (suite == "gemm") {
+        mtl::bench::bench_gemm(rep, label, s.blas);
+    } else if (suite == "gemm-rect") {
+        mtl::bench::bench_gemm_rect(rep, label);
+    } else if (suite == "ewise") {
+        mtl::bench::bench_ewise(rep, label);
+    } else if (suite == "trmm") {
+        mtl::bench::bench_trmm(rep, label, s.blas);
+    } else if (suite == "trsm") {
+        mtl::bench::bench_trsm(rep, label, s.blas);
+    } else if (suite == "symm") {
+        mtl::bench::bench_symm(rep, label, s.blas);
+    } else if (suite == "syrk") {
+        mtl::bench::bench_syrk(rep, label, s.blas);
+    } else if (suite == "syr2k") {
+        mtl::bench::bench_syr2k(rep, label, s.blas);
+    } else if (suite == "lu") {
+        mtl::bench::bench_lu(rep, label, s.lapack);
+    } else if (suite == "qr") {
+        mtl::bench::bench_qr(rep, label, s.lapack);
+    } else if (suite == "cholesky") {
+        mtl::bench::bench_cholesky(rep, label, s.lapack);
+    } else if (suite == "eig") {
+        mtl::bench::bench_eigenvalue(rep, label, s.lapack);
+    } else if (suite == "eig-small") {
+        mtl::bench::bench_eigen_small(rep, label);
+    } else if (suite == "null-vector") {
+        mtl::bench::bench_null_vector(rep, label);
+    } else {
+        return false;
+    }
+    return true;
+}
+
+int main(int argc, char* argv[]) {
+    size_lists sizes{kDefaultBlasSizes, kDefaultLapackSizes, mtl::bench::kDefaultIntSizes,
+                     kDefaultBlasSizes, {128, 256, 512, 1024}};
+    // --warmup-sizes (issue 1210): sizes to run the suite at first, unmeasured.
+    std::vector<std::size_t> warmup_sizes;
     std::string csv_path;
     std::string suite = "all";
     std::string label = kDefaultLabel;
@@ -202,21 +341,23 @@ int main(int argc, char* argv[]) {
             if (std::strcmp(argv[i], "--csv") == 0) {
                 csv_path = need_arg("--csv");
             } else if (std::strcmp(argv[i], "--sizes") == 0) {
-                blas_sizes = lapack_sizes = gemv_int_sizes = gemm_int_sizes = parse_sizes(need_arg("--sizes"));
+                sizes.blas = sizes.lapack = sizes.gemv_int = sizes.gemm_int = parse_sizes(need_arg("--sizes"));
             } else if (std::strcmp(argv[i], "--blas-sizes") == 0) {
-                blas_sizes = gemv_int_sizes = parse_sizes(need_arg("--blas-sizes"));
+                sizes.blas = sizes.gemv_int = parse_sizes(need_arg("--blas-sizes"));
             } else if (std::strcmp(argv[i], "--lapack-sizes") == 0) {
-                lapack_sizes = parse_sizes(need_arg("--lapack-sizes"));
+                sizes.lapack = parse_sizes(need_arg("--lapack-sizes"));
             } else if (std::strcmp(argv[i], "--sweep") == 0) {
-                blas_sizes = lapack_sizes = gemv_int_sizes = gemm_int_sizes = parse_sweep(need_arg("--sweep"));
+                sizes.blas = sizes.lapack = sizes.gemv_int = sizes.gemm_int = parse_sweep(need_arg("--sweep"));
             } else if (std::strcmp(argv[i], "--blas-sweep") == 0) {
-                blas_sizes = gemv_int_sizes = parse_sweep(need_arg("--blas-sweep"));
+                sizes.blas = sizes.gemv_int = parse_sweep(need_arg("--blas-sweep"));
             } else if (std::strcmp(argv[i], "--lapack-sweep") == 0) {
-                lapack_sizes = parse_sweep(need_arg("--lapack-sweep"));
+                sizes.lapack = parse_sweep(need_arg("--lapack-sweep"));
             } else if (std::strcmp(argv[i], "--int-sizes") == 0) {
-                int_sizes = parse_sizes(need_arg("--int-sizes"));
+                sizes.int_dot = parse_sizes(need_arg("--int-sizes"));
             } else if (std::strcmp(argv[i], "--int-sweep") == 0) {
-                int_sizes = parse_sweep(need_arg("--int-sweep"));
+                sizes.int_dot = parse_sweep(need_arg("--int-sweep"));
+            } else if (std::strcmp(argv[i], "--warmup-sizes") == 0) {
+                warmup_sizes = parse_sizes(need_arg("--warmup-sizes"));
             } else if (std::strcmp(argv[i], "--suite") == 0) {
                 suite = need_arg("--suite");
             } else if (std::strcmp(argv[i], "--label") == 0) {
@@ -228,6 +369,9 @@ int main(int argc, char* argv[]) {
                 throw std::runtime_error(std::string("unknown option: ") + argv[i]);
             }
         }
+        if (!warmup_sizes.empty() && suite_has_fixed_shapes(suite))
+            throw std::runtime_error("--warmup-sizes does not apply to suite " + suite +
+                                     ": its shapes are fixed");
     } catch (const std::exception& e) {
         std::cerr << "error: " << e.what() << "\n\n";
         print_usage();
@@ -236,122 +380,29 @@ int main(int argc, char* argv[]) {
 
     print_build_info(label);
 
-    mtl::bench::reporter rep;
-    namespace b = mtl::bench;
+    // The unmeasured warm-up (issue 1210). The first size a fresh process
+    // measures pays for its start: the thread pool's first wake-ups, the first
+    // touch of the allocator's pages and of per-thread workspaces, and the
+    // clocks ramping up. Three warm-up calls do not cover that on the i7, so a
+    // multi-threaded GEMM at the first size read 3-6% low. Running the whole
+    // suite at the warm-up sizes into a discarded reporter moves that cost out
+    // of the measurement without changing how the measured sizes are timed.
+    // Every size list takes the warm-up sizes, so every arm of the suite warms
+    // up, the same way for every backend.
+    if (!warmup_sizes.empty()) {
+        std::cout << "=== Warm-up (not measured) ===" << std::endl;
+        mtl::bench::reporter discard;
+        size_lists w{warmup_sizes, warmup_sizes, warmup_sizes, warmup_sizes, warmup_sizes};
+        if (!run_suite(discard, label, suite, w)) {
+            std::cerr << "Unknown suite: " << suite << "\n\n";
+            print_usage();
+            return 1;
+        }
+        std::cout << "=== Measured ===" << std::endl;
+    }
 
-    if (suite == "all") {
-        b::run_all(rep, label, blas_sizes, lapack_sizes);
-    } else if (suite == "int") {
-        // Deliberately NOT part of `all`: adding arms to the default run would
-        // change every machine's existing CSV and break comparison with the
-        // committed baselines. Ask for it.
-        std::cout << "=== Integer arms (#451) ===" << std::endl;
-        std::cout << "  note: a dot is bandwidth-bound at large n, where int8 moves"
-                     " 1 byte/element\n        against fp64's 8. The small sizes"
-                     " isolate the instruction; the large\n        ones isolate the"
-                     " traffic. Read the curve, not a single ratio." << std::endl;
-        b::bench_dot_int(rep, label, int_sizes);
-        b::bench_gemv_int(rep, label, gemv_int_sizes);
-        b::bench_gemm_int(rep, label, gemm_int_sizes);
-    } else if (suite == "int-dot") {
-        b::bench_dot_int(rep, label, int_sizes);
-    } else if (suite == "int-gemv") {
-        b::bench_gemv_int(rep, label, gemv_int_sizes);
-    } else if (suite == "int-gemm") {
-        b::bench_gemm_int(rep, label, gemm_int_sizes);
-    } else if (suite == "blas") {
-        std::cout << "=== BLAS Level 1 ===" << std::endl;
-        b::bench_dot(rep, label, blas_sizes);
-        b::bench_nrm2(rep, label, blas_sizes);
-        b::bench_axpy(rep, label, blas_sizes);
-        b::bench_scal(rep, label, blas_sizes);
-        std::cout << "=== BLAS Level 2 ===" << std::endl;
-        b::bench_gemv(rep, label, blas_sizes);
-        b::bench_ger(rep, label, blas_sizes);
-        b::bench_symv(rep, label, blas_sizes);
-        b::bench_trmv(rep, label, blas_sizes);
-        b::bench_trsv(rep, label, blas_sizes);
-        std::cout << "=== BLAS Level 3 ===" << std::endl;
-        b::bench_gemm(rep, label, blas_sizes);
-        b::bench_trmm(rep, label, blas_sizes);
-        b::bench_trsm(rep, label, blas_sizes);
-        b::bench_symm(rep, label, blas_sizes);
-        b::bench_syrk(rep, label, blas_sizes);
-        b::bench_syr2k(rep, label, blas_sizes);
-    } else if (suite == "l1") {
-        std::cout << "=== BLAS Level 1 ===" << std::endl;
-        b::bench_dot(rep, label, blas_sizes);
-        b::bench_nrm2(rep, label, blas_sizes);
-        b::bench_axpy(rep, label, blas_sizes);
-        b::bench_scal(rep, label, blas_sizes);
-    } else if (suite == "l2") {
-        std::cout << "=== BLAS Level 2 ===" << std::endl;
-        b::bench_gemv(rep, label, blas_sizes);
-        b::bench_ger(rep, label, blas_sizes);
-        b::bench_symv(rep, label, blas_sizes);
-        b::bench_trmv(rep, label, blas_sizes);
-        b::bench_trsv(rep, label, blas_sizes);
-    } else if (suite == "l3") {
-        std::cout << "=== BLAS Level 3 ===" << std::endl;
-        b::bench_gemm(rep, label, blas_sizes);
-        b::bench_trmm(rep, label, blas_sizes);
-        b::bench_trsm(rep, label, blas_sizes);
-        b::bench_symm(rep, label, blas_sizes);
-        b::bench_syrk(rep, label, blas_sizes);
-        b::bench_syr2k(rep, label, blas_sizes);
-    } else if (suite == "lapack") {
-        std::cout << "=== LAPACK Factorizations ===" << std::endl;
-        b::bench_lu(rep, label, lapack_sizes);
-        b::bench_qr(rep, label, lapack_sizes);
-        b::bench_cholesky(rep, label, lapack_sizes);
-        b::bench_eigenvalue(rep, label, lapack_sizes);
-    } else if (suite == "dot") {
-        b::bench_dot(rep, label, blas_sizes);
-    } else if (suite == "nrm2") {
-        b::bench_nrm2(rep, label, blas_sizes);
-    } else if (suite == "axpy") {
-        b::bench_axpy(rep, label, blas_sizes);
-    } else if (suite == "scal") {
-        b::bench_scal(rep, label, blas_sizes);
-    } else if (suite == "gemv") {
-        b::bench_gemv(rep, label, blas_sizes);
-    } else if (suite == "ger") {
-        b::bench_ger(rep, label, blas_sizes);
-    } else if (suite == "symv") {
-        b::bench_symv(rep, label, blas_sizes);
-    } else if (suite == "trmv") {
-        b::bench_trmv(rep, label, blas_sizes);
-    } else if (suite == "trsv") {
-        b::bench_trsv(rep, label, blas_sizes);
-    } else if (suite == "gemm") {
-        b::bench_gemm(rep, label, blas_sizes);
-    } else if (suite == "gemm-rect") {
-        b::bench_gemm_rect(rep, label);
-    } else if (suite == "ewise") {
-        b::bench_ewise(rep, label);
-    } else if (suite == "trmm") {
-        b::bench_trmm(rep, label, blas_sizes);
-    } else if (suite == "trsm") {
-        b::bench_trsm(rep, label, blas_sizes);
-    } else if (suite == "symm") {
-        b::bench_symm(rep, label, blas_sizes);
-    } else if (suite == "syrk") {
-        b::bench_syrk(rep, label, blas_sizes);
-    } else if (suite == "syr2k") {
-        b::bench_syr2k(rep, label, blas_sizes);
-    } else if (suite == "lu") {
-        b::bench_lu(rep, label, lapack_sizes);
-    } else if (suite == "qr") {
-        b::bench_qr(rep, label, lapack_sizes);
-    } else if (suite == "cholesky") {
-        b::bench_cholesky(rep, label, lapack_sizes);
-    } else if (suite == "eig") {
-        b::bench_eigenvalue(rep, label, lapack_sizes);
-    } else if (suite == "eig-small") {
-        b::bench_eigen_small(rep, label);
-    } else if (suite == "null-vector") {
-        b::bench_null_vector(rep, label);
-    } else {
+    mtl::bench::reporter rep;
+    if (!run_suite(rep, label, suite, sizes)) {
         std::cerr << "Unknown suite: " << suite << "\n\n";
         print_usage();
         return 1;
@@ -380,6 +431,12 @@ int main(int argc, char* argv[]) {
         const std::string sysinfo_path = csv_path + ".sysinfo";
         if (std::ofstream si_out{sysinfo_path}) {
             si_out << "label=" << label << "\n";
+            // Provenance: which sizes ran unmeasured first, or none.
+            si_out << "warmup_sizes=";
+            if (warmup_sizes.empty()) si_out << "none";
+            for (std::size_t k = 0; k < warmup_sizes.size(); ++k)
+                si_out << (k ? "," : "") << warmup_sizes[k];
+            si_out << "\n";
             mtl::bench::write_build_keys(si_out, mtl::detail::thread_pool::instance().size());
         }
     }
