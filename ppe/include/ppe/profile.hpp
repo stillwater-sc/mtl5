@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdlib>
+#include <exception>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -222,7 +223,13 @@ inline bool load_machine(const std::string& path, const std::vector<int>& cpus,
                          machine& out, std::string& error) {
     std::ifstream in(path);
     if (!in) { error = "cannot open the file"; return false; }
-    const std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    std::string text;
+    try {   // libstdc++ opens a directory and throws on the first read
+        text.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    } catch (const std::exception& e) {
+        error = std::string("cannot read the file: ") + e.what();
+        return false;
+    }
     return parse_machine(text, cpus, out, error);
 }
 

@@ -90,6 +90,9 @@ int main() {
     check("a cut-off file", refused(hybrid.substr(0, hybrid.size() / 2), {0}));
     check("text after the end", refused(hybrid + "x", {0}));
     check("an empty file", refused("", {0}));
+    ppe::machine untouched;
+    error.clear();
+    check("a directory instead of a file", !ppe::load_machine(".", {0}, untouched, error) && !error.empty());
     check("deep nesting", refused(std::string(100000, '['), {0}));
 
     std::printf("%s\n", failures == 0 ? "PASS" : "FAILED");
