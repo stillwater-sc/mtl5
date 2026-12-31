@@ -25,3 +25,9 @@ if(PPE_HAS_MARCH_NATIVE)
     target_compile_options(ppe_gemm PRIVATE -march=native)
 endif()
 target_compile_options(ppe_gemm PRIVATE -O3)
+
+# The peak model and the profile reader: `ctest --test-dir build`.
+enable_testing()
+add_executable(ppe_test_profile tests/test_profile.cpp)
+target_include_directories(ppe_test_profile PRIVATE include)
+add_test(NAME ppe_profile COMMAND ppe_test_profile)

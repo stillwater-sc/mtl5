@@ -1,7 +1,10 @@
 // PPE driver: run the GEMM progression across the integer and floating-point
 // type families and emit one CSV row per (kernel, type, N).
 //
-//   ppe_gemm [--sizes 64,128,...] [--ghz 5.0] [--csv out.csv]
+//   ppe_gemm [--sizes 64,128,...] [--ghz 5.0] [--machine profile.json] [--csv out.csv]
+//
+// Peak is modelled for an Alder Lake P-core at 5.0 GHz unless --machine names a
+// machine profile. --ghz sets the clock in either case.
 //
 // Every kernel is verified against the v0 naive reference for the same type and
 // size before its timing is reported, so a fast wrong answer cannot be recorded
@@ -18,6 +21,7 @@
 #include <ppe/kernels.hpp>
 #include <ppe/harness.hpp>
 #include <ppe/peak.hpp>
+#include <ppe/profile.hpp>
 
 namespace {
 
@@ -36,8 +40,9 @@ std::vector<ppe::measurement> g_results;
 
 /// Run every kernel in the progression for one operand/accumulator type pair.
 template <typename TA, typename TC>
-void run_type(const char* type_name, const std::vector<std::size_t>& sizes, double ghz) {
-    const double peak = ppe::peak_gops<TA>(ghz);
+void run_type(const char* type_name, const std::vector<std::size_t>& sizes,
+              const ppe::machine& mach) {
+    const double peak = ppe::peak_gops<TA>(mach);
     for (std::size_t N : sizes) {
         const std::size_t m = N, n = N, k = N;
         std::vector<TA> A(m * k), B(k * n);
@@ -105,8 +110,8 @@ void run_type(const char* type_name, const std::vector<std::size_t>& sizes, doub
 
 int main(int argc, char** argv) {
     std::vector<std::size_t> sizes{64, 128, 256, 512, 1024};
-    double ghz = 5.0;                      // sustained single-core clock, GHz
-    std::string csv;
+    double ghz = 0.0;                      // 0: the profile's, or the built-in model's
+    std::string csv, profile;
 
     for (int i = 1; i < argc; ++i) {
         auto next = [&](const char* what) -> const char* {
@@ -115,22 +120,46 @@ int main(int argc, char** argv) {
         };
         if      (!std::strcmp(argv[i], "--sizes")) sizes = parse_sizes(next("--sizes"));
         else if (!std::strcmp(argv[i], "--ghz"))   ghz   = std::atof(next("--ghz"));
+        else if (!std::strcmp(argv[i], "--machine")) {
+            profile = next("--machine");
+            // An unset shell variable, say. Not a request for the built-in model.
+            if (profile.empty()) { std::fprintf(stderr, "--machine needs a file name\n"); return 2; }
+        }
         else if (!std::strcmp(argv[i], "--csv"))   csv   = next("--csv");
         else { std::fprintf(stderr, "unknown option: %s\n", argv[i]); return 2; }
     }
 
+    ppe::machine mach;
+    if (!profile.empty()) {
+        std::string error;
+        if (!ppe::load_machine(profile, ppe::allowed_cpus(), mach, error)) {
+            std::fprintf(stderr, "%s: %s\n", profile.c_str(), error.c_str());
+            return 2;
+        }
+    }
+    if (ghz > 0.0) mach.ghz = ghz;
+    if (mach.ghz <= 0.0) {
+        std::fprintf(stderr, "%s: no clock was detected for this core; pass --ghz\n",
+                     profile.c_str());
+        return 2;
+    }
+    std::printf("peak model: %s\n  %g FMA units, %g-bit vectors, %g GHz%s\n",
+                mach.source.c_str(), mach.fma_units, mach.vector_bits, mach.ghz,
+                ghz > 0.0 ? " (--ghz)" : "");
+    if (!mach.note.empty()) std::printf("  %s\n", mach.note.c_str());
+
     std::printf("=== integer family (operand -> accumulator) ===\n");
-    run_type<std::int8_t,  std::int32_t>("int8",  sizes, ghz);
-    run_type<std::int16_t, std::int32_t>("int16", sizes, ghz);
-    run_type<std::int32_t, std::int32_t>("int32", sizes, ghz);
-    run_type<std::int64_t, std::int64_t>("int64", sizes, ghz);
+    run_type<std::int8_t,  std::int32_t>("int8",  sizes, mach);
+    run_type<std::int16_t, std::int32_t>("int16", sizes, mach);
+    run_type<std::int32_t, std::int32_t>("int32", sizes, mach);
+    run_type<std::int64_t, std::int64_t>("int64", sizes, mach);
 
     std::printf("=== floating-point family ===\n");
 #ifdef __FLT16_MAX__
-    run_type<_Float16, float>("fp16", sizes, ghz);
+    run_type<_Float16, float>("fp16", sizes, mach);
 #endif
-    run_type<float,  float> ("fp32", sizes, ghz);
-    run_type<double, double>("fp64", sizes, ghz);
+    run_type<float,  float> ("fp32", sizes, mach);
+    run_type<double, double>("fp64", sizes, mach);
 
     if (!csv.empty()) {
         std::ofstream out(csv);

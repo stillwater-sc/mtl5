@@ -68,6 +68,30 @@ So the model is ISA-anchored, documented, and **validated**: the driver fails
 with `PEAK MODEL TOO LOW` if any measurement exceeds it. That guard is the
 reason the `int64` error above was caught rather than published.
 
+### A profile instead of the constants
+
+The model's constants describe one core: 2 FMA units, 256-bit vectors, 5.0 GHz.
+On an Alder Lake **E-core** they are wrong. It has 1 FMA unit and runs at 3.8 GHz,
+so its fp64 peak is 30 GOP/s and not 80, and efficiency against the built-in
+model reads 2.6 times too low.
+
+`--machine profile.json` replaces those three numbers with the ones detected on
+the machine. The file comes from `tool_topology --profile-json` in
+[stillwater-sc/ppe](https://github.com/stillwater-sc/ppe); this study only reads
+the file and does not depend on that repository.
+
+- **The run must be pinned to one kind of core.** The profile has an entry for
+  each, and the driver takes the one for the CPUs it is allowed to run on. If
+  they belong to different kinds it stops, because the entry would be a guess.
+- **A profile that cannot be used is an error**, never a silent return to the
+  built-in model.
+- **`--ghz` overrides the profile's clock**, and is required when the profile has
+  none.
+- **What is assumed is printed.** The unit count is measured on x86-64 only.
+  Where the profile has none, the driver assumes 2 and says so.
+
+Without `--machine`, the built-in model and the results are the same as before.
+
 ## Running it
 
 ```bash

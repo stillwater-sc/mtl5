@@ -5,6 +5,10 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **The GEMM study in `ppe/` can read a machine profile** (stillwater-sc/ppe issue 7). `ppe_gemm --machine profile.json` takes the FMA unit count, the vector width and the clock of the core it runs on from a file that `tool_topology --profile-json` writes, in place of the hardcoded Alder Lake P-core model. The study still depends on nothing: without `--machine` the built-in model and the results are unchanged.
+
 ### Changed
 
 - **The blocked GEMM keeps its packed panels from one call to the next** (issue 1210).
