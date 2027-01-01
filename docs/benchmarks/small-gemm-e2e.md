@@ -41,7 +41,7 @@ Median over 20 processes, everything included. For each engine:
 |  | MTL5 | fp32 | 2.88 | 11.7 | 0.29% | 132 | 8.83% |
 |  | GPU (Vulkan), device memory | fp32 | 66.9 | 0.50 | 6.69% | 420 | 0.12% |
 |  | GPU (Vulkan), shared memory | fp32 | 66.3 | 0.51 | 6.63% | 420 | 0.12% |
-|  | NPU | fp16 | 334.4 | 0.10 | 33.4% | 1,839 | 0.0054% |
+|  | NPU | fp16 | 334.4 | 0.10 | 33.4% | 20,000 | 0.0005% |
 
 ### Three products, back to back
 
@@ -58,8 +58,8 @@ Median over 20 processes, everything included. For each engine:
 |  | MTL5 | fp32 | 5.73 | 17.6 | 0.57% | 132 | 13.3% | 2.0× | 1.40, 1.41 |
 |  | GPU (Vulkan), device memory | fp32 | 73.6 | 1.4 | 7.36% | 420 | 0.33% | 1.10× | 1.99, 1.97 |
 |  | GPU (Vulkan), shared memory | fp32 | 71.0 | 1.4 | 7.10% | 420 | 0.34% | 1.07× | 1.87, 1.79 |
-|  | NPU, three runs | fp16 | 337.7 | 0.30 | 33.8% | 1,839 | 0.016% | 1.01× | 0.46, 0.40 |
-|  | NPU, three products in one graph | fp16 | 347.1 | 0.29 | 34.7% | 1,839 | 0.016% |  |  |
+|  | NPU, three runs | fp16 | 337.7 | 0.30 | 33.8% | 20,000 | 0.0015% | 1.01× | 0.46, 0.40 |
+|  | NPU, three products in one graph | fp16 | 347.1 | 0.29 | 34.7% | 20,000 | 0.0015% |  |  |
 
 - **Only a CPU gets a real share of its peak.** OpenBLAS reaches E of 15 to 37% for one product and 26 to 50% for three. Every accelerator stays below 0.4%, because its setup, not its compute, fills the time.
 - **With nothing warmed up, the CPU with OpenBLAS is the fastest engine on every machine,** for one product and for three.
@@ -80,7 +80,7 @@ E divides X by each engine's peak fp32 or fp16 rate, on the cores the run used:
 | Jetson Orin Nano GPU | 1,880 fp32 | 1,024 CUDA cores × 2 FLOP × 918 MHz, the GPU's clock cap in the 25 W power mode (`/sys/class/devfreq/17000000.gpu/max_freq`) |
 | IQ8275, 4 × A78C | 132 fp32 | The measured FMA peak at 4 threads (same table) |
 | Adreno 623 | 420 fp32 | Measured on 2027-01-01 with an FMA shader: 4,096 workgroups of 128 invocations, each running 16 independent chains of 1,024 FMAs, 17.2 GFLOP in 41.0 ms. The shader is `harness/peak.comp` in the data. |
-| Hexagon NPU | 1,839 fp16 | No fp16 peak is published. This is the fastest fp16 MatMul measured on it, n = 4096 through Qualcomm AI Hub ([the session of 2026-12-08](https://github.com/stillwater-sc/mtl5/blob/main/docs/sessions/2026-12-08-qualcomm-aihub-reference.md)). The NPU's real peak is higher, so its E here is an upper bound. |
+| Hexagon NPU | 20,000 fp16 | Qualcomm rates the IQ8275's NPU at 40 TOPS in INT8; the fp16 peak is taken as half of that. Qualcomm publishes no fp16 figure. The fastest fp16 MatMul measured on it is 1,839 GFLOP/s (n = 4096, [the session of 2026-12-08](https://github.com/stillwater-sc/mtl5/blob/main/docs/sessions/2026-12-08-qualcomm-aihub-reference.md)), 9% of this peak. |
 
 ## What the setup is
 
