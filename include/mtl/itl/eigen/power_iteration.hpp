@@ -4,6 +4,7 @@
 // dense2D, compressed2D, and user-supplied matrix-free operators alike.
 #include <cmath>
 #include <type_traits>
+#include <mtl/detail/nan.hpp>
 #include <mtl/vec/dense_vector.hpp>
 #include <mtl/operation/dot.hpp>
 #include <mtl/operation/norms.hpp>
@@ -85,7 +86,8 @@ eigenpair<T> power_iteration(const LinearOp& A, vec::dense_vector<T> v0,
         }
         for (size_type i = 0; i < n; ++i) v0(i) = w(i) / nw;
 
-        if (res <= tol * (abs(lambda) + tol)) {
+        // A posit's NaR <= NaR holds, and a NaN in A makes both sides one.
+        if (!mtl::detail::is_nan_value(res) && res <= tol * (abs(lambda) + tol)) {
             result.converged = true;
             ++it;
             break;

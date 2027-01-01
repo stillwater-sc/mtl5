@@ -2,6 +2,7 @@
 // MTL5 -- GMRES (Generalized Minimum Residual) solver with restart
 // Left-preconditioned, Modified Gram-Schmidt, Givens rotations for QR
 #include <mtl/detail/exceptions.hpp>
+#include <mtl/detail/nan.hpp>
 #include <mtl/concepts/vector.hpp>   // FieldVector (#503)
 #include <cmath>
 #include <limits>
@@ -97,7 +98,7 @@ int gmres_cycle(const LinearOp& A, VecX& x, const VecB& b, const PC& M, Iter& it
     // It is the non-finite residual error, 6, with x unchanged, as when the
     // preconditioned norm was the one tested (issue 924). A norm is not
     // negative, so this is NaN or +Inf.
-    if (!(beta <= std::numeric_limits<std::remove_cv_t<decltype(beta)>>::max())) {
+    if (!mtl::detail::is_finite_magnitude(beta)) {
         iter.fail(6, "gmres: M^{-1}(b - A x) is not finite");
         return 0;
     }

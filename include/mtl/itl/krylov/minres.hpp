@@ -4,6 +4,7 @@
 // Guarantees monotonically decreasing residual norm for symmetric A.
 // Reference: Paige & Saunders (1975), Saad Algorithm 6.13.
 #include <mtl/concepts/vector.hpp>   // FieldVector (#503)
+#include <mtl/detail/nan.hpp>
 #include <cmath>
 #include <limits>
 #include <mtl/vec/dense_vector.hpp>
@@ -133,7 +134,7 @@ int minres(const LinearOp& A, VecX& x, const VecB& b, const PC& M, Iter& iter) {
                                 const vec::dense_vector<value_type>& zz) -> bool {
         using mag_t = magnitude_t<value_type>;
         const mag_t zmax = mtl::infinity_norm(zz);
-        if (!(zmax <= std::numeric_limits<mag_t>::max())) return true;   // inf or NaN
+        if (!mtl::detail::is_finite_magnitude(zmax)) return true;
         return zmax < std::numeric_limits<mag_t>::min() && mtl::infinity_norm(vv) > mag_t(0);
     };
 
