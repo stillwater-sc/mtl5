@@ -1,0 +1,360 @@
+rep=1 spec=mtl5:build-ob product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=1513.5 drain=0.0 sum=1513.5 err=4.53e-07
+rep=1 spec=mtl5:build-ob total engine=mtl5 n=1 start=0.0 products=1513.9 total=1513.9 check=ok
+rep=1 spec=mtl5:build-ob product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=1527.9 drain=0.0 sum=1527.9 err=4.53e-07
+rep=1 spec=mtl5:build-ob product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=380.4 drain=0.0 sum=380.4 err=3.24e-07
+rep=1 spec=mtl5:build-ob product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=378.7 drain=0.0 sum=378.7 err=3.36e-07
+rep=1 spec=mtl5:build-ob total engine=mtl5 n=3 start=0.0 products=2287.6 total=2287.6 check=ok
+rep=1 spec=cblas:build-ob product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=219.9 drain=0.0 sum=219.9 err=5.46e-07
+rep=1 spec=cblas:build-ob total engine=cblas n=1 start=0.0 products=220.4 total=220.4 check=ok
+rep=1 spec=cblas:build-ob product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=158.5 drain=0.0 sum=158.5 err=5.46e-07
+rep=1 spec=cblas:build-ob product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=87.7 drain=0.0 sum=87.7 err=4.02e-07
+rep=1 spec=cblas:build-ob product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=64.8 drain=0.0 sum=64.8 err=3.36e-07
+rep=1 spec=cblas:build-ob total engine=cblas n=3 start=0.0 products=311.4 total=311.4 check=ok
+rep=1 spec=cblas:build-mkl product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=7036.9 drain=0.0 sum=7036.9 err=4.53e-07
+rep=1 spec=cblas:build-mkl total engine=cblas n=1 start=0.0 products=7037.4 total=7037.4 check=ok
+rep=1 spec=cblas:build-mkl product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=5083.1 drain=0.0 sum=5083.1 err=4.53e-07
+rep=1 spec=cblas:build-mkl product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=203.0 drain=0.0 sum=203.0 err=3.10e-07
+rep=1 spec=cblas:build-mkl product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=204.8 drain=0.0 sum=204.8 err=3.36e-07
+rep=1 spec=cblas:build-mkl total engine=cblas n=3 start=0.0 products=5491.3 total=5491.3 check=ok
+rep=2 spec=cblas:build-ob product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=123.4 drain=0.0 sum=123.4 err=5.46e-07
+rep=2 spec=cblas:build-ob total engine=cblas n=1 start=0.0 products=123.8 total=123.8 check=ok
+rep=2 spec=cblas:build-ob product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=151.4 drain=0.0 sum=151.4 err=5.46e-07
+rep=2 spec=cblas:build-ob product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=86.9 drain=0.0 sum=86.9 err=4.02e-07
+rep=2 spec=cblas:build-ob product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=59.0 drain=0.0 sum=59.0 err=3.36e-07
+rep=2 spec=cblas:build-ob total engine=cblas n=3 start=0.0 products=297.8 total=297.8 check=ok
+rep=2 spec=cblas:build-mkl product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=7862.4 drain=0.0 sum=7862.4 err=4.53e-07
+rep=2 spec=cblas:build-mkl total engine=cblas n=1 start=0.0 products=7862.9 total=7862.9 check=ok
+rep=2 spec=cblas:build-mkl product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=5693.1 drain=0.0 sum=5693.1 err=4.53e-07
+rep=2 spec=cblas:build-mkl product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=128.1 drain=0.0 sum=128.1 err=3.10e-07
+rep=2 spec=cblas:build-mkl product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=62.8 drain=0.0 sum=62.8 err=3.36e-07
+rep=2 spec=cblas:build-mkl total engine=cblas n=3 start=0.0 products=5884.7 total=5884.7 check=ok
+rep=2 spec=mtl5:build-ob product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=24259.1 drain=0.0 sum=24259.1 err=4.53e-07
+rep=2 spec=mtl5:build-ob total engine=mtl5 n=1 start=0.0 products=24259.5 total=24259.5 check=ok
+rep=2 spec=mtl5:build-ob product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=1625.8 drain=0.0 sum=1625.8 err=4.53e-07
+rep=2 spec=mtl5:build-ob product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=369.6 drain=0.0 sum=369.6 err=3.24e-07
+rep=2 spec=mtl5:build-ob product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=385.6 drain=0.0 sum=385.6 err=3.36e-07
+rep=2 spec=mtl5:build-ob total engine=mtl5 n=3 start=0.0 products=2381.3 total=2381.3 check=ok
+rep=3 spec=cblas:build-mkl product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=6620.5 drain=0.0 sum=6620.5 err=4.53e-07
+rep=3 spec=cblas:build-mkl total engine=cblas n=1 start=0.0 products=6621.3 total=6621.3 check=ok
+rep=3 spec=cblas:build-mkl product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=5227.1 drain=0.0 sum=5227.1 err=4.53e-07
+rep=3 spec=cblas:build-mkl product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=209.0 drain=0.0 sum=209.0 err=3.10e-07
+rep=3 spec=cblas:build-mkl product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=262.1 drain=0.0 sum=262.1 err=3.36e-07
+rep=3 spec=cblas:build-mkl total engine=cblas n=3 start=0.0 products=5698.9 total=5698.9 check=ok
+rep=3 spec=mtl5:build-ob product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=10873.8 drain=0.0 sum=10873.8 err=4.53e-07
+rep=3 spec=mtl5:build-ob total engine=mtl5 n=1 start=0.0 products=10874.2 total=10874.2 check=ok
+rep=3 spec=mtl5:build-ob product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=28661.0 drain=0.0 sum=28661.0 err=4.53e-07
+rep=3 spec=mtl5:build-ob product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=26003.3 drain=0.0 sum=26003.3 err=3.24e-07
+rep=3 spec=mtl5:build-ob product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=16419.0 drain=0.0 sum=16419.0 err=3.36e-07
+rep=3 spec=mtl5:build-ob total engine=mtl5 n=3 start=0.0 products=71083.8 total=71083.8 check=ok
+rep=3 spec=cblas:build-ob product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=185.4 drain=0.0 sum=185.4 err=5.46e-07
+rep=3 spec=cblas:build-ob total engine=cblas n=1 start=0.0 products=185.8 total=185.8 check=ok
+rep=3 spec=cblas:build-ob product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=231.4 drain=0.0 sum=231.4 err=5.46e-07
+rep=3 spec=cblas:build-ob product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=82.3 drain=0.0 sum=82.3 err=4.02e-07
+rep=3 spec=cblas:build-ob product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=72.7 drain=0.0 sum=72.7 err=3.36e-07
+rep=3 spec=cblas:build-ob total engine=cblas n=3 start=0.0 products=386.9 total=386.9 check=ok
+rep=4 spec=mtl5:build-ob product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=3439.4 drain=0.0 sum=3439.4 err=4.53e-07
+rep=4 spec=mtl5:build-ob total engine=mtl5 n=1 start=0.0 products=3440.6 total=3440.6 check=ok
+rep=4 spec=mtl5:build-ob product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=30878.4 drain=0.0 sum=30878.4 err=4.53e-07
+rep=4 spec=mtl5:build-ob product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=24106.8 drain=0.0 sum=24106.8 err=3.24e-07
+rep=4 spec=mtl5:build-ob product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=12955.8 drain=0.0 sum=12955.8 err=3.36e-07
+rep=4 spec=mtl5:build-ob total engine=mtl5 n=3 start=0.0 products=67941.7 total=67941.7 check=ok
+rep=4 spec=cblas:build-ob product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=737.7 drain=0.0 sum=737.7 err=5.46e-07
+rep=4 spec=cblas:build-ob total engine=cblas n=1 start=0.0 products=739.7 total=739.7 check=ok
+rep=4 spec=cblas:build-ob product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=150.2 drain=0.0 sum=150.2 err=5.46e-07
+rep=4 spec=cblas:build-ob product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=90.0 drain=0.0 sum=90.0 err=4.02e-07
+rep=4 spec=cblas:build-ob product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=65.8 drain=0.0 sum=65.8 err=3.36e-07
+rep=4 spec=cblas:build-ob total engine=cblas n=3 start=0.0 products=306.6 total=306.6 check=ok
+rep=4 spec=cblas:build-mkl product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=15930.1 drain=0.0 sum=15930.1 err=4.53e-07
+rep=4 spec=cblas:build-mkl total engine=cblas n=1 start=0.0 products=15930.7 total=15930.7 check=ok
+rep=4 spec=cblas:build-mkl product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=5491.2 drain=0.0 sum=5491.2 err=4.53e-07
+rep=4 spec=cblas:build-mkl product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=196.1 drain=0.0 sum=196.1 err=3.10e-07
+rep=4 spec=cblas:build-mkl product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=202.8 drain=0.0 sum=202.8 err=3.36e-07
+rep=4 spec=cblas:build-mkl total engine=cblas n=3 start=0.0 products=5890.6 total=5890.6 check=ok
+rep=5 spec=cblas:build-ob product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=166.0 drain=0.0 sum=166.0 err=5.46e-07
+rep=5 spec=cblas:build-ob total engine=cblas n=1 start=0.0 products=166.3 total=166.3 check=ok
+rep=5 spec=cblas:build-ob product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=127.5 drain=0.0 sum=127.5 err=5.46e-07
+rep=5 spec=cblas:build-ob product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=86.1 drain=0.0 sum=86.1 err=4.02e-07
+rep=5 spec=cblas:build-ob product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=74.8 drain=0.0 sum=74.8 err=3.36e-07
+rep=5 spec=cblas:build-ob total engine=cblas n=3 start=0.0 products=288.9 total=288.9 check=ok
+rep=5 spec=cblas:build-mkl product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=7077.5 drain=0.0 sum=7077.5 err=4.53e-07
+rep=5 spec=cblas:build-mkl total engine=cblas n=1 start=0.0 products=7078.1 total=7078.1 check=ok
+rep=5 spec=cblas:build-mkl product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=4578.6 drain=0.0 sum=4578.6 err=4.53e-07
+rep=5 spec=cblas:build-mkl product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=191.0 drain=0.0 sum=191.0 err=3.10e-07
+rep=5 spec=cblas:build-mkl product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=179.0 drain=0.0 sum=179.0 err=3.36e-07
+rep=5 spec=cblas:build-mkl total engine=cblas n=3 start=0.0 products=4949.2 total=4949.2 check=ok
+rep=5 spec=mtl5:build-ob product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=3701.8 drain=0.0 sum=3701.8 err=4.53e-07
+rep=5 spec=mtl5:build-ob total engine=mtl5 n=1 start=0.0 products=3703.4 total=3703.4 check=ok
+rep=5 spec=mtl5:build-ob product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=1602.3 drain=0.0 sum=1602.3 err=4.53e-07
+rep=5 spec=mtl5:build-ob product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=371.3 drain=0.0 sum=371.3 err=3.24e-07
+rep=5 spec=mtl5:build-ob product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=389.7 drain=0.0 sum=389.7 err=3.36e-07
+rep=5 spec=mtl5:build-ob total engine=mtl5 n=3 start=0.0 products=2363.8 total=2363.8 check=ok
+rep=6 spec=cblas:build-mkl product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=7323.3 drain=0.0 sum=7323.3 err=4.53e-07
+rep=6 spec=cblas:build-mkl total engine=cblas n=1 start=0.0 products=7324.0 total=7324.0 check=ok
+rep=6 spec=cblas:build-mkl product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=10034.2 drain=0.0 sum=10034.2 err=4.53e-07
+rep=6 spec=cblas:build-mkl product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=195.1 drain=0.0 sum=195.1 err=3.10e-07
+rep=6 spec=cblas:build-mkl product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=150.0 drain=0.0 sum=150.0 err=3.36e-07
+rep=6 spec=cblas:build-mkl total engine=cblas n=3 start=0.0 products=10379.7 total=10379.7 check=ok
+rep=6 spec=mtl5:build-ob product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=1533.3 drain=0.0 sum=1533.3 err=4.53e-07
+rep=6 spec=mtl5:build-ob total engine=mtl5 n=1 start=0.0 products=1533.8 total=1533.8 check=ok
+rep=6 spec=mtl5:build-ob product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=1645.5 drain=0.0 sum=1645.5 err=4.53e-07
+rep=6 spec=mtl5:build-ob product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=371.7 drain=0.0 sum=371.7 err=3.24e-07
+rep=6 spec=mtl5:build-ob product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=387.9 drain=0.0 sum=387.9 err=3.36e-07
+rep=6 spec=mtl5:build-ob total engine=mtl5 n=3 start=0.0 products=2405.4 total=2405.4 check=ok
+rep=6 spec=cblas:build-ob product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=134.5 drain=0.0 sum=134.5 err=5.46e-07
+rep=6 spec=cblas:build-ob total engine=cblas n=1 start=0.0 products=135.0 total=135.0 check=ok
+rep=6 spec=cblas:build-ob product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=29356.8 drain=0.0 sum=29356.8 err=5.46e-07
+rep=6 spec=cblas:build-ob product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=5986.1 drain=0.0 sum=5986.1 err=4.02e-07
+rep=6 spec=cblas:build-ob product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=5999.4 drain=0.0 sum=5999.4 err=3.36e-07
+rep=6 spec=cblas:build-ob total engine=cblas n=3 start=0.0 products=41342.7 total=41342.7 check=ok
+rep=7 spec=mtl5:build-ob product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=3729.3 drain=0.0 sum=3729.3 err=4.53e-07
+rep=7 spec=mtl5:build-ob total engine=mtl5 n=1 start=0.0 products=3731.0 total=3731.0 check=ok
+rep=7 spec=mtl5:build-ob product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=23373.4 drain=0.0 sum=23373.4 err=4.53e-07
+rep=7 spec=mtl5:build-ob product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=26999.0 drain=0.0 sum=26999.0 err=3.24e-07
+rep=7 spec=mtl5:build-ob product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=21999.8 drain=0.0 sum=21999.8 err=3.36e-07
+rep=7 spec=mtl5:build-ob total engine=mtl5 n=3 start=0.0 products=72372.7 total=72372.7 check=ok
+rep=7 spec=cblas:build-ob product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=737.9 drain=0.0 sum=737.9 err=5.46e-07
+rep=7 spec=cblas:build-ob total engine=cblas n=1 start=0.0 products=739.7 total=739.7 check=ok
+rep=7 spec=cblas:build-ob product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=133.6 drain=0.0 sum=133.6 err=5.46e-07
+rep=7 spec=cblas:build-ob product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=88.2 drain=0.0 sum=88.2 err=4.02e-07
+rep=7 spec=cblas:build-ob product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=70.5 drain=0.0 sum=70.5 err=3.36e-07
+rep=7 spec=cblas:build-ob total engine=cblas n=3 start=0.0 products=292.6 total=292.6 check=ok
+rep=7 spec=cblas:build-mkl product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=6639.0 drain=0.0 sum=6639.0 err=4.53e-07
+rep=7 spec=cblas:build-mkl total engine=cblas n=1 start=0.0 products=6639.6 total=6639.6 check=ok
+rep=7 spec=cblas:build-mkl product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=15522.3 drain=0.0 sum=15522.3 err=4.53e-07
+rep=7 spec=cblas:build-mkl product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=251.1 drain=0.0 sum=251.1 err=3.10e-07
+rep=7 spec=cblas:build-mkl product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=256.6 drain=0.0 sum=256.6 err=3.36e-07
+rep=7 spec=cblas:build-mkl total engine=cblas n=3 start=0.0 products=16032.2 total=16032.2 check=ok
+rep=8 spec=cblas:build-ob product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=134.3 drain=0.0 sum=134.3 err=5.46e-07
+rep=8 spec=cblas:build-ob total engine=cblas n=1 start=0.0 products=134.7 total=134.7 check=ok
+rep=8 spec=cblas:build-ob product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=215.3 drain=0.0 sum=215.3 err=5.46e-07
+rep=8 spec=cblas:build-ob product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=124.3 drain=0.0 sum=124.3 err=4.02e-07
+rep=8 spec=cblas:build-ob product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=90.6 drain=0.0 sum=90.6 err=3.36e-07
+rep=8 spec=cblas:build-ob total engine=cblas n=3 start=0.0 products=430.9 total=430.9 check=ok
+rep=8 spec=cblas:build-mkl product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=7201.7 drain=0.0 sum=7201.7 err=4.53e-07
+rep=8 spec=cblas:build-mkl total engine=cblas n=1 start=0.0 products=7202.2 total=7202.2 check=ok
+rep=8 spec=cblas:build-mkl product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=5266.1 drain=0.0 sum=5266.1 err=4.53e-07
+rep=8 spec=cblas:build-mkl product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=192.9 drain=0.0 sum=192.9 err=3.10e-07
+rep=8 spec=cblas:build-mkl product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=183.5 drain=0.0 sum=183.5 err=3.36e-07
+rep=8 spec=cblas:build-mkl total engine=cblas n=3 start=0.0 products=5643.2 total=5643.2 check=ok
+rep=8 spec=mtl5:build-ob product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=1574.3 drain=0.0 sum=1574.3 err=4.53e-07
+rep=8 spec=mtl5:build-ob total engine=mtl5 n=1 start=0.0 products=1574.8 total=1574.8 check=ok
+rep=8 spec=mtl5:build-ob product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=1548.9 drain=0.0 sum=1548.9 err=4.53e-07
+rep=8 spec=mtl5:build-ob product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=373.3 drain=0.0 sum=373.3 err=3.24e-07
+rep=8 spec=mtl5:build-ob product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=400.2 drain=0.0 sum=400.2 err=3.36e-07
+rep=8 spec=mtl5:build-ob total engine=mtl5 n=3 start=0.0 products=2322.8 total=2322.8 check=ok
+rep=9 spec=cblas:build-mkl product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=6905.9 drain=0.0 sum=6905.9 err=4.53e-07
+rep=9 spec=cblas:build-mkl total engine=cblas n=1 start=0.0 products=6906.4 total=6906.4 check=ok
+rep=9 spec=cblas:build-mkl product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=5877.5 drain=0.0 sum=5877.5 err=4.53e-07
+rep=9 spec=cblas:build-mkl product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=138.5 drain=0.0 sum=138.5 err=3.10e-07
+rep=9 spec=cblas:build-mkl product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=131.5 drain=0.0 sum=131.5 err=3.36e-07
+rep=9 spec=cblas:build-mkl total engine=cblas n=3 start=0.0 products=6148.2 total=6148.2 check=ok
+rep=9 spec=mtl5:build-ob product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=16873.3 drain=0.0 sum=16873.3 err=4.53e-07
+rep=9 spec=mtl5:build-ob total engine=mtl5 n=1 start=0.0 products=16875.4 total=16875.4 check=ok
+rep=9 spec=mtl5:build-ob product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=40822.3 drain=0.0 sum=40822.3 err=4.53e-07
+rep=9 spec=mtl5:build-ob product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=26995.6 drain=0.0 sum=26995.6 err=3.24e-07
+rep=9 spec=mtl5:build-ob product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=2498.0 drain=0.0 sum=2498.0 err=3.36e-07
+rep=9 spec=mtl5:build-ob total engine=mtl5 n=3 start=0.0 products=70316.3 total=70316.3 check=ok
+rep=9 spec=cblas:build-ob product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=279.9 drain=0.0 sum=279.9 err=5.46e-07
+rep=9 spec=cblas:build-ob total engine=cblas n=1 start=0.0 products=280.4 total=280.4 check=ok
+rep=9 spec=cblas:build-ob product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=288.6 drain=0.0 sum=288.6 err=5.46e-07
+rep=9 spec=cblas:build-ob product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=84.1 drain=0.0 sum=84.1 err=4.02e-07
+rep=9 spec=cblas:build-ob product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=63.8 drain=0.0 sum=63.8 err=3.36e-07
+rep=9 spec=cblas:build-ob total engine=cblas n=3 start=0.0 products=437.3 total=437.3 check=ok
+rep=10 spec=mtl5:build-ob product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=1590.6 drain=0.0 sum=1590.6 err=4.53e-07
+rep=10 spec=mtl5:build-ob total engine=mtl5 n=1 start=0.0 products=1591.0 total=1591.0 check=ok
+rep=10 spec=mtl5:build-ob product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=1510.5 drain=0.0 sum=1510.5 err=4.53e-07
+rep=10 spec=mtl5:build-ob product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=375.3 drain=0.0 sum=375.3 err=3.24e-07
+rep=10 spec=mtl5:build-ob product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=372.8 drain=0.0 sum=372.8 err=3.36e-07
+rep=10 spec=mtl5:build-ob total engine=mtl5 n=3 start=0.0 products=2259.0 total=2259.0 check=ok
+rep=10 spec=cblas:build-ob product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=1033.7 drain=0.0 sum=1033.7 err=5.46e-07
+rep=10 spec=cblas:build-ob total engine=cblas n=1 start=0.0 products=1035.4 total=1035.4 check=ok
+rep=10 spec=cblas:build-ob product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=139.7 drain=0.0 sum=139.7 err=5.46e-07
+rep=10 spec=cblas:build-ob product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=92.4 drain=0.0 sum=92.4 err=4.02e-07
+rep=10 spec=cblas:build-ob product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=101.8 drain=0.0 sum=101.8 err=3.36e-07
+rep=10 spec=cblas:build-ob total engine=cblas n=3 start=0.0 products=334.3 total=334.3 check=ok
+rep=10 spec=cblas:build-mkl product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=8510.3 drain=0.0 sum=8510.3 err=4.53e-07
+rep=10 spec=cblas:build-mkl total engine=cblas n=1 start=0.0 products=8511.5 total=8511.5 check=ok
+rep=10 spec=cblas:build-mkl product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=5840.3 drain=0.0 sum=5840.3 err=4.53e-07
+rep=10 spec=cblas:build-mkl product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=260.9 drain=0.0 sum=260.9 err=3.10e-07
+rep=10 spec=cblas:build-mkl product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=129.7 drain=0.0 sum=129.7 err=3.36e-07
+rep=10 spec=cblas:build-mkl total engine=cblas n=3 start=0.0 products=6231.7 total=6231.7 check=ok
+rep=11 spec=cblas:build-ob product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=123.7 drain=0.0 sum=123.7 err=5.46e-07
+rep=11 spec=cblas:build-ob total engine=cblas n=1 start=0.0 products=124.1 total=124.1 check=ok
+rep=11 spec=cblas:build-ob product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=137.0 drain=0.0 sum=137.0 err=5.46e-07
+rep=11 spec=cblas:build-ob product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=86.7 drain=0.0 sum=86.7 err=4.02e-07
+rep=11 spec=cblas:build-ob product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=72.5 drain=0.0 sum=72.5 err=3.36e-07
+rep=11 spec=cblas:build-ob total engine=cblas n=3 start=0.0 products=296.9 total=296.9 check=ok
+rep=11 spec=cblas:build-mkl product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=12235.3 drain=0.0 sum=12235.3 err=4.53e-07
+rep=11 spec=cblas:build-mkl total engine=cblas n=1 start=0.0 products=12236.7 total=12236.7 check=ok
+rep=11 spec=cblas:build-mkl product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=4359.7 drain=0.0 sum=4359.7 err=4.53e-07
+rep=11 spec=cblas:build-mkl product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=65.9 drain=0.0 sum=65.9 err=3.10e-07
+rep=11 spec=cblas:build-mkl product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=66.7 drain=0.0 sum=66.7 err=3.36e-07
+rep=11 spec=cblas:build-mkl total engine=cblas n=3 start=0.0 products=4492.8 total=4492.8 check=ok
+rep=11 spec=mtl5:build-ob product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=15117.6 drain=0.0 sum=15117.6 err=4.53e-07
+rep=11 spec=mtl5:build-ob total engine=mtl5 n=1 start=0.0 products=15119.4 total=15119.4 check=ok
+rep=11 spec=mtl5:build-ob product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=1534.2 drain=0.0 sum=1534.2 err=4.53e-07
+rep=11 spec=mtl5:build-ob product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=402.0 drain=0.0 sum=402.0 err=3.24e-07
+rep=11 spec=mtl5:build-ob product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=375.4 drain=0.0 sum=375.4 err=3.36e-07
+rep=11 spec=mtl5:build-ob total engine=mtl5 n=3 start=0.0 products=2312.0 total=2312.0 check=ok
+rep=12 spec=cblas:build-mkl product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=7249.1 drain=0.0 sum=7249.1 err=4.53e-07
+rep=12 spec=cblas:build-mkl total engine=cblas n=1 start=0.0 products=7249.9 total=7249.9 check=ok
+rep=12 spec=cblas:build-mkl product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=5402.8 drain=0.0 sum=5402.8 err=4.53e-07
+rep=12 spec=cblas:build-mkl product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=243.8 drain=0.0 sum=243.8 err=3.10e-07
+rep=12 spec=cblas:build-mkl product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=206.5 drain=0.0 sum=206.5 err=3.36e-07
+rep=12 spec=cblas:build-mkl total engine=cblas n=3 start=0.0 products=5853.7 total=5853.7 check=ok
+rep=12 spec=mtl5:build-ob product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=2700.9 drain=0.0 sum=2700.9 err=4.53e-07
+rep=12 spec=mtl5:build-ob total engine=mtl5 n=1 start=0.0 products=2702.3 total=2702.3 check=ok
+rep=12 spec=mtl5:build-ob product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=1582.0 drain=0.0 sum=1582.0 err=4.53e-07
+rep=12 spec=mtl5:build-ob product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=376.1 drain=0.0 sum=376.1 err=3.24e-07
+rep=12 spec=mtl5:build-ob product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=400.3 drain=0.0 sum=400.3 err=3.36e-07
+rep=12 spec=mtl5:build-ob total engine=mtl5 n=3 start=0.0 products=2358.9 total=2358.9 check=ok
+rep=12 spec=cblas:build-ob product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=147.2 drain=0.0 sum=147.2 err=5.46e-07
+rep=12 spec=cblas:build-ob total engine=cblas n=1 start=0.0 products=147.6 total=147.6 check=ok
+rep=12 spec=cblas:build-ob product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=186.3 drain=0.0 sum=186.3 err=5.46e-07
+rep=12 spec=cblas:build-ob product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=87.1 drain=0.0 sum=87.1 err=4.02e-07
+rep=12 spec=cblas:build-ob product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=63.2 drain=0.0 sum=63.2 err=3.36e-07
+rep=12 spec=cblas:build-ob total engine=cblas n=3 start=0.0 products=337.1 total=337.1 check=ok
+rep=13 spec=mtl5:build-ob product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=1599.5 drain=0.0 sum=1599.5 err=4.53e-07
+rep=13 spec=mtl5:build-ob total engine=mtl5 n=1 start=0.0 products=1599.9 total=1599.9 check=ok
+rep=13 spec=mtl5:build-ob product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=1608.1 drain=0.0 sum=1608.1 err=4.53e-07
+rep=13 spec=mtl5:build-ob product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=381.6 drain=0.0 sum=381.6 err=3.24e-07
+rep=13 spec=mtl5:build-ob product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=376.2 drain=0.0 sum=376.2 err=3.36e-07
+rep=13 spec=mtl5:build-ob total engine=mtl5 n=3 start=0.0 products=2366.3 total=2366.3 check=ok
+rep=13 spec=cblas:build-ob product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=142.7 drain=0.0 sum=142.7 err=5.46e-07
+rep=13 spec=cblas:build-ob total engine=cblas n=1 start=0.0 products=143.1 total=143.1 check=ok
+rep=13 spec=cblas:build-ob product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=230.1 drain=0.0 sum=230.1 err=5.46e-07
+rep=13 spec=cblas:build-ob product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=79.9 drain=0.0 sum=79.9 err=4.02e-07
+rep=13 spec=cblas:build-ob product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=67.1 drain=0.0 sum=67.1 err=3.36e-07
+rep=13 spec=cblas:build-ob total engine=cblas n=3 start=0.0 products=377.7 total=377.7 check=ok
+rep=13 spec=cblas:build-mkl product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=6849.1 drain=0.0 sum=6849.1 err=4.53e-07
+rep=13 spec=cblas:build-mkl total engine=cblas n=1 start=0.0 products=6849.6 total=6849.6 check=ok
+rep=13 spec=cblas:build-mkl product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=5948.9 drain=0.0 sum=5948.9 err=4.53e-07
+rep=13 spec=cblas:build-mkl product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=183.4 drain=0.0 sum=183.4 err=3.10e-07
+rep=13 spec=cblas:build-mkl product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=124.6 drain=0.0 sum=124.6 err=3.36e-07
+rep=13 spec=cblas:build-mkl total engine=cblas n=3 start=0.0 products=6257.7 total=6257.7 check=ok
+rep=14 spec=cblas:build-ob product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=313.2 drain=0.0 sum=313.2 err=5.46e-07
+rep=14 spec=cblas:build-ob total engine=cblas n=1 start=0.0 products=313.6 total=313.6 check=ok
+rep=14 spec=cblas:build-ob product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=140.1 drain=0.0 sum=140.1 err=5.46e-07
+rep=14 spec=cblas:build-ob product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=86.5 drain=0.0 sum=86.5 err=4.02e-07
+rep=14 spec=cblas:build-ob product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=64.9 drain=0.0 sum=64.9 err=3.36e-07
+rep=14 spec=cblas:build-ob total engine=cblas n=3 start=0.0 products=292.0 total=292.0 check=ok
+rep=14 spec=cblas:build-mkl product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=5939.6 drain=0.0 sum=5939.6 err=4.53e-07
+rep=14 spec=cblas:build-mkl total engine=cblas n=1 start=0.0 products=5940.1 total=5940.1 check=ok
+rep=14 spec=cblas:build-mkl product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=5734.7 drain=0.0 sum=5734.7 err=4.53e-07
+rep=14 spec=cblas:build-mkl product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=235.1 drain=0.0 sum=235.1 err=3.10e-07
+rep=14 spec=cblas:build-mkl product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=107.6 drain=0.0 sum=107.6 err=3.36e-07
+rep=14 spec=cblas:build-mkl total engine=cblas n=3 start=0.0 products=6078.0 total=6078.0 check=ok
+rep=14 spec=mtl5:build-ob product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=1576.0 drain=0.0 sum=1576.0 err=4.53e-07
+rep=14 spec=mtl5:build-ob total engine=mtl5 n=1 start=0.0 products=1576.5 total=1576.5 check=ok
+rep=14 spec=mtl5:build-ob product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=1538.7 drain=0.0 sum=1538.7 err=4.53e-07
+rep=14 spec=mtl5:build-ob product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=400.3 drain=0.0 sum=400.3 err=3.24e-07
+rep=14 spec=mtl5:build-ob product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=376.7 drain=0.0 sum=376.7 err=3.36e-07
+rep=14 spec=mtl5:build-ob total engine=mtl5 n=3 start=0.0 products=2316.2 total=2316.2 check=ok
+rep=15 spec=cblas:build-mkl product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=6789.5 drain=0.0 sum=6789.5 err=4.53e-07
+rep=15 spec=cblas:build-mkl total engine=cblas n=1 start=0.0 products=6790.1 total=6790.1 check=ok
+rep=15 spec=cblas:build-mkl product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=6177.3 drain=0.0 sum=6177.3 err=4.53e-07
+rep=15 spec=cblas:build-mkl product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=357.4 drain=0.0 sum=357.4 err=3.10e-07
+rep=15 spec=cblas:build-mkl product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=399.9 drain=0.0 sum=399.9 err=3.36e-07
+rep=15 spec=cblas:build-mkl total engine=cblas n=3 start=0.0 products=6935.4 total=6935.4 check=ok
+rep=15 spec=mtl5:build-ob product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=1579.1 drain=0.0 sum=1579.1 err=4.53e-07
+rep=15 spec=mtl5:build-ob total engine=mtl5 n=1 start=0.0 products=1579.6 total=1579.6 check=ok
+rep=15 spec=mtl5:build-ob product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=1584.7 drain=0.0 sum=1584.7 err=4.53e-07
+rep=15 spec=mtl5:build-ob product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=374.6 drain=0.0 sum=374.6 err=3.24e-07
+rep=15 spec=mtl5:build-ob product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=394.9 drain=0.0 sum=394.9 err=3.36e-07
+rep=15 spec=mtl5:build-ob total engine=mtl5 n=3 start=0.0 products=2354.7 total=2354.7 check=ok
+rep=15 spec=cblas:build-ob product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=120.3 drain=0.0 sum=120.3 err=5.46e-07
+rep=15 spec=cblas:build-ob total engine=cblas n=1 start=0.0 products=120.6 total=120.6 check=ok
+rep=15 spec=cblas:build-ob product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=150.9 drain=0.0 sum=150.9 err=5.46e-07
+rep=15 spec=cblas:build-ob product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=84.4 drain=0.0 sum=84.4 err=4.02e-07
+rep=15 spec=cblas:build-ob product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=69.8 drain=0.0 sum=69.8 err=3.36e-07
+rep=15 spec=cblas:build-ob total engine=cblas n=3 start=0.0 products=305.6 total=305.6 check=ok
+rep=16 spec=mtl5:build-ob product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=1567.0 drain=0.0 sum=1567.0 err=4.53e-07
+rep=16 spec=mtl5:build-ob total engine=mtl5 n=1 start=0.0 products=1567.5 total=1567.5 check=ok
+rep=16 spec=mtl5:build-ob product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=1661.2 drain=0.0 sum=1661.2 err=4.53e-07
+rep=16 spec=mtl5:build-ob product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=398.6 drain=0.0 sum=398.6 err=3.24e-07
+rep=16 spec=mtl5:build-ob product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=377.8 drain=0.0 sum=377.8 err=3.36e-07
+rep=16 spec=mtl5:build-ob total engine=mtl5 n=3 start=0.0 products=2438.1 total=2438.1 check=ok
+rep=16 spec=cblas:build-ob product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=917.2 drain=0.0 sum=917.2 err=5.46e-07
+rep=16 spec=cblas:build-ob total engine=cblas n=1 start=0.0 products=918.9 total=918.9 check=ok
+rep=16 spec=cblas:build-ob product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=247.1 drain=0.0 sum=247.1 err=5.46e-07
+rep=16 spec=cblas:build-ob product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=82.0 drain=0.0 sum=82.0 err=4.02e-07
+rep=16 spec=cblas:build-ob product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=75.2 drain=0.0 sum=75.2 err=3.36e-07
+rep=16 spec=cblas:build-ob total engine=cblas n=3 start=0.0 products=404.8 total=404.8 check=ok
+rep=16 spec=cblas:build-mkl product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=6896.0 drain=0.0 sum=6896.0 err=4.53e-07
+rep=16 spec=cblas:build-mkl total engine=cblas n=1 start=0.0 products=6896.8 total=6896.8 check=ok
+rep=16 spec=cblas:build-mkl product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=5924.6 drain=0.0 sum=5924.6 err=4.53e-07
+rep=16 spec=cblas:build-mkl product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=251.0 drain=0.0 sum=251.0 err=3.10e-07
+rep=16 spec=cblas:build-mkl product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=227.0 drain=0.0 sum=227.0 err=3.36e-07
+rep=16 spec=cblas:build-mkl total engine=cblas n=3 start=0.0 products=6403.6 total=6403.6 check=ok
+rep=17 spec=cblas:build-ob product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=204.7 drain=0.0 sum=204.7 err=5.46e-07
+rep=17 spec=cblas:build-ob total engine=cblas n=1 start=0.0 products=205.1 total=205.1 check=ok
+rep=17 spec=cblas:build-ob product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=3662.4 drain=0.0 sum=3662.4 err=5.46e-07
+rep=17 spec=cblas:build-ob product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=6822.6 drain=0.0 sum=6822.6 err=4.02e-07
+rep=17 spec=cblas:build-ob product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=6000.2 drain=0.0 sum=6000.2 err=3.36e-07
+rep=17 spec=cblas:build-ob total engine=cblas n=3 start=0.0 products=16485.7 total=16485.7 check=ok
+rep=17 spec=cblas:build-mkl product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=6730.1 drain=0.0 sum=6730.1 err=4.53e-07
+rep=17 spec=cblas:build-mkl total engine=cblas n=1 start=0.0 products=6730.8 total=6730.8 check=ok
+rep=17 spec=cblas:build-mkl product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=6770.4 drain=0.0 sum=6770.4 err=4.53e-07
+rep=17 spec=cblas:build-mkl product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=98.5 drain=0.0 sum=98.5 err=3.10e-07
+rep=17 spec=cblas:build-mkl product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=190.5 drain=0.0 sum=190.5 err=3.36e-07
+rep=17 spec=cblas:build-mkl total engine=cblas n=3 start=0.0 products=7060.4 total=7060.4 check=ok
+rep=17 spec=mtl5:build-ob product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=1590.6 drain=0.0 sum=1590.6 err=4.53e-07
+rep=17 spec=mtl5:build-ob total engine=mtl5 n=1 start=0.0 products=1591.0 total=1591.0 check=ok
+rep=17 spec=mtl5:build-ob product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=1552.1 drain=0.0 sum=1552.1 err=4.53e-07
+rep=17 spec=mtl5:build-ob product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=371.9 drain=0.0 sum=371.9 err=3.24e-07
+rep=17 spec=mtl5:build-ob product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=377.4 drain=0.0 sum=377.4 err=3.36e-07
+rep=17 spec=mtl5:build-ob total engine=mtl5 n=3 start=0.0 products=2301.8 total=2301.8 check=ok
+rep=18 spec=cblas:build-mkl product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=6521.6 drain=0.0 sum=6521.6 err=4.53e-07
+rep=18 spec=cblas:build-mkl total engine=cblas n=1 start=0.0 products=6522.1 total=6522.1 check=ok
+rep=18 spec=cblas:build-mkl product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=5850.9 drain=0.0 sum=5850.9 err=4.53e-07
+rep=18 spec=cblas:build-mkl product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=173.3 drain=0.0 sum=173.3 err=3.10e-07
+rep=18 spec=cblas:build-mkl product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=155.0 drain=0.0 sum=155.0 err=3.36e-07
+rep=18 spec=cblas:build-mkl total engine=cblas n=3 start=0.0 products=6179.8 total=6179.8 check=ok
+rep=18 spec=mtl5:build-ob product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=1549.3 drain=0.0 sum=1549.3 err=4.53e-07
+rep=18 spec=mtl5:build-ob total engine=mtl5 n=1 start=0.0 products=1549.6 total=1549.6 check=ok
+rep=18 spec=mtl5:build-ob product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=1551.8 drain=0.0 sum=1551.8 err=4.53e-07
+rep=18 spec=mtl5:build-ob product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=368.4 drain=0.0 sum=368.4 err=3.24e-07
+rep=18 spec=mtl5:build-ob product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=373.8 drain=0.0 sum=373.8 err=3.36e-07
+rep=18 spec=mtl5:build-ob total engine=mtl5 n=3 start=0.0 products=2294.3 total=2294.3 check=ok
+rep=18 spec=cblas:build-ob product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=194.3 drain=0.0 sum=194.3 err=5.46e-07
+rep=18 spec=cblas:build-ob total engine=cblas n=1 start=0.0 products=194.7 total=194.7 check=ok
+rep=18 spec=cblas:build-ob product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=139.9 drain=0.0 sum=139.9 err=5.46e-07
+rep=18 spec=cblas:build-ob product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=89.1 drain=0.0 sum=89.1 err=4.02e-07
+rep=18 spec=cblas:build-ob product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=58.1 drain=0.0 sum=58.1 err=3.36e-07
+rep=18 spec=cblas:build-ob total engine=cblas n=3 start=0.0 products=287.9 total=287.9 check=ok
+rep=19 spec=mtl5:build-ob product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=1542.7 drain=0.0 sum=1542.7 err=4.53e-07
+rep=19 spec=mtl5:build-ob total engine=mtl5 n=1 start=0.0 products=1543.1 total=1543.1 check=ok
+rep=19 spec=mtl5:build-ob product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=12527.6 drain=0.0 sum=12527.6 err=4.53e-07
+rep=19 spec=mtl5:build-ob product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=13983.9 drain=0.0 sum=13983.9 err=3.24e-07
+rep=19 spec=mtl5:build-ob product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=426.2 drain=0.0 sum=426.2 err=3.36e-07
+rep=19 spec=mtl5:build-ob total engine=mtl5 n=3 start=0.0 products=26940.9 total=26940.9 check=ok
+rep=19 spec=cblas:build-ob product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=135.0 drain=0.0 sum=135.0 err=5.46e-07
+rep=19 spec=cblas:build-ob total engine=cblas n=1 start=0.0 products=135.4 total=135.4 check=ok
+rep=19 spec=cblas:build-ob product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=144.1 drain=0.0 sum=144.1 err=5.46e-07
+rep=19 spec=cblas:build-ob product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=113.2 drain=0.0 sum=113.2 err=4.02e-07
+rep=19 spec=cblas:build-ob product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=67.3 drain=0.0 sum=67.3 err=3.36e-07
+rep=19 spec=cblas:build-ob total engine=cblas n=3 start=0.0 products=325.2 total=325.2 check=ok
+rep=19 spec=cblas:build-mkl product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=6352.7 drain=0.0 sum=6352.7 err=4.53e-07
+rep=19 spec=cblas:build-mkl total engine=cblas n=1 start=0.0 products=6353.1 total=6353.1 check=ok
+rep=19 spec=cblas:build-mkl product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=5686.3 drain=0.0 sum=5686.3 err=4.53e-07
+rep=19 spec=cblas:build-mkl product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=207.6 drain=0.0 sum=207.6 err=3.10e-07
+rep=19 spec=cblas:build-mkl product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=248.5 drain=0.0 sum=248.5 err=3.36e-07
+rep=19 spec=cblas:build-mkl total engine=cblas n=3 start=0.0 products=6143.1 total=6143.1 check=ok
+rep=20 spec=cblas:build-ob product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=744.7 drain=0.0 sum=744.7 err=5.46e-07
+rep=20 spec=cblas:build-ob total engine=cblas n=1 start=0.0 products=746.5 total=746.5 check=ok
+rep=20 spec=cblas:build-ob product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=140.6 drain=0.0 sum=140.6 err=5.46e-07
+rep=20 spec=cblas:build-ob product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=85.6 drain=0.0 sum=85.6 err=4.02e-07
+rep=20 spec=cblas:build-ob product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=76.9 drain=0.0 sum=76.9 err=3.36e-07
+rep=20 spec=cblas:build-ob total engine=cblas n=3 start=0.0 products=303.6 total=303.6 check=ok
+rep=20 spec=cblas:build-mkl product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=6656.6 drain=0.0 sum=6656.6 err=4.53e-07
+rep=20 spec=cblas:build-mkl total engine=cblas n=1 start=0.0 products=6657.1 total=6657.1 check=ok
+rep=20 spec=cblas:build-mkl product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=5794.9 drain=0.0 sum=5794.9 err=4.53e-07
+rep=20 spec=cblas:build-mkl product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=210.4 drain=0.0 sum=210.4 err=3.10e-07
+rep=20 spec=cblas:build-mkl product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=168.1 drain=0.0 sum=168.1 err=3.36e-07
+rep=20 spec=cblas:build-mkl total engine=cblas n=3 start=0.0 products=6174.1 total=6174.1 check=ok
+rep=20 spec=mtl5:build-ob product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=1552.4 drain=0.0 sum=1552.4 err=4.53e-07
+rep=20 spec=mtl5:build-ob total engine=mtl5 n=1 start=0.0 products=1552.8 total=1552.8 check=ok
+rep=20 spec=mtl5:build-ob product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=1536.3 drain=0.0 sum=1536.3 err=4.53e-07
+rep=20 spec=mtl5:build-ob product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=373.0 drain=0.0 sum=373.0 err=3.24e-07
+rep=20 spec=mtl5:build-ob product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=371.3 drain=0.0 sum=371.3 err=3.36e-07
+rep=20 spec=mtl5:build-ob total engine=mtl5 n=3 start=0.0 products=2281.0 total=2281.0 check=ok

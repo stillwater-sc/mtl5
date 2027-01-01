@@ -1,0 +1,640 @@
+rep=1 spec=mtl5:build product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=3576.3 drain=0.0 sum=3576.3 err=5.70e-07
+rep=1 spec=mtl5:build total engine=mtl5 n=1 start=0.0 products=3577.7 total=3577.7 check=ok
+rep=1 spec=mtl5:build product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=2655.1 drain=0.0 sum=2655.1 err=5.70e-07
+rep=1 spec=mtl5:build product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=1333.3 drain=0.0 sum=1333.3 err=5.82e-07
+rep=1 spec=mtl5:build product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=1280.1 drain=0.0 sum=1280.1 err=7.09e-07
+rep=1 spec=mtl5:build total engine=mtl5 n=3 start=0.0 products=5269.7 total=5269.7 check=ok
+rep=1 spec=cblas:build product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=604.8 drain=0.0 sum=604.8 err=6.81e-07
+rep=1 spec=cblas:build total engine=cblas n=1 start=0.0 products=606.3 total=606.3 check=ok
+rep=1 spec=cblas:build product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=681.1 drain=0.0 sum=681.1 err=6.81e-07
+rep=1 spec=cblas:build product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=444.5 drain=0.0 sum=444.5 err=4.77e-07
+rep=1 spec=cblas:build product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=396.5 drain=0.0 sum=396.5 err=5.01e-07
+rep=1 spec=cblas:build total engine=cblas n=3 start=0.0 products=1524.0 total=1524.0 check=ok
+rep=1 spec=device:build product engine=device n=1 i=1 alloc=879.2 upload=116.7 compute=6975.5 drain=47.0 sum=8018.4 err=1.06e-06
+rep=1 spec=device:build total engine=device n=1 start=58303.0 products=9206.3 total=67509.3 check=ok
+rep=1 spec=device:build product engine=device n=3 i=1 alloc=792.6 upload=116.7 compute=6947.9 drain=44.5 sum=7901.7 err=1.06e-06
+rep=1 spec=device:build product engine=device n=3 i=2 alloc=752.7 upload=95.9 compute=1186.1 drain=45.7 sum=2080.5 err=1.12e-06
+rep=1 spec=device:build product engine=device n=3 i=3 alloc=756.4 upload=199.4 compute=1122.4 drain=46.3 sum=2124.5 err=1.32e-06
+rep=1 spec=device:build total engine=device n=3 start=59370.3 products=15532.4 total=74902.7 check=ok
+rep=1 spec=shared:build product engine=shared n=1 i=1 alloc=813.5 upload=75.0 compute=6861.9 drain=6.4 sum=7756.8 err=1.06e-06
+rep=1 spec=shared:build total engine=shared n=1 start=58478.2 products=8930.2 total=67408.5 check=ok
+rep=1 spec=shared:build product engine=shared n=3 i=1 alloc=889.4 upload=69.9 compute=6607.5 drain=6.8 sum=7573.6 err=1.06e-06
+rep=1 spec=shared:build product engine=shared n=3 i=2 alloc=696.4 upload=122.9 compute=1098.8 drain=6.3 sum=1924.3 err=1.12e-06
+rep=1 spec=shared:build product engine=shared n=3 i=3 alloc=708.8 upload=74.2 compute=1073.0 drain=6.2 sum=1862.2 err=1.32e-06
+rep=1 spec=shared:build total engine=shared n=3 start=59806.4 products=14843.2 total=74649.7 check=ok
+rep=2 spec=cblas:build product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=906.7 drain=0.0 sum=906.7 err=6.81e-07
+rep=2 spec=cblas:build total engine=cblas n=1 start=0.0 products=907.7 total=907.7 check=ok
+rep=2 spec=cblas:build product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=610.9 drain=0.0 sum=610.9 err=6.81e-07
+rep=2 spec=cblas:build product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=434.6 drain=0.0 sum=434.6 err=4.77e-07
+rep=2 spec=cblas:build product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=393.9 drain=0.0 sum=393.9 err=5.01e-07
+rep=2 spec=cblas:build total engine=cblas n=3 start=0.0 products=1441.0 total=1441.0 check=ok
+rep=2 spec=device:build product engine=device n=1 i=1 alloc=757.0 upload=99.7 compute=6802.3 drain=58.8 sum=7717.8 err=1.06e-06
+rep=2 spec=device:build total engine=device n=1 start=59695.2 products=8903.3 total=68598.5 check=ok
+rep=2 spec=device:build product engine=device n=3 i=1 alloc=725.6 upload=95.8 compute=7433.0 drain=45.4 sum=8299.7 err=1.06e-06
+rep=2 spec=device:build product engine=device n=3 i=2 alloc=704.2 upload=120.4 compute=1128.4 drain=48.4 sum=2001.4 err=1.12e-06
+rep=2 spec=device:build product engine=device n=3 i=3 alloc=682.0 upload=118.1 compute=1099.6 drain=40.9 sum=1940.6 err=1.32e-06
+rep=2 spec=device:build total engine=device n=3 start=55337.3 products=15768.4 total=71105.7 check=ok
+rep=2 spec=shared:build product engine=shared n=1 i=1 alloc=592.6 upload=75.5 compute=6557.4 drain=6.0 sum=7231.5 err=1.06e-06
+rep=2 spec=shared:build total engine=shared n=1 start=54289.5 products=8435.6 total=62725.1 check=ok
+rep=2 spec=shared:build product engine=shared n=3 i=1 alloc=641.9 upload=75.6 compute=6649.1 drain=6.4 sum=7373.0 err=1.06e-06
+rep=2 spec=shared:build product engine=shared n=3 i=2 alloc=647.9 upload=75.5 compute=1076.9 drain=5.7 sum=1806.0 err=1.12e-06
+rep=2 spec=shared:build product engine=shared n=3 i=3 alloc=622.8 upload=101.2 compute=1031.0 drain=5.9 sum=1761.0 err=1.32e-06
+rep=2 spec=shared:build total engine=shared n=3 start=59727.0 products=14413.4 total=74140.4 check=ok
+rep=2 spec=mtl5:build product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=2956.6 drain=0.0 sum=2956.6 err=5.70e-07
+rep=2 spec=mtl5:build total engine=mtl5 n=1 start=0.0 products=2958.1 total=2958.1 check=ok
+rep=2 spec=mtl5:build product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=3075.4 drain=0.0 sum=3075.4 err=5.70e-07
+rep=2 spec=mtl5:build product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=1475.1 drain=0.0 sum=1475.1 err=5.82e-07
+rep=2 spec=mtl5:build product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=1406.0 drain=0.0 sum=1406.0 err=7.09e-07
+rep=2 spec=mtl5:build total engine=mtl5 n=3 start=0.0 products=5957.8 total=5957.8 check=ok
+rep=3 spec=device:build product engine=device n=1 i=1 alloc=715.2 upload=101.1 compute=6595.2 drain=40.7 sum=7452.2 err=1.06e-06
+rep=3 spec=device:build total engine=device n=1 start=59428.3 products=8615.2 total=68043.6 check=ok
+rep=3 spec=device:build product engine=device n=3 i=1 alloc=759.6 upload=100.8 compute=6634.7 drain=44.3 sum=7539.5 err=1.06e-06
+rep=3 spec=device:build product engine=device n=3 i=2 alloc=679.1 upload=99.4 compute=1160.8 drain=41.8 sum=1981.1 err=1.12e-06
+rep=3 spec=device:build product engine=device n=3 i=3 alloc=679.9 upload=99.3 compute=1146.8 drain=46.1 sum=1972.1 err=1.32e-06
+rep=3 spec=device:build total engine=device n=3 start=58462.3 products=14932.8 total=73395.1 check=ok
+rep=3 spec=shared:build product engine=shared n=1 i=1 alloc=659.2 upload=75.0 compute=6775.9 drain=6.0 sum=7516.1 err=1.06e-06
+rep=3 spec=shared:build total engine=shared n=1 start=60793.7 products=8727.7 total=69521.4 check=ok
+rep=3 spec=shared:build product engine=shared n=3 i=1 alloc=574.8 upload=68.1 compute=7519.2 drain=7.2 sum=8169.3 err=1.06e-06
+rep=3 spec=shared:build product engine=shared n=3 i=2 alloc=734.5 upload=74.5 compute=1100.4 drain=6.0 sum=1915.4 err=1.12e-06
+rep=3 spec=shared:build product engine=shared n=3 i=3 alloc=645.0 upload=96.7 compute=1043.3 drain=6.4 sum=1791.5 err=1.32e-06
+rep=3 spec=shared:build total engine=shared n=3 start=54857.4 products=15413.6 total=70271.0 check=ok
+rep=3 spec=mtl5:build product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=3799.2 drain=0.0 sum=3799.2 err=5.70e-07
+rep=3 spec=mtl5:build total engine=mtl5 n=1 start=0.0 products=3800.6 total=3800.6 check=ok
+rep=3 spec=mtl5:build product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=3197.9 drain=0.0 sum=3197.9 err=5.70e-07
+rep=3 spec=mtl5:build product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=1516.7 drain=0.0 sum=1516.7 err=5.82e-07
+rep=3 spec=mtl5:build product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=1409.5 drain=0.0 sum=1409.5 err=7.09e-07
+rep=3 spec=mtl5:build total engine=mtl5 n=3 start=0.0 products=6125.9 total=6125.9 check=ok
+rep=3 spec=cblas:build product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=1115.2 drain=0.0 sum=1115.2 err=6.81e-07
+rep=3 spec=cblas:build total engine=cblas n=1 start=0.0 products=1116.6 total=1116.6 check=ok
+rep=3 spec=cblas:build product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=612.6 drain=0.0 sum=612.6 err=6.81e-07
+rep=3 spec=cblas:build product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=413.4 drain=0.0 sum=413.4 err=4.77e-07
+rep=3 spec=cblas:build product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=419.9 drain=0.0 sum=419.9 err=5.01e-07
+rep=3 spec=cblas:build total engine=cblas n=3 start=0.0 products=1447.4 total=1447.4 check=ok
+rep=4 spec=shared:build product engine=shared n=1 i=1 alloc=650.4 upload=75.1 compute=8113.2 drain=6.7 sum=8845.4 err=1.06e-06
+rep=4 spec=shared:build total engine=shared n=1 start=54710.7 products=10039.6 total=64750.3 check=ok
+rep=4 spec=shared:build product engine=shared n=3 i=1 alloc=645.8 upload=102.0 compute=6660.6 drain=6.2 sum=7414.6 err=1.06e-06
+rep=4 spec=shared:build product engine=shared n=3 i=2 alloc=638.0 upload=82.4 compute=1044.2 drain=6.0 sum=1770.6 err=1.12e-06
+rep=4 spec=shared:build product engine=shared n=3 i=3 alloc=642.1 upload=74.6 compute=1025.5 drain=5.8 sum=1748.1 err=1.32e-06
+rep=4 spec=shared:build total engine=shared n=3 start=57199.2 products=14408.9 total=71608.1 check=ok
+rep=4 spec=mtl5:build product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=2682.6 drain=0.0 sum=2682.6 err=5.70e-07
+rep=4 spec=mtl5:build total engine=mtl5 n=1 start=0.0 products=2683.9 total=2683.9 check=ok
+rep=4 spec=mtl5:build product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=2648.5 drain=0.0 sum=2648.5 err=5.70e-07
+rep=4 spec=mtl5:build product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=1329.3 drain=0.0 sum=1329.3 err=5.82e-07
+rep=4 spec=mtl5:build product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=1271.5 drain=0.0 sum=1271.5 err=7.09e-07
+rep=4 spec=mtl5:build total engine=mtl5 n=3 start=0.0 products=5250.4 total=5250.4 check=ok
+rep=4 spec=cblas:build product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=710.9 drain=0.0 sum=710.9 err=6.81e-07
+rep=4 spec=cblas:build total engine=cblas n=1 start=0.0 products=712.1 total=712.1 check=ok
+rep=4 spec=cblas:build product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=603.6 drain=0.0 sum=603.6 err=6.81e-07
+rep=4 spec=cblas:build product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=439.7 drain=0.0 sum=439.7 err=4.77e-07
+rep=4 spec=cblas:build product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=397.6 drain=0.0 sum=397.6 err=5.01e-07
+rep=4 spec=cblas:build total engine=cblas n=3 start=0.0 products=1442.4 total=1442.4 check=ok
+rep=4 spec=device:build product engine=device n=1 i=1 alloc=728.0 upload=97.2 compute=6712.1 drain=46.0 sum=7583.4 err=1.06e-06
+rep=4 spec=device:build total engine=device n=1 start=58364.1 products=8765.6 total=67129.8 check=ok
+rep=4 spec=device:build product engine=device n=3 i=1 alloc=719.4 upload=100.9 compute=6630.9 drain=44.2 sum=7495.5 err=1.06e-06
+rep=4 spec=device:build product engine=device n=3 i=2 alloc=710.9 upload=99.1 compute=1141.3 drain=45.4 sum=1996.7 err=1.12e-06
+rep=4 spec=device:build product engine=device n=3 i=3 alloc=695.7 upload=99.3 compute=1100.9 drain=144.0 sum=2039.8 err=1.32e-06
+rep=4 spec=device:build total engine=device n=3 start=59840.2 products=15013.8 total=74853.9 check=ok
+rep=5 spec=mtl5:build product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=2647.1 drain=0.0 sum=2647.1 err=5.70e-07
+rep=5 spec=mtl5:build total engine=mtl5 n=1 start=0.0 products=2648.0 total=2648.0 check=ok
+rep=5 spec=mtl5:build product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=2656.5 drain=0.0 sum=2656.5 err=5.70e-07
+rep=5 spec=mtl5:build product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=1357.4 drain=0.0 sum=1357.4 err=5.82e-07
+rep=5 spec=mtl5:build product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=1276.7 drain=0.0 sum=1276.7 err=7.09e-07
+rep=5 spec=mtl5:build total engine=mtl5 n=3 start=0.0 products=5292.3 total=5292.3 check=ok
+rep=5 spec=cblas:build product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=643.2 drain=0.0 sum=643.2 err=6.81e-07
+rep=5 spec=cblas:build total engine=cblas n=1 start=0.0 products=644.7 total=644.7 check=ok
+rep=5 spec=cblas:build product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=678.5 drain=0.0 sum=678.5 err=6.81e-07
+rep=5 spec=cblas:build product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=426.2 drain=0.0 sum=426.2 err=4.77e-07
+rep=5 spec=cblas:build product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=418.0 drain=0.0 sum=418.0 err=5.01e-07
+rep=5 spec=cblas:build total engine=cblas n=3 start=0.0 products=1524.5 total=1524.5 check=ok
+rep=5 spec=device:build product engine=device n=1 i=1 alloc=751.2 upload=97.6 compute=6788.8 drain=46.4 sum=7684.0 err=1.06e-06
+rep=5 spec=device:build total engine=device n=1 start=60020.6 products=8868.3 total=68888.9 check=ok
+rep=5 spec=device:build product engine=device n=3 i=1 alloc=679.7 upload=99.7 compute=6681.9 drain=41.2 sum=7502.6 err=1.06e-06
+rep=5 spec=device:build product engine=device n=3 i=2 alloc=640.0 upload=98.4 compute=1161.0 drain=45.8 sum=1945.3 err=1.12e-06
+rep=5 spec=device:build product engine=device n=3 i=3 alloc=714.1 upload=99.0 compute=1121.4 drain=46.0 sum=1980.5 err=1.32e-06
+rep=5 spec=device:build total engine=device n=3 start=54098.3 products=14866.5 total=68964.8 check=ok
+rep=5 spec=shared:build product engine=shared n=1 i=1 alloc=665.6 upload=74.6 compute=6603.0 drain=6.2 sum=7349.5 err=1.06e-06
+rep=5 spec=shared:build total engine=shared n=1 start=57759.1 products=8540.5 total=66299.6 check=ok
+rep=5 spec=shared:build product engine=shared n=3 i=1 alloc=575.2 upload=99.3 compute=7034.4 drain=6.9 sum=7715.8 err=1.06e-06
+rep=5 spec=shared:build product engine=shared n=3 i=2 alloc=704.1 upload=77.3 compute=1117.8 drain=5.8 sum=1905.1 err=1.12e-06
+rep=5 spec=shared:build product engine=shared n=3 i=3 alloc=688.8 upload=77.1 compute=1042.4 drain=6.0 sum=1814.3 err=1.32e-06
+rep=5 spec=shared:build total engine=shared n=3 start=54638.5 products=14854.0 total=69492.5 check=ok
+rep=6 spec=mtl5:build product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=2548.3 drain=0.0 sum=2548.3 err=5.70e-07
+rep=6 spec=mtl5:build total engine=mtl5 n=1 start=0.0 products=2549.3 total=2549.3 check=ok
+rep=6 spec=mtl5:build product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=2839.5 drain=0.0 sum=2839.5 err=5.70e-07
+rep=6 spec=mtl5:build product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=1402.7 drain=0.0 sum=1402.7 err=5.82e-07
+rep=6 spec=mtl5:build product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=1479.9 drain=0.0 sum=1479.9 err=7.09e-07
+rep=6 spec=mtl5:build total engine=mtl5 n=3 start=0.0 products=5723.3 total=5723.3 check=ok
+rep=6 spec=cblas:build product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=781.5 drain=0.0 sum=781.5 err=6.81e-07
+rep=6 spec=cblas:build total engine=cblas n=1 start=0.0 products=782.7 total=782.7 check=ok
+rep=6 spec=cblas:build product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=880.8 drain=0.0 sum=880.8 err=6.81e-07
+rep=6 spec=cblas:build product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=693.3 drain=0.0 sum=693.3 err=4.77e-07
+rep=6 spec=cblas:build product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=648.4 drain=0.0 sum=648.4 err=5.01e-07
+rep=6 spec=cblas:build total engine=cblas n=3 start=0.0 products=2224.2 total=2224.2 check=ok
+rep=6 spec=device:build product engine=device n=1 i=1 alloc=725.9 upload=98.4 compute=7423.8 drain=39.5 sum=8287.6 err=1.06e-06
+rep=6 spec=device:build total engine=device n=1 start=53962.4 products=9488.3 total=63450.7 check=ok
+rep=6 spec=device:build product engine=device n=3 i=1 alloc=690.4 upload=99.3 compute=7216.9 drain=43.9 sum=8050.6 err=1.06e-06
+rep=6 spec=device:build product engine=device n=3 i=2 alloc=776.6 upload=104.2 compute=1131.2 drain=43.3 sum=2055.3 err=1.12e-06
+rep=6 spec=device:build product engine=device n=3 i=3 alloc=716.9 upload=98.3 compute=1106.2 drain=43.4 sum=1964.8 err=1.32e-06
+rep=6 spec=device:build total engine=device n=3 start=55214.1 products=15621.7 total=70835.9 check=ok
+rep=6 spec=shared:build product engine=shared n=1 i=1 alloc=738.1 upload=76.1 compute=6580.3 drain=5.8 sum=7400.4 err=1.06e-06
+rep=6 spec=shared:build total engine=shared n=1 start=57705.5 products=8582.5 total=66288.0 check=ok
+rep=6 spec=shared:build product engine=shared n=3 i=1 alloc=646.4 upload=74.8 compute=7459.0 drain=6.0 sum=8186.2 err=1.06e-06
+rep=6 spec=shared:build product engine=shared n=3 i=2 alloc=631.9 upload=73.4 compute=1505.1 drain=6.8 sum=2217.2 err=1.12e-06
+rep=6 spec=shared:build product engine=shared n=3 i=3 alloc=684.3 upload=76.6 compute=1094.0 drain=6.5 sum=1861.3 err=1.32e-06
+rep=6 spec=shared:build total engine=shared n=3 start=53820.8 products=15703.5 total=69524.3 check=ok
+rep=7 spec=cblas:build product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=603.8 drain=0.0 sum=603.8 err=6.81e-07
+rep=7 spec=cblas:build total engine=cblas n=1 start=0.0 products=604.9 total=604.9 check=ok
+rep=7 spec=cblas:build product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=888.0 drain=0.0 sum=888.0 err=6.81e-07
+rep=7 spec=cblas:build product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=724.7 drain=0.0 sum=724.7 err=4.77e-07
+rep=7 spec=cblas:build product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=639.9 drain=0.0 sum=639.9 err=5.01e-07
+rep=7 spec=cblas:build total engine=cblas n=3 start=0.0 products=2254.1 total=2254.1 check=ok
+rep=7 spec=device:build product engine=device n=1 i=1 alloc=765.7 upload=98.8 compute=6762.7 drain=46.9 sum=7674.0 err=1.06e-06
+rep=7 spec=device:build total engine=device n=1 start=58310.2 products=8862.6 total=67172.7 check=ok
+rep=7 spec=device:build product engine=device n=3 i=1 alloc=712.4 upload=96.7 compute=6733.3 drain=45.1 sum=7587.6 err=1.06e-06
+rep=7 spec=device:build product engine=device n=3 i=2 alloc=666.9 upload=98.4 compute=1218.3 drain=49.9 sum=2033.5 err=1.12e-06
+rep=7 spec=device:build product engine=device n=3 i=3 alloc=675.3 upload=99.2 compute=1175.9 drain=45.5 sum=1995.8 err=1.32e-06
+rep=7 spec=device:build total engine=device n=3 start=58632.2 products=15184.4 total=73816.6 check=ok
+rep=7 spec=shared:build product engine=shared n=1 i=1 alloc=651.8 upload=74.2 compute=6660.7 drain=6.1 sum=7392.8 err=1.06e-06
+rep=7 spec=shared:build total engine=shared n=1 start=57979.7 products=8585.5 total=66565.2 check=ok
+rep=7 spec=shared:build product engine=shared n=3 i=1 alloc=620.5 upload=74.1 compute=8270.4 drain=6.8 sum=8971.8 err=1.06e-06
+rep=7 spec=shared:build product engine=shared n=3 i=2 alloc=764.9 upload=76.7 compute=1069.7 drain=6.0 sum=1917.3 err=1.12e-06
+rep=7 spec=shared:build product engine=shared n=3 i=3 alloc=682.7 upload=76.5 compute=1054.8 drain=6.3 sum=1820.3 err=1.32e-06
+rep=7 spec=shared:build total engine=shared n=3 start=54049.6 products=16160.8 total=70210.4 check=ok
+rep=7 spec=mtl5:build product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=2509.2 drain=0.0 sum=2509.2 err=5.70e-07
+rep=7 spec=mtl5:build total engine=mtl5 n=1 start=0.0 products=2509.8 total=2509.8 check=ok
+rep=7 spec=mtl5:build product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=2838.2 drain=0.0 sum=2838.2 err=5.70e-07
+rep=7 spec=mtl5:build product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=1407.1 drain=0.0 sum=1407.1 err=5.82e-07
+rep=7 spec=mtl5:build product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=1408.7 drain=0.0 sum=1408.7 err=7.09e-07
+rep=7 spec=mtl5:build total engine=mtl5 n=3 start=0.0 products=5655.8 total=5655.8 check=ok
+rep=8 spec=device:build product engine=device n=1 i=1 alloc=703.6 upload=98.8 compute=6812.7 drain=47.1 sum=7662.2 err=1.06e-06
+rep=8 spec=device:build total engine=device n=1 start=53781.2 products=8868.3 total=62649.5 check=ok
+rep=8 spec=device:build product engine=device n=3 i=1 alloc=712.9 upload=99.7 compute=6701.5 drain=48.1 sum=7562.2 err=1.06e-06
+rep=8 spec=device:build product engine=device n=3 i=2 alloc=748.1 upload=100.7 compute=1106.1 drain=46.5 sum=2001.4 err=1.12e-06
+rep=8 spec=device:build product engine=device n=3 i=3 alloc=693.9 upload=98.4 compute=1091.3 drain=44.2 sum=1927.8 err=1.32e-06
+rep=8 spec=device:build total engine=device n=3 start=54997.9 products=15049.4 total=70047.3 check=ok
+rep=8 spec=shared:build product engine=shared n=1 i=1 alloc=670.4 upload=75.1 compute=6728.1 drain=6.5 sum=7480.0 err=1.06e-06
+rep=8 spec=shared:build total engine=shared n=1 start=58897.3 products=8672.7 total=67570.0 check=ok
+rep=8 spec=shared:build product engine=shared n=3 i=1 alloc=702.7 upload=74.4 compute=6789.1 drain=5.7 sum=7571.9 err=1.06e-06
+rep=8 spec=shared:build product engine=shared n=3 i=2 alloc=614.5 upload=74.5 compute=1150.2 drain=6.6 sum=1845.7 err=1.12e-06
+rep=8 spec=shared:build product engine=shared n=3 i=3 alloc=616.8 upload=74.1 compute=1038.3 drain=6.6 sum=1735.8 err=1.32e-06
+rep=8 spec=shared:build total engine=shared n=3 start=58450.6 products=14610.6 total=73061.2 check=ok
+rep=8 spec=mtl5:build product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=2499.3 drain=0.0 sum=2499.3 err=5.70e-07
+rep=8 spec=mtl5:build total engine=mtl5 n=1 start=0.0 products=2500.1 total=2500.1 check=ok
+rep=8 spec=mtl5:build product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=3010.7 drain=0.0 sum=3010.7 err=5.70e-07
+rep=8 spec=mtl5:build product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=1398.5 drain=0.0 sum=1398.5 err=5.82e-07
+rep=8 spec=mtl5:build product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=1569.1 drain=0.0 sum=1569.1 err=7.09e-07
+rep=8 spec=mtl5:build total engine=mtl5 n=3 start=0.0 products=5980.0 total=5980.0 check=ok
+rep=8 spec=cblas:build product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=705.4 drain=0.0 sum=705.4 err=6.81e-07
+rep=8 spec=cblas:build total engine=cblas n=1 start=0.0 products=706.9 total=706.9 check=ok
+rep=8 spec=cblas:build product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=646.1 drain=0.0 sum=646.1 err=6.81e-07
+rep=8 spec=cblas:build product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=415.8 drain=0.0 sum=415.8 err=4.77e-07
+rep=8 spec=cblas:build product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=417.7 drain=0.0 sum=417.7 err=5.01e-07
+rep=8 spec=cblas:build total engine=cblas n=3 start=0.0 products=1481.4 total=1481.4 check=ok
+rep=9 spec=shared:build product engine=shared n=1 i=1 alloc=637.7 upload=75.4 compute=6712.9 drain=5.8 sum=7431.8 err=1.06e-06
+rep=9 spec=shared:build total engine=shared n=1 start=61072.1 products=8614.4 total=69686.5 check=ok
+rep=9 spec=shared:build product engine=shared n=3 i=1 alloc=616.0 upload=74.6 compute=8097.5 drain=6.7 sum=8794.8 err=1.06e-06
+rep=9 spec=shared:build product engine=shared n=3 i=2 alloc=726.0 upload=82.9 compute=1073.4 drain=6.0 sum=1888.3 err=1.12e-06
+rep=9 spec=shared:build product engine=shared n=3 i=3 alloc=675.5 upload=75.5 compute=1031.6 drain=5.8 sum=1788.3 err=1.32e-06
+rep=9 spec=shared:build total engine=shared n=3 start=54462.4 products=16010.2 total=70472.6 check=ok
+rep=9 spec=mtl5:build product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=2993.9 drain=0.0 sum=2993.9 err=5.70e-07
+rep=9 spec=mtl5:build total engine=mtl5 n=1 start=0.0 products=2995.1 total=2995.1 check=ok
+rep=9 spec=mtl5:build product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=2340.2 drain=0.0 sum=2340.2 err=5.70e-07
+rep=9 spec=mtl5:build product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=857.6 drain=0.0 sum=857.6 err=5.82e-07
+rep=9 spec=mtl5:build product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=966.1 drain=0.0 sum=966.1 err=7.09e-07
+rep=9 spec=mtl5:build total engine=mtl5 n=3 start=0.0 products=4165.4 total=4165.4 check=ok
+rep=9 spec=cblas:build product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=876.0 drain=0.0 sum=876.0 err=6.81e-07
+rep=9 spec=cblas:build total engine=cblas n=1 start=0.0 products=876.9 total=876.9 check=ok
+rep=9 spec=cblas:build product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=861.5 drain=0.0 sum=861.5 err=6.81e-07
+rep=9 spec=cblas:build product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=682.8 drain=0.0 sum=682.8 err=4.77e-07
+rep=9 spec=cblas:build product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=695.5 drain=0.0 sum=695.5 err=5.01e-07
+rep=9 spec=cblas:build total engine=cblas n=3 start=0.0 products=2241.8 total=2241.8 check=ok
+rep=9 spec=device:build product engine=device n=1 i=1 alloc=662.8 upload=134.4 compute=6696.3 drain=45.2 sum=7538.7 err=1.06e-06
+rep=9 spec=device:build total engine=device n=1 start=54478.0 products=8713.0 total=63191.1 check=ok
+rep=9 spec=device:build product engine=device n=3 i=1 alloc=701.8 upload=98.8 compute=6607.7 drain=47.6 sum=7455.8 err=1.06e-06
+rep=9 spec=device:build product engine=device n=3 i=2 alloc=643.2 upload=96.7 compute=1170.2 drain=48.6 sum=1958.6 err=1.12e-06
+rep=9 spec=device:build product engine=device n=3 i=3 alloc=615.4 upload=97.8 compute=1526.4 drain=51.5 sum=2291.1 err=1.32e-06
+rep=9 spec=device:build total engine=device n=3 start=53875.3 products=15136.0 total=69011.3 check=ok
+rep=10 spec=mtl5:build product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=2511.9 drain=0.0 sum=2511.9 err=5.70e-07
+rep=10 spec=mtl5:build total engine=mtl5 n=1 start=0.0 products=2512.9 total=2512.9 check=ok
+rep=10 spec=mtl5:build product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=2594.8 drain=0.0 sum=2594.8 err=5.70e-07
+rep=10 spec=mtl5:build product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=1355.7 drain=0.0 sum=1355.7 err=5.82e-07
+rep=10 spec=mtl5:build product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=1274.0 drain=0.0 sum=1274.0 err=7.09e-07
+rep=10 spec=mtl5:build total engine=mtl5 n=3 start=0.0 products=5226.0 total=5226.0 check=ok
+rep=10 spec=cblas:build product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=917.4 drain=0.0 sum=917.4 err=6.81e-07
+rep=10 spec=cblas:build total engine=cblas n=1 start=0.0 products=918.6 total=918.6 check=ok
+rep=10 spec=cblas:build product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=630.3 drain=0.0 sum=630.3 err=6.81e-07
+rep=10 spec=cblas:build product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=419.7 drain=0.0 sum=419.7 err=4.77e-07
+rep=10 spec=cblas:build product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=396.9 drain=0.0 sum=396.9 err=5.01e-07
+rep=10 spec=cblas:build total engine=cblas n=3 start=0.0 products=1448.4 total=1448.4 check=ok
+rep=10 spec=device:build product engine=device n=1 i=1 alloc=744.6 upload=99.9 compute=6659.9 drain=46.6 sum=7551.0 err=1.06e-06
+rep=10 spec=device:build total engine=device n=1 start=58525.5 products=8737.3 total=67262.8 check=ok
+rep=10 spec=device:build product engine=device n=3 i=1 alloc=843.9 upload=128.8 compute=6671.9 drain=47.1 sum=7691.6 err=1.06e-06
+rep=10 spec=device:build product engine=device n=3 i=2 alloc=694.2 upload=101.0 compute=1140.1 drain=44.4 sum=1979.6 err=1.12e-06
+rep=10 spec=device:build product engine=device n=3 i=3 alloc=696.9 upload=97.9 compute=1100.3 drain=46.9 sum=1942.0 err=1.32e-06
+rep=10 spec=device:build total engine=device n=3 start=61507.7 products=15183.9 total=76691.6 check=ok
+rep=10 spec=shared:build product engine=shared n=1 i=1 alloc=616.7 upload=74.7 compute=7593.0 drain=6.6 sum=8291.1 err=1.06e-06
+rep=10 spec=shared:build total engine=shared n=1 start=54075.6 products=9495.7 total=63571.3 check=ok
+rep=10 spec=shared:build product engine=shared n=3 i=1 alloc=665.3 upload=74.9 compute=6545.3 drain=6.3 sum=7291.8 err=1.06e-06
+rep=10 spec=shared:build product engine=shared n=3 i=2 alloc=612.3 upload=73.9 compute=1068.8 drain=6.2 sum=1761.2 err=1.12e-06
+rep=10 spec=shared:build product engine=shared n=3 i=3 alloc=615.6 upload=73.5 compute=1025.8 drain=6.2 sum=1721.2 err=1.32e-06
+rep=10 spec=shared:build total engine=shared n=3 start=58453.7 products=14268.8 total=72722.5 check=ok
+rep=11 spec=mtl5:build product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=2873.9 drain=0.0 sum=2873.9 err=5.70e-07
+rep=11 spec=mtl5:build total engine=mtl5 n=1 start=0.0 products=2875.2 total=2875.2 check=ok
+rep=11 spec=mtl5:build product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=3172.4 drain=0.0 sum=3172.4 err=5.70e-07
+rep=11 spec=mtl5:build product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=1424.0 drain=0.0 sum=1424.0 err=5.82e-07
+rep=11 spec=mtl5:build product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=1409.6 drain=0.0 sum=1409.6 err=7.09e-07
+rep=11 spec=mtl5:build total engine=mtl5 n=3 start=0.0 products=6007.7 total=6007.7 check=ok
+rep=11 spec=cblas:build product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=674.5 drain=0.0 sum=674.5 err=6.81e-07
+rep=11 spec=cblas:build total engine=cblas n=1 start=0.0 products=676.2 total=676.2 check=ok
+rep=11 spec=cblas:build product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=712.6 drain=0.0 sum=712.6 err=6.81e-07
+rep=11 spec=cblas:build product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=542.1 drain=0.0 sum=542.1 err=4.77e-07
+rep=11 spec=cblas:build product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=484.3 drain=0.0 sum=484.3 err=5.01e-07
+rep=11 spec=cblas:build total engine=cblas n=3 start=0.0 products=1740.3 total=1740.3 check=ok
+rep=11 spec=device:build product engine=device n=1 i=1 alloc=727.2 upload=98.9 compute=7191.0 drain=44.6 sum=8061.7 err=1.06e-06
+rep=11 spec=device:build total engine=device n=1 start=53666.7 products=9251.8 total=62918.5 check=ok
+rep=11 spec=device:build product engine=device n=3 i=1 alloc=734.7 upload=127.4 compute=6963.7 drain=41.9 sum=7867.8 err=1.06e-06
+rep=11 spec=device:build product engine=device n=3 i=2 alloc=699.8 upload=99.3 compute=1184.3 drain=42.4 sum=2025.8 err=1.12e-06
+rep=11 spec=device:build product engine=device n=3 i=3 alloc=688.2 upload=99.6 compute=1185.0 drain=42.4 sum=2015.3 err=1.32e-06
+rep=11 spec=device:build total engine=device n=3 start=60021.9 products=15389.0 total=75410.9 check=ok
+rep=11 spec=shared:build product engine=shared n=1 i=1 alloc=564.9 upload=73.3 compute=6613.8 drain=6.7 sum=7258.8 err=1.06e-06
+rep=11 spec=shared:build total engine=shared n=1 start=53561.7 products=8548.3 total=62110.0 check=ok
+rep=11 spec=shared:build product engine=shared n=3 i=1 alloc=599.0 upload=74.4 compute=7510.6 drain=7.3 sum=8191.2 err=1.06e-06
+rep=11 spec=shared:build product engine=shared n=3 i=2 alloc=678.0 upload=76.1 compute=1136.8 drain=6.6 sum=1897.4 err=1.12e-06
+rep=11 spec=shared:build product engine=shared n=3 i=3 alloc=654.3 upload=77.6 compute=1046.8 drain=6.1 sum=1784.8 err=1.32e-06
+rep=11 spec=shared:build total engine=shared n=3 start=54241.8 products=15322.6 total=69564.4 check=ok
+rep=12 spec=cblas:build product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=634.6 drain=0.0 sum=634.6 err=6.81e-07
+rep=12 spec=cblas:build total engine=cblas n=1 start=0.0 products=635.8 total=635.8 check=ok
+rep=12 spec=cblas:build product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=618.5 drain=0.0 sum=618.5 err=6.81e-07
+rep=12 spec=cblas:build product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=415.8 drain=0.0 sum=415.8 err=4.77e-07
+rep=12 spec=cblas:build product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=604.7 drain=0.0 sum=604.7 err=5.01e-07
+rep=12 spec=cblas:build total engine=cblas n=3 start=0.0 products=1640.6 total=1640.6 check=ok
+rep=12 spec=device:build product engine=device n=1 i=1 alloc=746.2 upload=99.9 compute=6561.2 drain=40.8 sum=7448.1 err=1.06e-06
+rep=12 spec=device:build total engine=device n=1 start=60059.7 products=8644.8 total=68704.4 check=ok
+rep=12 spec=device:build product engine=device n=3 i=1 alloc=733.8 upload=100.7 compute=6618.9 drain=49.2 sum=7502.6 err=1.06e-06
+rep=12 spec=device:build product engine=device n=3 i=2 alloc=681.6 upload=100.5 compute=1156.1 drain=44.6 sum=1982.8 err=1.12e-06
+rep=12 spec=device:build product engine=device n=3 i=3 alloc=708.6 upload=99.2 compute=1159.4 drain=40.2 sum=2007.4 err=1.32e-06
+rep=12 spec=device:build total engine=device n=3 start=58765.2 products=15019.6 total=73784.8 check=ok
+rep=12 spec=shared:build product engine=shared n=1 i=1 alloc=634.4 upload=74.0 compute=6575.5 drain=6.0 sum=7289.8 err=1.06e-06
+rep=12 spec=shared:build total engine=shared n=1 start=54457.1 products=8499.3 total=62956.4 check=ok
+rep=12 spec=shared:build product engine=shared n=3 i=1 alloc=571.6 upload=69.6 compute=7809.5 drain=7.0 sum=8457.7 err=1.06e-06
+rep=12 spec=shared:build product engine=shared n=3 i=2 alloc=732.7 upload=77.2 compute=1069.5 drain=6.3 sum=1885.7 err=1.12e-06
+rep=12 spec=shared:build product engine=shared n=3 i=3 alloc=674.1 upload=77.0 compute=1048.2 drain=6.2 sum=1805.5 err=1.32e-06
+rep=12 spec=shared:build total engine=shared n=3 start=54815.1 products=15579.4 total=70394.5 check=ok
+rep=12 spec=mtl5:build product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=2868.1 drain=0.0 sum=2868.1 err=5.70e-07
+rep=12 spec=mtl5:build total engine=mtl5 n=1 start=0.0 products=2869.2 total=2869.2 check=ok
+rep=12 spec=mtl5:build product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=2900.8 drain=0.0 sum=2900.8 err=5.70e-07
+rep=12 spec=mtl5:build product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=1401.6 drain=0.0 sum=1401.6 err=5.82e-07
+rep=12 spec=mtl5:build product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=1405.8 drain=0.0 sum=1405.8 err=7.09e-07
+rep=12 spec=mtl5:build total engine=mtl5 n=3 start=0.0 products=5709.6 total=5709.6 check=ok
+rep=13 spec=device:build product engine=device n=1 i=1 alloc=704.1 upload=99.6 compute=7040.6 drain=44.2 sum=7888.5 err=1.06e-06
+rep=13 spec=device:build total engine=device n=1 start=53574.7 products=9084.1 total=62658.8 check=ok
+rep=13 spec=device:build product engine=device n=3 i=1 alloc=778.2 upload=99.2 compute=6682.9 drain=45.1 sum=7605.5 err=1.06e-06
+rep=13 spec=device:build product engine=device n=3 i=2 alloc=682.0 upload=115.4 compute=1136.8 drain=42.2 sum=1976.4 err=1.12e-06
+rep=13 spec=device:build product engine=device n=3 i=3 alloc=672.6 upload=113.9 compute=1182.5 drain=40.4 sum=2009.3 err=1.32e-06
+rep=13 spec=device:build total engine=device n=3 start=59721.0 products=15055.0 total=74776.0 check=ok
+rep=13 spec=shared:build product engine=shared n=1 i=1 alloc=655.5 upload=74.2 compute=6637.7 drain=6.2 sum=7373.5 err=1.06e-06
+rep=13 spec=shared:build total engine=shared n=1 start=58869.3 products=8540.6 total=67409.9 check=ok
+rep=13 spec=shared:build product engine=shared n=3 i=1 alloc=638.5 upload=75.1 compute=6639.2 drain=6.0 sum=7358.8 err=1.06e-06
+rep=13 spec=shared:build product engine=shared n=3 i=2 alloc=601.7 upload=74.0 compute=1100.3 drain=6.1 sum=1782.0 err=1.12e-06
+rep=13 spec=shared:build product engine=shared n=3 i=3 alloc=643.9 upload=73.5 compute=1027.5 drain=5.7 sum=1750.6 err=1.32e-06
+rep=13 spec=shared:build total engine=shared n=3 start=57503.7 products=14341.8 total=71845.5 check=ok
+rep=13 spec=mtl5:build product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=2878.0 drain=0.0 sum=2878.0 err=5.70e-07
+rep=13 spec=mtl5:build total engine=mtl5 n=1 start=0.0 products=2878.8 total=2878.8 check=ok
+rep=13 spec=mtl5:build product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=2983.5 drain=0.0 sum=2983.5 err=5.70e-07
+rep=13 spec=mtl5:build product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=1399.4 drain=0.0 sum=1399.4 err=5.82e-07
+rep=13 spec=mtl5:build product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=1404.8 drain=0.0 sum=1404.8 err=7.09e-07
+rep=13 spec=mtl5:build total engine=mtl5 n=3 start=0.0 products=5789.3 total=5789.3 check=ok
+rep=13 spec=cblas:build product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=672.0 drain=0.0 sum=672.0 err=6.81e-07
+rep=13 spec=cblas:build total engine=cblas n=1 start=0.0 products=673.3 total=673.3 check=ok
+rep=13 spec=cblas:build product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=592.1 drain=0.0 sum=592.1 err=6.81e-07
+rep=13 spec=cblas:build product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=666.5 drain=0.0 sum=666.5 err=4.77e-07
+rep=13 spec=cblas:build product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=370.9 drain=0.0 sum=370.9 err=5.01e-07
+rep=13 spec=cblas:build total engine=cblas n=3 start=0.0 products=1631.0 total=1631.0 check=ok
+rep=14 spec=shared:build product engine=shared n=1 i=1 alloc=651.9 upload=74.2 compute=7576.4 drain=6.2 sum=8308.8 err=1.06e-06
+rep=14 spec=shared:build total engine=shared n=1 start=53381.0 products=9524.6 total=62905.6 check=ok
+rep=14 spec=shared:build product engine=shared n=3 i=1 alloc=641.9 upload=123.3 compute=7921.8 drain=5.6 sum=8692.7 err=1.06e-06
+rep=14 spec=shared:build product engine=shared n=3 i=2 alloc=649.4 upload=75.1 compute=1496.6 drain=7.0 sum=2228.0 err=1.12e-06
+rep=14 spec=shared:build product engine=shared n=3 i=3 alloc=739.7 upload=99.9 compute=1072.5 drain=6.3 sum=1918.4 err=1.32e-06
+rep=14 spec=shared:build total engine=shared n=3 start=53715.2 products=16285.0 total=70000.2 check=ok
+rep=14 spec=mtl5:build product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=1941.6 drain=0.0 sum=1941.6 err=5.70e-07
+rep=14 spec=mtl5:build total engine=mtl5 n=1 start=0.0 products=1942.6 total=1942.6 check=ok
+rep=14 spec=mtl5:build product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=2995.9 drain=0.0 sum=2995.9 err=5.70e-07
+rep=14 spec=mtl5:build product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=1419.0 drain=0.0 sum=1419.0 err=5.82e-07
+rep=14 spec=mtl5:build product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=1393.7 drain=0.0 sum=1393.7 err=7.09e-07
+rep=14 spec=mtl5:build total engine=mtl5 n=3 start=0.0 products=5809.9 total=5809.9 check=ok
+rep=14 spec=cblas:build product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=649.0 drain=0.0 sum=649.0 err=6.81e-07
+rep=14 spec=cblas:build total engine=cblas n=1 start=0.0 products=650.2 total=650.2 check=ok
+rep=14 spec=cblas:build product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=588.1 drain=0.0 sum=588.1 err=6.81e-07
+rep=14 spec=cblas:build product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=411.0 drain=0.0 sum=411.0 err=4.77e-07
+rep=14 spec=cblas:build product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=368.1 drain=0.0 sum=368.1 err=5.01e-07
+rep=14 spec=cblas:build total engine=cblas n=3 start=0.0 products=1368.3 total=1368.3 check=ok
+rep=14 spec=device:build product engine=device n=1 i=1 alloc=845.2 upload=97.1 compute=7759.3 drain=48.3 sum=8749.9 err=1.06e-06
+rep=14 spec=device:build total engine=device n=1 start=54472.8 products=9932.5 total=64405.2 check=ok
+rep=14 spec=device:build product engine=device n=3 i=1 alloc=733.2 upload=97.1 compute=6629.8 drain=48.6 sum=7508.7 err=1.06e-06
+rep=14 spec=device:build product engine=device n=3 i=2 alloc=714.6 upload=97.9 compute=1110.2 drain=47.0 sum=1969.6 err=1.12e-06
+rep=14 spec=device:build product engine=device n=3 i=3 alloc=686.2 upload=98.1 compute=1089.5 drain=44.9 sum=1918.7 err=1.32e-06
+rep=14 spec=device:build total engine=device n=3 start=58349.8 products=14837.8 total=73187.6 check=ok
+rep=15 spec=mtl5:build product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=2882.3 drain=0.0 sum=2882.3 err=5.70e-07
+rep=15 spec=mtl5:build total engine=mtl5 n=1 start=0.0 products=2883.3 total=2883.3 check=ok
+rep=15 spec=mtl5:build product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=3005.5 drain=0.0 sum=3005.5 err=5.70e-07
+rep=15 spec=mtl5:build product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=1400.6 drain=0.0 sum=1400.6 err=5.82e-07
+rep=15 spec=mtl5:build product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=1411.4 drain=0.0 sum=1411.4 err=7.09e-07
+rep=15 spec=mtl5:build total engine=mtl5 n=3 start=0.0 products=5818.8 total=5818.8 check=ok
+rep=15 spec=cblas:build product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=673.2 drain=0.0 sum=673.2 err=6.81e-07
+rep=15 spec=cblas:build total engine=cblas n=1 start=0.0 products=674.5 total=674.5 check=ok
+rep=15 spec=cblas:build product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=632.1 drain=0.0 sum=632.1 err=6.81e-07
+rep=15 spec=cblas:build product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=446.2 drain=0.0 sum=446.2 err=4.77e-07
+rep=15 spec=cblas:build product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=395.9 drain=0.0 sum=395.9 err=5.01e-07
+rep=15 spec=cblas:build total engine=cblas n=3 start=0.0 products=1475.8 total=1475.8 check=ok
+rep=15 spec=device:build product engine=device n=1 i=1 alloc=720.7 upload=98.6 compute=6851.8 drain=46.5 sum=7717.7 err=1.06e-06
+rep=15 spec=device:build total engine=device n=1 start=58193.0 products=8890.7 total=67083.7 check=ok
+rep=15 spec=device:build product engine=device n=3 i=1 alloc=716.5 upload=100.3 compute=6658.2 drain=44.1 sum=7519.1 err=1.06e-06
+rep=15 spec=device:build product engine=device n=3 i=2 alloc=698.9 upload=99.2 compute=1129.3 drain=43.9 sum=1971.3 err=1.12e-06
+rep=15 spec=device:build product engine=device n=3 i=3 alloc=700.2 upload=97.6 compute=1095.1 drain=45.8 sum=1938.5 err=1.32e-06
+rep=15 spec=device:build total engine=device n=3 start=58932.1 products=15027.5 total=73959.6 check=ok
+rep=15 spec=shared:build product engine=shared n=1 i=1 alloc=687.7 upload=74.4 compute=7397.8 drain=6.8 sum=8166.6 err=1.06e-06
+rep=15 spec=shared:build total engine=shared n=1 start=54486.8 products=9360.7 total=63847.5 check=ok
+rep=15 spec=shared:build product engine=shared n=3 i=1 alloc=671.7 upload=75.8 compute=6612.0 drain=6.4 sum=7365.9 err=1.06e-06
+rep=15 spec=shared:build product engine=shared n=3 i=2 alloc=635.8 upload=73.3 compute=1085.3 drain=6.3 sum=1800.7 err=1.12e-06
+rep=15 spec=shared:build product engine=shared n=3 i=3 alloc=643.1 upload=73.5 compute=1041.0 drain=6.1 sum=1763.8 err=1.32e-06
+rep=15 spec=shared:build total engine=shared n=3 start=59065.7 products=14406.3 total=73472.0 check=ok
+rep=16 spec=mtl5:build product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=3359.4 drain=0.0 sum=3359.4 err=5.70e-07
+rep=16 spec=mtl5:build total engine=mtl5 n=1 start=0.0 products=3360.4 total=3360.4 check=ok
+rep=16 spec=mtl5:build product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=2939.0 drain=0.0 sum=2939.0 err=5.70e-07
+rep=16 spec=mtl5:build product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=1404.2 drain=0.0 sum=1404.2 err=5.82e-07
+rep=16 spec=mtl5:build product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=1393.2 drain=0.0 sum=1393.2 err=7.09e-07
+rep=16 spec=mtl5:build total engine=mtl5 n=3 start=0.0 products=5737.7 total=5737.7 check=ok
+rep=16 spec=cblas:build product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=753.3 drain=0.0 sum=753.3 err=6.81e-07
+rep=16 spec=cblas:build total engine=cblas n=1 start=0.0 products=754.5 total=754.5 check=ok
+rep=16 spec=cblas:build product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=634.0 drain=0.0 sum=634.0 err=6.81e-07
+rep=16 spec=cblas:build product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=419.5 drain=0.0 sum=419.5 err=4.77e-07
+rep=16 spec=cblas:build product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=439.7 drain=0.0 sum=439.7 err=5.01e-07
+rep=16 spec=cblas:build total engine=cblas n=3 start=0.0 products=1495.1 total=1495.1 check=ok
+rep=16 spec=device:build product engine=device n=1 i=1 alloc=852.8 upload=124.9 compute=6728.9 drain=46.2 sum=7752.8 err=1.06e-06
+rep=16 spec=device:build total engine=device n=1 start=54207.0 products=8986.9 total=63193.9 check=ok
+rep=16 spec=device:build product engine=device n=3 i=1 alloc=746.4 upload=100.5 compute=6616.6 drain=44.4 sum=7507.9 err=1.06e-06
+rep=16 spec=device:build product engine=device n=3 i=2 alloc=676.5 upload=99.6 compute=1189.7 drain=45.1 sum=2010.8 err=1.12e-06
+rep=16 spec=device:build product engine=device n=3 i=3 alloc=683.3 upload=97.9 compute=1148.2 drain=46.4 sum=1975.8 err=1.32e-06
+rep=16 spec=device:build total engine=device n=3 start=59932.1 products=15051.2 total=74983.3 check=ok
+rep=16 spec=shared:build product engine=shared n=1 i=1 alloc=640.4 upload=72.8 compute=6753.9 drain=5.9 sum=7473.0 err=1.06e-06
+rep=16 spec=shared:build total engine=shared n=1 start=59393.7 products=8646.9 total=68040.6 check=ok
+rep=16 spec=shared:build product engine=shared n=3 i=1 alloc=717.4 upload=75.1 compute=6613.6 drain=6.6 sum=7412.7 err=1.06e-06
+rep=16 spec=shared:build product engine=shared n=3 i=2 alloc=625.1 upload=74.5 compute=1117.0 drain=6.5 sum=1823.1 err=1.12e-06
+rep=16 spec=shared:build product engine=shared n=3 i=3 alloc=649.9 upload=75.1 compute=1036.1 drain=5.7 sum=1766.7 err=1.32e-06
+rep=16 spec=shared:build total engine=shared n=3 start=58707.8 products=14453.8 total=73161.5 check=ok
+rep=17 spec=cblas:build product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=683.6 drain=0.0 sum=683.6 err=6.81e-07
+rep=17 spec=cblas:build total engine=cblas n=1 start=0.0 products=684.6 total=684.6 check=ok
+rep=17 spec=cblas:build product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=719.8 drain=0.0 sum=719.8 err=6.81e-07
+rep=17 spec=cblas:build product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=542.0 drain=0.0 sum=542.0 err=4.77e-07
+rep=17 spec=cblas:build product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=482.8 drain=0.0 sum=482.8 err=5.01e-07
+rep=17 spec=cblas:build total engine=cblas n=3 start=0.0 products=1746.0 total=1746.0 check=ok
+rep=17 spec=device:build product engine=device n=1 i=1 alloc=728.9 upload=100.3 compute=6782.0 drain=42.0 sum=7653.2 err=1.06e-06
+rep=17 spec=device:build total engine=device n=1 start=57863.2 products=8849.5 total=66712.7 check=ok
+rep=17 spec=device:build product engine=device n=3 i=1 alloc=710.2 upload=101.5 compute=6706.3 drain=46.1 sum=7564.0 err=1.06e-06
+rep=17 spec=device:build product engine=device n=3 i=2 alloc=697.9 upload=99.6 compute=1110.4 drain=42.6 sum=1950.5 err=1.12e-06
+rep=17 spec=device:build product engine=device n=3 i=3 alloc=729.7 upload=98.1 compute=1085.8 drain=43.1 sum=1956.7 err=1.32e-06
+rep=17 spec=device:build total engine=device n=3 start=58483.6 products=14950.7 total=73434.2 check=ok
+rep=17 spec=shared:build product engine=shared n=1 i=1 alloc=644.6 upload=73.8 compute=6966.0 drain=7.2 sum=7691.6 err=1.06e-06
+rep=17 spec=shared:build total engine=shared n=1 start=53525.5 products=8872.5 total=62398.0 check=ok
+rep=17 spec=shared:build product engine=shared n=3 i=1 alloc=737.0 upload=76.1 compute=6758.0 drain=6.3 sum=7577.4 err=1.06e-06
+rep=17 spec=shared:build product engine=shared n=3 i=2 alloc=692.1 upload=76.8 compute=1068.1 drain=6.0 sum=1843.1 err=1.12e-06
+rep=17 spec=shared:build product engine=shared n=3 i=3 alloc=700.6 upload=77.1 compute=1036.8 drain=6.2 sum=1820.8 err=1.32e-06
+rep=17 spec=shared:build total engine=shared n=3 start=57044.2 products=14721.5 total=71765.7 check=ok
+rep=17 spec=mtl5:build product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=3009.9 drain=0.0 sum=3009.9 err=5.70e-07
+rep=17 spec=mtl5:build total engine=mtl5 n=1 start=0.0 products=3010.9 total=3010.9 check=ok
+rep=17 spec=mtl5:build product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=3172.3 drain=0.0 sum=3172.3 err=5.70e-07
+rep=17 spec=mtl5:build product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=1415.9 drain=0.0 sum=1415.9 err=5.82e-07
+rep=17 spec=mtl5:build product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=1414.0 drain=0.0 sum=1414.0 err=7.09e-07
+rep=17 spec=mtl5:build total engine=mtl5 n=3 start=0.0 products=6003.8 total=6003.8 check=ok
+rep=18 spec=device:build product engine=device n=1 i=1 alloc=649.3 upload=115.9 compute=6755.3 drain=46.5 sum=7567.0 err=1.06e-06
+rep=18 spec=device:build total engine=device n=1 start=53657.2 products=8752.3 total=62409.5 check=ok
+rep=18 spec=device:build product engine=device n=3 i=1 alloc=739.3 upload=101.2 compute=6643.6 drain=47.7 sum=7531.8 err=1.06e-06
+rep=18 spec=device:build product engine=device n=3 i=2 alloc=719.9 upload=98.0 compute=1121.1 drain=46.8 sum=1985.8 err=1.12e-06
+rep=18 spec=device:build product engine=device n=3 i=3 alloc=693.4 upload=99.4 compute=1089.3 drain=47.1 sum=1929.2 err=1.32e-06
+rep=18 spec=device:build total engine=device n=3 start=57993.8 products=15026.3 total=73020.0 check=ok
+rep=18 spec=shared:build product engine=shared n=1 i=1 alloc=672.4 upload=99.9 compute=6644.7 drain=5.8 sum=7422.9 err=1.06e-06
+rep=18 spec=shared:build total engine=shared n=1 start=58074.7 products=8608.1 total=66682.8 check=ok
+rep=18 spec=shared:build product engine=shared n=3 i=1 alloc=629.0 upload=74.2 compute=7076.2 drain=5.9 sum=7785.3 err=1.06e-06
+rep=18 spec=shared:build product engine=shared n=3 i=2 alloc=660.1 upload=74.2 compute=1455.1 drain=6.2 sum=2195.5 err=1.12e-06
+rep=18 spec=shared:build product engine=shared n=3 i=3 alloc=713.0 upload=74.5 compute=1240.1 drain=7.2 sum=2034.8 err=1.32e-06
+rep=18 spec=shared:build total engine=shared n=3 start=54741.6 products=15486.9 total=70228.5 check=ok
+rep=18 spec=mtl5:build product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=2814.8 drain=0.0 sum=2814.8 err=5.70e-07
+rep=18 spec=mtl5:build total engine=mtl5 n=1 start=0.0 products=2815.6 total=2815.6 check=ok
+rep=18 spec=mtl5:build product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=2992.1 drain=0.0 sum=2992.1 err=5.70e-07
+rep=18 spec=mtl5:build product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=1433.0 drain=0.0 sum=1433.0 err=5.82e-07
+rep=18 spec=mtl5:build product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=1408.4 drain=0.0 sum=1408.4 err=7.09e-07
+rep=18 spec=mtl5:build total engine=mtl5 n=3 start=0.0 products=5835.2 total=5835.2 check=ok
+rep=18 spec=cblas:build product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=867.6 drain=0.0 sum=867.6 err=6.81e-07
+rep=18 spec=cblas:build total engine=cblas n=1 start=0.0 products=869.0 total=869.0 check=ok
+rep=18 spec=cblas:build product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=707.9 drain=0.0 sum=707.9 err=6.81e-07
+rep=18 spec=cblas:build product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=545.1 drain=0.0 sum=545.1 err=4.77e-07
+rep=18 spec=cblas:build product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=482.9 drain=0.0 sum=482.9 err=5.01e-07
+rep=18 spec=cblas:build total engine=cblas n=3 start=0.0 products=1737.3 total=1737.3 check=ok
+rep=19 spec=shared:build product engine=shared n=1 i=1 alloc=586.8 upload=100.1 compute=6615.0 drain=5.9 sum=7307.8 err=1.06e-06
+rep=19 spec=shared:build total engine=shared n=1 start=53904.2 products=8505.5 total=62409.7 check=ok
+rep=19 spec=shared:build product engine=shared n=3 i=1 alloc=597.9 upload=74.9 compute=6648.3 drain=5.9 sum=7327.0 err=1.06e-06
+rep=19 spec=shared:build product engine=shared n=3 i=2 alloc=624.9 upload=75.5 compute=1083.6 drain=7.1 sum=1791.1 err=1.12e-06
+rep=19 spec=shared:build product engine=shared n=3 i=3 alloc=720.7 upload=101.2 compute=1067.2 drain=5.9 sum=1895.1 err=1.32e-06
+rep=19 spec=shared:build total engine=shared n=3 start=53706.5 products=14452.6 total=68159.1 check=ok
+rep=19 spec=mtl5:build product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=3576.7 drain=0.0 sum=3576.7 err=5.70e-07
+rep=19 spec=mtl5:build total engine=mtl5 n=1 start=0.0 products=3578.1 total=3578.1 check=ok
+rep=19 spec=mtl5:build product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=2848.2 drain=0.0 sum=2848.2 err=5.70e-07
+rep=19 spec=mtl5:build product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=1282.0 drain=0.0 sum=1282.0 err=5.82e-07
+rep=19 spec=mtl5:build product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=1279.7 drain=0.0 sum=1279.7 err=7.09e-07
+rep=19 spec=mtl5:build total engine=mtl5 n=3 start=0.0 products=5411.6 total=5411.6 check=ok
+rep=19 spec=cblas:build product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=663.8 drain=0.0 sum=663.8 err=6.81e-07
+rep=19 spec=cblas:build total engine=cblas n=1 start=0.0 products=664.8 total=664.8 check=ok
+rep=19 spec=cblas:build product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=653.3 drain=0.0 sum=653.3 err=6.81e-07
+rep=19 spec=cblas:build product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=409.9 drain=0.0 sum=409.9 err=4.77e-07
+rep=19 spec=cblas:build product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=398.0 drain=0.0 sum=398.0 err=5.01e-07
+rep=19 spec=cblas:build total engine=cblas n=3 start=0.0 products=1462.9 total=1462.9 check=ok
+rep=19 spec=device:build product engine=device n=1 i=1 alloc=816.0 upload=99.5 compute=7016.7 drain=46.5 sum=7978.8 err=1.06e-06
+rep=19 spec=device:build total engine=device n=1 start=60124.9 products=9152.0 total=69276.9 check=ok
+rep=19 spec=device:build product engine=device n=3 i=1 alloc=815.8 upload=101.2 compute=9237.7 drain=42.2 sum=10197.0 err=1.06e-06
+rep=19 spec=device:build product engine=device n=3 i=2 alloc=734.7 upload=102.3 compute=1376.1 drain=40.7 sum=2253.9 err=1.12e-06
+rep=19 spec=device:build product engine=device n=3 i=3 alloc=698.4 upload=98.8 compute=1092.9 drain=42.8 sum=1932.8 err=1.32e-06
+rep=19 spec=device:build total engine=device n=3 start=54248.8 products=17814.7 total=72063.6 check=ok
+rep=20 spec=mtl5:build product engine=mtl5 n=1 i=1 alloc=0.0 upload=0.0 compute=2929.1 drain=0.0 sum=2929.1 err=5.70e-07
+rep=20 spec=mtl5:build total engine=mtl5 n=1 start=0.0 products=2930.9 total=2930.9 check=ok
+rep=20 spec=mtl5:build product engine=mtl5 n=3 i=1 alloc=0.0 upload=0.0 compute=2871.2 drain=0.0 sum=2871.2 err=5.70e-07
+rep=20 spec=mtl5:build product engine=mtl5 n=3 i=2 alloc=0.0 upload=0.0 compute=1414.7 drain=0.0 sum=1414.7 err=5.82e-07
+rep=20 spec=mtl5:build product engine=mtl5 n=3 i=3 alloc=0.0 upload=0.0 compute=1396.6 drain=0.0 sum=1396.6 err=7.09e-07
+rep=20 spec=mtl5:build total engine=mtl5 n=3 start=0.0 products=5684.0 total=5684.0 check=ok
+rep=20 spec=cblas:build product engine=cblas n=1 i=1 alloc=0.0 upload=0.0 compute=1042.2 drain=0.0 sum=1042.2 err=6.81e-07
+rep=20 spec=cblas:build total engine=cblas n=1 start=0.0 products=1043.3 total=1043.3 check=ok
+rep=20 spec=cblas:build product engine=cblas n=3 i=1 alloc=0.0 upload=0.0 compute=663.1 drain=0.0 sum=663.1 err=6.81e-07
+rep=20 spec=cblas:build product engine=cblas n=3 i=2 alloc=0.0 upload=0.0 compute=427.2 drain=0.0 sum=427.2 err=4.77e-07
+rep=20 spec=cblas:build product engine=cblas n=3 i=3 alloc=0.0 upload=0.0 compute=686.6 drain=0.0 sum=686.6 err=5.01e-07
+rep=20 spec=cblas:build total engine=cblas n=3 start=0.0 products=1778.2 total=1778.2 check=ok
+rep=20 spec=device:build product engine=device n=1 i=1 alloc=752.2 upload=100.0 compute=7139.1 drain=44.4 sum=8035.7 err=1.06e-06
+rep=20 spec=device:build total engine=device n=1 start=54793.9 products=9241.6 total=64035.4 check=ok
+rep=20 spec=device:build product engine=device n=3 i=1 alloc=712.3 upload=101.1 compute=6751.8 drain=48.6 sum=7613.8 err=1.06e-06
+rep=20 spec=device:build product engine=device n=3 i=2 alloc=683.3 upload=98.5 compute=1166.7 drain=40.6 sum=1989.1 err=1.12e-06
+rep=20 spec=device:build product engine=device n=3 i=3 alloc=655.6 upload=98.2 compute=1093.4 drain=44.5 sum=1891.7 err=1.32e-06
+rep=20 spec=device:build total engine=device n=3 start=59207.5 products=15072.5 total=74279.9 check=ok
+rep=20 spec=shared:build product engine=shared n=1 i=1 alloc=699.8 upload=74.3 compute=6601.3 drain=5.9 sum=7381.2 err=1.06e-06
+rep=20 spec=shared:build total engine=shared n=1 start=58906.6 products=8566.5 total=67473.0 check=ok
+rep=20 spec=shared:build product engine=shared n=3 i=1 alloc=661.8 upload=75.6 compute=6668.5 drain=6.2 sum=7412.1 err=1.06e-06
+rep=20 spec=shared:build product engine=shared n=3 i=2 alloc=637.8 upload=73.4 compute=1072.3 drain=6.4 sum=1789.8 err=1.12e-06
+rep=20 spec=shared:build product engine=shared n=3 i=3 alloc=641.3 upload=73.6 compute=1037.4 drain=6.2 sum=1758.5 err=1.32e-06
+rep=20 spec=shared:build total engine=shared n=3 start=59664.6 products=14382.4 total=74047.0 check=ok
+rep=1 spec=npu product engine=npu n=1 i=1 run=1691.0
+rep=1 spec=npu total engine=npu n=1 start=54832.8 create=287940.3 runs=1691.0 total=344474.7 check=ok err=4.43e-04
+rep=1 spec=npu product engine=npu n=3 i=1 run=1779.6
+rep=1 spec=npu product engine=npu n=3 i=2 run=476.2
+rep=1 spec=npu product engine=npu n=3 i=3 run=397.2
+rep=1 spec=npu total engine=npu n=3 start=54452.4 create=280591.1 runs=2653.1 total=337713.0 check=ok err=4.43e-04
+rep=1 spec=npu product engine=npu graph3 i=1 run=2246.5
+rep=1 spec=npu total engine=npu graph3 start=50267.3 create=297216.8 runs=2246.5 total=349737.5 check=ok err=4.43e-04
+rep=2 spec=npu product engine=npu n=1 i=1 run=1710.5
+rep=2 spec=npu total engine=npu n=1 start=52400.2 create=288508.7 runs=1710.5 total=342630.6 check=ok err=4.43e-04
+rep=2 spec=npu product engine=npu n=3 i=1 run=1701.9
+rep=2 spec=npu product engine=npu n=3 i=2 run=444.2
+rep=2 spec=npu product engine=npu n=3 i=3 run=440.9
+rep=2 spec=npu total engine=npu n=3 start=57202.1 create=282615.0 runs=2587.0 total=342420.2 check=ok err=4.43e-04
+rep=2 spec=npu product engine=npu graph3 i=1 run=2155.2
+rep=2 spec=npu total engine=npu graph3 start=51196.2 create=288372.7 runs=2155.2 total=341731.0 check=ok err=4.43e-04
+rep=3 spec=npu product engine=npu n=1 i=1 run=1711.8
+rep=3 spec=npu total engine=npu n=1 start=50345.8 create=281233.8 runs=1711.8 total=333301.8 check=ok err=4.43e-04
+rep=3 spec=npu product engine=npu n=3 i=1 run=1748.7
+rep=3 spec=npu product engine=npu n=3 i=2 run=499.0
+rep=3 spec=npu product engine=npu n=3 i=3 run=417.7
+rep=3 spec=npu total engine=npu n=3 start=52707.4 create=280199.4 runs=2665.4 total=335588.6 check=ok err=4.43e-04
+rep=3 spec=npu product engine=npu graph3 i=1 run=2199.0
+rep=3 spec=npu total engine=npu graph3 start=50709.3 create=285826.3 runs=2199.0 total=338742.3 check=ok err=4.43e-04
+rep=4 spec=npu product engine=npu n=1 i=1 run=1699.9
+rep=4 spec=npu total engine=npu n=1 start=55055.0 create=273607.0 runs=1699.9 total=330373.3 check=ok err=4.43e-04
+rep=4 spec=npu product engine=npu n=3 i=1 run=1714.1
+rep=4 spec=npu product engine=npu n=3 i=2 run=437.7
+rep=4 spec=npu product engine=npu n=3 i=3 run=372.0
+rep=4 spec=npu total engine=npu n=3 start=53444.1 create=293764.2 runs=2523.8 total=349747.8 check=ok err=4.43e-04
+rep=4 spec=npu product engine=npu graph3 i=1 run=2152.0
+rep=4 spec=npu total engine=npu graph3 start=54914.2 create=288335.4 runs=2152.0 total=345408.4 check=ok err=4.43e-04
+rep=5 spec=npu product engine=npu n=1 i=1 run=1737.2
+rep=5 spec=npu total engine=npu n=1 start=52398.3 create=281345.5 runs=1737.2 total=335491.4 check=ok err=4.43e-04
+rep=5 spec=npu product engine=npu n=3 i=1 run=1706.9
+rep=5 spec=npu product engine=npu n=3 i=2 run=449.8
+rep=5 spec=npu product engine=npu n=3 i=3 run=387.6
+rep=5 spec=npu total engine=npu n=3 start=59143.1 create=286269.0 runs=2544.3 total=347971.4 check=ok err=4.43e-04
+rep=5 spec=npu product engine=npu graph3 i=1 run=2210.1
+rep=5 spec=npu total engine=npu graph3 start=49727.6 create=283013.1 runs=2210.1 total=334958.0 check=ok err=4.43e-04
+rep=6 spec=npu product engine=npu n=1 i=1 run=1872.7
+rep=6 spec=npu total engine=npu n=1 start=53526.1 create=293586.6 runs=1872.7 total=348996.2 check=ok err=4.43e-04
+rep=6 spec=npu product engine=npu n=3 i=1 run=1800.5
+rep=6 spec=npu product engine=npu n=3 i=2 run=455.1
+rep=6 spec=npu product engine=npu n=3 i=3 run=485.4
+rep=6 spec=npu total engine=npu n=3 start=56104.4 create=271585.7 runs=2741.0 total=330447.9 check=ok err=4.43e-04
+rep=6 spec=npu product engine=npu graph3 i=1 run=2181.7
+rep=6 spec=npu total engine=npu graph3 start=50953.6 create=293839.1 runs=2181.7 total=346981.7 check=ok err=4.43e-04
+rep=7 spec=npu product engine=npu n=1 i=1 run=1707.6
+rep=7 spec=npu total engine=npu n=1 start=50166.4 create=277901.4 runs=1707.6 total=329786.1 check=ok err=4.43e-04
+rep=7 spec=npu product engine=npu n=3 i=1 run=1730.0
+rep=7 spec=npu product engine=npu n=3 i=2 run=458.9
+rep=7 spec=npu product engine=npu n=3 i=3 run=385.6
+rep=7 spec=npu total engine=npu n=3 start=53063.3 create=293042.5 runs=2574.5 total=348696.3 check=ok err=4.43e-04
+rep=7 spec=npu product engine=npu graph3 i=1 run=2184.7
+rep=7 spec=npu total engine=npu graph3 start=52144.0 create=293814.9 runs=2184.7 total=348150.3 check=ok err=4.43e-04
+rep=8 spec=npu product engine=npu n=1 i=1 run=1740.1
+rep=8 spec=npu total engine=npu n=1 start=53807.5 create=277065.6 runs=1740.1 total=332623.8 check=ok err=4.43e-04
+rep=8 spec=npu product engine=npu n=3 i=1 run=1760.7
+rep=8 spec=npu product engine=npu n=3 i=2 run=446.5
+rep=8 spec=npu product engine=npu n=3 i=3 run=388.6
+rep=8 spec=npu total engine=npu n=3 start=53722.0 create=277330.5 runs=2595.7 total=333663.0 check=ok err=4.43e-04
+rep=8 spec=npu product engine=npu graph3 i=1 run=2167.9
+rep=8 spec=npu total engine=npu graph3 start=53473.1 create=303448.3 runs=2167.9 total=359096.7 check=ok err=4.43e-04
+rep=9 spec=npu product engine=npu n=1 i=1 run=1730.6
+rep=9 spec=npu total engine=npu n=1 start=51827.3 create=284112.2 runs=1730.6 total=337681.2 check=ok err=4.43e-04
+rep=9 spec=npu product engine=npu n=3 i=1 run=1688.9
+rep=9 spec=npu product engine=npu n=3 i=2 run=442.1
+rep=9 spec=npu product engine=npu n=3 i=3 run=475.6
+rep=9 spec=npu total engine=npu n=3 start=51438.9 create=273340.4 runs=2606.6 total=327402.0 check=ok err=4.43e-04
+rep=9 spec=npu product engine=npu graph3 i=1 run=2208.7
+rep=9 spec=npu total engine=npu graph3 start=52709.5 create=293176.4 runs=2208.7 total=348102.0 check=ok err=4.43e-04
+rep=10 spec=npu product engine=npu n=1 i=1 run=1765.0
+rep=10 spec=npu total engine=npu n=1 start=52393.0 create=276845.1 runs=1765.0 total=331013.4 check=ok err=4.43e-04
+rep=10 spec=npu product engine=npu n=3 i=1 run=1989.6
+rep=10 spec=npu product engine=npu n=3 i=2 run=453.0
+rep=10 spec=npu product engine=npu n=3 i=3 run=437.2
+rep=10 spec=npu total engine=npu n=3 start=61851.7 create=287242.0 runs=2879.8 total=351991.1 check=ok err=4.43e-04
+rep=10 spec=npu product engine=npu graph3 i=1 run=2127.3
+rep=10 spec=npu total engine=npu graph3 start=52875.1 create=287128.3 runs=2127.3 total=342137.7 check=ok err=4.43e-04
+rep=11 spec=npu product engine=npu n=1 i=1 run=1800.3
+rep=11 spec=npu total engine=npu n=1 start=53666.4 create=281480.9 runs=1800.3 total=336958.7 check=ok err=4.43e-04
+rep=11 spec=npu product engine=npu n=3 i=1 run=1863.1
+rep=11 spec=npu product engine=npu n=3 i=2 run=505.7
+rep=11 spec=npu product engine=npu n=3 i=3 run=476.9
+rep=11 spec=npu total engine=npu n=3 start=51350.5 create=278299.2 runs=2845.7 total=332512.7 check=ok err=4.43e-04
+rep=11 spec=npu product engine=npu graph3 i=1 run=2232.7
+rep=11 spec=npu total engine=npu graph3 start=52609.2 create=297538.1 runs=2232.7 total=352387.2 check=ok err=4.43e-04
+rep=12 spec=npu product engine=npu n=1 i=1 run=1769.4
+rep=12 spec=npu total engine=npu n=1 start=52816.3 create=283039.5 runs=1769.4 total=337636.2 check=ok err=4.43e-04
+rep=12 spec=npu product engine=npu n=3 i=1 run=1698.3
+rep=12 spec=npu product engine=npu n=3 i=2 run=458.9
+rep=12 spec=npu product engine=npu n=3 i=3 run=454.2
+rep=12 spec=npu total engine=npu n=3 start=51672.8 create=278623.9 runs=2611.4 total=332924.7 check=ok err=4.43e-04
+rep=12 spec=npu product engine=npu graph3 i=1 run=2148.3
+rep=12 spec=npu total engine=npu graph3 start=53459.5 create=281812.3 runs=2148.3 total=337427.5 check=ok err=4.43e-04
+rep=13 spec=npu product engine=npu n=1 i=1 run=1729.1
+rep=13 spec=npu total engine=npu n=1 start=50598.2 create=291913.4 runs=1729.1 total=344251.2 check=ok err=4.43e-04
+rep=13 spec=npu product engine=npu n=3 i=1 run=1796.1
+rep=13 spec=npu product engine=npu n=3 i=2 run=469.0
+rep=13 spec=npu product engine=npu n=3 i=3 run=383.4
+rep=13 spec=npu total engine=npu n=3 start=69970.0 create=291156.9 runs=2648.5 total=363817.9 check=ok err=4.43e-04
+rep=13 spec=npu product engine=npu graph3 i=1 run=2234.3
+rep=13 spec=npu total engine=npu graph3 start=52519.1 create=291795.6 runs=2234.3 total=346556.3 check=ok err=4.43e-04
+rep=14 spec=npu product engine=npu n=1 i=1 run=1718.5
+rep=14 spec=npu total engine=npu n=1 start=53776.4 create=276235.3 runs=1718.5 total=331741.1 check=ok err=4.43e-04
+rep=14 spec=npu product engine=npu n=3 i=1 run=1744.8
+rep=14 spec=npu product engine=npu n=3 i=2 run=455.2
+rep=14 spec=npu product engine=npu n=3 i=3 run=392.0
+rep=14 spec=npu total engine=npu n=3 start=54560.2 create=280498.5 runs=2592.0 total=337666.0 check=ok err=4.43e-04
+rep=14 spec=npu product engine=npu graph3 i=1 run=2166.8
+rep=14 spec=npu total engine=npu graph3 start=51865.5 create=291072.5 runs=2166.8 total=345111.3 check=ok err=4.43e-04
+rep=15 spec=npu product engine=npu n=1 i=1 run=1720.3
+rep=15 spec=npu total engine=npu n=1 start=50641.7 create=268970.5 runs=1720.3 total=321342.8 check=ok err=4.43e-04
+rep=15 spec=npu product engine=npu n=3 i=1 run=1689.8
+rep=15 spec=npu product engine=npu n=3 i=2 run=459.0
+rep=15 spec=npu product engine=npu n=3 i=3 run=378.1
+rep=15 spec=npu total engine=npu n=3 start=54253.5 create=277321.5 runs=2527.0 total=334118.6 check=ok err=4.43e-04
+rep=15 spec=npu product engine=npu graph3 i=1 run=2256.9
+rep=15 spec=npu total engine=npu graph3 start=52632.7 create=305032.3 runs=2256.9 total=359929.8 check=ok err=4.43e-04
+rep=16 spec=npu product engine=npu n=1 i=1 run=1726.6
+rep=16 spec=npu total engine=npu n=1 start=51833.1 create=287894.7 runs=1726.6 total=341465.0 check=ok err=4.43e-04
+rep=16 spec=npu product engine=npu n=3 i=1 run=1738.1
+rep=16 spec=npu product engine=npu n=3 i=2 run=456.9
+rep=16 spec=npu product engine=npu n=3 i=3 run=407.0
+rep=16 spec=npu total engine=npu n=3 start=52564.0 create=287773.8 runs=2602.0 total=342957.2 check=ok err=4.43e-04
+rep=16 spec=npu product engine=npu graph3 i=1 run=2259.6
+rep=16 spec=npu total engine=npu graph3 start=52637.6 create=292289.0 runs=2259.6 total=347193.4 check=ok err=4.43e-04
+rep=17 spec=npu product engine=npu n=1 i=1 run=1762.7
+rep=17 spec=npu total engine=npu n=1 start=50686.3 create=273697.8 runs=1762.7 total=326157.0 check=ok err=4.43e-04
+rep=17 spec=npu product engine=npu n=3 i=1 run=1732.0
+rep=17 spec=npu product engine=npu n=3 i=2 run=466.2
+rep=17 spec=npu product engine=npu n=3 i=3 run=410.3
+rep=17 spec=npu total engine=npu n=3 start=52185.6 create=284652.0 runs=2608.5 total=339464.3 check=ok err=4.43e-04
+rep=17 spec=npu product engine=npu graph3 i=1 run=2305.0
+rep=17 spec=npu total engine=npu graph3 start=51504.2 create=282855.0 runs=2305.0 total=336672.0 check=ok err=4.43e-04
+rep=18 spec=npu product engine=npu n=1 i=1 run=1691.5
+rep=18 spec=npu total engine=npu n=1 start=55308.6 create=293255.7 runs=1691.5 total=350266.2 check=ok err=4.43e-04
+rep=18 spec=npu product engine=npu n=3 i=1 run=1736.5
+rep=18 spec=npu product engine=npu n=3 i=2 run=452.6
+rep=18 spec=npu product engine=npu n=3 i=3 run=410.4
+rep=18 spec=npu total engine=npu n=3 start=52279.8 create=280771.1 runs=2599.5 total=335667.2 check=ok err=4.43e-04
+rep=18 spec=npu product engine=npu graph3 i=1 run=2259.7
+rep=18 spec=npu total engine=npu graph3 start=52436.8 create=292574.7 runs=2259.7 total=347279.1 check=ok err=4.43e-04
+rep=19 spec=npu product engine=npu n=1 i=1 run=1799.2
+rep=19 spec=npu total engine=npu n=1 start=51844.4 create=279655.3 runs=1799.2 total=333309.8 check=ok err=4.43e-04
+rep=19 spec=npu product engine=npu n=3 i=1 run=1738.6
+rep=19 spec=npu product engine=npu n=3 i=2 run=454.3
+rep=19 spec=npu product engine=npu n=3 i=3 run=399.8
+rep=19 spec=npu total engine=npu n=3 start=66649.4 create=288743.2 runs=2592.7 total=358002.4 check=ok err=4.43e-04
+rep=19 spec=npu product engine=npu graph3 i=1 run=2324.5
+rep=19 spec=npu total engine=npu graph3 start=49667.7 create=299862.2 runs=2324.5 total=351861.6 check=ok err=4.43e-04
+rep=20 spec=npu product engine=npu n=1 i=1 run=1905.4
+rep=20 spec=npu total engine=npu n=1 start=51081.4 create=278691.9 runs=1905.4 total=331691.1 check=ok err=4.43e-04
+rep=20 spec=npu product engine=npu n=3 i=1 run=1658.7
+rep=20 spec=npu product engine=npu n=3 i=2 run=481.3
+rep=20 spec=npu product engine=npu n=3 i=3 run=391.3
+rep=20 spec=npu total engine=npu n=3 start=50926.8 create=277683.5 runs=2531.3 total=331157.8 check=ok err=4.43e-04
+rep=20 spec=npu product engine=npu graph3 i=1 run=2223.1
+rep=20 spec=npu total engine=npu graph3 start=53466.0 create=296259.3 runs=2223.1 total=351954.8 check=ok err=4.43e-04

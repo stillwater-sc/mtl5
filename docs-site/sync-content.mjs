@@ -146,7 +146,7 @@ const FILE_MAP = {
   'benchmarks/unified-memory-cpus.md':          'benchmarks/unified-memory-cpus.md',
   // OpenBLAS's factorizations slower on 8 threads than 1 on the Ryzen 9 (issue 1063).
   'benchmarks/lapack-thread-scaling.md':        'benchmarks/lapack-thread-scaling.md',
-  // One 128 x 1024 x 128 product and three, resident and end to end, on the
+  // One 128 x 1024 x 128 product and three, cold as an application runs them, on the
   // i7, the Jetson Orin Nano and the IQ8275 (issues 1222, 1223, 1224).
   'benchmarks/small-gemm-e2e.md':               'benchmarks/small-gemm-e2e.md',
   // The Adreno 623 on Turnip and on Qualcomm's own Vulkan driver (issue 1088).
