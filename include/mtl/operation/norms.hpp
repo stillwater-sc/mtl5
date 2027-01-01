@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <limits>
 #include <mtl/concepts/vector.hpp>
+#include <mtl/detail/nan.hpp>
 #include <mtl/detail/wrapping_arithmetic.hpp>
 #include <mtl/concepts/matrix.hpp>
 #include <mtl/concepts/magnitude.hpp>
@@ -77,9 +78,7 @@ Mag rescaled_two_norm(ForEachAbs&& for_each_abs) {
     bool has_nan = false;
     Mag nan_value(0);
     for_each_abs([&](const Mag& a) {
-        if constexpr (requires { { a != a } -> std::convertible_to<bool>; }) {
-            if (a != a) { if (!has_nan) nan_value = a; has_nan = true; return; }
-        }
+        if (is_nan_value(a)) { if (!has_nan) nan_value = a; has_nan = true; return; }
         if (a > amax) amax = a;
     });
     if (has_nan) return nan_value;
@@ -111,16 +110,13 @@ bool sum_squares_needs_rescan(const Mag& ss) {
 
 /// result = max(result, a), but a NaN `a` makes the result NaN and keeps it
 /// there (#690). A plain `a > result` skips a NaN, so infinity_norm({1, NaN, 2})
-/// gave 2 while one_norm gave NaN. For an integer `a != a` is always false. A
-/// magnitude type without `!=` keeps the plain maximum.
+/// gave 2 while one_norm gave NaN. So does a posit's NaR, which is less than
+/// every number. For an integer `a != a` is always false. A magnitude type
+/// without `!=` keeps the plain maximum.
 template <typename Mag>
 void max_propagating_nan(Mag& result, const Mag& a) {
-    if constexpr (requires { { a != a } -> std::convertible_to<bool>; }) {
-        if (result != result) return;          // already NaN: keep it
-        if (a != a || a > result) result = a;
-    } else {
-        if (a > result) result = a;
-    }
+    if (is_nan_value(result)) return;          // already NaN: keep it
+    if (is_nan_value(a) || a > result) result = a;
 }
 
 } // namespace detail

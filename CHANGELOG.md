@@ -229,6 +229,11 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Fixed
 
+- **A posit solve that breaks down to NaR is no longer reported as converged.**
+  - **The cause:** a posit's NaR is equal to itself and less than every number, so it passed the residual test `r <= tol`. With a NaR in `b`, all ten Krylov solvers returned 0, converged, without a step. With one from the preconditioner most of them did, with a NaR in `x`. `power_iteration` set `converged`. IEEE-like types, LNS and takum, whose NaN is unordered, were not affected.
+  - **The change:** `basic_iteration` ends with `non_finite` (6) on a NaR, as it does on a NaN. So does `gmres` for a NaR in `M^-1 r0`. A new `detail::is_nan_value` also compares with `numeric_limits<T>::quiet_NaN()`; for the built-in types it is `a != a`, as before.
+  - **Norms:** `infinity_norm` of a posit vector, and the matrix norms that take a maximum, dropped a NaR. They return it now.
+  - **Tests:** `test_nar_residual.cpp` runs every solver on `nar_shim`, a double with a posit's NaR, and requires the error code and the iteration count that an unordered NaN gives.
 - **Vulkan: a product of a few columns by `A`'s rows with an inner index below 128 runs the gemm, not `sgemmfew.comp`** (issue 1197).
   - **The cause:** the #1104 test's tall product, 4,194,305 × 4 times 4 × 4, lost the Adreno 623 intermittently. Since #1160 it ran `sgemmfew.comp`, not the gemm the test was written for, in one dispatch of about 1.5 s: that shader's default variant computes 4 rows a workgroup whatever `k` is, at about 1.45 µs each from k = 4 to 64. The Adreno's driver loses the device after about a second.
   - **The change:** `mtl5_vulkan_sgemm` runs the gemm when the default variant would see `k` below 128 and the gemm's workgroups across fit the device. The gemm was faster there, at 2 to 8 columns (50 ms against 97-101 at k = 64 with a 64 MiB `A`), and the two tied at 128. The gemm keeps each submission within the dispatch budget: the test's product is 2 submissions of 53 ms. From 128 on, the longest `sgemmfew` dispatch one binding allows took 107 ms. The `TRANSPOSED` variant, 64 rows a workgroup, runs at any `k`. `mtl5_vulkan_set_few_min_inner` changes the bound, for tests and measurements.

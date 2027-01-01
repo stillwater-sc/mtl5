@@ -2,6 +2,7 @@
 // MTL5 -- BiCGSTAB(ell) solver: BiCGSTAB with higher-order stabilization
 // Ported from MTL4 (Jan Bos / Peter Gottschling). Uses single right PC.
 #include <mtl/concepts/vector.hpp>   // FieldVector (#503)
+#include <mtl/detail/nan.hpp>
 #include <cstddef>
 #include <vector>
 #include <mtl/vec/dense_vector.hpp>
@@ -111,12 +112,12 @@ int bicgstab_ell(const LinearOp& A, VecX& x, const VecB& b, const PC& M,
     bool ks_known = false;
     bool left_range = false;   // a scaled cycle left the range: discard it, go on unscaled
     auto finite = [](const vec::dense_vector<value_type>& v) {
-        return mtl::infinity_norm(v) <= std::numeric_limits<mag_t>::max();   // false for inf, NaN
+        return mtl::detail::is_finite_magnitude(mtl::infinity_norm(v));
     };
     auto product_left_range = [&](const vec::dense_vector<value_type>& src,
                                   const vec::dense_vector<value_type>& dst) {
         const mag_t d = mtl::infinity_norm(dst);
-        if (!(d <= std::numeric_limits<mag_t>::max())) return true;   // inf or NaN
+        if (!mtl::detail::is_finite_magnitude(d)) return true;
         return d < std::numeric_limits<mag_t>::min() && mtl::infinity_norm(src) > mag_t(0);
     };
     auto apply_K = [&](const vec::dense_vector<value_type>& src, vec::dense_vector<value_type>& dst) {

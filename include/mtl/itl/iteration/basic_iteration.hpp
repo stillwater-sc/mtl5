@@ -5,6 +5,7 @@
 #include <string>
 #include <stdexcept>
 #include <mtl/concepts/vector.hpp>
+#include <mtl/detail/nan.hpp>
 #include <mtl/operation/norms.hpp>
 
 namespace mtl::itl {
@@ -74,8 +75,8 @@ public:
         // A NaN fails every comparison, so converged() never held and only
         // max_iter stopped a solver: cg with a NaN in b ran 100000 iterations
         // and returned the generic error 1 (issue 924). A residual norm is not
-        // negative, so this is NaN or +Inf.
-        if (!(r <= std::numeric_limits<Real>::max())) {
+        // negative, so this is NaN or +Inf. A posit's NaR passes every `<=`.
+        if (!mtl::detail::is_finite_magnitude(r)) {
             error_ = non_finite;
             is_finished_ = true;
             return true;
@@ -154,7 +155,7 @@ public:
 
 protected:
     bool converged(Real r) const {
-        return r <= rtol_ * my_norm_r0_ || r <= atol_;
+        return !mtl::detail::is_nan_value(r) && (r <= rtol_ * my_norm_r0_ || r <= atol_);
     }
 
     int  i_;
