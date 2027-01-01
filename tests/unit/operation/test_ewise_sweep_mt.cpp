@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <thread>
 #include <unordered_set>
 #include <vector>
@@ -296,6 +297,10 @@ TEST_CASE("ewise sweep boundary cases", "[operation][ewise][threading][mt][edge]
 
 /// A leaf operand for a lazy product that records which threads read it.
 /// Only reads at k == 0 (one per output element) are recorded, under a mutex.
+/// With a value array it exposes data(), so the alias check of an assignment
+/// can see that it does not overlap the target and the sweep runs directly;
+/// without one (vals == nullptr) the check must assume it might, and the
+/// assignment goes through a temporary (mat/expr/expr_alias.hpp).
 struct probe_operand {
     using value_type = double;
     using size_type  = std::size_t;
@@ -303,6 +308,7 @@ struct probe_operand {
     std::size_t R, C;
     std::mutex* m;
     std::unordered_set<std::size_t>* threads;
+    const std::vector<double>* vals = nullptr;   // R*C values, row-major
 
     size_type num_rows() const { return R; }
     size_type num_cols() const { return C; }
@@ -315,6 +321,11 @@ struct probe_operand {
         }
         return vv(r * C + c);
     }
+};
+
+/// The same probe with its values in a vector it exposes through data().
+struct probe_stored_operand : probe_operand {
+    const double* data() const { return vals->data(); }
 };
 
 TEST_CASE("elem_work_v is 1 for ordinary expressions and K for a lazy product",
@@ -354,25 +365,60 @@ TEST_CASE("a lazy 200 x 200 product splits across the pool", "[operation][ewise]
     const std::size_t n = 200, k = 200;
     std::mutex m;
     std::unordered_set<std::size_t> threads;
-    const probe_operand A{n, k, &m, &threads};
+    std::vector<double> vals(n * k);
+    for (std::size_t i = 0; i < n * k; ++i) vals[i] = vv(i);
     mat::dense2D<double> B(k, n);
     for (std::size_t r = 0; r < k; ++r)
         for (std::size_t c = 0; c < n; ++c) B(r, c) = ww(r * n + c);
 
-    const mat::expr::mat_mat_times_expr<const probe_operand&, const mat::dense2D<double>&> P(A, B);
-    REQUIRE(traits::elem_work_v(P) == k);
-
-    mat::dense2D<double> D(n, n);
-    D = P;
-    if (pool >= 2) REQUIRE(threads.size() > 1);
-
-    // Bit-identical to the serial inner product, in the same order.
+    mat::dense2D<double> ref_p(n, n);   // the serial inner products, in the same order
     for (std::size_t r = 0; r < n; ++r)
         for (std::size_t c = 0; c < n; ++c) {
             double acc = 0.0;
             for (std::size_t i = 0; i < k; ++i) acc += vv(r * k + i) * B(i, c);
-            REQUIRE(D(r, c) == acc);
+            ref_p(r, c) = acc;
         }
+
+    // Each sweep must split on its own: reset the record before each one.
+    auto split = [&](auto&& op) {
+        threads.clear();
+        op();
+        return threads.size();
+    };
+
+    SECTION("an operand with storage: each direct sweep") {
+        const probe_stored_operand A{{n, k, &m, &threads, &vals}};
+        const mat::expr::mat_mat_times_expr<const probe_stored_operand&, const mat::dense2D<double>&> P(A, B);
+        REQUIRE(traits::elem_work_v(P) == k);
+
+        std::optional<mat::dense2D<double>> D;
+        const auto t_ctor = split([&] { D.emplace(P); });
+        const auto t_assign = split([&] { *D = P; });
+        for (std::size_t r = 0; r < n; ++r)
+            for (std::size_t c = 0; c < n; ++c) REQUIRE((*D)(r, c) == ref_p(r, c));
+        const auto t_plus = split([&] { *D += P; });
+        for (std::size_t r = 0; r < n; ++r)
+            for (std::size_t c = 0; c < n; ++c) REQUIRE((*D)(r, c) == ref_p(r, c) + ref_p(r, c));
+        const auto t_minus = split([&] { *D -= P; });
+        for (std::size_t r = 0; r < n; ++r)
+            for (std::size_t c = 0; c < n; ++c)
+                REQUIRE((*D)(r, c) == (ref_p(r, c) + ref_p(r, c)) - ref_p(r, c));
+        if (pool >= 2) {
+            CHECK(t_ctor > 1);
+            CHECK(t_assign > 1);
+            CHECK(t_plus > 1);
+            CHECK(t_minus > 1);
+        }
+    }
+    SECTION("an operand without storage: the assignment evaluates through a temporary") {
+        const probe_operand A{n, k, &m, &threads};
+        const mat::expr::mat_mat_times_expr<const probe_operand&, const mat::dense2D<double>&> P(A, B);
+        mat::dense2D<double> D(n, n);
+        const auto t_assign = split([&] { D = P; });
+        for (std::size_t r = 0; r < n; ++r)
+            for (std::size_t c = 0; c < n; ++c) REQUIRE(D(r, c) == ref_p(r, c));
+        if (pool >= 2) CHECK(t_assign > 1);
+    }
 }
 
 TEST_CASE("lazy product sweeps == the serial inner products, bit-exact",
