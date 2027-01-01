@@ -1,0 +1,14 @@
+Peaks used for E on docs/benchmarks/small-gemm-e2e.md (GFLOP/s).
+
+i7-12700K, 8 P-core threads, fp32: 1201  measured FMA peak, docs/benchmarks/unified-memory-cpus.md "Measured peaks"
+Jetson Orin Nano, 6 threads, fp32:   129  same table
+IQ8275, 4 A78C threads, fp32:         132  same table
+Jetson Orin Nano GPU, fp32:          1880  1024 CUDA cores x 2 FLOP x 918 MHz
+  board: NVIDIA Jetson Orin Nano Engineering Reference Developer Kit Super, NV Power Mode 25W
+  /sys/class/devfreq/17000000.gpu/max_freq = 918000000 (available up to 1020000000)
+Adreno 623, fp32:                      420  measured 2027-01-01 with harness/peak.comp (Mesa Turnip 25.2.8, devfreq max 877 MHz)
+  N=2048: 1024 workgroups, 4.295 GFLOP in 11.039 ms = 389 GFLOP/s
+  N=4096: 4096 workgroups, 17.180 GFLOP in 40.955 ms = 419.5 GFLOP/s (used)
+  best of two submits; the host program's printed "GFLOP/s" and error check are for a GEMM and do not apply
+Hexagon NPU, fp16:                    1839  no published fp16 peak; fastest fp16 MatMul measured (n = 4096, Qualcomm AI Hub),
+  docs/sessions/2026-12-08-qualcomm-aihub-reference.md; a lower bound on the peak, so E is an upper bound

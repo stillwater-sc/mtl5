@@ -9,3 +9,5 @@ The data of [Small GEMM as an application runs it](../../../docs/benchmarks/smal
 - `harness/cold_page.py DIR`: the page's medians with 10th to 90th percentile ranges. `harness/cold_tables.py DIR`: the same as Markdown tables.
 
 Each machine's `cold-2027-01-01-<machine>/runs.txt` has every process's output lines, each prefixed with its repetition and spec. `env.txt` records the machine and the session's settings. On the i7, `disturbed.txt` lists the runs the gate repeated. The IQ8275's NPU lines come from a second session (its first session's NPU output was lost to a path error in the script); `env.txt` records both.
+
+`peaks.txt` lists the peak rates the page's efficiency E divides by, and where each comes from. `harness/peak.comp` is the fp32 FMA shader that measured the Adreno 623's.
