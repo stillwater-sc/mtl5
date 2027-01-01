@@ -20,6 +20,7 @@
 #include <mtl/concepts/scalar.hpp>
 #include <mtl/concepts/matrix.hpp>
 #include <mtl/traits/is_expression.hpp>
+#include <mtl/traits/elem_work.hpp>
 #include <mtl/detail/contiguous_memory_block.hpp>
 #include <mtl/detail/ewise.hpp>
 #include <mtl/detail/same_object.hpp>
@@ -330,7 +331,7 @@ public:
         // one (serial at MTL5_NUM_THREADS=1). See mtl/detail/ewise.hpp.
         constexpr size_type tb = index_type::base;
         constexpr auto eb = static_cast<size_type>(detail::index_base_of<Expr>());
-        detail::parallel_ewise_2d(num_rows(), num_cols(), 1,
+        detail::parallel_ewise_2d(num_rows(), num_cols(), traits::elem_work_v(expr),
                                   [&](std::size_t r, std::size_t c) {
             (*this)(r + tb, c + tb) = static_cast<Value>(expr(r + eb, c + eb));
         });
@@ -360,7 +361,7 @@ public:
                    static_cast<size_type>(expr.num_cols()));
         constexpr size_type tb = index_type::base;
         constexpr auto eb = static_cast<size_type>(detail::index_base_of<Expr>());
-        detail::parallel_ewise_2d(num_rows(), num_cols(), 1,
+        detail::parallel_ewise_2d(num_rows(), num_cols(), traits::elem_work_v(expr),
                                   [&](std::size_t r, std::size_t c) {
             (*this)(r + tb, c + tb) = static_cast<Value>(expr(r + eb, c + eb));
         });
@@ -382,7 +383,7 @@ public:
             });
             return *this;
         }
-        detail::parallel_ewise_2d(num_rows(), num_cols(), 1,
+        detail::parallel_ewise_2d(num_rows(), num_cols(), traits::elem_work_v(expr),
                                   [&](std::size_t r, std::size_t c) {
             (*this)(r + tb, c + tb) += static_cast<Value>(expr(r + eb, c + eb));
         });
@@ -404,7 +405,7 @@ public:
             });
             return *this;
         }
-        detail::parallel_ewise_2d(num_rows(), num_cols(), 1,
+        detail::parallel_ewise_2d(num_rows(), num_cols(), traits::elem_work_v(expr),
                                   [&](std::size_t r, std::size_t c) {
             (*this)(r + tb, c + tb) -= static_cast<Value>(expr(r + eb, c + eb));
         });

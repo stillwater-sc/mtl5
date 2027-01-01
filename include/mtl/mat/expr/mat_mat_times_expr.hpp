@@ -2,11 +2,13 @@
 // MTL5 -- Matrix-matrix multiplication expression template
 // Stores operands (by value or reference); operator()(r,c) computes inner product.
 // For performance-critical code, prefer mult(A, B, C) into pre-allocated target.
+#include <algorithm>
 #include <cassert>
 #include <cstddef>
 #include <type_traits>
 #include <mtl/detail/index.hpp>   // index_base_of
 #include <mtl/traits/is_expression.hpp>
+#include <mtl/traits/elem_work.hpp>
 #include <mtl/traits/category.hpp>
 #include <mtl/traits/ashape.hpp>
 #include <mtl/tag/sparsity.hpp>
@@ -35,6 +37,9 @@ public:
     size_type num_rows() const { return e1_.num_rows(); }
     size_type num_cols() const { return e2_.num_cols(); }
     size_type size()     const { return num_rows() * num_cols(); }
+
+    /// The length of the inner product that one element computes.
+    size_type inner_dim() const { return e1_.num_cols(); }
 
     value_type operator()(size_type r, size_type c) const {
         // The inner index counts from the operands' base, as r and c do
@@ -67,6 +72,17 @@ struct is_expression<mat::expr::mat_mat_times_expr<E1, E2>> : std::true_type {};
 template <typename E1, typename E2>
 struct category<mat::expr::mat_mat_times_expr<E1, E2>> {
     using type = tag::dense;
+};
+
+/// One element is an inner product of length K over the operands' elements,
+/// so it costs K times the dearer operand's element (issue 424).
+template <typename E1, typename E2>
+struct elem_work<mat::expr::mat_mat_times_expr<E1, E2>> {
+    static std::size_t value(const mat::expr::mat_mat_times_expr<E1, E2>& e) {
+        const std::size_t k = e.inner_dim();
+        const std::size_t w = std::max(elem_work_v(e.first()), elem_work_v(e.second()));
+        return std::max<std::size_t>(1, k) * w;
+    }
 };
 
 } // namespace mtl::traits

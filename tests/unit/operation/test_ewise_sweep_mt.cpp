@@ -16,6 +16,7 @@
 #include <cstddef>
 #include <cstdlib>
 #include <functional>
+#include <mutex>
 #include <thread>
 #include <unordered_set>
 #include <vector>
@@ -25,6 +26,8 @@
 #include <mtl/mat/dense2D.hpp>
 #include <mtl/mat/operators.hpp>
 #include <mtl/detail/ewise.hpp>
+#include <mtl/traits/elem_work.hpp>
+#include <mtl/mat/expr/mat_mat_times_expr.hpp>
 #include <mtl/detail/thread_pool.hpp>
 
 using namespace mtl;
@@ -283,5 +286,142 @@ TEST_CASE("ewise sweep boundary cases", "[operation][ewise][threading][mt][edge]
             ++calls; REQUIRE(r == 0); REQUIRE(c == 0);
         });
         REQUIRE(calls == 1);
+    }
+}
+
+// -- per-element work hint (issue 424) ---------------------------------------
+// A lazy product's element is an inner product of length K, so its sweep must
+// size its grain from K, not from 1: a 200 x 200 product is 40000 elements,
+// under the 2 x 65536 split threshold of a unit-cost sweep, but 40000 x K work.
+
+/// A leaf operand for a lazy product that records which threads read it.
+/// Only reads at k == 0 (one per output element) are recorded, under a mutex.
+struct probe_operand {
+    using value_type = double;
+    using size_type  = std::size_t;
+
+    std::size_t R, C;
+    std::mutex* m;
+    std::unordered_set<std::size_t>* threads;
+
+    size_type num_rows() const { return R; }
+    size_type num_cols() const { return C; }
+    size_type size()     const { return R * C; }
+
+    value_type operator()(size_type r, size_type c) const {
+        if (c == 0) {
+            const std::lock_guard<std::mutex> lock(*m);
+            threads->insert(std::hash<std::thread::id>{}(std::this_thread::get_id()));
+        }
+        return vv(r * C + c);
+    }
+};
+
+TEST_CASE("elem_work_v is 1 for ordinary expressions and K for a lazy product",
+          "[operation][ewise][matrix][424]") {
+    using M   = mat::dense2D<double>;
+    using ref = const M&;
+    const std::size_t n = 6, k = 11;
+    M A(n, k), B(k, n), S(n, n);
+    for (std::size_t r = 0; r < n; ++r)
+        for (std::size_t c = 0; c < k; ++c) { A(r, c) = vv(r * k + c); B(c, r) = ww(r * k + c); }
+    for (std::size_t r = 0; r < n; ++r)
+        for (std::size_t c = 0; c < n; ++c) S(r, c) = vv(r + c);
+
+    REQUIRE(traits::elem_work_v(S) == 1);
+    REQUIRE(traits::elem_work_v(S + S) == 1);
+    REQUIRE(traits::elem_work_v(S - 2.0 * S) == 1);
+    REQUIRE(traits::elem_work_v(-S) == 1);
+
+    const mat::expr::mat_mat_times_expr<ref, ref> P(A, B);
+    REQUIRE(P.inner_dim() == k);
+    REQUIRE(traits::elem_work_v(P) == k);
+    // The hint passes up through the expressions around a product.
+    REQUIRE(traits::elem_work_v(P + 0.0 * S) == k);
+    REQUIRE(traits::elem_work_v(2.0 * P) == k);
+    REQUIRE(traits::elem_work_v(-P) == k);
+    // A product over a product: each of its K elements costs K.
+    using PE = mat::expr::mat_mat_times_expr<ref, ref>;
+    const mat::expr::mat_mat_times_expr<const PE&, ref> PP(P, S);
+    REQUIRE(traits::elem_work_v(PP) == n * k);
+}
+
+TEST_CASE("a lazy 200 x 200 product splits across the pool", "[operation][ewise][matrix][threading][mt][424]") {
+    const auto pool = mtl::detail::thread_pool::instance().size();
+    if (pool < 2)
+        WARN("pool < 2 workers: the parallel sweep is not exercised (set MTL5_NUM_THREADS)");
+
+    const std::size_t n = 200, k = 200;
+    std::mutex m;
+    std::unordered_set<std::size_t> threads;
+    const probe_operand A{n, k, &m, &threads};
+    mat::dense2D<double> B(k, n);
+    for (std::size_t r = 0; r < k; ++r)
+        for (std::size_t c = 0; c < n; ++c) B(r, c) = ww(r * n + c);
+
+    const mat::expr::mat_mat_times_expr<const probe_operand&, const mat::dense2D<double>&> P(A, B);
+    REQUIRE(traits::elem_work_v(P) == k);
+
+    mat::dense2D<double> D(n, n);
+    D = P;
+    if (pool >= 2) REQUIRE(threads.size() > 1);
+
+    // Bit-identical to the serial inner product, in the same order.
+    for (std::size_t r = 0; r < n; ++r)
+        for (std::size_t c = 0; c < n; ++c) {
+            double acc = 0.0;
+            for (std::size_t i = 0; i < k; ++i) acc += vv(r * k + i) * B(i, c);
+            REQUIRE(D(r, c) == acc);
+        }
+}
+
+TEST_CASE("lazy product sweeps == the serial inner products, bit-exact",
+          "[operation][ewise][matrix][threading][mt][424]") {
+    using M   = mat::dense2D<double>;
+    using ref = const M&;
+    const std::size_t n = 200, k = 150;
+    M A(n, k), B(k, n), S(n, n);
+    for (std::size_t r = 0; r < n; ++r)
+        for (std::size_t c = 0; c < k; ++c) A(r, c) = vv(r * k + c);
+    for (std::size_t r = 0; r < k; ++r)
+        for (std::size_t c = 0; c < n; ++c) B(r, c) = ww(r * n + c);
+    for (std::size_t r = 0; r < n; ++r)
+        for (std::size_t c = 0; c < n; ++c) S(r, c) = vv(r + 7 * c);
+
+    M ref_p(n, n);
+    for (std::size_t r = 0; r < n; ++r)
+        for (std::size_t c = 0; c < n; ++c) {
+            double acc = 0.0;
+            for (std::size_t i = 0; i < k; ++i) acc += A(r, i) * B(i, c);
+            ref_p(r, c) = acc;
+        }
+    const mat::expr::mat_mat_times_expr<ref, ref> P(A, B);
+
+    SECTION("construct") {
+        const M D(P);
+        for (std::size_t r = 0; r < n; ++r)
+            for (std::size_t c = 0; c < n; ++c) REQUIRE(D(r, c) == ref_p(r, c));
+    }
+    SECTION("operator=") {
+        M D(n, n);
+        D = P;
+        for (std::size_t r = 0; r < n; ++r)
+            for (std::size_t c = 0; c < n; ++c) REQUIRE(D(r, c) == ref_p(r, c));
+    }
+    SECTION("operator+= and operator-=") {
+        M D = S;
+        D += P;
+        for (std::size_t r = 0; r < n; ++r)
+            for (std::size_t c = 0; c < n; ++c) REQUIRE(D(r, c) == S(r, c) + ref_p(r, c));
+        D -= P;
+        for (std::size_t r = 0; r < n; ++r)
+            for (std::size_t c = 0; c < n; ++c)
+                REQUIRE(D(r, c) == (S(r, c) + ref_p(r, c)) - ref_p(r, c));
+    }
+    SECTION("a product inside a sum") {
+        M D(n, n);
+        D = P + 0.5 * S;
+        for (std::size_t r = 0; r < n; ++r)
+            for (std::size_t c = 0; c < n; ++c) REQUIRE(D(r, c) == ref_p(r, c) + 0.5 * S(r, c));
     }
 }
