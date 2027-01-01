@@ -239,3 +239,30 @@ TEST_CASE("vulkan: profiling a stream whose submission failed reports the failur
     CHECK_NOTHROW(s.wait());
     CHECK(softmaxes() == before + 1);
 }
+
+TEST_CASE("vulkan: a product on a stream is not split along its inner index (#1222)", "[stream][1222][vulkan]") {
+    using namespace stream_cases;
+    stream_backend::require_device();
+    // The split's scratch is the context's, reused by the next call, so work
+    // that runs later, on a stream, takes the whole product.
+    const std::size_t workgroups = mtl5_vulkan_set_split_k(8), steps = mtl5_vulkan_set_split_min_steps(64);
+    struct restore {
+        std::size_t w, s;
+        ~restore() {
+            mtl5_vulkan_set_split_k(w);
+            mtl5_vulkan_set_split_min_steps(s);
+        }
+    } guard{workgroups, steps};
+    const hmat HA = filled(128, 256, 121), HB = filled(256, 128, 122);
+    const auto A = copy_to<dev>(HA), B = copy_to<dev>(HB);
+    fmat<dev>  C1(128, 128), C2(128, 128);
+    std::size_t before = mtl5_vulkan_sgemm_split_runs();
+    mult(A, B, C1);
+    CHECK(mtl5_vulkan_sgemm_split_runs() - before == 1);
+    before = mtl5_vulkan_sgemm_split_runs();
+    strm s;
+    mult(A, B, C2, s);
+    s.wait();
+    CHECK(mtl5_vulkan_sgemm_split_runs() == before);
+    check_same(to_host(C2), to_host(C1), 1e-4);
+}

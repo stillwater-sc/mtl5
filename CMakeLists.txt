@@ -835,6 +835,9 @@ if(MTL5_WITH_VULKAN)
     # Each entry is <embedded name>:<source>[:<macro>...]. The sgemm shaders are
     # also built with ACCUMULATE, for the later parts of a long inner index,
     # and with UPDATE (C += A * B), for the factorizations' trailing updates.
+    # sgemm is also built with SPLIT, whose slices of workgroups each run a part
+    # of the inner index of a product with a small C, and sgemm_sum sums the
+    # slices (#1222).
     # saxpy2d, srowperm and strsm serve the blocked LU and Cholesky; srowreduce is
     # the row reductions (#1123), srowsoftmax the row softmax (#1120), and
     # sgemmfew the product with a few columns (#1160),
@@ -848,7 +851,7 @@ if(MTL5_WITH_VULKAN)
     # sblockaddrows (sblockgather with ADD_ROWS) their position embeddings
     # (#1148). The _split
     # shaders share a long row among many workgroups (#1170).
-    foreach(entry sgemm:sgemm sgemm_acc:sgemm:ACCUMULATE sgemm_staged:sgemm_staged
+    foreach(entry sgemm:sgemm sgemm_acc:sgemm:ACCUMULATE sgemm_split:sgemm:SPLIT sgemm_sum:sgemm_sum sgemm_staged:sgemm_staged
                   sgemm_staged_acc:sgemm_staged:ACCUMULATE sgemm_upd:sgemm:UPDATE
                   sgemm_staged_upd:sgemm_staged:UPDATE sgemv:sgemv sgemvt:sgemv:TRANSPOSED sgemmfew:sgemmfew sgemmfewt:sgemmfew:TRANSPOSED saxpy2d:saxpy2d srowperm:srowperm strsm:strsm
                   srowreduce:srowreduce srowsoftmax:srowsoftmax

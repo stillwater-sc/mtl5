@@ -1,0 +1,32 @@
+#version 450
+// MTL5 -- the sum of the slices of a product split along its inner index
+// (#1222), for the Vulkan backend
+//
+// sgemm.comp built with SPLIT leaves `parts` partial products of an m x n C
+// in P, slice z at s_off + z * slice, each row-major (element (i, j) at
+// i * n + j). This shader writes C(i, j) = P_0(i, j) + P_1(i, j) + ..., the
+// slices added in the order of the inner index, to C addressed by an
+// element offset and a row and a column stride. One invocation an element,
+// 16 x 8 of them a workgroup.
+layout(local_size_x = 16, local_size_y = 8) in;
+
+layout(std430, set = 0, binding = 0) readonly buffer P_ { float s[]; };
+layout(std430, set = 0, binding = 2) writeonly buffer C_ { float c[]; };
+
+layout(push_constant) uniform Shape {
+    uint m, n, parts, slice;
+    uint s_off;
+    uint c_off, c_rs, c_cs;
+} p;
+
+void main() {
+    const uint col = gl_GlobalInvocationID.x, row = gl_GlobalInvocationID.y;
+    if (row >= p.m || col >= p.n) return;
+    uint at = p.s_off + row * p.n + col;
+    float sum = s[at];
+    for (uint z = 1; z < p.parts; ++z) {
+        at += p.slice;
+        sum += s[at];
+    }
+    c[p.c_off + row * p.c_rs + col * p.c_cs] = sum;
+}

@@ -38,11 +38,19 @@ layout(std430, set = 0, binding = 2) writeonly buffer C_ { float c[]; };
 layout(std430, set = 0, binding = 3) readonly buffer CR_ { float cr[]; };
 #endif
 
+// With SPLIT (#1222), the workgroups of slice z = gl_WorkGroupID.z run the
+// steps [z * k_part, (z + 1) * k_part) of the inner index, the last slice
+// what is left, and write their partial C at c_off + z * c_slice. The host
+// then sums the slices in order (sgemm_sum.comp). A small C is otherwise
+// only a few workgroups that each run all of k while the GPU idles.
 layout(push_constant) uniform Shape {
     uint m, n, k;
     uint a_off, a_rs, a_cs;
     uint b_off, b_rs, b_cs;
     uint c_off, c_rs, c_cs;
+#ifdef SPLIT
+    uint k_part, c_slice;
+#endif
 } p;
 
 const uint TX = 16, TY = 8;   // invocations per workgroup, in columns and rows
@@ -65,17 +73,27 @@ void main() {
     const uint a_last = p.a_off + (p.m - 1) * p.a_rs + (p.k - 1) * p.a_cs;
     const uint b_last = p.b_off + (p.k - 1) * p.b_rs + (p.n - 1) * p.b_cs;
     uint ap = p.a_off + row0 * p.a_rs, bp = p.b_off + col0 * p.b_cs;
+#ifdef SPLIT
+    const uint k_lo = gl_WorkGroupID.z * p.k_part;   // the host makes every slice nonempty
+    const uint steps = min(p.k_part, p.k - k_lo);
+    const uint c_base = p.c_off + gl_WorkGroupID.z * p.c_slice;
+    ap += k_lo * p.a_cs;
+    bp += k_lo * p.b_rs;
+#else
+    const uint steps = p.k;
+    const uint c_base = p.c_off;
+#endif
     float acc[RM][RN];
     for (uint i = 0; i < RM; ++i)
         for (uint j = 0; j < RN; ++j) {
 #ifdef ACCUMULATE
             const uint row = row0 + i * TY, col = col0 + j * TX;
-            acc[i][j] = (row < p.m && col < p.n) ? cr[p.c_off + row * p.c_rs + col * p.c_cs] : 0.0;
+            acc[i][j] = (row < p.m && col < p.n) ? cr[c_base + row * p.c_rs + col * p.c_cs] : 0.0;
 #else
             acc[i][j] = 0.0;
 #endif
         }
-    for (uint l = 0; l < p.k; ++l) {
+    for (uint l = 0; l < steps; ++l) {
         float av[RM];
         float bv[RN];
         for (uint i = 0; i < RM; ++i) av[i] = a[min(ap + i * a_step, a_last)];
@@ -91,7 +109,7 @@ void main() {
         for (uint j = 0; j < RN; ++j) {
             const uint col = col0 + j * TX;
             if (col < p.n) {
-                const uint at = p.c_off + row * p.c_rs + col * p.c_cs;
+                const uint at = c_base + row * p.c_rs + col * p.c_cs;
 #ifdef UPDATE
                 c[at] = cr[at] + acc[i][j];
 #else

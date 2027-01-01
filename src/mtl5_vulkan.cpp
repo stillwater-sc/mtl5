@@ -131,6 +131,27 @@ std::atomic<double> dispatch_budget_flops{4.0e9};
 /// Inside a factorization they are dispatches, which its recorder batches.
 std::atomic<std::size_t> sgemm_submissions{0};
 std::atomic<std::size_t> sgemm_staged_submissions{0};
+/// A product whose C is fewer 64 x 128 tiles than split_k_workgroups has its
+/// inner index split into slices that run at the same time (#1222): sgemm.comp
+/// built with SPLIT, then sgemm_sum.comp to add the slices. The slices make
+/// tiles x slices about split_k_workgroups workgroups, each slice at least
+/// split_k_min_steps steps of the inner index, so that it outweighs the sum.
+/// On the Adreno 623, 128 x 1024 x 128 (two tiles) ran fastest in 2 slices:
+/// 0.67 to 1.0 ms a call against 1.25 to 1.4 ms whole, with the fence poll
+/// (fence_poll_us); 4, 8 and 16 slices were no faster. 0 turns the split off. mtl5_vulkan_set_split_k and
+/// mtl5_vulkan_set_split_min_steps change them, for tests and measurements.
+std::atomic<std::size_t> split_k_workgroups{4};
+std::atomic<std::size_t> split_k_min_steps{64};
+/// The products that ran split so far (#1222), for tests of the choice.
+std::atomic<std::size_t> sgemm_split_runs{0};
+/// How long a synchronous wait polls its fence before it blocks in
+/// vkWaitForFences, in microseconds (#1222). On the Adreno 623 the blocking
+/// wait returns about 0.8 ms after a short submission completes, longer than
+/// a small product's GPU time, and the GPU stays at its lowest clock while the
+/// host sleeps; polling returns within microseconds. The poll keeps one core
+/// busy for up to this long per wait, then the wait blocks as before. 0 turns
+/// it off. mtl5_vulkan_set_fence_poll changes it.
+std::atomic<std::size_t> fence_poll_us{2000};
 /// The sgemv submissions completed so far, a one-column (or one-row) gemm's
 /// among them (#1139), for tests of the shader choice.
 std::atomic<std::size_t> sgemv_submissions{0};
@@ -215,6 +236,19 @@ struct gemm_shape {
     std::uint32_t m, n, k;
     std::uint32_t a_off, a_rs, a_cs;
     std::uint32_t b_off, b_rs, b_cs;
+    std::uint32_t c_off, c_rs, c_cs;
+};
+/// The push constants of sgemm.comp built with SPLIT (#1222): a gemm_shape,
+/// then the steps of the inner index a slice runs and the elements between
+/// the slices' partial products.
+struct gemm_split_shape {
+    gemm_shape    g;
+    std::uint32_t k_part, c_slice;
+};
+/// The push constants of sgemm_sum.comp (#1222).
+struct gemm_sum_shape {
+    std::uint32_t m, n, parts, slice;
+    std::uint32_t s_off;
     std::uint32_t c_off, c_rs, c_cs;
 };
 struct gemv_shape {
@@ -400,6 +434,12 @@ struct context {
     // (see gemm_build).
     VkPipelineLayout                 gemm_layout[2][3] = {};
     VkPipeline                       gemm_pipeline[2][3] = {};
+    // sgemm.comp built with SPLIT, and sgemm_sum.comp, which sums its slices
+    // (#1222).
+    VkPipelineLayout                 gemm_split_layout = VK_NULL_HANDLE;
+    VkPipeline                       gemm_split_pipeline = VK_NULL_HANDLE;
+    VkPipelineLayout                 gemm_sum_layout = VK_NULL_HANDLE;
+    VkPipeline                       gemm_sum_pipeline = VK_NULL_HANDLE;
     VkPipelineLayout                 gemv_layout = VK_NULL_HANDLE;
     VkPipeline                       gemv_pipeline = VK_NULL_HANDLE;
     // sgemv.comp with TRANSPOSED (#1159): a gemv of an A read by columns.
@@ -466,6 +506,11 @@ struct context {
     std::atomic<bool>                lost{false};
     char                             lost_reason[256] = {};   // written once, under the mutex, before lost is set
     std::uint32_t                    live_allocations = 0;   // under the mutex; <= maxMemoryAllocationCount
+    // The scratch of the split products (#1222), under the mutex: kept from
+    // one product to the next and grown when one needs more. A new buffer
+    // each time cost the Adreno 623 more than the split saved: 0.5 to 1.4 ms
+    // to allocate, 0.1 to 0.2 ms to free, and a first use 1.5 to 3 ms slower.
+    allocation*                      gemm_scratch = nullptr;
     // The queue family's timestampValidBits: 0 when its queues cannot write
     // timestamps, and mtl5_vulkan_profile cannot be turned on.
     std::uint32_t                    timestamp_bits = 0;
@@ -795,6 +840,14 @@ std::string context::init() {
                                               gemm_layout[staged][acc], gemm_pipeline[staged][acc], acc != 0);
                 !e.empty())
                 return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_sgemm_split_spv, sizeof(mtl5_vulkan_sgemm_split_spv),
+                                      sizeof(gemm_split_shape), gemm_split_layout, gemm_split_pipeline);
+        !e.empty())
+        return e;
+    if (std::string e = make_pipeline(mtl5_vulkan_sgemm_sum_spv, sizeof(mtl5_vulkan_sgemm_sum_spv),
+                                      sizeof(gemm_sum_shape), gemm_sum_layout, gemm_sum_pipeline);
+        !e.empty())
+        return e;
     if (std::string e = make_pipeline(mtl5_vulkan_sgemv_spv, sizeof(mtl5_vulkan_sgemv_spv), sizeof(gemv_shape),
                                       gemv_layout, gemv_pipeline); !e.empty())
         return e;
@@ -938,6 +991,8 @@ void context::teardown() {
         vkDestroyPipeline(device, selfattention_pipeline, nullptr);
         for (auto& row : gemm_pipeline)
             for (VkPipeline p : row) vkDestroyPipeline(device, p, nullptr);
+        vkDestroyPipeline(device, gemm_split_pipeline, nullptr);
+        vkDestroyPipeline(device, gemm_sum_pipeline, nullptr);
         vkDestroyPipelineLayout(device, gemv_layout, nullptr);
         vkDestroyPipelineLayout(device, gemvt_layout, nullptr);
         for (VkPipelineLayout l : few_layout) vkDestroyPipelineLayout(device, l, nullptr);
@@ -967,6 +1022,8 @@ void context::teardown() {
         vkDestroyPipelineLayout(device, selfattention_layout, nullptr);
         for (auto& row : gemm_layout)
             for (VkPipelineLayout l : row) vkDestroyPipelineLayout(device, l, nullptr);
+        vkDestroyPipelineLayout(device, gemm_split_layout, nullptr);
+        vkDestroyPipelineLayout(device, gemm_sum_layout, nullptr);
         vkDestroyQueryPool(device, call_queries, nullptr);
         vkDestroyDescriptorPool(device, descriptors, nullptr);
         vkDestroyDescriptorSetLayout(device, set_layout, nullptr);
@@ -985,6 +1042,10 @@ void context::teardown() {
     }
     axpy_pipeline  = VK_NULL_HANDLE;
     axpy_layout    = VK_NULL_HANDLE;
+    gemm_split_pipeline = VK_NULL_HANDLE;
+    gemm_split_layout   = VK_NULL_HANDLE;
+    gemm_sum_pipeline   = VK_NULL_HANDLE;
+    gemm_sum_layout     = VK_NULL_HANDLE;
     rowperm_pipeline = VK_NULL_HANDLE;
     rowperm_layout   = VK_NULL_HANDLE;
     rowreduce_pipeline = VK_NULL_HANDLE;
@@ -1316,7 +1377,8 @@ struct host_scope {
     host_scope& operator=(const host_scope&) = delete;
 };
 
-/// The kernel a pipeline runs, the second index of gpu_ms: 0 sgemm.comp,
+/// The kernel a pipeline runs, the second index of gpu_ms: 0 sgemm.comp
+/// (its split build and sgemm_sum.comp among them, #1222),
 /// 1 sgemm_staged.comp, 2 sgemv.comp (either variant), 3 saxpy2d.comp, 4 srowperm.comp,
 /// 5 strsm.comp, 6 srowreduce.comp, 7 srowsoftmax.comp, 8 srownorm.comp,
 /// 9 sepilogue.comp, 10 sblockgemv.comp, 11 sblockgemm.comp, 12 sblockgather.comp,
@@ -1347,6 +1409,17 @@ void after_timestamp(VkCommandBuffer cb) {
 /// still write: that is reported and the process aborted.
 int wait_fence_locked(VkFence fence, const char* what) {
     auto& c = ctx();
+    // First poll the fence for up to fence_poll_us (see there). Anything but
+    // done or not yet done leaves the outcome to the blocking wait below.
+    if (const std::size_t poll = fence_poll_us.load(); poll != 0) {
+        const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(poll);
+        for (;;) {
+            const VkResult st = vkGetFenceStatus(c.device, fence);
+            if (st == VK_SUCCESS) return 0;
+            if (st != VK_NOT_READY || std::chrono::steady_clock::now() >= until) break;
+            std::this_thread::yield();
+        }
+    }
     VkResult w = VK_SUCCESS;
     for (int attempt = 0; attempt < 3; ++attempt) {
         w = vkWaitForFences(c.device, 1, &fence, VK_TRUE, std::numeric_limits<std::uint64_t>::max());
@@ -2012,7 +2085,7 @@ operand operand_of(const strided& s, std::size_t rows, std::size_t cols, std::ui
     return {s.a, s.off, s.off + (rows - 1) * s.rs + (cols - 1) * s.cs + 1, off};
 }
 
-/// Bind three operands and dispatch groups_x x groups_y workgroups. Each
+/// Bind three operands and dispatch groups_x x groups_y x groups_z workgroups. Each
 /// binding covers the operand's range, from binding_base(lo), not its whole
 /// buffer, and the operand's offset word in `push` is made relative to it
 /// (#1104): a small block at an offset in a buffer larger than
@@ -2020,7 +2093,8 @@ operand operand_of(const strided& s, std::size_t rows, std::size_t cols, std::ui
 /// holds the mutex.
 int dispatch_locked(VkPipeline pipeline, VkPipelineLayout layout, const operand (&ops)[3],
                     const void* push, std::uint32_t push_bytes, std::uint32_t groups_x, std::uint32_t groups_y,
-                    const char* what, double flops = 0, const operand* binding3 = nullptr) {
+                    const char* what, double flops = 0, const operand* binding3 = nullptr,
+                    std::uint32_t groups_z = 1) {
     auto& c = ctx();
     // Binding 3 is the result again (see the descriptor set layout in init),
     // or a fourth operand, binding3, for a shader that reads one more input
@@ -2061,7 +2135,7 @@ int dispatch_locked(VkPipeline pipeline, VkPipelineLayout layout, const operand 
         vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline);
         vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, layout, 0, 1, &set, 0, nullptr);
         vkCmdPushConstants(cb, layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_bytes, push);
-        vkCmdDispatch(cb, groups_x, groups_y, 1);
+        vkCmdDispatch(cb, groups_x, groups_y, groups_z);
     };
     if (recorder* into = active_recorder(); into != nullptr) {
         VkDescriptorSet set = VK_NULL_HANDLE;
@@ -2115,6 +2189,7 @@ int kernel_of(VkPipeline pipeline) {
         if (pipeline == c.gemm_pipeline[0][acc]) return 0;
         if (pipeline == c.gemm_pipeline[1][acc]) return 1;
     }
+    if (pipeline == c.gemm_split_pipeline || pipeline == c.gemm_sum_pipeline) return 0;
     if (pipeline == c.gemv_pipeline || pipeline == c.gemvt_pipeline) return 2;
     if (pipeline == c.axpy_pipeline) return 3;
     if (pipeline == c.rowperm_pipeline) return 4;
@@ -2178,6 +2253,73 @@ std::size_t gemm_k_parts(std::size_t cols, std::size_t k) {
     return steps_fit >= static_cast<double>(k) ? std::size_t{1}
          : !(steps_fit >= 1.0)                 ? k
                                                : (k - 1) / static_cast<std::size_t>(steps_fit) + 1;
+}
+
+/// The slices sgemm_locked splits the inner index k of a product of `tiles`
+/// 64 x 128 tiles into (#1222): 1 when it is not split. See
+/// split_k_workgroups.
+std::size_t gemm_k_slices(std::size_t tiles, std::size_t k) {
+    const std::size_t target = split_k_workgroups.load(), min_steps = std::max<std::size_t>(split_k_min_steps.load(), 1);
+    if (target == 0 || tiles >= target) return 1;
+    const std::size_t want = (target + tiles - 1) / tiles;
+    const std::size_t most = std::min<std::size_t>(k / min_steps, ctx().props.limits.maxComputeWorkGroupCount[2]);
+    const std::size_t slices = std::min(want, most);
+    if (slices <= 1) return 1;
+    const std::size_t part = (k - 1) / slices + 1;
+    return (k - 1) / part + 1;   // every slice nonempty
+}
+
+/// X (rows x cols) = Y * Z over `slices` slices of the inner index k (#1222):
+/// sgemm.comp built with SPLIT writes each slice's partial product to a
+/// scratch block, gx x gy x slices workgroups in one dispatch, and
+/// sgemm_sum.comp adds the slices into X in the order of the inner index.
+/// Both are recorded together and waited for once. The scratch is the
+/// context's (gemm_scratch), so the split runs only where nothing else can
+/// be using it when this returns: outside a stream, whose work runs later,
+/// and outside any operation that is recording (a batch of products, or a
+/// factorization). Returns -1 when it cannot run this way, and the caller
+/// runs the product whole. The caller holds the mutex.
+int sgemm_split_locked(std::size_t rows, std::size_t cols, std::size_t k, std::size_t slices, std::size_t gx,
+                       std::size_t gy, const strided& y, const strided& z, const strided& x, const char* what,
+                       double flops) {
+    if (recording != nullptr || current_stream != nullptr) return -1;
+    const std::size_t slice = rows * cols;
+    if (!fits_u32({slice, slice * slices}) || bound_bytes(0, slice * slices) > ctx().props.limits.maxStorageBufferRange)
+        return -1;
+    const std::size_t part = (k - 1) / slices + 1;
+    auto& c = ctx();
+    const std::size_t bytes = slice * slices * sizeof(float);
+    if (c.gemm_scratch == nullptr || c.gemm_scratch->size < bytes) {
+        // Every earlier split has been waited for, so nothing uses the old one.
+        allocation* grown = new_allocation(bytes, role::device, what);
+        if (grown == nullptr) return last_code;
+        release(c.gemm_scratch);
+        c.gemm_scratch = grown;
+    }
+    allocation* scratch = c.gemm_scratch;
+    batch rec(what);
+    const auto u32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
+    gemm_split_shape shape{{u32(rows), u32(cols), u32(k), u32(y.off), u32(y.rs), u32(y.cs), u32(z.off), u32(z.rs),
+                            u32(z.cs), 0, u32(cols), 1},
+                           u32(part), u32(slice)};
+    const operand ops[3] = {operand_of(y, rows, k, &shape.g.a_off), operand_of(z, k, cols, &shape.g.b_off),
+                            operand_of({scratch, 0, 0, 1}, 1, slice * slices, &shape.g.c_off)};
+    if (int rc = dispatch_locked(ctx().gemm_split_pipeline, ctx().gemm_split_layout, ops, &shape, sizeof shape,
+                                 u32(gx), u32(gy), what, flops, nullptr, u32(slices));
+        rc != 0)
+        return rc;
+    gemm_sum_shape sum{u32(rows), u32(cols), u32(slices), u32(slice), 0, u32(x.off), u32(x.rs), u32(x.cs)};
+    const operand sum_ops[3] = {operand_of({scratch, 0, 0, 1}, 1, slice * slices, &sum.s_off),
+                                operand_of({scratch, 0, 0, 1}, 1, slice * slices, nullptr),
+                                operand_of(x, rows, cols, &sum.c_off)};
+    if (int rc = dispatch_locked(ctx().gemm_sum_pipeline, ctx().gemm_sum_layout, sum_ops, &sum, sizeof sum,
+                                 u32((cols + 15) / 16), u32((rows + 7) / 8), what);
+        rc != 0)
+        return rc;
+    if (int rc = rec.wait(); rc != 0) return rc;
+    sgemm_submissions.fetch_add(1);
+    sgemm_split_runs.fetch_add(1);
+    return 0;
 }
 
 /// The columns of X that sgemm_locked computes for C (m x n) = A * B: n, or m
@@ -2246,6 +2388,14 @@ int sgemm_locked(std::size_t m, std::size_t n, std::size_t k, strided a, strided
     const std::size_t blocks = (gy - 1) / most_tiles + 1;
     const std::size_t block  = ((gy - 1) / blocks + 1) * gemm_tile_rows;   // rows of X per submission
     const auto u32 = [](std::size_t v) { return static_cast<std::uint32_t>(v); };
+    // A product that is one submission, with few tiles, splits its inner
+    // index into slices instead (#1222).
+    if (!add && !staged && parts == 1 && blocks == 1)
+        if (const std::size_t slices = gemm_k_slices(gx * gy, k); slices > 1) {
+            const int rc = sgemm_split_locked(rows, cols, k, slices, gx, gy, y, z, x, what,
+                                              step_cost * static_cast<double>(k) * static_cast<double>(gy));
+            if (rc != -1) return rc;   // -1: the scratch would not fit; run it whole
+        }
     for (std::size_t r0 = 0; r0 < rows; r0 += block) {
         const std::size_t mb = std::min(block, rows - r0);
         for (std::size_t k0 = 0; k0 < k; k0 += part) {
@@ -3019,8 +3169,8 @@ int mtl5_vulkan_profile(int on) {
 int mtl5_vulkan_profile_supported() { return ready() && ctx().timestamp_bits != 0 ? 1 : 0; }
 
 /// The totals since profiling was last turned on, in milliseconds:
-/// gpu_ms[phase * 7 + kernel] and dispatches[phase * 7 + kernel], 35 each,
-/// and host_ms[timer], 5. Any pointer may be null. See vulkan_runtime.hpp
+/// gpu_ms[phase * 21 + kernel] and dispatches[phase * 21 + kernel], 105
+/// each (5 phases of 21 kernels), and host_ms[timer], 5. Any pointer may be null. See vulkan_runtime.hpp
 /// for the phases, kernels and timers.
 void mtl5_vulkan_profile_read(double* gpu, std::size_t* dispatches, double* host) {
     std::lock_guard<std::mutex> lock(ctx().mutex);
@@ -3041,6 +3191,23 @@ double mtl5_vulkan_set_dispatch_budget(double flops) { return dispatch_budget_fl
 /// For tests: the sgemm submissions completed since the process started,
 /// one per row block.
 std::size_t mtl5_vulkan_sgemm_submissions() { return sgemm_submissions.load(); }
+
+/// For tests: the products since the process started whose inner index ran
+/// split into slices (#1222).
+std::size_t mtl5_vulkan_sgemm_split_runs() { return sgemm_split_runs.load(); }
+
+/// For tests and measurements: the workgroups a split product aims at (see
+/// split_k_workgroups); 0 turns the split off. Returns the previous value.
+std::size_t mtl5_vulkan_set_split_k(std::size_t workgroups) { return split_k_workgroups.exchange(workgroups); }
+
+/// For tests and measurements: the fewest steps of the inner index a slice
+/// of a split product runs (see split_k_min_steps). Returns the previous value.
+std::size_t mtl5_vulkan_set_split_min_steps(std::size_t steps) { return split_k_min_steps.exchange(steps); }
+
+/// Sets how long a synchronous wait polls its fence before it blocks, in
+/// microseconds (see fence_poll_us); 0 turns the poll off. Returns the
+/// previous value.
+std::size_t mtl5_vulkan_set_fence_poll(std::size_t microseconds) { return fence_poll_us.exchange(microseconds); }
 
 /// For tests: the sgemm submissions since the process started that ran
 /// sgemm_staged.comp, the shader for a B whose columns are not adjacent.
