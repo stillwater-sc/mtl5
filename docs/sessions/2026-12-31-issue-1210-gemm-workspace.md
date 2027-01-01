@@ -1,4 +1,4 @@
-# Session: the GEMM scaling session after issue 412, and the per-call packed panels (issue 1210)
+# Session: the GEMM scaling session after issue 412, the per-call packed panels (issue 1210), and the sweep work hint (issue 424)
 
 **Date:** 2026-12-30 and 2026-12-31
 
@@ -85,7 +85,24 @@ Decide whether issue 412 could close after #1208, with a fresh four-library scal
 - **Reviews:** CodeRabbit's GitHub review found three Minor issues in the scripts. Both scripts' default warm-up size was empty for a size list with a leading comma, and `run_scaling.ps1` split a warm-up list written with spaces. All three were fixed. The PowerShell change was not run, because PowerShell is not installed on the i7.
 - **A mistake:** the PR body said the change "does not close" the issue, followed by its number, and GitHub's keyword match closed issue 1210 on the merge. It was reopened at once.
 
+## That evening: issue 1210 closed, and issue 424
+
+- **The bench_all and cold-driver difference.** Interleaved A/B runs at main `715adffe` (six rounds, N = 1024, 8 threads, each run gated quiet) put both programs at the same reading once warmed up. `bench_all --warmup-sizes 1024` read a median of 509.3 GFLOP/s, and the standalone driver read 511.5 after 3 warm-up calls. The 491.4 of the first warm-up session was one of the slow runs: about one run in six read 478-496 in every variant. Without the warm-up, `bench_all` still reads 483.4. What slows its first size, while the driver is already warm after 3 calls, is not known.
+- **A confirming session** at `715adffe`, clean on the first try, read native-fast 7.16× at N = 1024 on 8 threads (510.3 GFLOP/s), against BLIS 7.14×, OpenBLAS 7.15× and MKL 7.27×. Issue 1210 was closed with the table (the user: "close 1210 if it confirms").
+- **PR 1217 (`67f76584`, docs only)** published that session in `benchmarks/data/gemm_scaling_*.csv`, regenerated the figure, and updated the i7 page:
+  - a new section, "What #1212 and #1214 did to scaling";
+  - a retraction of "the worst scaler" at N = 1024.
+  
+  One reading was flagged as unconfirmed: 1.89× at N = 1024 on 2 threads.
+- **PR 1218 (`d145f167`) resolved issue 424:**
+  - A new trait, `traits::elem_work`, gives the cost of one element of an expression.
+  - The primary template takes the largest among the operands and is 1 for a leaf. `mat_mat_times_expr` reports K times its dearer operand.
+  - The four `dense2D` sweeps pass it to `parallel_ewise_2d`. A lazy 200 × 200 product now splits across the pool instead of running serially, with bit-identical results.
+  - CodeRabbit's GitHub review found that the split test's probe operand had no storage. The alias check therefore sent `D = P` through the temporary constructor, and the direct `=`, `+=` and `-=` hints were never tested. A probe with `data()` now checks each of the four sweeps. Setting any one hint back to 1 fails its check.
+- **A second session** at `d145f167` read native-fast 1.99× at N = 1024 on 2 threads, so the 1.89× was an outlier. It read 7.20× on 8 threads, against 7.19-7.21× for the vendors. The i7 page now gives the range over the two sessions. It took two tries: the first measured while other processes peaked at 111% CPU.
+
 ## Still open
 
-- **Issue 1210.** With the warm-up, native-fast reads about 491 GFLOP/s at N = 1024 on 8 threads in `run_scaling.sh`. The separate cold-start driver read about 510 after the same number of calls, and the vendor libraries read 7.10-7.34×. So the remaining gap is not only the cold start. What differs between `bench_all` and that driver is not yet known. The sessions are in `~/scaling-1210` on the i7, not published.
+- **`bench_all` without a warm-up** reads its first size about 5% low (483 against 509 GFLOP/s at N = 1024 on 8 threads), while a standalone driver is warm after 3 calls. `run_scaling.sh` is not affected. `run_sweeps` and `run_scaling_297` measure their first size directly and could pass `--warmup-sizes`.
+- **The vector sweeps** (`dense_vector`) still pass a unit hint. No vector expression with a non-unit element cost exists today.
 - Untested directions from issue 1210: handing out ic-blocks as threads become free, a smaller `mc` or another grid at N = 1024, and a store-only micro-kernel path for `beta == 0`.
