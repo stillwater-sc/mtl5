@@ -1,0 +1,8 @@
+npu htp fp16           session create (mm1)          287904.5 us
+npu htp fp16           first run                       1713.9 us
+npu htp fp16 check: max rel err 4.00e-04
+npu htp fp16           e2e (run: in+compute+out)    med     385.4 us  p10     370.4  p90     420.1  min     360.0  |    87.1 GFLOP/s (med)
+npu htp fp16           x3 serial runs               med     996.1 us  p10     978.3  p90    1025.4  min     966.0  |   101.1 GFLOP/s (med)
+npu htp fp16           session create (mm3)           32517.0 us
+npu htp fp16 check x3: 4.00e-04 4.43e-04 4.04e-04
+npu htp fp16           x3 in one graph, one run     med     780.5 us  p10     743.1  p90     822.5  min     716.5  |   129.0 GFLOP/s (med)

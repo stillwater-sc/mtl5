@@ -104,6 +104,7 @@ export default defineConfig({
                 { slug: 'benchmarks/column-sweep' },
                 { slug: 'benchmarks/direct-solver-references' },
                 { slug: 'benchmarks/lapack-thread-scaling' },
+                { slug: 'benchmarks/small-gemm-e2e' },
               ],
             },
             {

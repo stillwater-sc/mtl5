@@ -7,6 +7,8 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Added
 
+- **A benchmark page for one small product, end to end** (`docs/benchmarks/small-gemm-e2e.md`). It times C(128 × 128) = A(128 × 1024) · B(1024 × 128) in `float`, one product and three back to back, on every engine of the i7-12700K (MKL, OpenBLAS, MTL5), the Jetson Orin Nano (CPU, and the GPU through the CUDA backend) and the IQ8275 (CPU, the Adreno through the Vulkan backend, and the NPU through onnxruntime-qnn). Each engine is timed with its operands resident in its own memory, the one-to-one comparison with a CPU, and end to end from host memory. The harness and the raw results are in `benchmarks/data/small-gemm-e2e/`. The i7's CPU is fastest everywhere: 35 µs for one product with MKL. On the Jetson the GPU wins once its operands are resident or several products overlap. On the IQ8275 the CPU wins one product and the NPU three. The session found three issues: the Vulkan `sgemm` runs this product on 2 workgroups (issue 1222); an upload on a Vulkan stream costs about 1 ms (issue 1223); and MTL5 on 4 of the IQ8275's A78C cores is no faster than on 2 (issue 1224).
+
 - **The GEMM study in `ppe/` can read a machine profile** (stillwater-sc/ppe issue 7). `ppe_gemm --machine profile.json` takes the FMA unit count, the vector width and the clock of the core it runs on from a file that `tool_topology --profile-json` writes, in place of the hardcoded Alder Lake P-core model. The study still depends on nothing: without `--machine` the built-in model and the results are unchanged.
 
 ### Changed
