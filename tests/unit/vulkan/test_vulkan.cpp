@@ -972,6 +972,19 @@ TEST_CASE("vulkan: a split product adds its slices in order, close to the host (
     CHECK(mtl5_vulkan_sgemm_split_runs() - before == 3);
 }
 
+TEST_CASE("vulkan: a split whose sum would exceed the workgroup counts runs whole (review of #1222)",
+          "[vulkan][1222]") {
+    // 524281 rows are 8192 tiles of 64, under a target of 8193, so the
+    // product would split in two; but the sum's grid, a workgroup per 8
+    // rows, would be 65536 high, past the 65535 that Vulkan guarantees and
+    // that lavapipe and the Adreno 623 allow. One row fewer still splits.
+    require_vulkan();
+    using R = tag::row_major;
+    split_scope scope(8193, 1);
+    CHECK(split_runs_of<dev, R, R, R>(524280, 9, 2) == 1);
+    CHECK(split_runs_of<dev, R, R, R>(524281, 9, 2) == 0);
+}
+
 TEST_CASE("vulkan: the fence poll before a blocking wait is a setting (#1222)", "[vulkan][1222]") {
     // Polled, blocked at once, or polled for longer than the work: the same
     // results, and the setter returns the previous value.

@@ -2286,6 +2286,10 @@ int sgemm_split_locked(std::size_t rows, std::size_t cols, std::size_t k, std::s
     const std::size_t slice = rows * cols;
     if (!fits_u32({slice, slice * slices}) || bound_bytes(0, slice * slices) > ctx().props.limits.maxStorageBufferRange)
         return -1;
+    // The sum's grid, a workgroup per 16 x 8 of X, can exceed the device's
+    // workgroup counts where the gemm's 64 x 128 tiles do not (review of #1222).
+    const auto& most = ctx().props.limits.maxComputeWorkGroupCount;
+    if ((cols + 15) / 16 > most[0] || (rows + 7) / 8 > most[1]) return -1;
     const std::size_t part = (k - 1) / slices + 1;
     auto& c = ctx();
     const std::size_t bytes = slice * slices * sizeof(float);
