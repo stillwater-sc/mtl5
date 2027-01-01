@@ -18,30 +18,69 @@ The product is `float` and 33.6 MFLOP, with 1 MiB of inputs. Measured on 2027-01
 
 ## The answer
 
-Milliseconds, median over 20 processes, everything included:
+Median over 20 processes, everything included. For each engine:
 
-| Machine | Engine | One product | Three products | Three against one | Products 2 and 3, each |
-|---|---|---:|---:|---:|---:|
-| **i7-12700K** | **OpenBLAS** | **0.19** | **0.32** | 1.7× | 0.09, 0.07 |
-| | MTL5 | 1.59 | 2.36 | 1.5× | 0.38, 0.39 |
-| | MKL | 6.90 | 6.15 | 0.9× | 0.20, 0.18 |
-| **Jetson Orin Nano** | **OpenBLAS** | **1.03** | **2.08** | 2.0× | 0.55, 0.51 |
-| | MTL5 | 11.2 | 14.7 | 1.3× | 1.67, 1.66 |
-| | GPU (CUDA), device memory | 160.8 | 163.7 | 1.02× | 1.45, 0.82 |
-| | GPU (CUDA), shared memory | 161.2 | 166.1 | 1.03× | 2.12, 1.77 |
-| **IQ8275** | **OpenBLAS** | **0.70** | **1.52** | 2.2× | 0.44, 0.42 |
-| | MTL5 | 2.88 | 5.73 | 2.0× | 1.40, 1.41 |
-| | GPU (Vulkan), device memory | 66.9 | 73.6 | 1.10× | 1.99, 1.97 |
-| | GPU (Vulkan), shared memory | 66.3 | 71.0 | 1.07× | 1.87, 1.79 |
-| | NPU (FP16), three runs | 334.4 | 337.7 | 1.01× | 0.46, 0.40 |
-| | NPU (FP16), three products in one graph | | 347.1 | | |
+- **Time** is the whole run, from the runtime's start to C in host memory.
+- **X** is the throughput: the product's 33.6 MFLOP (2 · 128 · 1024 · 128), or three times that, divided by the time.
+- **U** is the utilization: the time divided by one second, the share of a second the work takes.
+- **E** is the efficiency: X divided by the engine's peak (see [The peaks](#the-peaks)).
+- **The operand** is fp32 everywhere but on the NPU. There A, B and C stay fp32, and the NPU computes in fp16.
 
+### One product
+
+| Machine | Engine | Operand | Time (ms) | X (GFLOP/s) | U | Peak (GFLOP/s) | E |
+|---|---|---|---:|---:|---:|---:|---:|
+| **i7-12700K** | **OpenBLAS** | fp32 | **0.19** | 176 | 0.019% | 1,201 | 14.7% |
+|  | MTL5 | fp32 | 1.59 | 21.1 | 0.16% | 1,201 | 1.76% |
+|  | MKL | fp32 | 6.90 | 4.9 | 0.69% | 1,201 | 0.40% |
+| **Jetson Orin Nano** | **OpenBLAS** | fp32 | **1.03** | 32.7 | 0.10% | 129 | 25.3% |
+|  | MTL5 | fp32 | 11.2 | 3.0 | 1.12% | 129 | 2.32% |
+|  | GPU (CUDA), device memory | fp32 | 160.8 | 0.21 | 16.1% | 1,880 | 0.011% |
+|  | GPU (CUDA), shared memory | fp32 | 161.2 | 0.21 | 16.1% | 1,880 | 0.011% |
+| **IQ8275** | **OpenBLAS** | fp32 | **0.70** | 48.2 | 0.070% | 132 | 36.5% |
+|  | MTL5 | fp32 | 2.88 | 11.7 | 0.29% | 132 | 8.83% |
+|  | GPU (Vulkan), device memory | fp32 | 66.9 | 0.50 | 6.69% | 420 | 0.12% |
+|  | GPU (Vulkan), shared memory | fp32 | 66.3 | 0.51 | 6.63% | 420 | 0.12% |
+|  | NPU | fp16 | 334.4 | 0.10 | 33.4% | 1,839 | 0.0054% |
+
+### Three products, back to back
+
+| Machine | Engine | Operand | Time (ms) | X (GFLOP/s) | U | Peak (GFLOP/s) | E | Three against one | Products 2 and 3, each (ms) |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| **i7-12700K** | **OpenBLAS** | fp32 | **0.32** | 316 | 0.032% | 1,201 | 26.3% | 1.7× | 0.09, 0.07 |
+|  | MTL5 | fp32 | 2.36 | 42.6 | 0.24% | 1,201 | 3.55% | 1.5× | 0.38, 0.39 |
+|  | MKL | fp32 | 6.15 | 16.4 | 0.61% | 1,201 | 1.36% | 0.9× | 0.20, 0.18 |
+| **Jetson Orin Nano** | **OpenBLAS** | fp32 | **2.08** | 48.4 | 0.21% | 129 | 37.5% | 2.0× | 0.55, 0.51 |
+|  | MTL5 | fp32 | 14.7 | 6.8 | 1.47% | 129 | 5.31% | 1.3× | 1.67, 1.66 |
+|  | GPU (CUDA), device memory | fp32 | 163.7 | 0.62 | 16.4% | 1,880 | 0.033% | 1.02× | 1.45, 0.82 |
+|  | GPU (CUDA), shared memory | fp32 | 166.1 | 0.61 | 16.6% | 1,880 | 0.032% | 1.03× | 2.12, 1.77 |
+| **IQ8275** | **OpenBLAS** | fp32 | **1.52** | 66.0 | 0.15% | 132 | 50.0% | 2.2× | 0.44, 0.42 |
+|  | MTL5 | fp32 | 5.73 | 17.6 | 0.57% | 132 | 13.3% | 2.0× | 1.40, 1.41 |
+|  | GPU (Vulkan), device memory | fp32 | 73.6 | 1.4 | 7.36% | 420 | 0.33% | 1.10× | 1.99, 1.97 |
+|  | GPU (Vulkan), shared memory | fp32 | 71.0 | 1.4 | 7.10% | 420 | 0.34% | 1.07× | 1.87, 1.79 |
+|  | NPU, three runs | fp16 | 337.7 | 0.30 | 33.8% | 1,839 | 0.016% | 1.01× | 0.46, 0.40 |
+|  | NPU, three products in one graph | fp16 | 347.1 | 0.29 | 34.7% | 1,839 | 0.016% |  |  |
+
+- **Only a CPU gets a real share of its peak.** OpenBLAS reaches E of 15 to 37% for one product and 26 to 50% for three. Every accelerator stays below 0.4%, because its setup, not its compute, fills the time.
 - **With nothing warmed up, the CPU with OpenBLAS is the fastest engine on every machine,** for one product and for three.
 - **An accelerator's setup is 60 to 340 ms, and the product itself is 1 to 2 ms.** So one product on the Jetson's GPU takes 161 ms where its CPU takes 1. Three products cost 2% more than one there, and 10% more on the Adreno. For this size a GPU never catches up: its later products, transfers included, take 0.8 to 1.5 ms on the Jetson and 2 ms on the Adreno, against OpenBLAS's 0.5 and 0.4.
 - **On a CPU the setup is the library's first call.** Three products cost 1.3 to 2.2 times one, not 3:
   - **OpenBLAS** pays least: 0.15 ms for the i7's first product against 0.07 to 0.09 for the next.
   - **MTL5** pays about 1.2 ms on its first product on the i7, 1.5 on the IQ8275 and 10 on the Jetson. After that, its products take 0.38 ms on the i7 against OpenBLAS's 0.08.
   - **MKL** pays about 5.6 ms on its first call, so one product or three take about as long.
+
+## The peaks
+
+E divides X by each engine's peak fp32 or fp16 rate, on the cores the run used:
+
+| Engine | Peak (GFLOP/s) | Where it comes from |
+|---|---:|---|
+| i7-12700K, 8 P-cores | 1,201 fp32 | The measured FMA peak at 8 threads ([unified-memory CPUs](unified-memory-cpus.md#measured-peaks)) |
+| Jetson Orin Nano, 6 × A78AE | 129 fp32 | The measured FMA peak at 6 threads (same table) |
+| Jetson Orin Nano GPU | 1,880 fp32 | 1,024 CUDA cores × 2 FLOP × 918 MHz, the GPU's clock cap in the 25 W power mode (`/sys/class/devfreq/17000000.gpu/max_freq`) |
+| IQ8275, 4 × A78C | 132 fp32 | The measured FMA peak at 4 threads (same table) |
+| Adreno 623 | 420 fp32 | Measured on 2027-01-01 with an FMA shader: 4,096 workgroups of 128 invocations, each running 16 independent chains of 1,024 FMAs, 17.2 GFLOP in 41.0 ms. The shader is `harness/peak.comp` in the data. |
+| Hexagon NPU | 1,839 fp16 | No fp16 peak is published. This is the fastest fp16 MatMul measured on it, n = 4096 through Qualcomm AI Hub ([the session of 2026-12-08](https://github.com/stillwater-sc/mtl5/blob/main/docs/sessions/2026-12-08-qualcomm-aihub-reference.md)). The NPU's real peak is higher, so its E here is an upper bound. |
 
 ## What the setup is
 
