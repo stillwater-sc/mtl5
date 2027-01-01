@@ -1,0 +1,59 @@
+C(128x128) = A(128x1024) * B(1024x128), float, 33.6 MFLOP per product; reps 300, warm-up >= 20 and 0.3 s
+device: Adreno623 (vulkan)
+device                 first product in process        7723.2 us
+device first           check: max rel err 1.06e-06 ok
+resident (device mem)  compute, synchronous         med    2337.8 us  p10    1941.1  p90    2442.1  min    1492.8  |    14.4 GFLOP/s (med)
+resident (device mem) sync check: max rel err 1.06e-06 ok
+resident (device mem)  x3 serial, each synchronous  med    6987.7 us  p10    6360.5  p90    7956.8  min    4909.2  |    14.4 GFLOP/s (med)
+resident (device mem) serial check: max rel err 1.06e-06 ok
+resident (device mem) serial check: max rel err 1.12e-06 ok
+resident (device mem) serial check: max rel err 1.32e-06 ok
+resident (device mem)  x3 one stream, one wait      med    3570.9 us  p10    3500.1  p90    3622.2  min    3165.0  |    28.2 GFLOP/s (med)
+resident (device mem) 1 stream check: max rel err 1.06e-06 ok
+resident (device mem) 1 stream check: max rel err 1.12e-06 ok
+resident (device mem) 1 stream check: max rel err 1.32e-06 ok
+resident (shared mem)  compute, synchronous         med    2301.1 us  p10    1567.3  p90    2406.2  min    1146.1  |    14.6 GFLOP/s (med)
+resident (shared mem) sync check: max rel err 1.06e-06 ok
+resident (shared mem)  x3 serial, each synchronous  med    7002.6 us  p10    6213.4  p90    7229.9  min    4240.4  |    14.4 GFLOP/s (med)
+resident (shared mem) serial check: max rel err 1.06e-06 ok
+resident (shared mem) serial check: max rel err 1.12e-06 ok
+resident (shared mem) serial check: max rel err 1.32e-06 ok
+resident (shared mem)  x3 one stream, one wait      med    3600.5 us  p10    3539.7  p90    3653.3  min    3197.5  |    28.0 GFLOP/s (med)
+resident (shared mem) 1 stream check: max rel err 1.06e-06 ok
+resident (shared mem) 1 stream check: max rel err 1.12e-06 ok
+resident (shared mem) 1 stream check: max rel err 1.32e-06 ok
+device, pageable host  alloc A,B,C (device)         med    2053.7 us  p10    2034.8  p90    2079.3  min    2017.1  |     0.0 GFLOP/s (med)
+device, pageable host  upload A,B                   med      54.5 us  p10      54.1  p90      55.5  min      53.8  |     0.0 GFLOP/s (med)
+device, pageable host  compute                      med    2287.0 us  p10    1918.6  p90    2388.9  min    1256.1  |    14.7 GFLOP/s (med)
+device, pageable host  drain C                      med      39.0 us  p10      36.9  p90      40.4  min      34.9  |     0.0 GFLOP/s (med)
+device, pageable host  e2e (upload+compute+drain)   med    2533.0 us  p10    2471.7  p90    2623.3  min    1690.2  |    13.2 GFLOP/s (med)
+device, pageable host  check: max rel err 1.06e-06 ok
+device, pageable host  e2e + alloc/free             med    6009.3 us  p10    5859.1  p90    6453.4  min    5774.4  |     5.6 GFLOP/s (med)
+device, pageable host  x3 serial, each synchronous  med    7571.3 us  p10    6696.9  p90    8452.4  min    4465.3  |    13.3 GFLOP/s (med)
+device, pageable host serial check: max rel err 1.06e-06 ok
+device, pageable host serial check: max rel err 1.12e-06 ok
+device, pageable host serial check: max rel err 1.32e-06 ok
+device, pageable host  x3 one stream, one wait      med   16639.9 us  p10   16421.9  p90   17617.7  min   14861.4  |     6.0 GFLOP/s (med)
+device, pageable host 1 stream check: max rel err 1.06e-06 ok
+device, pageable host 1 stream check: max rel err 1.12e-06 ok
+device, pageable host 1 stream check: max rel err 1.32e-06 ok
+device, pageable host  x3 one stream, drains last   med   10074.0 us  p10    9772.9  p90   10195.1  min    9380.8  |    10.0 GFLOP/s (med)
+device, pageable host drains last check: max rel err 1.06e-06 ok
+device, pageable host drains last check: max rel err 1.12e-06 ok
+device, pageable host drains last check: max rel err 1.32e-06 ok
+shared (zero-copy)     alloc A,B,C (shared)         med    1861.7 us  p10    1824.7  p90    1898.6  min    1798.5  |     0.0 GFLOP/s (med)
+shared (zero-copy)     setup: write A,B             med      70.2 us  p10      62.4  p90      74.7  min      54.4  |     0.0 GFLOP/s (med)
+shared (zero-copy)     compute                      med    2305.8 us  p10    1920.8  p90    2387.7  min    1622.1  |    14.6 GFLOP/s (med)
+shared (zero-copy)     drain: read C                med       1.8 us  p10       1.6  p90       1.8  min       1.6  |     0.0 GFLOP/s (med)
+shared (zero-copy)     e2e (write+compute+read)     med    2494.7 us  p10    1997.2  p90    2599.0  min    1275.8  |    13.5 GFLOP/s (med)
+shared (zero-copy)     check: max rel err 1.06e-06 ok
+shared (zero-copy)     e2e + alloc/free             med    6026.4 us  p10    5384.3  p90    6132.5  min    4199.6  |     5.6 GFLOP/s (med)
+shared (zero-copy)     x3 serial, each synchronous  med    7486.6 us  p10    6690.6  p90    7764.0  min    4566.8  |    13.4 GFLOP/s (med)
+shared (zero-copy)     check: max rel err 1.06e-06 ok
+shared (zero-copy)     check: max rel err 1.12e-06 ok
+shared (zero-copy)     check: max rel err 1.32e-06 ok
+shared (zero-copy)     x3 writes, 3 mults on 1 stream, reads med    4408.5 us  p10    4041.4  p90    4528.8  min    3595.6  |    22.8 GFLOP/s (med)
+shared (zero-copy)     check: max rel err 1.06e-06 ok
+shared (zero-copy)     check: max rel err 1.12e-06 ok
+shared (zero-copy)     check: max rel err 1.32e-06 ok
+ALL CHECKS OK

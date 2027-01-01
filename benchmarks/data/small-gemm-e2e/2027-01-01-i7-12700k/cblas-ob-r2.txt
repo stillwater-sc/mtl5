@@ -1,0 +1,10 @@
+C(128x128) = A(128x1024) * B(1024x128), float, 33.6 MFLOP per product; reps 300, warm-up >= 20 and 0.3 s
+host openblas          first product in process         141.7 us
+host openblas          check: max rel err 5.46e-07 ok
+host openblas          compute (C preallocated)     med      45.7 us  p10      45.5  p90      47.7  min      45.3  |   733.5 GFLOP/s (med)
+host openblas          alloc C + compute            med      50.8 us  p10      48.6  p90      52.2  min      48.1  |   659.9 GFLOP/s (med)
+host openblas          3 products back to back      med     138.2 us  p10     137.2  p90     145.1  min     136.2  |   728.5 GFLOP/s (med)
+host openblas          check: max rel err 5.46e-07 ok
+host openblas          check: max rel err 4.02e-07 ok
+host openblas          check: max rel err 3.36e-07 ok
+ALL CHECKS OK

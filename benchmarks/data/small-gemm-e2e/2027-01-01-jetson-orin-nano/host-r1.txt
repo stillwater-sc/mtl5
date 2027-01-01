@@ -1,0 +1,10 @@
+C(128x128) = A(128x1024) * B(1024x128), float, 33.6 MFLOP per product; reps 300, warm-up >= 20 and 0.3 s
+host mtl5              first product in process        7551.0 us
+host mtl5              check: max rel err 5.70e-07 ok
+host mtl5              compute (C preallocated)     med     552.0 us  p10     543.5  p90     589.0  min     535.9  |    60.8 GFLOP/s (med)
+host mtl5              alloc C + compute            med     557.8 us  p10     550.8  p90     570.8  min     541.5  |    60.2 GFLOP/s (med)
+host mtl5              3 products back to back      med    1723.6 us  p10    1700.6  p90    1793.6  min    1665.3  |    58.4 GFLOP/s (med)
+host mtl5              check: max rel err 5.70e-07 ok
+host mtl5              check: max rel err 5.82e-07 ok
+host mtl5              check: max rel err 7.09e-07 ok
+ALL CHECKS OK
