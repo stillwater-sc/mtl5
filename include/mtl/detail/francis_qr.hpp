@@ -228,7 +228,7 @@ struct francis_options {
     T tol{};                    ///< relative deflation tolerance
     int max_its = 100;          ///< sweeps per eigenvalue before giving up
     T deflation_floor{};        ///< absolute floor for a negligible subdiagonal
-    T eps{};                    ///< machine epsilon, for lanv2()
+    T eps{};                    ///< machine epsilon: lanv2(), and the last deflation test
     std::string_view who = "mtl::eigenvalue";  ///< prefix of the error message
 };
 
@@ -309,13 +309,7 @@ void francis_qr(mat::dense2D<T>& H, mat::dense2D<T>* Z,
         do {
             // Look for a single small subdiagonal element: small against its
             // diagonal neighbours, which keeps the accuracy of a graded
-            // matrix's small eigenvalues. In a type whose range is not much
-            // wider than 1/eps, rounding can keep an entry between tiny
-            // diagonal ones above that for ever. So where the iteration would
-            // give up, an entry below eps max |h_ij| is taken too, which
-            // leaves the backward error at the level of one rounding, and the
-            // count starts again. A run that converges is not affected.
-            const value_type floor = its == max_its ? tol * hmax : value_type(0);
+            // matrix's small eigenvalues.
             for (l = nn; l >= 1; --l) {
                 value_type s = abs(H(l - 1, l - 1)) + abs(H(l, l));
                 if (s == value_type(0)) s = anorm;
@@ -325,13 +319,26 @@ void francis_qr(mat::dense2D<T>& H, mat::dense2D<T>* Z,
                 } else {
                     if (abs(H(l, l - 1)) <= tol * s) { H(l, l - 1) = value_type(0); break; }
                 }
-                if (its == max_its && abs(H(l, l - 1)) <= floor) {
-                    H(l, l - 1) = value_type(0);
-                    its = 0;
-                    break;
-                }
             }
             if (l < 0) l = 0;
+
+            // In a type whose range is not much wider than 1/eps, rounding can
+            // keep an entry between tiny diagonal ones above that for ever. So
+            // where the iteration would give up, an entry below
+            // eps max |h_ij| is taken too, which leaves the backward error at
+            // the level of one rounding, and the count starts again. eps, not
+            // tol: a caller's tol can be much larger. A block that the test
+            // above has isolated is solved as it is.
+            if (its == max_its && l < nn - 1) {
+                const value_type floor = opt.eps * hmax;
+                for (idx k = nn; k > l; --k)
+                    if (abs(H(k, k - 1)) <= floor) {
+                        H(k, k - 1) = value_type(0);
+                        l = k;
+                        its = 0;
+                        break;
+                    }
+            }
 
             value_type x = H(nn, nn);
             if (l == nn) {

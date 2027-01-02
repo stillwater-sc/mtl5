@@ -17,6 +17,7 @@
 #include <compare>
 #include <limits>
 #include <random>
+#include <stdexcept>
 #include <mtl/mtl.hpp>
 #include <mtl5_test/limits_of.hpp>
 
@@ -204,4 +205,65 @@ TEST_CASE("schur: converges in a type whose range is not much wider than 1/eps",
             CHECK(g.orthogonal < 16.0 * double(n));
         }
     }
+}
+
+namespace {
+
+/// francis_qr() on a 3x3 Hessenberg matrix with no sweep allowed, so that the
+/// first deflation test is also the last one before it gives up.
+template <detail::francis_output Output>
+void without_sweeps(mat::dense2D<double> H, double tol, vec::dense_vector<double>& wr,
+                    vec::dense_vector<double>& wi) {
+    detail::francis_options<double> opt;
+    opt.tol = tol;
+    opt.max_its = 0;
+    opt.eps = std::numeric_limits<double>::epsilon();
+    detail::francis_qr<Output>(H, static_cast<mat::dense2D<double>*>(nullptr), wr, wi, opt);
+}
+
+template <detail::francis_output Output>
+void check_last_deflation() {
+    vec::dense_vector<double> wr, wi;
+
+    // The bound is eps max |h_ij|, also when the caller's tol is larger:
+    // 1e-12 is below 1e-10 but above eps, so this matrix has not converged.
+    mat::dense2D<double> H(3, 3);
+    for (std::size_t i = 0; i < 3; ++i)
+        for (std::size_t j = 0; j < 3; ++j) H(i, j) = 0.0;
+    H(0, 0) = H(1, 1) = H(2, 2) = 1e-4;
+    H(0, 2) = 1.0;
+    H(1, 0) = H(2, 1) = 1e-12;
+    CHECK_THROWS_AS(without_sweeps<Output>(H, 1e-10, wr, wi), std::runtime_error);
+    H(1, 0) = H(2, 1) = 1e-17;      // below eps, and above tol (|h11| + |h22|)
+    CHECK_NOTHROW(without_sweeps<Output>(H, 1e-16, wr, wi));
+
+    // A trailing 2x2 block that the ordinary test isolates is solved as a
+    // pair, even if its own subdiagonal entry is below eps max |h_ij|.
+    H(0, 0) = 1.0;
+    H(0, 2) = H(1, 0) = 0.0;
+    H(1, 1) = H(2, 2) = 1e-20;
+    H(1, 2) = -1e-18;
+    H(2, 1) = 1e-18;
+    REQUIRE_NOTHROW(without_sweeps<Output>(H, 1e-16, wr, wi));
+    CHECK(std::abs(std::abs(wi(1)) - 1e-18) < 1e-30);
+    CHECK(wi(1) == -wi(2));
+}
+
+} // namespace
+
+TEST_CASE("francis_qr: the last deflation before giving up", "[operation][schur]") {
+    check_last_deflation<detail::francis_output::schur_form>();
+    check_last_deflation<detail::francis_output::eigenvalues>();
+}
+
+TEST_CASE("eigenvalue: converges in a type whose range is not much wider than 1/eps",
+          "[operation][eigenvalue]") {
+    for (const std::size_t n : {std::size_t(8), std::size_t(12), std::size_t(16)})
+        for (unsigned seed = 1; seed <= 8; ++seed) {
+            INFO("graded, n = " << n << ", seed " << seed);
+            auto U = random_orthogonal(n, seed);
+            for (std::size_t j = 0; j < n; ++j)
+                for (std::size_t i = 0; i < n; ++i) U(i, j) *= std::pow(10.0, -6.0 * double(j) / double(n - 1));
+            CHECK_NOTHROW(eigenvalue(converted<half>(U), std::numeric_limits<half>::epsilon()));
+        }
 }

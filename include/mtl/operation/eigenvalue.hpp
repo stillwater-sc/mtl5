@@ -262,6 +262,7 @@ auto eigenvalue(const M& A, typename M::value_type tol = 1e-10,
     // silently-wrong diagonal read.
     detail::francis_options<value_type> opt;
     opt.tol = tol;
+    opt.eps = detail::machine_epsilon<value_type>();
     // Per-block iteration cap before an exceptional shift / bailout.
     opt.max_its = (max_iter > 0) ? static_cast<int>(max_iter) : 100;
     vec::dense_vector<value_type> wr, wi;
