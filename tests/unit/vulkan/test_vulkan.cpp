@@ -974,15 +974,18 @@ TEST_CASE("vulkan: a split product adds its slices in order, close to the host (
 
 TEST_CASE("vulkan: a split whose sum would exceed the workgroup counts runs whole (review of #1222)",
           "[vulkan][1222]") {
-    // 524281 rows are 8192 tiles of 64, under a target of 8193, so the
-    // product would split in two; but the sum's grid, a workgroup per 8
-    // rows, would be 65536 high, past the 65535 that Vulkan guarantees and
-    // that lavapipe and the Adreno 623 allow. One row fewer still splits.
+    // The sum takes a workgroup per 8 rows, so 8 L rows fit a device's L
+    // workgroups in y and 8 L + 1 do not, though their gemm's tiles of 64
+    // rows do. With a target one over their tiles, both would split in two.
+    // On lavapipe and the Adreno 623, L = 65535: 524280 and 524281 rows.
     require_vulkan();
     using R = tag::row_major;
-    split_scope scope(8193, 1);
-    CHECK(split_runs_of<dev, R, R, R>(524280, 9, 2) == 1);
-    CHECK(split_runs_of<dev, R, R, R>(524281, 9, 2) == 0);
+    const std::size_t L = mtl5_vulkan_max_workgroup_count(1), rows = 8 * L + 1, k = 9;
+    if (rows * k * sizeof(float) > mtl5_vulkan_max_buffer_bytes())
+        SKIP("a " << rows << " x " << k << " operand does not fit one binding");
+    split_scope scope((rows + 63) / 64 + 1, 1);
+    CHECK(split_runs_of<dev, R, R, R>(rows - 1, k, 2) == 1);
+    CHECK(split_runs_of<dev, R, R, R>(rows, k, 2) == 0);
 }
 
 TEST_CASE("vulkan: the fence poll before a blocking wait is a setting (#1222)", "[vulkan][1222]") {

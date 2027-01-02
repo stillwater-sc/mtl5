@@ -47,6 +47,7 @@ const char* mtl5_vulkan_init_error();
 int         mtl5_vulkan_available();
 const char* mtl5_vulkan_device_name();
 std::size_t mtl5_vulkan_max_buffer_bytes();
+std::size_t mtl5_vulkan_max_workgroup_count(int dim);
 void*       mtl5_vulkan_alloc(std::size_t bytes, int shared);
 void        mtl5_vulkan_free(void* buf);
 int         mtl5_vulkan_set_device_mapping(int on);

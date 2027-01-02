@@ -3266,6 +3266,13 @@ const char* mtl5_vulkan_device_name() { return ready() ? ctx().props.deviceName 
 /// so a buffer may be larger. 0 when the backend cannot run.
 std::size_t mtl5_vulkan_max_buffer_bytes() { return ready() ? ctx().props.limits.maxStorageBufferRange : 0; }
 
+/// The most workgroups a dispatch may have along dimension `dim` (0, 1 or 2;
+/// maxComputeWorkGroupCount, 65535 on the Adreno 623), for tests. 0 when the
+/// backend cannot run or `dim` is out of range.
+std::size_t mtl5_vulkan_max_workgroup_count(int dim) {
+    return ready() && dim >= 0 && dim < 3 ? ctx().props.limits.maxComputeWorkGroupCount[dim] : 0;
+}
+
 /// The reason the context could not be created; empty when it was.
 /// Why the backend cannot run: the initialization error, or the device loss
 /// that disabled it. Empty while it can.
