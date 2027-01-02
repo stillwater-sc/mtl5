@@ -896,6 +896,129 @@ TEST_CASE("vulkan: a large product runs as row blocks, each its own submission",
     CHECK(submissions([] { check_gemm<dev, R, R, R>(160, 9, 21); }) == 27);   // 3 rows of tiles, 9 steps each
 }
 
+// Sets the split of the inner index (#1222) for a test, and restores it.
+struct split_scope {
+    std::size_t workgroups, steps;
+    split_scope(std::size_t w, std::size_t s)
+        : workgroups(mtl5_vulkan_set_split_k(w)), steps(mtl5_vulkan_set_split_min_steps(s)) {}
+    ~split_scope() {
+        mtl5_vulkan_set_split_k(workgroups);
+        mtl5_vulkan_set_split_min_steps(steps);
+    }
+};
+
+// The products that ran split during check_gemm<Space, OA, OB, OC>(m, k, n).
+template <typename Space, typename OA, typename OB, typename OC>
+std::size_t split_runs_of(std::size_t m, std::size_t k, std::size_t n) {
+    const std::size_t before = mtl5_vulkan_sgemm_split_runs();
+    check_gemm<Space, OA, OB, OC>(m, k, n);
+    return mtl5_vulkan_sgemm_split_runs() - before;
+}
+
+// The slices check_gemm<dev, row_major x 3>(m, k, n) ran in; 0 when whole.
+std::size_t slices_of(std::size_t m, std::size_t k, std::size_t n) {
+    using R = tag::row_major;
+    return split_runs_of<dev, R, R, R>(m, k, n) == 1 ? mtl5_vulkan_sgemm_split_last_slices() : 0;
+}
+
+TEST_CASE("vulkan: a product of few tiles splits its inner index, with the host's result (#1222)",
+          "[vulkan][1222]") {
+    // 128 x 128 is two 64 x 128 tiles. Aiming at 8 workgroups, it splits
+    // into 4 slices when k has 4 of 64 steps, fewer when k is shorter, and
+    // none below two. The entries are integers in [-3, 3] and k < 1000, so
+    // every partial sum is exact in float: the slices' sums, added in any
+    // order, give the host's result exactly (close() allows 1e-4).
+    require_vulkan();
+    using R = tag::row_major;
+    using C = tag::col_major;
+    split_scope scope(8, 64);
+    CHECK(slices_of(128, 256, 128) == 4);    // 4 slices of 64
+    CHECK(slices_of(128, 257, 128) == 3);    // 3 of 86, 86, 85: in 4 the last would have 62
+    CHECK(slices_of(128, 130, 128) == 2);    // 2 slices of 65
+    CHECK(slices_of(100, 999, 70) == 4);     // two partial tiles, 4 slices, the last 249
+    CHECK(slices_of(64, 999, 100) == 8);     // one partial tile, 8 slices, the last 124
+    CHECK(split_runs_of<shrd, R, R, R>(65, 300, 129) == 1);    // 4 partial tiles, 2 slices
+    CHECK(split_runs_of<dev, C, R, R>(70, 300, 90) == 1);      // A transposed, direct
+    CHECK(split_runs_of<dev, R, R, C>(90, 300, 70) == 1);      // C^T, swapped back to C = A B
+    CHECK(split_runs_of<dev, R, R, R>(128, 127, 128) == 0);    // under two slices of 64
+    CHECK(split_runs_of<dev, R, C, R>(70, 300, 90) == 0);      // staged: not split
+    CHECK(split_runs_of<dev, R, R, R>(256, 300, 512) == 0);    // 16 tiles: enough already
+    {
+        split_scope off(0, 64);
+        CHECK(split_runs_of<dev, R, R, R>(128, 256, 128) == 0);
+    }
+}
+
+TEST_CASE("vulkan: a split product adds its slices in order, close to the host (#1222)", "[vulkan][1222]") {
+    // Entries that are not integers, so the slices round as a split sum does.
+    require_vulkan();
+    split_scope scope(16, 32);
+    const std::size_t m = 70, k = 500, n = 150;
+    mat_in<memory_space::host, tag::row_major> A(m, k), B(k, n), ref(m, n);
+    for (std::size_t i = 0; i < m; ++i)
+        for (std::size_t l = 0; l < k; ++l) A(i, l) = float(int((i * 3 + l * 5) % 11) - 5) / 7.0f;
+    for (std::size_t l = 0; l < k; ++l)
+        for (std::size_t j = 0; j < n; ++j) B(l, j) = float(int((l * 7 + j * 2) % 13) - 6) / 3.0f;
+    mult(A, B, ref);
+    const auto dA = copy_to<dev>(A);
+    const auto dB = copy_to<dev>(B);
+    mat_in<dev, tag::row_major> split(m, n), whole(m, n);
+    const std::size_t before = mtl5_vulkan_sgemm_split_runs();
+    mult(dA, dB, split);
+    CHECK(mtl5_vulkan_sgemm_split_runs() - before == 1);
+    {
+        split_scope off(0, 32);
+        mult(dA, dB, whole);
+    }
+    CHECK(mtl5_vulkan_sgemm_split_runs() - before == 1);
+    CHECK(close(to_host(split), ref, 2e-3f));
+    CHECK(close(to_host(split), to_host(whole), 2e-3f));
+    // A larger scratch, then a smaller product again: the scratch is reused.
+    check_gemm<dev, tag::row_major, tag::row_major, tag::row_major>(128, 900, 128);
+    check_gemm<dev, tag::row_major, tag::row_major, tag::row_major>(64, 200, 64);
+    CHECK(mtl5_vulkan_sgemm_split_runs() - before == 3);
+}
+
+TEST_CASE("vulkan: a split whose sum would exceed the workgroup counts runs whole (review of #1222)",
+          "[vulkan][1222]") {
+    // The sum takes a workgroup per 8 rows, so 8 L rows fit a device's L
+    // workgroups in y and 8 L + 1 do not, though their gemm's tiles of 64
+    // rows do. With a target one over their tiles, both would split in two.
+    // On lavapipe and the Adreno 623, L = 65535: 524280 and 524281 rows.
+    require_vulkan();
+    using R = tag::row_major;
+    const std::size_t L = mtl5_vulkan_max_workgroup_count(1), rows = 8 * L + 1, k = 9;
+    if (rows * k * sizeof(float) > mtl5_vulkan_max_buffer_bytes())
+        SKIP("a " << rows << " x " << k << " operand does not fit one binding");
+    // One block of rows, whatever the dispatch budget: a split needs it, and
+    // with a large L the default budget would cut these products into blocks.
+    struct budget_guard {
+        double previous = mtl5_vulkan_set_dispatch_budget(1e300);
+        ~budget_guard() { mtl5_vulkan_set_dispatch_budget(previous); }
+    } one_block;
+    split_scope scope((rows + 63) / 64 + 1, 1);
+    CHECK(split_runs_of<dev, R, R, R>(rows - 1, k, 2) == 1);
+    CHECK(split_runs_of<dev, R, R, R>(rows, k, 2) == 0);
+}
+
+TEST_CASE("vulkan: the fence poll before a blocking wait is a setting (#1222)", "[vulkan][1222]") {
+    // Polled, blocked at once, or polled for longer than the work: the same
+    // results, and the setter returns the previous value.
+    require_vulkan();
+    const std::size_t previous = mtl5_vulkan_set_fence_poll(0);
+    struct restore {
+        std::size_t us;
+        ~restore() { mtl5_vulkan_set_fence_poll(us); }
+    } guard{previous};
+    check_gemm<dev, tag::row_major, tag::row_major, tag::row_major>(128, 256, 128);
+    CHECK(mtl5_vulkan_set_fence_poll(1) == 0);
+    check_gemm<dev, tag::row_major, tag::row_major, tag::row_major>(128, 256, 128);
+    CHECK(mtl5_vulkan_set_fence_poll(1000000) == 1);
+    check_gemm<dev, tag::row_major, tag::row_major, tag::row_major>(128, 256, 128);
+    check_gemv<tag::row_major, dev>(300, 200);
+    CHECK(mtl5_vulkan_set_fence_poll(previous) == 1000000);
+}
+
 TEST_CASE("vulkan: a product split along k has the same bits as one submission", "[vulkan][1022]") {
     // Each part of the inner index after the first continues the sums the
     // earlier parts left in C, so the products are added in the same order
