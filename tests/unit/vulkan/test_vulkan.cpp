@@ -915,6 +915,12 @@ std::size_t split_runs_of(std::size_t m, std::size_t k, std::size_t n) {
     return mtl5_vulkan_sgemm_split_runs() - before;
 }
 
+// The slices check_gemm<dev, row_major x 3>(m, k, n) ran in; 0 when whole.
+std::size_t slices_of(std::size_t m, std::size_t k, std::size_t n) {
+    using R = tag::row_major;
+    return split_runs_of<dev, R, R, R>(m, k, n) == 1 ? mtl5_vulkan_sgemm_split_last_slices() : 0;
+}
+
 TEST_CASE("vulkan: a product of few tiles splits its inner index, with the host's result (#1222)",
           "[vulkan][1222]") {
     // 128 x 128 is two 64 x 128 tiles. Aiming at 8 workgroups, it splits
@@ -926,10 +932,11 @@ TEST_CASE("vulkan: a product of few tiles splits its inner index, with the host'
     using R = tag::row_major;
     using C = tag::col_major;
     split_scope scope(8, 64);
-    CHECK(split_runs_of<dev, R, R, R>(128, 256, 128) == 1);    // 4 slices of 64
-    CHECK(split_runs_of<dev, R, R, R>(128, 257, 128) == 1);    // 4 slices, the last 62
-    CHECK(split_runs_of<dev, R, R, R>(128, 130, 128) == 1);    // 2 slices of 65
-    CHECK(split_runs_of<dev, R, R, R>(100, 999, 70) == 1);     // one tile, partial, 8 slices
+    CHECK(slices_of(128, 256, 128) == 4);    // 4 slices of 64
+    CHECK(slices_of(128, 257, 128) == 3);    // 3 of 86, 86, 85: in 4 the last would have 62
+    CHECK(slices_of(128, 130, 128) == 2);    // 2 slices of 65
+    CHECK(slices_of(100, 999, 70) == 4);     // two partial tiles, 4 slices, the last 249
+    CHECK(slices_of(64, 999, 100) == 8);     // one partial tile, 8 slices, the last 124
     CHECK(split_runs_of<shrd, R, R, R>(65, 300, 129) == 1);    // 4 partial tiles, 2 slices
     CHECK(split_runs_of<dev, C, R, R>(70, 300, 90) == 1);      // A transposed, direct
     CHECK(split_runs_of<dev, R, R, C>(90, 300, 70) == 1);      // C^T, swapped back to C = A B
@@ -983,6 +990,12 @@ TEST_CASE("vulkan: a split whose sum would exceed the workgroup counts runs whol
     const std::size_t L = mtl5_vulkan_max_workgroup_count(1), rows = 8 * L + 1, k = 9;
     if (rows * k * sizeof(float) > mtl5_vulkan_max_buffer_bytes())
         SKIP("a " << rows << " x " << k << " operand does not fit one binding");
+    // One block of rows, whatever the dispatch budget: a split needs it, and
+    // with a large L the default budget would cut these products into blocks.
+    struct budget_guard {
+        double previous = mtl5_vulkan_set_dispatch_budget(1e300);
+        ~budget_guard() { mtl5_vulkan_set_dispatch_budget(previous); }
+    } one_block;
     split_scope scope((rows + 63) / 64 + 1, 1);
     CHECK(split_runs_of<dev, R, R, R>(rows - 1, k, 2) == 1);
     CHECK(split_runs_of<dev, R, R, R>(rows, k, 2) == 0);

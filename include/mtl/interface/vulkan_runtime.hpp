@@ -28,6 +28,7 @@ std::size_t mtl5_vulkan_submissions();
 double      mtl5_vulkan_set_dispatch_budget(double flops);
 std::size_t mtl5_vulkan_sgemm_submissions();
 std::size_t mtl5_vulkan_sgemm_split_runs();
+std::size_t mtl5_vulkan_sgemm_split_last_slices();
 std::size_t mtl5_vulkan_set_split_k(std::size_t workgroups);
 std::size_t mtl5_vulkan_set_split_min_steps(std::size_t steps);
 std::size_t mtl5_vulkan_set_fence_poll(std::size_t microseconds);

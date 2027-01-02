@@ -144,6 +144,8 @@ std::atomic<std::size_t> split_k_workgroups{4};
 std::atomic<std::size_t> split_k_min_steps{64};
 /// The products that ran split so far (#1222), for tests of the choice.
 std::atomic<std::size_t> sgemm_split_runs{0};
+/// The slices of the last product that ran split, for tests.
+std::atomic<std::size_t> sgemm_split_last_slices{0};
 /// How long a synchronous wait polls its fence before it blocks in
 /// vkWaitForFences, in microseconds (#1222). On the Adreno 623 the blocking
 /// wait returns about 0.8 ms after a short submission completes, longer than
@@ -2263,10 +2265,15 @@ std::size_t gemm_k_slices(std::size_t tiles, std::size_t k) {
     if (target == 0 || tiles >= target) return 1;
     const std::size_t want = (target + tiles - 1) / tiles;
     const std::size_t most = std::min<std::size_t>(k / min_steps, ctx().props.limits.maxComputeWorkGroupCount[2]);
-    const std::size_t slices = std::min(want, most);
-    if (slices <= 1) return 1;
-    const std::size_t part = (k - 1) / slices + 1;
-    return (k - 1) / part + 1;   // every slice nonempty
+    // Each slice takes part = ceil(k / slices) steps, the last one what is
+    // left, so fewer slices are tried until the last also has min_steps
+    // (review of #1222): k = 257 in 4 would leave the last 62 of 64.
+    for (std::size_t slices = std::min(want, most); slices > 1; --slices) {
+        const std::size_t part = (k - 1) / slices + 1;
+        const std::size_t used = (k - 1) / part + 1;   // every slice nonempty
+        if (k - (used - 1) * part >= min_steps) return used;
+    }
+    return 1;
 }
 
 /// X (rows x cols) = Y * Z over `slices` slices of the inner index k (#1222):
@@ -2323,6 +2330,7 @@ int sgemm_split_locked(std::size_t rows, std::size_t cols, std::size_t k, std::s
     if (int rc = rec.wait(); rc != 0) return rc;
     sgemm_submissions.fetch_add(1);
     sgemm_split_runs.fetch_add(1);
+    sgemm_split_last_slices.store(slices);
     return 0;
 }
 
@@ -3199,6 +3207,10 @@ std::size_t mtl5_vulkan_sgemm_submissions() { return sgemm_submissions.load(); }
 /// For tests: the products since the process started whose inner index ran
 /// split into slices (#1222).
 std::size_t mtl5_vulkan_sgemm_split_runs() { return sgemm_split_runs.load(); }
+
+/// The slices of the inner index the last split product ran in (#1222), for
+/// tests; 0 before any.
+std::size_t mtl5_vulkan_sgemm_split_last_slices() { return sgemm_split_last_slices.load(); }
 
 /// For tests and measurements: the workgroups a split product aims at (see
 /// split_k_workgroups); 0 turns the split off. Returns the previous value.
