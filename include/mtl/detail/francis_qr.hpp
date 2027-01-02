@@ -328,11 +328,13 @@ void francis_qr(mat::dense2D<T>& H, mat::dense2D<T>* Z,
             // eps max |h_ij| is taken too, which leaves the backward error at
             // the level of one rounding, and the count starts again. eps, not
             // tol: a caller's tol can be much larger. A block that the test
-            // above has isolated is solved as it is.
+            // above has isolated is solved as it is. An entry that is zero
+            // already gets here only beside a NaN: taking it would restart the
+            // count for ever.
             if (its == max_its && l < nn - 1) {
                 const value_type floor = opt.eps * hmax;
                 for (idx k = nn; k > l; --k)
-                    if (abs(H(k, k - 1)) <= floor) {
+                    if (H(k, k - 1) != value_type(0) && abs(H(k, k - 1)) <= floor) {
                         H(k, k - 1) = value_type(0);
                         l = k;
                         its = 0;

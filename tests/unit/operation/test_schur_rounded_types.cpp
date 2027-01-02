@@ -209,14 +209,14 @@ TEST_CASE("schur: converges in a type whose range is not much wider than 1/eps",
 
 namespace {
 
-/// francis_qr() on a 3x3 Hessenberg matrix with no sweep allowed, so that the
+/// francis_qr() on a Hessenberg matrix with few sweeps allowed. With none, the
 /// first deflation test is also the last one before it gives up.
 template <detail::francis_output Output>
-void without_sweeps(mat::dense2D<double> H, double tol, vec::dense_vector<double>& wr,
-                    vec::dense_vector<double>& wi) {
+void with_few_sweeps(mat::dense2D<double> H, double tol, vec::dense_vector<double>& wr,
+                     vec::dense_vector<double>& wi, int max_its = 0) {
     detail::francis_options<double> opt;
     opt.tol = tol;
-    opt.max_its = 0;
+    opt.max_its = max_its;
     opt.eps = std::numeric_limits<double>::epsilon();
     detail::francis_qr<Output>(H, static_cast<mat::dense2D<double>*>(nullptr), wr, wi, opt);
 }
@@ -233,9 +233,9 @@ void check_last_deflation() {
     H(0, 0) = H(1, 1) = H(2, 2) = 1e-4;
     H(0, 2) = 1.0;
     H(1, 0) = H(2, 1) = 1e-12;
-    CHECK_THROWS_AS(without_sweeps<Output>(H, 1e-10, wr, wi), std::runtime_error);
+    CHECK_THROWS_AS(with_few_sweeps<Output>(H, 1e-10, wr, wi), std::runtime_error);
     H(1, 0) = H(2, 1) = 1e-17;      // below eps, and above tol (|h11| + |h22|)
-    CHECK_NOTHROW(without_sweeps<Output>(H, 1e-16, wr, wi));
+    CHECK_NOTHROW(with_few_sweeps<Output>(H, 1e-16, wr, wi));
 
     // A trailing 2x2 block that the ordinary test isolates is solved as a
     // pair, even if its own subdiagonal entry is below eps max |h_ij|.
@@ -244,7 +244,7 @@ void check_last_deflation() {
     H(1, 1) = H(2, 2) = 1e-20;
     H(1, 2) = -1e-18;
     H(2, 1) = 1e-18;
-    REQUIRE_NOTHROW(without_sweeps<Output>(H, 1e-16, wr, wi));
+    REQUIRE_NOTHROW(with_few_sweeps<Output>(H, 1e-16, wr, wi));
     CHECK(std::abs(std::abs(wi(1)) - 1e-18) < 1e-30);
     CHECK(wi(1) == -wi(2));
 }
@@ -254,6 +254,19 @@ void check_last_deflation() {
 TEST_CASE("francis_qr: the last deflation before giving up", "[operation][schur]") {
     check_last_deflation<detail::francis_output::schur_form>();
     check_last_deflation<detail::francis_output::eigenvalues>();
+}
+
+TEST_CASE("francis_qr: gives up, and does not loop, when a sweep makes a NaN", "[operation][eigenvalue]") {
+    // The subnormal entry makes the first sweep divide by zero. Beside a NaN
+    // the ordinary test rejects even a zero entry, and the last deflation test
+    // took the same one again and again, each time restarting the count.
+    const double h[4][4] = {{0.5, -1, 0, 1e-17}, {0, 0, 0, 0}, {0, 1e-310, 1e-310, 1}, {0, 0, -1, 1e-17}};
+    mat::dense2D<double> H(4, 4);
+    for (std::size_t i = 0; i < 4; ++i)
+        for (std::size_t j = 0; j < 4; ++j) H(i, j) = h[i][j];
+    vec::dense_vector<double> wr, wi;
+    CHECK_THROWS_AS(with_few_sweeps<detail::francis_output::eigenvalues>(H, 1e-16, wr, wi, 1),
+                    std::runtime_error);
 }
 
 TEST_CASE("eigenvalue: converges in a type whose range is not much wider than 1/eps",
