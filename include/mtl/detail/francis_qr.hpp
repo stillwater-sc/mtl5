@@ -18,45 +18,20 @@
 
 namespace mtl::detail {
 
-/// Constants for lanv2(): the relative precision and the power-of-two scale
-/// window of LAPACK's dlanv2. The field names are dlanv2's, so the port can be
-/// read side by side with the Fortran:
-///
-/// - `eps`: the machine epsilon of T (dlanv2's EPS, from dlamch('P')).
-/// - `safmn2`: a "safe minimum". LAPACK's SAFMIN, dlamch('S'), is the safe
-///   minimum, the smallest positive number whose reciprocal does not overflow.
-///   SAFMN2 (the 2 sets it apart from SAFMIN) is derived from it: the power of
-///   two nearest sqrt(SAFMIN / EPS) from below. Its square is still a normal
-///   number, with a margin of 1/EPS, so entries that small can be multiplied
-///   without underflow. dlanv2 rescales a block whose entries fall below it.
-/// - `safmx2`: the matching "safe maximum", 1 / safmn2. dlanv2 rescales a
-///   block whose entries rise above it.
-/// - `have_range`: false for a type without numeric_limits. That type then
-///   skips the rescaling loop, which only guards against overflow and
-///   underflow in tau.
+/// The k that brings max(|x|, |y|) to [1, 2) as x 2^k and y 2^k; 0 when both
+/// are zero or one is not finite. A length formed from the scaled pair is near
+/// 1, where a tapered type (posit, takum) has the most bits and a fixed-point
+/// one has enough. A ratio of a tiny x or y to a tiny length carries the few
+/// bits those types have there, and a rotation made from such ratios is not
+/// orthogonal. In a binary floating-point type the scaling is exact, and only
+/// prevents underflow and overflow.
 template <typename T>
-struct lanv2_constants {
-    T eps{};
-    T safmn2{};
-    T safmx2{};
-    bool have_range = false;
-};
-
-template <typename T>
-lanv2_constants<T> make_lanv2_constants() {
-    lanv2_constants<T> c;
-    c.eps = machine_epsilon<T>();
-    // safmn2 = the power of two nearest sqrt(safmin / eps) from below, as
-    // dlanv2 computes it with logarithms; halving keeps it exact without log.
-    const T target = std::numeric_limits<T>::min() / c.eps;
-    if (target > T(0)) {
-        T p = T(1);
-        while (p * p > target) p = p * T(0.5);
-        c.safmn2 = p;
-        c.safmx2 = T(1) / p;
-        c.have_range = c.safmx2 > c.safmn2;
-    }
-    return c;
+int unit_binade_shift(const T& x, const T& y) {
+    using std::abs;
+    const T xa = abs(x), ya = abs(y);
+    const T m = xa < ya ? ya : xa;
+    if (!(m > T(0)) || !(m - m == T(0))) return 0;
+    return -math::pow2_scaling<T>::exponent(m);
 }
 
 /// sqrt(x^2 + y^2) without avoidable overflow or underflow. This is LAPACK's
@@ -119,14 +94,19 @@ T with_sign_of(T a, T b) {
 /// The local names follow dlanv2 so the two can be compared line by line.
 /// They are explained where they are defined.
 ///
-/// One change from dlanv2: the scale window comes from lanv2_constants, so a
-/// type without numeric_limits skips the rescaling. Fortran's SIGN is
-/// with_sign_of().
+/// Two changes from dlanv2. Fortran's SIGN is with_sign_of(). And each rotation
+/// is normalized from a pair scaled by an exact power of two to max in [1, 2),
+/// where dlanv2 rescales only near underflow and overflow. In a binary
+/// floating-point type that changes no result, and in a tapered or
+/// fixed-point one it keeps the rotation orthogonal (see unit_binade_shift()).
+///
+/// `eps` is the machine epsilon of T (dlanv2's EPS, from dlamch('P')).
 template <typename T>
 void lanv2(T& a, T& b, T& c, T& d, T& rt1r, T& rt1i, T& rt2r, T& rt2i,
-           T& cs, T& sn, const lanv2_constants<T>& k) {
+           T& cs, T& sn, const T& eps) {
     using std::abs;
     using std::sqrt;
+    using scaling = math::pow2_scaling<T>;
     // multpl: dlanv2's MULTPL, the multiple of eps below which the
     // discriminant is treated as zero.
     const T zero(0), one(1), half(0.5), multpl(4);
@@ -150,32 +130,27 @@ void lanv2(T& a, T& b, T& c, T& d, T& rt1r, T& rt1i, T& rt2r, T& rt2i,
         const T bcmis = (abs(b) < abs(c) ? abs(b) : abs(c)) * with_sign_of(one, b) * with_sign_of(one, c);
         T scale = abs(p) < bcmax ? bcmax : abs(p);
         T z = (p / scale) * p + (bcmax / scale) * bcmis;
-        if (z >= multpl * k.eps) {
+        if (z >= multpl * eps) {
             // Real eigenvalues: compute a and d.
             z = p + with_sign_of(sqrt(scale) * sqrt(z), p);
             a = d + z;
             d = d - (bcmax / z) * bcmis;
-            const T tau = lapy2(c, z);
-            cs = z / tau;
-            sn = c / tau;
+            const int shift = unit_binade_shift(c, z);
+            const T cu = scaling::scale(c, shift), zu = scaling::scale(z, shift);
+            const T tau = lapy2(cu, zu);
+            cs = zu / tau;
+            sn = cu / tau;
             b = b - c;
             c = zero;
         } else {
             // Complex eigenvalues, or real (almost) equal ones: make the
             // diagonal elements equal.
             T sigma = b + c;
-            for (int count = 0; k.have_range && count < 20; ++count) {
-                scale = abs(temp) < abs(sigma) ? abs(sigma) : abs(temp);
-                if (scale >= k.safmx2) {
-                    sigma = sigma * k.safmn2; temp = temp * k.safmn2;
-                } else if (scale <= k.safmn2) {
-                    sigma = sigma * k.safmx2; temp = temp * k.safmx2;
-                } else {
-                    break;
-                }
-            }
+            const int shift = unit_binade_shift(sigma, temp);
+            sigma = scaling::scale(sigma, shift);
+            temp = scaling::scale(temp, shift);
             p = half * temp;
-            T tau = lapy2(sigma, temp);
+            const T tau = lapy2(sigma, temp);
             cs = sqrt(half * (one + abs(sigma) / tau));
             sn = -(p / (tau * cs)) * with_sign_of(one, sigma);
 
@@ -200,7 +175,11 @@ void lanv2(T& a, T& b, T& c, T& d, T& rt1r, T& rt1i, T& rt2r, T& rt2i,
                         const T sab = sqrt(abs(b));   // sab = sqrt of absolute b
                         const T sac = sqrt(abs(c));   // sac = sqrt of absolute c
                         p = with_sign_of(sab * sac, c);
-                        tau = one / sqrt(abs(b + c));
+                        // The second rotation's pair, scaled by an even power
+                        // of two, so that its square roots scale exactly too.
+                        const int even = 2 * (unit_binade_shift(b, c) / 2);
+                        const T bu = scaling::scale(b, even), cu = scaling::scale(c, even);
+                        const T tau1 = one / sqrt(abs(bu + cu));
                         a = temp + p;
                         d = temp - p;
                         b = b - c;
@@ -209,8 +188,8 @@ void lanv2(T& a, T& b, T& c, T& d, T& rt1r, T& rt1i, T& rt2r, T& rt2i,
                         // the one that makes this block upper triangular. It
                         // is folded into the first, (cs, sn), so the caller
                         // applies a single rotation.
-                        const T cs1 = sab * tau;
-                        const T sn1 = sac * tau;
+                        const T cs1 = sqrt(abs(bu)) * tau1;
+                        const T sn1 = sqrt(abs(cu)) * tau1;
                         temp = cs * cs1 - sn * sn1;
                         sn = cs * sn1 + sn * cs1;
                         cs = temp;
@@ -242,14 +221,14 @@ enum class francis_output {
     schur_form      ///< the real Schur form T, and its Schur vectors when asked (EISPACK hqr2)
 };
 
-/// Options for francis_qr(). `deflation_floor` and `lanv2` are used only for
+/// Options for francis_qr(). `deflation_floor` and `eps` are used only for
 /// francis_output::schur_form.
 template <typename T>
 struct francis_options {
     T tol{};                    ///< relative deflation tolerance
     int max_its = 100;          ///< sweeps per eigenvalue before giving up
     T deflation_floor{};        ///< absolute floor for a negligible subdiagonal
-    lanv2_constants<T> lanv2{};
+    T eps{};                    ///< machine epsilon, for lanv2()
     std::string_view who = "mtl::eigenvalue";  ///< prefix of the error message
 };
 
@@ -268,7 +247,9 @@ struct francis_options {
 /// shift is taken every ten sweeps. Entries below the subdiagonal are left for
 /// the caller to clear.
 ///
-/// Throws std::runtime_error when an eigenvalue takes more than max_its sweeps.
+/// Throws std::runtime_error when an eigenvalue takes more than max_its sweeps
+/// and no subdiagonal entry of its block is negligible even against the largest
+/// entry of H.
 template <francis_output Output, typename T>
 void francis_qr(mat::dense2D<T>& H, mat::dense2D<T>* Z,
                 vec::dense_vector<T>& wr, vec::dense_vector<T>& wi,
@@ -308,11 +289,16 @@ void francis_qr(mat::dense2D<T>& H, mat::dense2D<T>* Z,
             }
     };
 
-    // Norm of the Hessenberg matrix (fallback scale for the deflation test).
-    value_type anorm = value_type(0);
+    // Norm of the Hessenberg matrix (fallback scale for the deflation test),
+    // and its largest entry (scale of the last deflation test, before giving up).
+    value_type anorm = value_type(0), hmax = value_type(0);
     for (size_type i = 0; i < n; ++i)
         for (size_type j = (i >= 1 ? i - 1 : size_type(0)); j < n; ++j)
-            anorm += abs(H(i, j));
+        {
+            const value_type h = abs(H(i, j));
+            anorm += h;
+            if (hmax < h) hmax = h;
+        }
 
     idx nn = last;                     // bottom index of the active block
     value_type t = value_type(0);      // accumulated exceptional shift
@@ -321,7 +307,15 @@ void francis_qr(mat::dense2D<T>& H, mat::dense2D<T>* Z,
         int its = 0;
         idx l;
         do {
-            // Look for a single small subdiagonal element.
+            // Look for a single small subdiagonal element: small against its
+            // diagonal neighbours, which keeps the accuracy of a graded
+            // matrix's small eigenvalues. In a type whose range is not much
+            // wider than 1/eps, rounding can keep an entry between tiny
+            // diagonal ones above that for ever. So where the iteration would
+            // give up, an entry below eps max |h_ij| is taken too, which
+            // leaves the backward error at the level of one rounding, and the
+            // count starts again. A run that converges is not affected.
+            const value_type floor = its == max_its ? tol * hmax : value_type(0);
             for (l = nn; l >= 1; --l) {
                 value_type s = abs(H(l - 1, l - 1)) + abs(H(l, l));
                 if (s == value_type(0)) s = anorm;
@@ -330,6 +324,11 @@ void francis_qr(mat::dense2D<T>& H, mat::dense2D<T>* Z,
                     if (h <= tol * s || h <= opt.deflation_floor) { H(l, l - 1) = value_type(0); break; }
                 } else {
                     if (abs(H(l, l - 1)) <= tol * s) { H(l, l - 1) = value_type(0); break; }
+                }
+                if (its == max_its && abs(H(l, l - 1)) <= floor) {
+                    H(l, l - 1) = value_type(0);
+                    its = 0;
+                    break;
                 }
             }
             if (l < 0) l = 0;
@@ -353,7 +352,7 @@ void francis_qr(mat::dense2D<T>& H, mat::dense2D<T>* Z,
                         H(k, k)   = y + t;
                         value_type cs, sn, rt1r, rt1i, rt2r, rt2i;
                         lanv2(H(k, k), H(k, nn), H(nn, k), H(nn, nn),
-                              rt1r, rt1i, rt2r, rt2i, cs, sn, opt.lanv2);
+                              rt1r, rt1i, rt2r, rt2i, cs, sn, opt.eps);
                         rotate_block(k, cs, sn);
                         wr[static_cast<size_type>(k)]  = rt1r;
                         wi[static_cast<size_type>(k)]  = rt1i;

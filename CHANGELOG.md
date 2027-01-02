@@ -231,6 +231,11 @@ Format follows [Conventional Commits](https://www.conventionalcommits.org/).
 
 ### Fixed
 
+- **`schur` keeps Q orthogonal in posits, and converges in 16-bit floating-point types** (issue 1231). `eigen` and, for the second part, `eigenvalue` share the code.
+  - **Orthogonality:** `lanv2` normalized the rotation of a 2×2 block by a length that can be as small as eps, where a posit has few bits. In `posit<64,2>` ‖QᵀQ − I‖ reached 38,200 eps. Each pair is now scaled by an exact power of two to [1, 2) first, in place of `dlanv2`'s rescaling near underflow and overflow, and the worst is 41 eps.
+  - **Convergence:** in a type whose range is not much wider than 1/eps, rounding can keep a subdiagonal entry above eps times its diagonal neighbours for ever, and the iteration threw. Where it would give up, it now also deflates an entry below eps max |h_ij|, which is backward stable. Half precision and its Hilbert matrices are the example.
+  - **Built-in types:** the results of `schur` and `eigenvalue` are bit-identical to before for `float`, `double` and `long double`, on 12,000 random, graded, cyclic, Hilbert, near-defective and scaled matrices each.
+  - **Tests:** `test_schur_rounded_types.cpp` runs `lanv2` and `schur` on two stand-ins, a type with tapered precision and one with half's range.
 - **A posit solve that breaks down to NaR is no longer reported as converged.**
   - **The cause:** a posit's NaR is equal to itself and less than every number, so it passed the residual test `r <= tol`. With a NaR in `b`, all ten Krylov solvers returned 0, converged, without a step. With one from the preconditioner most of them did, with a NaR in `x`. `power_iteration` set `converged`. IEEE-like types, LNS and takum, whose NaN is unordered, were not affected.
   - **The change:** `basic_iteration` ends with `non_finite` (6) on a NaR, as it does on a NaN. So does `gmres` for a NaR in `M^-1 r0`. A new `detail::is_nan_value` also compares with `numeric_limits<T>::quiet_NaN()`; for the built-in types it is `a != a`, as before.

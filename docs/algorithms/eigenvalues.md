@@ -144,6 +144,18 @@ not only to the block still being reduced. Each 2×2 block is put into standard
 form by a port of LAPACK `dlanv2`. The iteration is shared with `eigenvalue`
 (`detail/francis_qr.hpp`), whose results are unchanged by the sharing.
 
+Two things in the iteration are not EISPACK's or LAPACK's, and concern number
+types other than the built-in ones (issue #1231):
+
+- **Each 2×2 rotation is normalized from a pair scaled to [1, 2)** by an exact
+  power of two. The lengths it is formed from can be as small as eps, where a
+  posit has few bits, and the rotation was orthogonal only to those bits.
+- **Where the iteration would give up, it also deflates an entry below
+  eps · max |hᵢⱼ|**, which is backward stable. The usual test compares an entry
+  with its diagonal neighbours, which keeps the accuracy of small eigenvalues.
+  In a type whose range is not much wider than 1/eps, such as half precision,
+  rounding can keep an entry above that bound for ever.
+
 Two choices differ from `eigenvalue`:
 
 - **Deflation at the element type's own epsilon**, `machine_epsilon<T>()`, with

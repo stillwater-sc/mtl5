@@ -351,7 +351,7 @@ auto eigen(const M& A, typename M::value_type tol = 1e-10,
     opt.who = "mtl::eigen";
     opt.tol = tol;
     opt.max_its = (max_iter > 0) ? static_cast<int>(max_iter) : 100;
-    opt.lanv2 = detail::make_lanv2_constants<value_type>();
+    opt.eps = detail::machine_epsilon<value_type>();
     vec::dense_vector<value_type> wr, wi;
     detail::francis_qr<detail::francis_output::schur_form>(T, &Q, wr, wi, opt);
     for (size_type i = 2; i < n; ++i)
