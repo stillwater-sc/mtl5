@@ -221,7 +221,7 @@ enum class francis_output {
     schur_form      ///< the real Schur form T, and its Schur vectors when asked (EISPACK hqr2)
 };
 
-/// Options for francis_qr(). `deflation_floor` and `eps` are used only for
+/// Options for francis_qr(). deflation_floor is used only for
 /// francis_output::schur_form.
 template <typename T>
 struct francis_options {
