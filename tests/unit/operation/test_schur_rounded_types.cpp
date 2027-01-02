@@ -3,8 +3,8 @@
 // Two stand-ins, each a double rounded after every operation:
 //   tapered  45 significant bits near 1 and one fewer for each factor of 16
 //            away from it, as a posit with two exponent bits has
-//   half     11 significant bits, and nothing finer than 2^-24: the precision
-//            and the gradual underflow of IEEE half
+//   half     11 significant bits, nothing finer than 2^-24, and infinity above
+//            65504: IEEE half
 //
 // In the first, schur() lost the orthogonality of Q: lanv2() normalized its
 // rotations by lengths near eps, where few bits are left. In the second, the
@@ -40,7 +40,8 @@ struct half_format {
     static double round(double x) {
         if (x == 0 || !std::isfinite(x)) return x;
         const int ulp = std::max(std::ilogb(x) - 10, -24);
-        return std::ldexp(std::nearbyint(std::ldexp(x, -ulp)), ulp);
+        const double r = std::ldexp(std::nearbyint(std::ldexp(x, -ulp)), ulp);
+        return std::abs(r) > 65504.0 ? std::copysign(HUGE_VAL, r) : r;
     }
 };
 
