@@ -260,7 +260,7 @@ auto schur(const M& A) {
         detail::francis_options<value_type> opt;
         opt.who = "mtl::schur";
         opt.tol = detail::machine_epsilon<value_type>();
-        opt.lanv2 = detail::make_lanv2_constants<value_type>();
+        opt.eps = detail::machine_epsilon<value_type>();
         opt.deflation_floor = value_type(0);
         {
             // LAPACK dlahqr's smlnum = safmin * (n / ulp). A fixed-point type's
